@@ -1,5 +1,6 @@
 package com.datahub.authorization;
 
+import com.linkedin.common.Owner;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
@@ -23,7 +24,7 @@ public class FieldResolver {
   @Getter(lazy = true)
   private final CompletableFuture<FieldValue> fieldValuesFuture = resolveField.get();
 
-  private static final FieldValue EMPTY = new FieldValue(Collections.emptySet(), null);
+  private static final FieldValue EMPTY = new FieldValue(Collections.emptySet(), null, Set.of());
 
   /** Helper function that returns FieldResolver for precomputed values */
   public static FieldResolver getResolverFromValues(Set<String> values) {
@@ -48,5 +49,6 @@ public class FieldResolver {
   public static class FieldValue {
     Set<String> values;
     @Nullable Map<String, Set<String>> structuredPropertyValues;
+    Set<Owner> owners;
   }
 }
