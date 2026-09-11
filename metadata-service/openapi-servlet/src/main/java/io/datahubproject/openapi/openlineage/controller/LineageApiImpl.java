@@ -3,15 +3,15 @@ package io.datahubproject.openapi.openlineage.controller;
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthorizerChain;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.UrnUtils;
-import com.linkedin.metadata.Constants;
-import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
-import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
@@ -26,8 +26,9 @@ import io.openlineage.client.OpenLineageClientUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.stream.Collectors;
-import javax.annotation.Nullable;
+import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -41,14 +42,6 @@ import org.springframework.web.bind.annotation.RestController;
 @Slf4j
 public class LineageApiImpl implements LineageApi {
   private static final ObjectMapper OBJECT_MAPPER = OpenLineageClientUtils.newObjectMapper();
-
-  /** Every entity type the OpenLineage converter can emit. */
-  private static final List<String> WRITTEN_ENTITY_TYPES =
-      List.of(
-          Constants.DATA_FLOW_ENTITY_NAME,
-          Constants.DATA_JOB_ENTITY_NAME,
-          Constants.DATASET_ENTITY_NAME,
-          Constants.DATA_PROCESS_INSTANCE_ENTITY_NAME);
 
   @Autowired private RunEventMapper.MappingConfig _mappingConfig;
 
@@ -67,23 +60,103 @@ public class LineageApiImpl implements LineageApi {
 
   @Autowired private HttpServletRequest request;
 
+  /**
+   * OpenLineage 2.0 defines three top-level events. {@code RunEvent} reports an execution; {@code
+   * JobEvent} and {@code DatasetEvent} carry metadata with no run attached, which is how producers
+   * describe a job or a table they did not just execute or write.
+   */
+  private enum EventKind {
+    RUN,
+    JOB,
+    DATASET
+  }
+
   @Override
   public ResponseEntity<Void> postRunEventRaw(String body) {
     // Event payloads carry table names, column names and SQL text, so they stay at DEBUG rather
     // than being written to shipped logs on every request.
     log.debug("Received lineage event: {}", body);
-    OpenLineage.RunEvent openlineageRunEvent;
+
+    JsonNode parsed;
     try {
-      openlineageRunEvent = OpenLineageClientUtils.runEventFromJson(body);
+      parsed = OBJECT_MAPPER.readTree(body);
     } catch (Exception e) {
       log.warn("Rejecting malformed OpenLineage payload: {}", e.getMessage());
       throw new IllegalArgumentException("Malformed OpenLineage event: " + e.getMessage());
     }
-    log.debug("Deserialized to lineage event: {}", openlineageRunEvent);
-    return postRunEventRaw(openlineageRunEvent);
+
+    EventKind kind = classify(parsed);
+    try {
+      switch (kind) {
+        case DATASET:
+          return ingest(
+              mapper ->
+                  mapper.map(
+                      OpenLineageClientUtils.fromJson(
+                          body, new TypeReference<OpenLineage.DatasetEvent>() {}),
+                      this._mappingConfig));
+        case JOB:
+          return ingest(
+              mapper ->
+                  mapper.map(
+                      OpenLineageClientUtils.fromJson(
+                          body, new TypeReference<OpenLineage.JobEvent>() {}),
+                      this._mappingConfig));
+        case RUN:
+        default:
+          return postRunEventRaw(OpenLineageClientUtils.runEventFromJson(body));
+      }
+    } catch (IllegalArgumentException | UnauthorizedException | UnprocessableEntityException e) {
+      throw e;
+    } catch (Exception e) {
+      log.warn("Rejecting malformed OpenLineage {} payload: {}", kind, e.getMessage());
+      throw new IllegalArgumentException("Malformed OpenLineage event: " + e.getMessage());
+    }
+  }
+
+  /**
+   * The {@code schemaURL} is the spec's own discriminator, so it decides when present. Producers do
+   * omit it, though, so fall back to the event's shape: only a RunEvent has a {@code run}, and only
+   * a DatasetEvent has a top-level {@code dataset}.
+   */
+  private static EventKind classify(JsonNode event) {
+    JsonNode schemaUrl = event.get("schemaURL");
+    if (schemaUrl != null && schemaUrl.isTextual()) {
+      String url = schemaUrl.asText();
+      if (url.endsWith("DatasetEvent")) {
+        return EventKind.DATASET;
+      }
+      if (url.endsWith("JobEvent")) {
+        return EventKind.JOB;
+      }
+      if (url.endsWith("RunEvent")) {
+        return EventKind.RUN;
+      }
+    }
+    if (event.has("run")) {
+      return EventKind.RUN;
+    }
+    if (event.has("dataset")) {
+      return EventKind.DATASET;
+    }
+    if (event.has("job")) {
+      return EventKind.JOB;
+    }
+    // Unrecognised shape: let the RunEvent path produce the error, as it did before dispatch.
+    return EventKind.RUN;
   }
 
   public ResponseEntity<Void> postRunEventRaw(OpenLineage.RunEvent openlineageRunEvent) {
+    return ingest(mapper -> mapper.map(openlineageRunEvent, this._mappingConfig));
+  }
+
+  /**
+   * Shared tail for all three event kinds: convert, authorize, then ingest as one batch. Conversion
+   * failures are a 422 — the caller sent something we understood but cannot store — while a genuine
+   * GMS failure during ingest still surfaces as a 500.
+   */
+  private ResponseEntity<Void> ingest(
+      Function<RunEventMapper, Stream<MetadataChangeProposal>> conversion) {
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -101,26 +174,16 @@ public class LineageApiImpl implements LineageApi {
             .setActor(UrnUtils.getUrn(authentication.getActor().toUrnStr()))
             .setTime(System.currentTimeMillis());
 
-    // The converter dereferences these without checks, so a missing one would otherwise surface as
-    // an NPE and be reported as a server fault the producer keeps retrying.
-    String missingField = firstMissingRequiredField(openlineageRunEvent);
-    if (missingField != null) {
-      throw rejectUnconvertible(
-          opContext, "OpenLineage event is missing required field " + missingField, null);
-    }
-
-    // The converter signals a caller fault with IllegalArgumentException; anything else (an NPE,
-    // an aspect serialization failure) is a server fault and is left to surface as a 500 so the
-    // producer retries rather than dropping the event.
+    // A conversion failure means the caller sent something we understood but cannot store, which
+    // is a 422 rather than a server fault. Only the mapping is wrapped, so a genuine GMS failure
+    // during ingest still surfaces as a 500.
     List<MetadataChangeProposal> proposals;
     try {
-      proposals =
-          new RunEventMapper()
-              .map(openlineageRunEvent, this._mappingConfig.forRequest())
-              .collect(Collectors.toList());
-    } catch (IllegalArgumentException e) {
-      throw rejectUnconvertible(
-          opContext, "OpenLineage event could not be converted: " + e.getMessage(), e);
+      proposals = conversion.apply(new RunEventMapper()).collect(Collectors.toList());
+    } catch (Exception e) {
+      log.warn("OpenLineage event could not be converted: {}", e.getMessage());
+      throw new UnprocessableEntityException(
+          "OpenLineage event could not be converted: " + e.getMessage());
     }
 
     // Authorization has to happen here rather than being left to the entity service: this endpoint
@@ -145,72 +208,13 @@ public class LineageApiImpl implements LineageApi {
                   .collect(Collectors.joining(", ")));
     }
 
-    // Plain mcps() drops a proposal it cannot turn into a batch item and only logs it. Record
-    // those instead and refuse the event rather than acknowledge it with part of its metadata
-    // silently missing. Do not compare proposals.size() with getItems().size(): getItems() also
-    // leaves out exact repeats (a dataset that is both input and output), which are accepted.
-    AspectsBatchImpl batch =
+    // One batch rather than a proposal-at-a-time loop: a partial failure midway through the loop
+    // left some aspects committed with nothing recording which.
+    AspectsBatch batch =
         AspectsBatchImpl.builder()
-            .mcpsRecordingRejected(
-                proposals, auditStamp, opContext.getRetrieverContext(), false, false)
+            .mcps(proposals, auditStamp, opContext.getRetrieverContext())
             .build(opContext);
-    List<Pair<MetadataChangeProposal, Exception>> rejected = batch.getRejectedProposals();
-    for (Pair<MetadataChangeProposal, Exception> r : rejected) {
-      // Keep the status plain mcps() gave a proposal that fails validation (400).
-      if (r.getSecond() instanceof ValidationException validationException) {
-        throw validationException;
-      }
-    }
-    if (!rejected.isEmpty()) {
-      throw new UnprocessableEntityException(
-          "OpenLineage event produced "
-              + rejected.size()
-              + " of "
-              + proposals.size()
-              + " aspects that failed validation; nothing was ingested");
-    }
-
-    // Submitted as one batch rather than proposal by proposal. With async=true the batch is queued
-    // for the MCE consumer, so 201 means accepted for ingestion, not committed.
     _entityService.ingestProposal(opContext, batch, true);
     return new ResponseEntity<>(HttpStatus.CREATED);
-  }
-
-  @Nullable
-  private static String firstMissingRequiredField(OpenLineage.RunEvent event) {
-    if (event.getRun() == null || event.getRun().getRunId() == null) {
-      return "run.runId";
-    }
-    if (event.getJob() == null) {
-      return "job";
-    }
-    if (event.getJob().getNamespace() == null) {
-      return "job.namespace";
-    }
-    if (event.getJob().getName() == null) {
-      return "job.name";
-    }
-    return null;
-  }
-
-  /**
-   * Conversion runs before the per-URN authorization check because the URNs come out of it. So that
-   * a caller with no write access learns nothing about how an event converts, the detailed 422 is
-   * only returned to callers who could write the entity types this endpoint produces; the rest get
-   * 403. This type-level check cannot match URN- or domain-scoped policies, which is why it is used
-   * only on this failure path and never to gate a write.
-   */
-  // The session actor, not getActorContext(): this context allows system authentication, so
-  // getActorContext() would name the system actor in the message.
-  private RuntimeException rejectUnconvertible(
-      OperationContext opContext, String message, @Nullable Exception cause) {
-    if (!EntityAuthorizationUtils.isAPIAuthorizedWriteEntityTypes(
-        opContext, ApiOperation.UPDATE, WRITTEN_ENTITY_TYPES)) {
-      return new UnauthorizedException(
-          opContext.getSessionActorContext().getActorUrn().toString()
-              + " is unauthorized to ingest OpenLineage lineage");
-    }
-    log.warn(message, cause);
-    return new UnprocessableEntityException(message);
   }
 }
