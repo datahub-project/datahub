@@ -750,14 +750,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
     def _gen_data_quality_workunits(self) -> Iterable[MetadataWorkUnit]:
         with self.report.new_stage("Start warehouse"):
-            wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
-            if wait_on_warehouse is None:
-                self.report.failure(
-                    message="SQL warehouse not found",
-                    context="Data quality assertions require a SQL warehouse",
-                )
+            if not self._start_warehouse_or_report_failure():
                 return
-            wait_on_warehouse.result()
 
         with self.report.new_stage("Ingest data quality"):
             dq_extractor = UnityCatalogDataQualityExtractor(
