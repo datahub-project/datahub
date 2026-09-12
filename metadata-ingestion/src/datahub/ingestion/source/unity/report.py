@@ -89,6 +89,13 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     num_quality_checks_unrecognised_status: int = 0
     num_quality_rows_failed: int = 0
 
+    num_pipelines_scanned: int = 0
+    num_pipeline_expectations_found: int = 0
+    num_expectation_assertions_emitted: int = 0
+    num_expectation_run_events_emitted: int = 0
+    num_pipeline_event_errors: int = 0
+    pipelines_without_uc_target: LossyList[str] = field(default_factory=LossyList)
+
     num_catalogs_missing_name: int = 0
     num_schemas_missing_name: int = 0
     num_tables_missing_name: int = 0

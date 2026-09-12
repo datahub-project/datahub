@@ -17,7 +17,7 @@ from typing import (
     List,
     Optional,
     Sequence,
-    Set,
+    Tuple,
     Union,
     cast,
 )
@@ -44,6 +44,7 @@ from databricks.sdk.service.iam import ServicePrincipal as DatabricksServicePrin
 from databricks.sdk.service.ml import (
     ExperimentsAPI,
 )
+from databricks.sdk.service.pipelines import PipelineStateInfo
 from databricks.sdk.service.sql import (
     QueryFilter,
     QueryInfo,
@@ -100,6 +101,11 @@ logger: logging.Logger = logging.getLogger(__name__)
 # It is enough to keep the cache size to 1, since we only process one catalog at a time
 # We need to change this if we want to support parallel processing of multiple catalogs
 _MAX_CONCURRENT_CATALOGS = 1
+
+# Bound pagination when reading a pipeline's event log so a very chatty pipeline
+# can't stall ingestion; the newest update (which holds current expectations) is on
+# the first page(s).
+_MAX_PIPELINE_EVENT_PAGES = 20
 
 
 # Import and apply the proxy patch from separate module
@@ -1838,8 +1844,62 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             self._report_sql_query_failure(e, query, params)
             return []
 
-    def stream_sql_query_or_raise(
-        self, query: str, params: Sequence[Any] = (), batch_size: int = 10000
+    def run_sql_query(self, query: str) -> List[Row]:
+        # Unlike _execute_sql_query, this raises on failure instead of returning an
+        # empty list, so the data-quality extractor can tell a query error (missing
+        # SELECT grant, wrong table) apart from a scan window with no rows.
+        sql_connection_params = get_sql_connection_params(self._workspace_client)
+        with (
+            connect(**sql_connection_params) as connection,
+            connection.cursor() as cursor,
+        ):
+            cursor.execute(query)
+            return cursor.fetchall()
+
+    def list_pipelines(self) -> List[PipelineStateInfo]:
+        return list(self._workspace_client.pipelines.list_pipelines())
+
+    def get_pipeline_target(self, pipeline_id: str) -> Optional[Tuple[str, str]]:
+        # Expectation events report each dataset by its short name; resolve it to a
+        # UC dataset by prefixing the pipeline's target catalog and schema. Returns
+        # None when the pipeline has no UC target (e.g. legacy HMS publishing), so
+        # the caller can skip it rather than emit an unattached assertion.
+        spec = self._workspace_client.pipelines.get(pipeline_id).spec
+        if spec is None:
+            return None
+        catalog = spec.catalog
+        schema = spec.schema or spec.target
+        if not catalog or not schema:
+            return None
+        return catalog, schema
+
+    def get_pipeline_events(self, pipeline_id: str) -> List[Dict[str, Any]]:
+        # Uses the raw REST endpoint rather than pipelines.list_pipeline_events()
+        # because the typed SDK model drops the `details` payload that carries the
+        # data-quality expectation metrics. Events come back newest-first.
+        events: List[Dict[str, Any]] = []
+        page_token: Optional[str] = None
+        for _ in range(_MAX_PIPELINE_EVENT_PAGES):
+            query: Dict[str, Any] = {"max_results": 250}
+            if page_token:
+                query["page_token"] = page_token
+            resp = cast(
+                Dict[str, Any],
+                self._workspace_client.api_client.do(
+                    "GET", f"/api/2.0/pipelines/{pipeline_id}/events", query=query
+                ),
+            )
+            events.extend(resp.get("events") or [])
+            page_token = resp.get("next_page_token")
+            if not page_token:
+                break
+        return events
+
+    def _execute_sql_query_streaming(
+        self,
+        query: str,
+        params: Sequence[Any] = (),
+        batch_size: int = 10000,
     ) -> Generator[Row, None, None]:
         """Execute a SQL query and yield rows in batches, raising on failure.
 
