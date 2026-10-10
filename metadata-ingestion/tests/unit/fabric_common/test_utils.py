@@ -4,9 +4,13 @@ from datetime import datetime, timezone
 
 import pytest
 
-from datahub.ingestion.source.fabric.common.models import FabricWorkspace
+from datahub.ingestion.source.fabric.common.models import (
+    FabricWorkspace,
+    default_identity_user_principal_name,
+)
 from datahub.ingestion.source.fabric.common.utils import (
     build_workspace_container,
+    owners_from_user_principal_name,
     parse_iso_datetime,
 )
 
@@ -44,3 +48,27 @@ def test_fabric_timestamps_parse_to_the_same_utc_instant(iso_str: str) -> None:
     assert parse_iso_datetime(iso_str) == datetime(
         2024, 3, 1, 10, 20, 30, tzinfo=timezone.utc
     )
+
+
+def test_default_identity_user_principal_name() -> None:
+    item = {
+        "defaultIdentity": {
+            "id": "obj-1",
+            "displayName": "Jane Doe",
+            "type": "User",
+            "userDetails": {"userPrincipalName": "jane.doe@contoso.com"},
+        }
+    }
+
+    assert default_identity_user_principal_name(item) == "jane.doe@contoso.com"
+    assert default_identity_user_principal_name({}) is None
+    assert (
+        default_identity_user_principal_name(
+            {"defaultIdentity": {"type": "ServicePrincipal"}}
+        )
+        is None
+    )
+    assert owners_from_user_principal_name("jane.doe@contoso.com") == [
+        "jane.doe@contoso.com"
+    ]
+    assert owners_from_user_principal_name(None) is None
