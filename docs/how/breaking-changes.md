@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### LookML: view refinements apply view-level parameters and load from any included `.lkml` file ([#20583](https://github.com/datahub-project/datahub/pull/20583))
+
+**Affected:** LookML ingestion recipes with `process_refinements: true`. Nothing changes with the default `process_refinements: false`.
+
+**Before:** a view refinement (`view: +name`) applied only dimensions, measures, and dimension groups, ignoring view-level parameters such as `sql_table_name` and `derived_table`, and refinements were only read from `.view.lkml` and `.explore.lkml` files.
+
+**Now:** view refinements apply the view parameters they set (`derived_table` is merged sub-parameter by sub-parameter; `extends` in a refinement is still not applied), and refinements are also read from the model file and from any included `.lkml` file. Upstream dataset URNs and lineage of refined views can change on this upgrade.
+
+**What to do:** none.
+
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
 **(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
