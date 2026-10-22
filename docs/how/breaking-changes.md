@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### LookML: view refinements apply view-level parameters and load from any included `.lkml` file ([#20583](https://github.com/datahub-project/datahub/pull/20583))
+
+**Affected:** LookML ingestion recipes with `process_refinements: true`. Nothing changes with the default `process_refinements: false`.
+
+**Before:** a view refinement (`view: +name`) applied only dimensions, measures, and dimension groups, ignoring view-level parameters such as `sql_table_name` and `derived_table`, and refinements were only read from `.view.lkml` and `.explore.lkml` files.
+
+**Now:** view refinements apply the view parameters they set (`derived_table` is merged sub-parameter by sub-parameter; `extends` in a refinement is still not applied), and refinements are also read from the model file and from any included `.lkml` file. Upstream dataset URNs and lineage of refined views can change on this upgrade.
+
+**What to do:** none.
+
 ### AWS Glue: dropped Iceberg columns are excluded from the schema ([#22152](https://github.com/datahub-project/datahub/pull/22152))
 
 AWS Glue ingestion now omits columns marked as non-current by Iceberg. On the first run
