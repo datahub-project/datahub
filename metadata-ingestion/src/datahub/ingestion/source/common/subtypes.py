@@ -115,6 +115,8 @@ class DatasetContainerSubTypes(StrEnum):
     MATILLION_PROJECT = "Project"
     MATILLION_ENVIRONMENT = "Environment"
     MATILLION_FOLDER = "Folder"
+    # Boomi Integration
+    BOOMI_FOLDER = "Folder"
     # Microsoft Fabric
     FABRIC_LAKEHOUSE = "Fabric Lakehouse"
     FABRIC_WAREHOUSE = "Fabric Warehouse"
@@ -266,6 +268,8 @@ class DataFlowSubTypes(StrEnum):
     LAMBDA_FUNCTION = "Lambda Function"
     EVENTBRIDGE_RULE = "EventBridge Rule"
     EVENTBRIDGE_PIPE = "EventBridge Pipe"
+    # Boomi Integration
+    BOOMI_PROCESS = "Process"
 
 
 class DataJobSubTypes(StrEnum):
@@ -280,6 +284,8 @@ class DataJobSubTypes(StrEnum):
     LAMBDA_INVOCATION = "Lambda Invocation"
     EVENTBRIDGE_ROUTE = "Route"
     EVENTBRIDGE_PIPE_STEP = "Pipe"
+    # Boomi Integration: one job per process.
+    BOOMI_PROCESS_JOB = "Process"
     # ADF Activity Types
     ADF_COPY_ACTIVITY = "Copy Activity"
     ADF_DATA_FLOW_ACTIVITY = "Data Flow Activity"
