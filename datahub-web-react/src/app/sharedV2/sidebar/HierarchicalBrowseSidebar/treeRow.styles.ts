@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import styled, { css } from 'styled-components';
 
 import { TREE_ROW_CARET_SIZE } from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/constants';
@@ -215,14 +216,14 @@ export const TreeRowLeftContent = styled.div<{ $isCollapsed?: boolean; $multilin
 `;
 
 /** Shared by tree rows and home nav. */
-export const TreeRowTitle = styled.span<{ $isSelected: boolean; $multiline?: boolean }>`
+export const TreeRowTitle = styled(Text).attrs({ type: 'span', size: 'md', lineHeight: 'sm', color: 'textSecondary' })<{
+    $isSelected: boolean;
+    $multiline?: boolean;
+}>`
     overflow: ${(props) => (props.$multiline ? 'visible' : 'hidden')};
     text-overflow: ${(props) => (props.$multiline ? 'unset' : 'ellipsis')};
     white-space: ${(props) => (props.$multiline ? 'normal' : 'nowrap')};
     display: ${(props) => (props.$multiline ? 'block' : 'inline')};
-    font-size: 14px;
-    line-height: 20px;
-    color: ${(props) => props.theme.colors.textSecondary};
 
     ${(props) =>
         props.$isSelected &&

@@ -22,11 +22,9 @@ const LoadingWrapper = styled.div`
     margin: 50px 0 60px 0;
 `;
 
-const LoadingSubheader = styled.div`
+const LoadingSubheader = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textTertiary' })`
     display: flex;
     justify-content: center;
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 const LoadingHeader = styled.div`

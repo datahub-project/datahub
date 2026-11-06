@@ -74,9 +74,8 @@ const PaginationContainer = styled.div`
     justify-content: center;
 `;
 
-const PolicyName = styled.span`
+const PolicyName = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'bold', lineHeight: 'normal' })`
     cursor: pointer;
-    font-weight: 700;
 `;
 
 const ActorsContainer = styled.div`

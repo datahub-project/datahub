@@ -52,6 +52,7 @@ vi.mock('@components', () => ({
             <div data-testid="card-content">{children}</div>
         </div>
     ),
+    Pill: ({ label }: any) => <span data-testid="mock-pill">{label}</span>,
     Button: ({ icon, onClick, ...props }: any) => {
         const iconName = icon?.icon?.displayName || icon?.icon?.name || '';
         return (

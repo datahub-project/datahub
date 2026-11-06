@@ -35,9 +35,7 @@ const PaginationContainer = styled.div`
     justify-content: center;
 `;
 
-const RoleName = styled.span`
-    font-weight: 700;
-`;
+const RoleName = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'bold', lineHeight: 'normal' })``;
 
 const PageContainer = styled.div`
     width: 100%;

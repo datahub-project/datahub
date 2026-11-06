@@ -35,11 +35,13 @@ const TextContainer = styled(Text)<{ $shouldUnderline?: boolean }>`
         `}
 `;
 
-const SourceNameText = styled.div<{ $shouldUnderline?: boolean }>`
-    font-size: 14px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
-    line-height: 1.3;
+const SourceNameText = styled(Text).attrs({
+    type: 'div',
+    size: 'md',
+    lineHeight: 'sm',
+    weight: 'semiBold',
+    color: 'text',
+})<{ $shouldUnderline?: boolean }>`
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;

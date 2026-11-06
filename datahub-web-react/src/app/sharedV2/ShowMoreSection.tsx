@@ -1,14 +1,11 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-export const ShowMoreButton = styled.div`
+export const ShowMoreButton = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold', color: 'textSecondary' })`
     padding: 4px;
-    color: ${(props) => props.theme.colors.textSecondary};
     text-align: left;
-    font-weight: 700;
-    font-size: 12px;
-    font-family: 'Mulish';
     :hover {
         cursor: pointer;
         color: ${(props) => props.theme.colors.text};

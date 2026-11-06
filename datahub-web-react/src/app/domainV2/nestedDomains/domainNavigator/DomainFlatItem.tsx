@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import React from 'react';
 import { useHistory } from 'react-router';
@@ -88,13 +88,12 @@ const DeprecationSlot = styled.span`
     }
 `;
 
-const Title = styled.span<{ $isSelected: boolean }>`
+const Title = styled(Text).attrs({ type: 'span', size: 'md', lineHeight: 'sm', color: 'textSecondary' })<{
+    $isSelected: boolean;
+}>`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 14px;
-    line-height: 20px;
-    color: ${(props) => props.theme.colors.textSecondary};
 
     ${(props) =>
         props.$isSelected &&
@@ -106,13 +105,10 @@ const Title = styled.span<{ $isSelected: boolean }>`
     `}
 `;
 
-const Breadcrumb = styled.span`
+const Breadcrumb = styled(Text).attrs({ type: 'span', size: 'xs', lineHeight: 'xs', color: 'textTertiary' })`
     display: flex;
     align-items: center;
     overflow: hidden;
-    font-size: 11px;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 const BreadcrumbSegment = styled.span`

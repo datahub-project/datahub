@@ -1,4 +1,4 @@
-import { Pill, Tooltip } from '@components';
+import { Pill, Text, Tooltip } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import React from 'react';
@@ -41,14 +41,11 @@ const LabelStack = styled.div`
     overflow: hidden;
 `;
 
-const BelowLabel = styled.div`
-    font-size: 12px;
-    line-height: 16px;
+const BelowLabel = styled(Text).attrs({ type: 'div', size: 'sm', lineHeight: 'xs', color: 'textSecondary' })`
     margin-top: 2px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 export type HierarchicalBrowseTreeRowProps = {

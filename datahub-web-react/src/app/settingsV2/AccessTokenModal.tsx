@@ -46,14 +46,11 @@ const CodeBlock = styled.div`
     overflow-x: auto;
 `;
 
-const CodeContent = styled.pre`
+const CodeContent = styled(Text).attrs({ type: 'pre', size: 'sm', lineHeight: 'sm', color: 'textSecondary' })`
     margin: 0;
     white-space: pre-wrap;
     word-break: break-all;
     font-family: ${typography.fonts.mono};
-    font-size: ${typography.fontSizes.sm};
-    line-height: 1.5;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const CopyButton = styled(Button)`

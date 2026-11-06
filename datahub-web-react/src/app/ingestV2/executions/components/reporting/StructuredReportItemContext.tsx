@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -12,17 +12,12 @@ const Container = styled.div`
     margin-left: 12px;
 `;
 
-const Title = styled.div`
-    font-size: 14px;
-    font-weight: bold;
-`;
+const Title = styled(Text).attrs({ type: 'div', size: 'md', weight: 'bold' })``;
 
-const Item = styled.pre`
+const Item = styled(Text).attrs({ type: 'pre', size: 'sm', color: 'textSecondary' })`
     padding: 6px;
-    font-size: 12px;
     border-radius: 2px;
     background-color: ${(props) => props.theme.colors.bgSurface};
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 interface Props {
