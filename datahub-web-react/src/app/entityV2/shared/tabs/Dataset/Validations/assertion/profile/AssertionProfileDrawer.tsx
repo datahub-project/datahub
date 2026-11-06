@@ -1,4 +1,4 @@
-import { Drawer } from 'antd';
+import { Drawer } from '@components';
 import React from 'react';
 
 import { AssertionProfile } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/AssertionProfile';
@@ -15,7 +15,7 @@ type Props = {
 
 export const AssertionProfileDrawer = ({ urn, contract, contractLoading, closeDrawer, refetch }: Props) => {
     return (
-        <Drawer width={600} placement="right" closable={false} visible bodyStyle={{ padding: 0 }} onClose={closeDrawer}>
+        <Drawer width={600} open showHeader={false} bodyPadding={0} onClose={closeDrawer}>
             <AssertionProfile
                 urn={urn}
                 contract={contract}
