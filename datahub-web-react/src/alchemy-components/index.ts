@@ -22,6 +22,7 @@ export * from './components/DatePicker';
 export * from './components/Divider';
 export * from './components/Drawer';
 export * from './components/Dropdown';
+export * from './components/EditableText';
 export * from './components/FileDragAndDropArea';
 export * from './components/FileNode';
 export * from './components/Form';
