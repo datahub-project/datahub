@@ -1,7 +1,6 @@
-import { Button, Tooltip } from '@components';
+import { Button, Carousel, Tooltip } from '@components';
 import { Bell } from '@phosphor-icons/react/dist/csr/Bell';
 import { X } from '@phosphor-icons/react/dist/csr/X';
-import { Carousel } from 'antd';
 import React, { useContext, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -50,12 +49,11 @@ const StyledCarousel = styled(Carousel)`
     font-size: 14px;
     overflow: hidden;
 
-    > .slick-dots li button {
-        background-color: ${(props) => props.theme.colors.iconDisabled};
-    }
-
-    > .slick-dots li.slick-active button {
-        background-color: ${(props) => props.theme.colors.buttonFillBrand};
+    /* alchemy Carousel centers slides with a 200px min height; announcements are left-aligned and sized to content */
+    && .slick-slide {
+        display: block;
+        min-height: 0;
+        text-align: left;
     }
 `;
 
