@@ -17,7 +17,7 @@ interface Props {
 const ModuleDetailsForm = ({ form, formValues }: Props) => {
     const { t } = useTranslation('modules');
     return (
-        <Form form={form} initialValues={formValues}>
+        <Form form={form} initialValues={formValues} autoComplete="off">
             <NameInput
                 name="name"
                 initialValue={formValues?.name}

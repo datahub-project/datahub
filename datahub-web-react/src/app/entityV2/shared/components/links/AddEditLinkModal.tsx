@@ -82,7 +82,7 @@ export default function AddEditLinkModal({
             }
             destroyOnClose
         >
-            <Form form={form} initialValues={initialValues}>
+            <Form form={form} initialValues={initialValues} autoComplete="off">
                 <LinkFormWrapper initialValues={initialValues} />
             </Form>
         </Modal>
