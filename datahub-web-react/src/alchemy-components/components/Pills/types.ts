@@ -37,6 +37,8 @@ export interface PillRightIcon {
 
 export interface PillProps extends Partial<PillPropsDefaults>, Omit<HTMLAttributes<HTMLElement>, 'color'> {
     label: string;
+    /** Rich content shown in place of `label` (which still provides the hover title when `showLabel` is set). */
+    labelNode?: React.ReactNode;
     color?: ColorOptions;
     rightIcon?: PillIcon;
     /**
