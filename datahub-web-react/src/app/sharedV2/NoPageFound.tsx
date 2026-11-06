@@ -1,4 +1,4 @@
-import { Button } from '@components';
+import { Button, Heading } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory } from 'react-router';
@@ -46,11 +46,8 @@ const HomeButtonContainer = styled.div`
     justify-content: center;
 `;
 
-const SubTitle = styled.h2`
-    font-size: 20px;
-    font-weight: 400;
+const SubTitle = styled(Heading).attrs({ type: 'h2', size: '2xl', weight: 'normal', color: 'text' })`
     text-transform: uppercase;
-    color: ${(props) => props.theme.colors.text};
     margin-top: 0px;
     margin-bottom: 25px;
 `;

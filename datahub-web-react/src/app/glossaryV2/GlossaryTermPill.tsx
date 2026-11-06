@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
 import { Icon as PhosphorIcon } from '@phosphor-icons/react/dist/lib/types';
 import React from 'react';
@@ -28,7 +29,6 @@ const PillRoot = styled.span<{
     min-width: 0;
     line-height: 1.4;
     color: ${(props) => props.theme.colors.text};
-    font-weight: 500;
     ${(props) => props.$clickable && 'cursor: pointer;'}
 
     ${(props) =>
@@ -51,13 +51,18 @@ const PillRoot = styled.span<{
               `}
 `;
 
-const PillLabel = styled.span<{ $size: GlossaryTermPillSize }>`
+const PillLabel = styled(Text).attrs<{ $size: GlossaryTermPillSize }>((props) => ({
+    type: 'span' as const,
+    size: props.$size === 'sm' ? ('xs' as const) : ('sm' as const),
+    weight: 'medium' as const,
+    color: 'text' as const,
+    lineHeight: 'xs' as const,
+}))<{ $size: GlossaryTermPillSize }>`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     max-width: 200px;
     min-width: 0;
-    font-size: ${(props) => (props.$size === 'sm' ? '10px' : '12px')};
 `;
 
 interface Props {

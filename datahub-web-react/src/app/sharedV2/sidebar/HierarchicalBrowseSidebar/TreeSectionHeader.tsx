@@ -1,4 +1,4 @@
-import { Pill, Tooltip } from '@components';
+import { Pill, Text, Tooltip } from '@components';
 import { ArrowsInLineVertical } from '@phosphor-icons/react/dist/csr/ArrowsInLineVertical';
 import { ArrowsOutLineVertical } from '@phosphor-icons/react/dist/csr/ArrowsOutLineVertical';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
@@ -10,17 +10,15 @@ import { TREE_ROW_CARET_SIZE } from '@app/sharedV2/sidebar/HierarchicalBrowseSid
 import { TreeRowExpandButton } from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/treeRow.styles';
 import { getTreeRowPaddingLeft } from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/utils/treeRowChrome';
 
-const SectionHeaderRow = styled.div<{ $level: number }>`
+const SectionHeaderRow = styled(Text).attrs({ type: 'div', size: 'md', weight: 'bold', color: 'textTertiary' })<{
+    $level: number;
+}>`
     display: flex;
     align-items: center;
     gap: 4px;
     width: 100%;
     padding: 6px 8px 6px ${(props) => getTreeRowPaddingLeft(props.$level)}px;
     min-height: 32px;
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-family: Mulish;
-    font-size: 14px;
-    font-weight: 700;
 `;
 
 const SectionToggleButton = styled.button`

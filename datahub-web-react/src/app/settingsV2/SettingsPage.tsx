@@ -24,7 +24,7 @@ import { SuspenseBlock } from '@app/sharedV2/SuspenseBlock';
 import { PAGE_GAP_PX } from '@app/sharedV2/layouts/constants';
 import { useAppConfig } from '@app/useAppConfig';
 import { useShowNavBarRedesign } from '@app/useShowNavBarRedesign';
-import { Button } from '@src/alchemy-components';
+import { Button, Text } from '@src/alchemy-components';
 
 const COLLAPSED_NAV_WIDTH = 72;
 
@@ -69,16 +69,11 @@ const NavBarHeaderMain = styled.div<{ $isCollapsed: boolean }>`
     flex-direction: column;
 `;
 
-const NavBarTitle = styled.div`
-    font-size: 16px;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.text};
+const NavBarTitle = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'bold', color: 'text' })`
     margin-bottom: 0;
 `;
 
-const NavBarSubTitle = styled.div`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
+const NavBarSubTitle = styled(Text).attrs({ type: 'div', size: 'md', color: 'textSecondary' })`
     margin-bottom: 8px;
 `;
 

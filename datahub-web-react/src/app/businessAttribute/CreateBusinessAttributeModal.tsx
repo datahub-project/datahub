@@ -43,9 +43,7 @@ const StyledItem = styled(Form.Item)`
     }
 `;
 
-const OptionalWrapper = styled.span`
-    font-weight: normal;
-`;
+const OptionalWrapper = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'normal', lineHeight: 'normal' })``;
 
 const HelpText = styled(Text)`
     margin-bottom: 1em;

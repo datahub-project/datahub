@@ -1,4 +1,4 @@
-import { Button, Card } from '@components';
+import { Button, Card, Pill } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import { Info } from '@phosphor-icons/react/dist/csr/Info';
@@ -20,20 +20,6 @@ const TitleContainer = styled.div`
     display: flex;
     align-items: center;
     gap: 8px;
-`;
-
-const StyledPill = styled.div`
-    display: flex;
-    height: 18px;
-    padding: 0 6px;
-    justify-content: center;
-    align-items: center;
-    gap: 4px;
-    border-radius: 200px;
-    background: ${(props) => props.theme.colors.bgSurface};
-    font-size: 12px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 interface Props {
@@ -154,7 +140,7 @@ export function StructuredReport({ report }: Props) {
     const titleWithPill = (
         <TitleContainer>
             {title}
-            <StyledPill>{totalItems}</StyledPill>
+            <Pill label={String(totalItems)} size="sm" color="gray" clickable={false} />
         </TitleContainer>
     );
 

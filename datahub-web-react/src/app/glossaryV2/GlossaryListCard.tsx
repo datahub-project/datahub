@@ -10,7 +10,7 @@ import { VersionPill } from '@app/entityV2/shared/versioning/common';
 import GlossaryColoredIcon from '@app/glossaryV2/GlossaryColoredIcon';
 import { resolveGlossaryEntityColor, useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
 import { getGlossaryEntityIcon } from '@app/glossaryV2/utils';
-import { Pill, Tooltip } from '@src/alchemy-components';
+import { Pill, Text, Tooltip } from '@src/alchemy-components';
 
 import { DisplayProperties, EntityType, Maybe } from '@types';
 
@@ -39,11 +39,7 @@ const EntityDetailsWrapper = styled.div`
     }
 `;
 
-const EntityName = styled.div`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
-    font-weight: bold;
-`;
+const EntityName = styled(Text).attrs({ type: 'div', size: 'md', weight: 'bold', color: 'text' })``;
 
 const EntityTitleWrapper = styled.div`
     display: flex;

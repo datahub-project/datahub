@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -10,11 +11,8 @@ import { GlossaryNodeFragment, RootGlossaryNodeWithFourLayersFragment } from '@g
 import { ChildGlossaryTermFragment } from '@graphql/glossaryNode.generated';
 import { GlossaryNode, GlossaryTerm } from '@types';
 
-const SectionTitle = styled.div`
+const SectionTitle = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'normal', color: 'text' })`
     margin: 12px 0 12px 16px;
-    font-size: 12px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 const GlossaryNodes = styled.div<{ isGrid?: boolean }>`
