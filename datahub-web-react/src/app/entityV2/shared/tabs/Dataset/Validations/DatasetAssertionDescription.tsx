@@ -1,5 +1,4 @@
-import { Button, Popover, Text } from '@components';
-import { Typography } from 'antd';
+import { Button, OverflowText, Popover, Text } from '@components';
 import React, { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -47,6 +46,10 @@ const LastRunSection = styled.div`
 
 const TypographyContainer = styled.div`
     word-wrap: break-word;
+`;
+
+const EllipsisText = styled(OverflowText)`
+    white-space: nowrap;
 `;
 
 const StyledLastRunText = styled(Text).attrs({ type: 'span' })`
@@ -225,6 +228,11 @@ export const getOperatorKey = (op: AssertionStdOperator | undefined): OperatorKe
 
 const TOOLTIP_MAX_WIDTH = 440;
 
+// The surrounding Popover already shows the details, so the truncated text gets no tooltip of its own.
+function DescriptionText({ ellipsis, children }: { ellipsis?: boolean; children: React.ReactNode }) {
+    return ellipsis ? <EllipsisText showTooltip={false}>{children}</EllipsisText> : <Text type="span">{children}</Text>;
+}
+
 /**
  * A human-readable description of a structured assertion (legacy DATASET or structured CUSTOM).
  *
@@ -253,7 +261,7 @@ export const DatasetAssertionDescription = ({
     const descriptionFragment = (
         <>
             {description || (
-                <Typography.Text ellipsis={ellipsis ? { tooltip: false } : undefined}>
+                <DescriptionText ellipsis={ellipsis}>
                     <Trans
                         t={t}
                         i18nKey={`datasetDescription.${agg.key}.${operatorKey}`}
@@ -268,7 +276,7 @@ export const DatasetAssertionDescription = ({
                         }}
                         components={boldComponents}
                     />
-                </Typography.Text>
+                </DescriptionText>
             )}
         </>
     );

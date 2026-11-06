@@ -1,10 +1,10 @@
+import { Table } from '@components';
 import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
-import { Table } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { SchemaMetadata } from '@types';
+import { SchemaField, SchemaMetadata } from '@types';
 
 const TitleText = styled.div`
     color: ${(props) => props.theme.colors.textTertiary};
@@ -29,7 +29,7 @@ const SummaryContainer = styled.div`
     align-items: center;
 `;
 
-const StyledTable = styled(Table)`
+const TableWrapper = styled.div`
     width: 100%;
     border-radius: 8px;
     box-shadow: ${(props) => props.theme.colors.shadowXs};
@@ -44,16 +44,19 @@ export const SchemaSummary = ({ schema }: Props) => {
     const { t } = useTranslation('entity.profile.validations');
     const columns = [
         {
-            title: () => <ColumnHeader>{t('schemaSummary.nameColumn')}</ColumnHeader>,
-            render: (field) => <>{field.fieldPath}</>,
+            key: 'name',
+            title: <ColumnHeader>{t('schemaSummary.nameColumn')}</ColumnHeader>,
+            render: (field: SchemaField) => <>{field.fieldPath}</>,
         },
         {
-            title: () => <ColumnHeader>{t('schemaSummary.typeColumn')}</ColumnHeader>,
-            render: (field) => <>{field.nativeDataType}</>,
+            key: 'type',
+            title: <ColumnHeader>{t('schemaSummary.typeColumn')}</ColumnHeader>,
+            render: (field: SchemaField) => <>{field.nativeDataType}</>,
         },
         {
-            title: () => <DotsThreeVertical />,
-            render: (_) => undefined,
+            key: 'actions',
+            title: <DotsThreeVertical />,
+            render: () => undefined,
         },
     ];
 
@@ -66,7 +69,9 @@ export const SchemaSummary = ({ schema }: Props) => {
         <Container>
             <TitleText>{t('schemaSummary.schemaTitle')}</TitleText>
             <SummaryContainer>
-                <StyledTable pagination={false} columns={columns} dataSource={data} />
+                <TableWrapper>
+                    <Table columns={columns} data={data} rowKey="key" />
+                </TableWrapper>
             </SummaryContainer>
         </Container>
     );

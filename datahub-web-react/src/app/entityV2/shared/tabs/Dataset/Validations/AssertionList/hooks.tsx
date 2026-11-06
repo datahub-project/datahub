@@ -1,4 +1,4 @@
-import { Column, Tooltip } from '@components';
+import { Column, Text, Tooltip } from '@components';
 import React, { Dispatch, SetStateAction, useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory, useLocation } from 'react-router';
@@ -33,7 +33,7 @@ const CategoryType = styled.div`
     font-size: 14px;
 `;
 
-const LastRun = styled.span`
+const LastRun = styled(Text).attrs({ type: 'span' })`
     font-family: Mulish;
     color: ${(props) => props.theme.colors.text};
     white-space: nowrap;

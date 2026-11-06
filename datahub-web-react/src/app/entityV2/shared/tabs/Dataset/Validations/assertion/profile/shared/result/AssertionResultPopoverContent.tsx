@@ -1,7 +1,6 @@
-import { Divider, Icon, Text } from '@components';
+import { ClampedText, Divider, Icon, Text } from '@components';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { TreeStructure } from '@phosphor-icons/react/dist/csr/TreeStructure';
-import { Typography } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -23,7 +22,6 @@ import { safeUrl } from '@app/sharedV2/urlUtils';
 
 import { Assertion, AssertionResult, AssertionResultErrorType, AssertionResultType, AssertionRunEvent } from '@types';
 
-const EXPAND_SYMBOL = 'more';
 const UNKNOWN_PLATFORM_NAME = 'unknown';
 
 const HeaderRow = styled.div`
@@ -265,23 +263,22 @@ const MessageSection = ({
             <ThinDivider />
             <ContextRow>
                 <SecondaryHeader>{t('resultPopover.message')}</SecondaryHeader>
-                <Typography.Paragraph
-                    ellipsis={{
-                        expandable: true,
-                        symbol: EXPAND_SYMBOL,
-                        rows: 3,
-                        onExpand: (e) => e.stopPropagation(),
-                    }}
+                {/* Keep clicks (e.g. the expand toggle) from reaching the popover's trigger. */}
+                <ClampedText
+                    type="p"
+                    lineClamp={3}
+                    expandable={{ collapsible: false }}
+                    onClick={(e) => e.stopPropagation()}
                 >
                     {errorMessage}
-                </Typography.Paragraph>
+                </ClampedText>
             </ContextRow>
             {recommendedAction && (
                 <ContextRow>
                     <SecondaryHeader>
                         {t('resultPopover.recommendedAction', { defaultValue: 'Recommended action' })}
                     </SecondaryHeader>
-                    <Typography.Paragraph>{recommendedAction}</Typography.Paragraph>
+                    <Text type="p">{recommendedAction}</Text>
                 </ContextRow>
             )}
         </>

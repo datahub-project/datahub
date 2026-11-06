@@ -1,14 +1,11 @@
-import { Tooltip } from '@components';
+import { Heading, Text, Tooltip } from '@components';
 import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import { Stop } from '@phosphor-icons/react/dist/csr/Stop';
 import { XCircle } from '@phosphor-icons/react/dist/csr/XCircle';
-import { Typography } from 'antd';
 import i18next from 'i18next';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
-
-import { colors } from '@src/alchemy-components/theme';
+import styled, { DefaultTheme, useTheme } from 'styled-components';
 
 const SummaryHeader = styled.div`
     width: 100%;
@@ -17,7 +14,7 @@ const SummaryHeader = styled.div`
     padding-bottom: 20px;
     display: flex;
     align-items: center;
-    border-bottom: 1px solid ${colors.gray[100]};
+    border-bottom: 1px solid ${(props) => props.theme.colors.border};
 `;
 
 const SummaryContainer = styled.div``;
@@ -27,11 +24,13 @@ const SummaryMessage = styled.div`
     margin-left: 12px;
 `;
 
-const SummaryTitle = styled(Typography.Title)`
-    && {
-        padding-bottom: 0px;
-        margin-bottom: 0px;
-    }
+const SummaryTitle = styled(Heading)`
+    padding-bottom: 0px;
+    margin-bottom: 0px;
+`;
+
+const SubtitleText = styled(Text)`
+    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 type TestsSummary = {
@@ -44,14 +43,14 @@ type Props = {
     summary: TestsSummary;
 };
 
-const getSummaryIcon = (summary: TestsSummary) => {
+const getSummaryIcon = (summary: TestsSummary, theme: DefaultTheme) => {
     if (summary.total === 0) {
-        return <Stop size={28} color={colors.gray[600]} />;
+        return <Stop size={28} color={theme.colors.icon} />;
     }
     if (summary.passing === summary.total) {
-        return <CheckCircle size={28} color={colors.green[500]} />;
+        return <CheckCircle size={28} color={theme.colors.iconSuccess} />;
     }
-    return <XCircle size={28} color={colors.red[500]} />;
+    return <XCircle size={28} color={theme.colors.iconError} />;
 };
 
 const getSummaryMessage = (summary: TestsSummary) => {
@@ -69,7 +68,8 @@ const getSummaryMessage = (summary: TestsSummary) => {
 
 export const TestResultsSummary = ({ summary }: Props) => {
     const { t } = useTranslation('entity.profile.tests');
-    const summaryIcon = getSummaryIcon(summary);
+    const theme = useTheme();
+    const summaryIcon = getSummaryIcon(summary, theme);
     const summaryMessage = getSummaryMessage(summary);
     const subtitleMessage = t('summary.countsSubtitle', { passing: summary.passing, failing: summary.failing });
     return (
@@ -79,8 +79,10 @@ export const TestResultsSummary = ({ summary }: Props) => {
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                         {summaryIcon}
                         <SummaryMessage>
-                            <SummaryTitle level={5}>{summaryMessage}</SummaryTitle>
-                            <Typography.Text type="secondary">{subtitleMessage}</Typography.Text>
+                            <SummaryTitle type="h5" size="lg" weight="semiBold">
+                                {summaryMessage}
+                            </SummaryTitle>
+                            <SubtitleText type="span">{subtitleMessage}</SubtitleText>
                         </SummaryMessage>
                     </div>
                 </Tooltip>

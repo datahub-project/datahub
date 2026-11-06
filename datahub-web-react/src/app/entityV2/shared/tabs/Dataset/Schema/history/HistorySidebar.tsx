@@ -1,9 +1,9 @@
 import { X } from '@phosphor-icons/react/dist/csr/X';
-import { Drawer } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
+import { Drawer } from '@components/components/Drawer';
 import { SearchBar } from '@components/components/SearchBar/SearchBar';
 import { SimpleSelect } from '@components/components/Select/SimpleSelect';
 
@@ -68,23 +68,9 @@ function extractVersionEntry(
 
 const MAX_CHANGE_TRANSACTIONS = 100;
 
-const StyledDrawer = styled(Drawer)`
-    &&& .ant-drawer-body {
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        height: 100%;
-        overflow-x: hidden;
-    }
-
-    &&& .ant-drawer-content-wrapper {
-        box-shadow: ${(props) => props.theme.colors.shadowXl};
-    }
-`;
-
 const DrawerContent = styled.div`
     height: 100%;
+    overflow-x: hidden;
 `;
 
 const FieldHeaderWrapper = styled.div`
@@ -448,15 +434,16 @@ const HistorySidebar = ({
     const skippedVersionCount = entityTimelineData?.getTimeline?.skippedVersionCount ?? 0;
 
     return (
-        <StyledDrawer
+        <Drawer
             open={open}
             onClose={() => onClose()}
             getContainer={() => document.getElementById('entity-profile-sidebar') as HTMLElement}
-            contentWrapperStyle={{ width: '33%' }}
+            width="33%"
             mask={false}
             maskClosable={false}
             placement="right"
-            closable={false}
+            showHeader={false}
+            bodyPadding={0}
             autoFocus={false}
         >
             <DrawerContent data-testid="schema-blame-history-panel">
@@ -601,7 +588,7 @@ const HistorySidebar = ({
                     {!hasError && !mayBeTruncated && skippedVersionCount === 0 && t('historySidebar.completeHistory')}
                 </HistoryFooter>
             </DrawerContent>
-        </StyledDrawer>
+        </Drawer>
     );
 };
 

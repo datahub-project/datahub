@@ -1,5 +1,4 @@
-import { Modal, TextArea, toast } from '@components';
-import { Form } from 'antd';
+import { Form, Modal, TextArea, toast } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from 'styled-components';
@@ -41,10 +40,10 @@ export const IncidentResolutionPopup = ({ incident, refetch, handleClose }: Inci
     const { urn, entityType } = useEntityData();
     const [updateIncidentStatusMutation] = useUpdateIncidentStatusMutation();
     const [form] = Form.useForm();
-    const formValues = Form.useWatch([], form);
+    const formValues = Form.useWatch(undefined, form);
 
     const handleValuesChange = (changedValues: any) => {
-        Object.keys(changedValues).forEach((fieldName) => form.setFields([{ name: fieldName, errors: [] }]));
+        Object.keys(changedValues).forEach((fieldName) => form.setFields([{ name: [fieldName], errors: [] }]));
     };
 
     const handleResolveIncident = (formData: any) => {
@@ -99,7 +98,7 @@ export const IncidentResolutionPopup = ({ incident, refetch, handleClose }: Inci
         >
             <Form
                 form={form}
-                name="resolveIncident"
+                id="resolveIncident"
                 onFinish={handleResolveIncident}
                 layout="vertical"
                 initialValues={{ status: IncidentStage.Fixed }}

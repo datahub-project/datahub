@@ -1,5 +1,4 @@
-import { Pill, Text } from '@components';
-import { Typography } from 'antd';
+import { OverflowText, Pill, Text } from '@components';
 import { Maybe } from 'graphql/jsutils/Maybe';
 import i18next from 'i18next';
 import React from 'react';
@@ -26,6 +25,10 @@ const BoldText = styled(Text).attrs({ type: 'span', weight: 'bold' })`
     font-size: inherit;
     line-height: inherit;
     word-break: break-word;
+`;
+
+const EllipsisText = styled(OverflowText)`
+    white-space: nowrap;
 `;
 
 const StyledDescrptionContainer = styled.div`
@@ -86,7 +89,11 @@ export const FieldAssertionDescription = ({ assertionInfo, showColumnTag, assert
 
     return (
         <StyledDescrptionContainer>
-            <Typography.Text ellipsis={ellipsis ? { tooltip: true } : undefined}>{descriptionContent}</Typography.Text>
+            {ellipsis ? (
+                <EllipsisText>{descriptionContent}</EllipsisText>
+            ) : (
+                <Text type="span">{descriptionContent}</Text>
+            )}
             {showColumnTag && !!field && (
                 <Pill label={field} variant="filled" color="gray" size="sm" clickable={false} />
             )}

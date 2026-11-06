@@ -1,4 +1,4 @@
-import { Form } from 'antd';
+import { Form } from '@components';
 import styled, { keyframes } from 'styled-components';
 
 import { Button } from '@src/alchemy-components';
@@ -129,26 +129,22 @@ export const CategoryText = styled.div`
     color: ${(props) => props.theme.colors.text};
 `;
 
+// Form.Item renders its label row as the first child and the control slot as the last.
 export const SelectFormItem = styled(Form.Item)<{ customStyle?: React.CSSProperties }>`
-    width: auto !important;
-    .ant-form-item-row {
-        display: flex !important;
-        flex-direction: ${({ customStyle }) => customStyle?.flexDirection || 'row !important'};
+    && {
+        width: auto;
+        display: flex;
+        flex-direction: ${({ customStyle }) => customStyle?.flexDirection || 'row'};
         justify-content: space-between;
         align-items: ${({ customStyle }) => customStyle?.alignItems || 'center'};
         flex-wrap: nowrap;
     }
-    .ant-form-item-control {
-        width: auto !important;
-    }
-    .ant-form-item-label {
+    & > div:first-child {
         min-width: 25%;
+        color: ${({ customStyle, theme }) => customStyle?.color || theme.colors.text};
     }
-    .ant-form-item-label > label {
-        color: ${({ customStyle, theme }) => customStyle?.color || `${theme.colors.text} !important`};
-    }
-    .ant-form-item-label > label.ant-form-item-required::before {
-        content: none;
+    & > div:last-child {
+        flex: 1;
     }
 `;
 
@@ -162,8 +158,8 @@ export const InputFormItem = styled(Form.Item)`
     font-weight: 500;
     line-height: 20.08px;
     text-align: left;
-    .ant-form-item-label > label {
-        color: ${(props) => props.theme.colors.text} !important;
+    & > div:first-child {
+        color: ${(props) => props.theme.colors.text};
     }
 `;
 

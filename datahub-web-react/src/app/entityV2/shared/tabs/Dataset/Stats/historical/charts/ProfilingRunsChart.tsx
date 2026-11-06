@@ -1,5 +1,4 @@
-import { Button, Modal, Text } from '@components';
-import { Table } from 'antd';
+import { Button, Modal, Table, Text } from '@components';
 import i18next from 'i18next';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -12,8 +11,9 @@ import { formatBytes, formatNumberWithoutAbbreviation } from '@app/sharedV2/form
 
 import { DatasetProfile } from '@types';
 
-const ChartTable = styled(Table)`
+const ChartTableWrapper = styled.div`
     margin-top: 16px;
+    width: 100%;
 `;
 
 const UnderlinedText = styled(Text)`
@@ -71,12 +71,11 @@ export default function ProfilingRunsChart({ profiles, areAllProfilesPartitioned
                 ? t('profilingRunsChart.partitionColumn')
                 : t('profilingRunsChart.dateColumn'),
             key: 'Date',
-            dataIndex: 'timestamp',
-            render: (title, record, index) => {
+            render: (record: (typeof tableData)[number], index: number) => {
                 return (
                     <Button variant="text" color="gray" onClick={() => showProfileModal(index)}>
                         <UnderlinedText type="span">
-                            {FULL_TABLE_PARTITION_KEYS.includes(record.partition) ? title : record.partition}
+                            {FULL_TABLE_PARTITION_KEYS.includes(record.partition) ? record.timestamp : record.partition}
                         </UnderlinedText>
                     </Button>
                 );
@@ -124,15 +123,9 @@ export default function ProfilingRunsChart({ profiles, areAllProfilesPartitioned
                     <ColumnStats columnStats={selectedProfile.fieldProfiles || []} />
                 </Modal>
             )}
-            <ChartTable
-                scroll={{ y: 400 }}
-                bordered
-                style={{ width: '100%', maxHeight: 440 }}
-                columns={tableColumns}
-                dataSource={tableData}
-                pagination={false}
-                size="small"
-            />
+            <ChartTableWrapper>
+                <Table columns={tableColumns} data={tableData} isScrollable maxHeight="440px" />
+            </ChartTableWrapper>
         </>
     );
 }

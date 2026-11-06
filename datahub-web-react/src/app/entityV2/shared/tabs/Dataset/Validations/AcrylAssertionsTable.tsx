@@ -1,5 +1,4 @@
-import { Checkbox, EmptyState } from '@components';
-import { Table, TableProps } from 'antd';
+import { Checkbox, Column, EmptyState, Table } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -13,67 +12,24 @@ import { getEntityUrnForAssertion, getSiblingWithUrn } from '@app/entityV2/share
 import { useOpenAssertionDetailModal } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/hooks';
 import { AssertionProfileDrawer } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/AssertionProfileDrawer';
 
-import { Assertion, AssertionRunStatus, DataContract } from '@types';
+import { Assertion, AssertionRunEvent, AssertionRunStatus, DataContract } from '@types';
 
-type StyledTableProps = {
-    showSelect?: boolean;
-} & TableProps<any>;
-
-const BaseStyledTable = styled(Table)<StyledTableProps>`
-    ${(props) => !props.showSelect && `margin-left: -50px;`}
-    max-width: none;
-    overflow: inherit;
-    height: inherit;
-    &&& .ant-table-thead .ant-table-cell {
-        font-weight: 600;
-        font-size: 12px;
-        color: ${(props) => props.theme.colors.textTertiary};
+export const StyledTable = styled(Table)`
+    td {
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
     }
-    &&
-        .ant-table-thead
-        > tr
-        > th:not(:last-child):not(.ant-table-selection-column):not(.ant-table-row-expand-icon-cell):not(
-            [colspan]
-        )::before {
-        border: 1px solid ${(props) => props.theme.colors.border};
-    }
-    && {
-        .ant-table-tbody > tr > td {
-            border: none;
-            ${(props) => props.showSelect && `padding: 16px 20px;`}
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-    }
-    &&& .ant-table-cell {
-        background-color: transparent;
-    }
-    &&& .acryl-assertions-table-row {
+    tr {
         cursor: pointer;
-        background-color: ${(props) => props.theme.colors.bgSurface};
-        :hover {
-            background-color: ${(props) => props.theme.colors.bgSurface};
-        }
     }
-    &&& .acryl-selected-assertions-table-row {
-        background-color: ${(props) => props.theme.colors.bgHover};
-    }
-    &&& .ant-table-fixed-right {
-        background-color: inherit;
-    }
-    &&& .ant-table-tbody > tr > td.ant-table-cell-fix-right {
-        background-color: inherit;
-    }
-    &&& .ant-table-thead > tr > th.ant-table-cell-fix-right {
-        background-color: inherit;
-    }
-`;
+` as typeof Table;
 
-export const StyledTable = BaseStyledTable as <T = any>(props: StyledTableProps & TableProps<T>) => JSX.Element;
+type AssertionsTableRow = {
+    urn: string;
+    lastEvaluation?: AssertionRunEvent | false | 0;
+    assertion: Assertion;
+};
 
 const DetailsColumnWrapper = styled.div`
     display: flex;
@@ -146,12 +102,11 @@ export const AcrylAssertionsTable = ({
         assertion,
     }));
 
-    const assertionsTableCols = [
+    const assertionsTableCols: Column<AssertionsTableRow>[] = [
         {
             title: '',
-            dataIndex: '',
-            key: '',
-            render: (_, record: any) => {
+            key: 'details',
+            render: (record) => {
                 const selected = selectedUrns?.some((selectedUrn) => selectedUrn === record.urn);
                 return (
                     <DetailsColumnWrapper>
@@ -166,7 +121,7 @@ export const AcrylAssertionsTable = ({
                         <DetailsColumn
                             assertion={record.assertion}
                             contract={contract}
-                            lastEvaluation={record.lastEvaluation}
+                            lastEvaluation={record.lastEvaluation || undefined}
                             onViewAssertionDetails={() => setFocusAssertionUrn(record.urn)}
                         />
                     </DetailsColumnWrapper>
@@ -175,9 +130,8 @@ export const AcrylAssertionsTable = ({
         },
         {
             title: '',
-            dataIndex: '',
-            key: '',
-            render: (_, record: any) => {
+            key: 'actions',
+            render: (record) => {
                 // TODO: Add permission for editing contract.
                 return (
                     <>
@@ -199,32 +153,25 @@ export const AcrylAssertionsTable = ({
     return (
         <>
             <StyledTable
-                showSelect={showSelect}
-                rowClassName={(record) => {
-                    return (
-                        (record.urn === focusAssertionUrn && 'acryl-selected-assertions-table-row') ||
-                        'acryl-assertions-table-row'
-                    );
-                }}
                 columns={assertionsTableCols}
-                dataSource={assertionsTableData}
+                data={assertionsTableData}
                 rowKey="urn"
-                locale={{
-                    emptyText: <EmptyState title={t('assertionList.noAssertionsTitle')} size="sm" />,
-                }}
-                onRow={(record) => {
-                    return {
-                        onClick: (_) => {
-                            if (showSelect) {
-                                onSelect?.(record.urn as string);
-                            } else {
-                                setFocusAssertionUrn(record.urn);
-                            }
-                        },
-                    };
+                rowClassName={(record) =>
+                    record.urn === focusAssertionUrn
+                        ? 'acryl-selected-assertions-table-row'
+                        : 'acryl-assertions-table-row'
+                }
+                focusedRowKey={focusAssertionUrn}
+                emptyState={<EmptyState title={t('assertionList.noAssertionsTitle')} size="sm" />}
+                onRowClick={(record) => {
+                    if (showSelect) {
+                        onSelect?.(record.urn);
+                    } else {
+                        setFocusAssertionUrn(record.urn);
+                    }
                 }}
                 showHeader={false}
-                pagination={false}
+                isBorderless
             />
             {focusAssertionUrn && focusedAssertionEntity && (
                 <AssertionProfileDrawer

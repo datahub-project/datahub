@@ -31,7 +31,7 @@ const StatSection = styled.div`
 `;
 
 // Matches antd Typography.Title's bottom margin
-const SectionTitleContainer = styled.div`
+const SectionTitle = styled(Heading)`
     margin-bottom: 8px;
     word-break: break-word;
 `;
@@ -172,21 +172,15 @@ export default function HistoricalStats({ urn, lookbackWindow }: Props) {
         <>
             {profilesLoading && <Message type="loading" content={tcf('loading')} style={{ marginTop: '10%' }} />}
             <StatSection>
-                <SectionTitleContainer>
-                    <Heading type="h5" size="lg" weight="semiBold">
-                        {t('historicalStats.profilingRunsTitle')}
-                    </Heading>
-                </SectionTitleContainer>
+                <SectionTitle type="h5" size="lg" weight="semiBold">
+                    {t('historicalStats.profilingRunsTitle')}
+                </SectionTitle>
                 <ProfilingRunsChart profiles={profiles} areAllProfilesPartitioned={areAllProfilesPartitioned} />
             </StatSection>
             <StatSection>
-                <SectionTitleContainer>
-                    <Heading type="h5" size="lg" weight="semiBold">
-                        {areAllProfilesPartitioned
-                            ? t('historicalStats.partitionStats')
-                            : t('historicalStats.tableStats')}
-                    </Heading>
-                </SectionTitleContainer>
+                <SectionTitle type="h5" size="lg" weight="semiBold">
+                    {areAllProfilesPartitioned ? t('historicalStats.partitionStats') : t('historicalStats.tableStats')}
+                </SectionTitle>
                 <ChartRow>
                     <StatChart
                         title={t('historicalStats.rowCountOverTime')}
@@ -217,11 +211,9 @@ export default function HistoricalStats({ urn, lookbackWindow }: Props) {
             </StatSection>
             <StatSection>
                 <ColumnStatsHeader>
-                    <SectionTitleContainer>
-                        <Heading type="h5" size="lg" weight="semiBold">
-                            {t('historicalStats.columnStats')}
-                        </Heading>
-                    </SectionTitleContainer>
+                    <SectionTitle type="h5" size="lg" weight="semiBold">
+                        {t('historicalStats.columnStats')}
+                    </SectionTitle>
                     {columnSelectView}
                 </ColumnStatsHeader>
                 <ChartRow>

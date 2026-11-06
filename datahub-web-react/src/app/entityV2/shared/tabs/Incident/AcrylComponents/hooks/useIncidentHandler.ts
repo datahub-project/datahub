@@ -1,6 +1,5 @@
 import { useApolloClient } from '@apollo/client';
-import { toast } from '@components';
-import { Form } from 'antd';
+import { Form, toast } from '@components';
 import omit from 'lodash/omit';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';

@@ -19,8 +19,7 @@ const ParentNameText = styled(Text).attrs({ type: 'span' })`
     align-items: center;
 `;
 
-// A plain span rather than alchemy Text: Tooltip children must forward their ref to a DOM node
-const ChildNameText = styled.span`
+const ChildNameText = styled(Text).attrs({ type: 'span' })`
     align-self: stretch;
     color: ${(props) => props.theme.colors.text};
     font-size: 12px;
@@ -42,7 +41,7 @@ const NameLabelWrapper = styled.span`
     max-width: 80%;
 `;
 
-const ChildCountText = styled.span`
+const ChildCountText = styled(Text).attrs({ type: 'span' })`
     color: ${(props) => props.theme.colors.text};
     font-size: 12px;
 `;

@@ -1,5 +1,4 @@
-import { EmptyState } from '@components';
-import { Table } from 'antd';
+import { Column, EmptyState, Table } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -24,12 +23,10 @@ import { EditColumn } from '@src/app/entityV2/shared/tabs/Properties/Edit/EditCo
 import { Maybe, SchemaFieldEntity } from '@src/types.generated';
 
 const PROPERTY_ROW_KEY = 'qualifiedName';
+const CHILDREN_FIELD = 'children';
 
 const StyledTable = styled(Table)`
-    &&& .ant-table-cell-with-append {
-        padding: 16px;
-    }
-    &&& .ant-table-tbody > tr > td {
+    &&& tbody > tr > td {
         border: none;
     }
     &&& .row-icon-container {
@@ -82,13 +79,15 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
 
     useUpdateExpandedRowsFromFilter({ expandedRowsFromFilter, setExpandedRows });
 
-    const propertyTableColumns = [
+    const propertyTableColumns: Column<PropertyRow>[] = [
         {
+            key: 'name',
             width: '40%',
             title: tc('name'),
             render: (propertyRow: PropertyRow) => <NameColumn propertyRow={propertyRow} filterText={filterText} />,
         },
         {
+            key: 'value',
             title: tc('value'),
             ellipsis: true,
             render: (propertyRow: PropertyRow) => (
@@ -108,6 +107,7 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
 
     if (canEditProperties) {
         propertyTableColumns.push({
+            key: 'edit',
             title: '',
             width: '10%',
             render: (propertyRow: PropertyRow) => (
@@ -118,7 +118,7 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
                     refetch={refetch}
                 />
             ),
-        } as any);
+        });
     }
 
     return (
@@ -136,20 +136,14 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
                     <Loading />
                 ) : (
                     <StyledTable
-                        pagination={false}
-                        // typescript is complaining that default sort order is not a valid column field- overriding this here
-                        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-                        // @ts-ignore
                         columns={propertyTableColumns}
-                        dataSource={dataSource}
-                        locale={{
-                            emptyText: <EmptyState title={t('properties.empty')} size="sm" />,
-                        }}
+                        data={dataSource}
+                        emptyState={<EmptyState title={t('properties.empty')} size="sm" />}
                         rowKey={PROPERTY_ROW_KEY}
+                        isBorderless
                         expandable={{
+                            childrenColumnName: CHILDREN_FIELD,
                             expandedRowKeys: [...Array.from(expandedRows)],
-                            defaultExpandAllRows: false,
-                            expandRowByClick: false,
                             expandIcon: (props) => <ExpandIcon {...props} isCompact />,
                             onExpand: (expanded, record) => {
                                 if (expanded) {
