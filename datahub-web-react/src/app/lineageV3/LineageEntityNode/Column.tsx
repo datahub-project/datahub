@@ -1,7 +1,6 @@
-import { Tooltip } from '@components';
+import { OverflowText, Tooltip } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
-import { Typography } from 'antd';
 import React, { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -106,12 +105,10 @@ const ColumnLinkWrapper = styled(Link)`
     }
 `;
 
-const ColumnText = styled(Typography.Text)`
-    // Outranks the global '.ant-typography' color, which otherwise keeps a disabled column's
-    // label at full strength instead of letting it inherit the wrapper's disabled color
-    &&& {
-        color: inherit;
-    }
+const ColumnText = styled(OverflowText)`
+    min-width: 0;
+    white-space: nowrap;
+    color: inherit;
 `;
 
 // Sized and colored like the antd Spin wrapper it used to sit in, without the extra element in this hot path.
@@ -265,7 +262,7 @@ export default function Column({
                         <CompactFieldIconWithTooltip type={type} nativeDataType={nativeDataType} />
                     </TypeWrapper>
                 )}
-                <ColumnText ellipsis={{ tooltip: { showArrow: false } }}>{columnName}</ColumnText>
+                <ColumnText text={columnName} showArrow={false} />
                 {loading && !hasLineage && <StyledLoadingIndicator />}
                 {config.featureFlags.schemaFieldCLLEnabled && (
                     <ColumnLinkWrapper

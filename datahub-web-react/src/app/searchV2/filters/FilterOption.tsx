@@ -1,7 +1,7 @@
 import { Button, Checkbox } from '@components';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import React, { useState } from 'react';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import { generateColor } from '@app/entityV2/shared/components/styled/StyledTag';
 import ParentEntities from '@app/searchV2/filters/ParentEntities';
@@ -123,7 +123,6 @@ export default function FilterOption({
     addPadding,
     includeCount = true,
 }: Props) {
-    const theme = useTheme();
     const [areChildrenVisible, setAreChildrenVisible] = useState(true);
     const { field, value, count, entity } = filterOption;
     const entityRegistry = useEntityRegistry();
@@ -178,16 +177,7 @@ export default function FilterOption({
                                 </ParentWrapper>
                             )}
                             <LabelCountWrapper>
-                                <Label
-                                    ellipsis={{
-                                        tooltip: {
-                                            title: label,
-                                            showArrow: false,
-                                            overlayInnerStyle: { color: theme.colors.textSecondary },
-                                        },
-                                    }}
-                                    style={{ maxWidth: 150 }}
-                                >
+                                <Label tooltip={label} showArrow={false}>
                                     {isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}
                                 </Label>
                                 {includeCount && <CountText>{getCountText()}</CountText>}

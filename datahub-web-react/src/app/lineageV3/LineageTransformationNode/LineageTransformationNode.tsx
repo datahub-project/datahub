@@ -1,11 +1,10 @@
 import { Icon, Popover, Skeleton } from '@components';
 import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import { Tilde } from '@phosphor-icons/react/dist/csr/Tilde';
-import { Spin } from 'antd';
 import React, { useContext, useState } from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import { Handle, NodeProps, Position } from 'reactflow';
-import styled, { keyframes } from 'styled-components';
+import styled, { css, keyframes } from 'styled-components';
 
 import { IconStyleType } from '@app/entityV2/Entity';
 import { DeprecationIcon } from '@app/entityV2/shared/components/styled/DeprecationIcon';
@@ -37,8 +36,22 @@ const spin = keyframes`
     to { transform: rotate(360deg); }
 `;
 
-const SpinningCircleNotch = styled(CircleNotch)`
-    animation: ${spin} 1s linear infinite;
+// Keeps the spinner hidden for `$delayMs` so quick fetches don't flash it.
+const appear = keyframes`
+    from { visibility: hidden; }
+    to { visibility: visible; }
+`;
+
+const SpinningCircleNotch = styled(CircleNotch)<{ $delayMs?: number }>`
+    display: inline-block;
+    width: 20px;
+    height: 20px;
+    animation: ${spin} 1s linear infinite
+        ${(props) =>
+            props.$delayMs &&
+            css`
+                , ${appear} 0s ${props.$delayMs}ms both
+            `};
 `;
 export const LINEAGE_TRANSFORMATION_NODE_NAME = 'lineage-transformation';
 export const TRANSFORMATION_NODE_SIZE = 40;
@@ -156,12 +169,12 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
             </IconWrapper>
             {fetchStatus[LineageDirection.Upstream] === FetchStatus.LOADING && (
                 <LoadingWrapper className="nodrag" style={{ left: -30 }}>
-                    <Spin delay={urn === rootUrn ? undefined : 500} indicator={<SpinningCircleNotch />} />
+                    <SpinningCircleNotch $delayMs={urn === rootUrn ? undefined : 500} />
                 </LoadingWrapper>
             )}
             {fetchStatus[LineageDirection.Downstream] === FetchStatus.LOADING && (
                 <LoadingWrapper className="nodrag" style={{ right: -30 }}>
-                    <Spin delay={urn === rootUrn ? undefined : 500} indicator={<SpinningCircleNotch />} />
+                    <SpinningCircleNotch $delayMs={urn === rootUrn ? undefined : 500} />
                 </LoadingWrapper>
             )}
             <CustomHandle type="target" position={Position.Left} isConnectable={false} $onEdge={!isQuery} />

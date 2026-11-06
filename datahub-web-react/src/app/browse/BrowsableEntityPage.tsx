@@ -1,10 +1,17 @@
-import { Affix } from 'antd';
 import * as React from 'react';
+import styled from 'styled-components';
 
 import { LegacyBrowsePath } from '@app/browse/LegacyBrowsePath';
 
 import { useGetBrowsePathsQuery } from '@graphql/browse.generated';
 import { EntityType } from '@types';
+
+// Keeps the browse path pinned below the 60px header while the page scrolls.
+const StickyHeader = styled.div`
+    position: sticky;
+    top: 60px;
+    z-index: 10;
+`;
 
 interface Props {
     urn: string;
@@ -32,7 +39,7 @@ export const BrowsableEntityPage = ({
     return (
         <>
             {data && data.browsePaths && data.browsePaths.length > 0 && (
-                <Affix offsetTop={60}>
+                <StickyHeader>
                     <LegacyBrowsePath
                         type={_type}
                         path={data.browsePaths[0].path}
@@ -40,7 +47,7 @@ export const BrowsableEntityPage = ({
                         isProfilePage
                         isBrowsable={isBrowsable}
                     />
-                </Affix>
+                </StickyHeader>
             )}
             {_children}
         </>

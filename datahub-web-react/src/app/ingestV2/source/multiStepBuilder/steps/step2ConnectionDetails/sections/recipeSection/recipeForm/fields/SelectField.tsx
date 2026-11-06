@@ -1,5 +1,4 @@
-import { SimpleSelect } from '@components';
-import { Form } from 'antd';
+import { Form, SimpleSelect } from '@components';
 import React from 'react';
 
 import { RecipeFormItem } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/RecipeFormItem';

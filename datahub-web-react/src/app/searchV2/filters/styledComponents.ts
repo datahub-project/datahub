@@ -1,5 +1,4 @@
-import { Button } from '@components';
-import { Typography } from 'antd';
+import { Button, OverflowText } from '@components';
 import styled from 'styled-components';
 
 export const SearchFilterLabel = styled(Button).attrs({ variant: 'text', color: 'gray' } as const)<{
@@ -66,6 +65,7 @@ export const TextButton = styled(Button).attrs({ variant: 'text' } as const)<{ m
     }
 `;
 
-export const Label = styled(Typography.Text)`
-    max-width: 125px;
+export const Label = styled(OverflowText)`
+    max-width: 150px;
+    white-space: nowrap;
 `;

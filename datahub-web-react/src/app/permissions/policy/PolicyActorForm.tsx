@@ -1,5 +1,4 @@
-import { Avatar, Switch, Text } from '@components';
-import { Form } from 'antd';
+import { Avatar, Form, Switch, Text } from '@components';
 import { Maybe } from 'graphql/jsutils/Maybe';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -339,7 +338,7 @@ export default function PolicyActorForm({ policyType, actors, setActors }: Props
                 <Text color="textSecondary">{t('actorForm.description')}</Text>
             </ActorFormHeader>
             {showAppliesToOwners && (
-                <Form.Item label={<Text>{t('actorForm.ownersLabel')}</Text>} labelAlign="right">
+                <Form.Item label={<Text>{t('actorForm.ownersLabel')}</Text>}>
                     <Text color="textSecondary">{t('actorForm.ownersDescription')}</Text>
                     <SwitchWrapper>
                         <Switch

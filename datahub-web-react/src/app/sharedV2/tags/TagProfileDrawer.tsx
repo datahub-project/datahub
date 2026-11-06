@@ -1,6 +1,5 @@
-import { Button } from '@components';
+import { Button, Drawer, Link } from '@components';
 import { Info } from '@phosphor-icons/react/dist/csr/Info';
-import { Button as AntButton, Drawer } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -17,6 +16,12 @@ type Props = {
     urn: string;
 };
 
+const DetailsLink = styled(Link)`
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+`;
+
 const DetailsLayout = styled.div`
     display: flex;
     justify-content: space-between;
@@ -32,7 +37,8 @@ export const TagProfileDrawer = ({ closeTagProfileDrawer, tagProfileDrawerVisibl
             <Drawer
                 width={500}
                 placement="right"
-                closable={false}
+                showHeader={false}
+                bodyPadding={24}
                 onClose={closeTagProfileDrawer}
                 open={tagProfileDrawerVisible}
                 footer={
@@ -40,11 +46,12 @@ export const TagProfileDrawer = ({ closeTagProfileDrawer, tagProfileDrawerVisibl
                         <Button variant="text" color="gray" onClick={closeTagProfileDrawer}>
                             {tc('close')}
                         </Button>
-                        {/* broken */}
-                        {/* Kept on antd: alchemy Button has no `href`, and this must stay a real link. */}
-                        <AntButton href={resolveRuntimePath(entityRegistry.getEntityUrl(EntityType.Tag, urn))}>
+                        <DetailsLink
+                            href={resolveRuntimePath(entityRegistry.getEntityUrl(EntityType.Tag, urn))}
+                            target="_self"
+                        >
                             <Info /> {t('tagDetails')}
-                        </AntButton>
+                        </DetailsLink>
                     </DetailsLayout>
                 }
             >

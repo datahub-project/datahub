@@ -1,4 +1,4 @@
-import { Button } from 'antd';
+import { Button } from '@components';
 import styled from 'styled-components';
 
 export const BaseButton = styled(Button)`
@@ -9,6 +9,11 @@ export const BaseButton = styled(Button)`
         border: none;
         box-shadow: none;
         border-radius: 50%;
+        padding: 0;
+        width: 24px;
+        height: 24px;
+        font-size: 24px;
+        color: ${(props) => props.theme.colors.icon};
     }
 `;
 

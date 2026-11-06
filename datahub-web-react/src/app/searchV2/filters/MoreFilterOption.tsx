@@ -1,7 +1,7 @@
+import { OverflowText } from '@components';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
-import { Typography } from 'antd';
 import React, { useRef } from 'react';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import { IconWrapper } from '@app/searchV2/filters/SearchFilterView';
 import { MoreFilterOptionLabel } from '@app/searchV2/filters/styledComponents';
@@ -16,6 +16,10 @@ const IconNameWrapper = styled.span`
     display: flex;
     align-items: center;
     overflow: hidden;
+`;
+
+const DisplayName = styled(OverflowText)`
+    white-space: nowrap;
 `;
 
 const StyledValueSelector = styled(ValueSelector)<{ width: number; height: number; isElementOutsideWindow: boolean }>`
@@ -37,7 +41,6 @@ interface Props {
 }
 
 export default function MoreFilterOption({ filter, filterPredicates, activeFilters, onChangeFilters }: Props) {
-    const theme = useTheme();
     const { finalAggregations, updateFilters, numActiveFilters, manuallyUpdateFilters } = useSearchFilterDropdown({
         filter,
         activeFilters,
@@ -74,18 +77,9 @@ export default function MoreFilterOption({ filter, filterPredicates, activeFilte
             >
                 <IconNameWrapper>
                     {filterIcon && <IconWrapper>{filterIcon}</IconWrapper>}
-                    <Typography.Text
-                        ellipsis={{
-                            tooltip: {
-                                title: displayName,
-                                showArrow: false,
-                                overlayInnerStyle: { color: theme.colors.textSecondary },
-                                placement: 'left',
-                            },
-                        }}
-                    >
+                    <DisplayName tooltip={displayName} tooltipPlacement="left" showArrow={false}>
                         {displayName} {numActiveFilters ? `(${numActiveFilters}) ` : ''}
-                    </Typography.Text>
+                    </DisplayName>
                 </IconNameWrapper>
                 <StyledRightOutlined />
             </MoreFilterOptionLabel>

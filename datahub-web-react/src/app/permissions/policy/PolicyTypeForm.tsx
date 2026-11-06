@@ -1,5 +1,4 @@
-import { Input, SimpleSelect, Text } from '@components';
-import { Form } from 'antd';
+import { Form, Input, SimpleSelect, Text } from '@components';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -54,7 +53,7 @@ export default function PolicyTypeForm({
 
     return (
         <TypeForm layout="vertical">
-            <Form.Item name="policyName" labelAlign="right" label={<Text>{t('column.name')}</Text>}>
+            <Form.Item label={<Text>{t('column.name')}</Text>}>
                 <Text color="textSecondary">{t('typeForm.nameDescription')}</Text>
                 <InputWrapper>
                     <Input
@@ -65,7 +64,7 @@ export default function PolicyTypeForm({
                     />
                 </InputWrapper>
             </Form.Item>
-            <Form.Item name="policyType" label={<Text>{t('column.type')}</Text>}>
+            <Form.Item label={<Text>{t('column.type')}</Text>}>
                 <Text color="textSecondary">{t('typeForm.typeDescription')}</Text>
                 <SelectWrapper>
                     <SimpleSelect
@@ -90,7 +89,7 @@ export default function PolicyTypeForm({
                     </Text>
                 </TypeDescriptionParagraph>
             </Form.Item>
-            <Form.Item name="policyDescription" labelAlign="right" label={<Text>{t('column.description')}</Text>}>
+            <Form.Item label={<Text>{t('column.description')}</Text>}>
                 <Text color="textSecondary">{t('typeForm.descriptionDescription')}</Text>
                 <InputWrapper>
                     <Input
