@@ -1,4 +1,4 @@
-import { Heading, Tooltip } from '@components';
+import { Heading, Text, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -25,13 +25,12 @@ const StatSection = styled.div`
     padding: 16px 20px;
 `;
 
-const SectionTitleContainer = styled.div`
+const SectionTitle = styled(Heading)`
     margin-bottom: 8px;
     word-break: break-word;
 `;
 
-// A plain span rather than alchemy Text: Tooltip children must forward their ref to a DOM node
-const StatValue = styled.span<{ $fontSize: number }>`
+const StatValue = styled(Text).attrs({ type: 'span' })<{ $fontSize: number }>`
     color: ${(props) => props.theme.colors.text};
     font-size: ${(props) => props.$fontSize}px;
     font-weight: 600;
@@ -77,13 +76,11 @@ export default function TableStats({
 
     return (
         <StatSection>
-            <SectionTitleContainer>
-                <Heading type="h5" size="lg" weight="semiBold">
-                    {t(isPartitioned ? 'tableStats.partitionStatsForPartition' : 'tableStats.tableStatsTitle', {
-                        partition: partitionSpec?.partition,
-                    })}
-                </Heading>
-            </SectionTitleContainer>
+            <SectionTitle type="h5" size="lg" weight="semiBold">
+                {t(isPartitioned ? 'tableStats.partitionStatsForPartition' : 'tableStats.tableStatsTitle', {
+                    partition: partitionSpec?.partition,
+                })}
+            </SectionTitle>
             <StatContainer justifyContent={justifyContent}>
                 {rowCount && (
                     <InfoItem title={tl('rows')}>

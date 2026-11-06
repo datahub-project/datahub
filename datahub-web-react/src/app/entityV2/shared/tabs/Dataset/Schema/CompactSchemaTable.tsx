@@ -1,7 +1,4 @@
-import { Link } from '@components';
-import { Table } from 'antd';
-import { ColumnsType } from 'antd/es/table';
-import { FixedType } from 'rc-table/lib/interface';
+import { Column, Link, Table } from '@components';
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDebounce } from 'react-use';
@@ -41,30 +38,17 @@ type Props = {
 const TableContainer = styled.div<{ fullHeight?: boolean }>`
     margin-top: ${(props) => (props.fullHeight ? '0px' : '5px')};
     margin-left: ${(props) => (props.fullHeight ? '12px' : '0px')};
-    .ant-table-thead > tr > th {
-        background-color: transparent;
-        font-weight: 600;
-        color: ${(props) => props.theme.colors.text};
-        font-weight: 700;
+    &&& td {
+        padding: 8px;
     }
-    &&& .ant-table-cell:first-of-type {
+    &&& td:first-of-type {
         ${(props) => !props.fullHeight && 'padding: 8px 8px 8px 0px'};
+        white-space: pre;
     }
 
     &&& .selected-row * {
         color: ${(props) => props.theme.colors.textOnFillBrand};
         background-color: ${(props) => props.theme.colors.bgSurfaceBrand};
-    }
-
-    &&& .field-column {
-        max-width: 100px;
-    }
-
-    &&& .description-column {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        max-width: 100px;
     }
 `;
 
@@ -82,6 +66,7 @@ const ViewMoreLink = styled(Link)`
 `;
 
 const KEYBOARD_CONTROL_DEBOUNCE_MS = 50;
+const CHILDREN_FIELD = 'children';
 const SCROLL_X = 'auto';
 
 export default function CompactSchemaTable({
@@ -132,38 +117,21 @@ export default function CompactSchemaTable({
 
     const extractFieldDescription = useExtractFieldDescriptionInfo(editableSchemaMetadata, fieldInfoMaps);
 
-    const fieldColumn = {
-        fixed: 'left' as FixedType,
-        width: 100,
+    const fieldColumn: Column<ExtendedSchemaFields> = {
+        width: '100px',
         title: tc('name'),
-        dataIndex: 'fieldPath',
         key: 'fieldPath',
-        className: 'field-column',
-        render: schemaTitleRenderer,
-        filtered: true,
-        onCell: () => ({
-            style: {
-                whiteSpace: 'pre' as any,
-            },
-        }),
+        render: (record) => schemaTitleRenderer(record.fieldPath, record),
         sorter: (sourceA, sourceB) =>
             translateFieldPath(sourceA.fieldPath).localeCompare(translateFieldPath(sourceB.fieldPath)),
     };
 
-    const descriptionColumn = {
+    const descriptionColumn: Column<ExtendedSchemaFields> = {
         ellipsis: true,
-        width: 600,
+        width: '600px',
         title: tc('description'),
-        dataIndex: 'description',
         key: 'description',
-        className: 'description-column',
-        render: descriptionRender,
-        onCell: () => ({
-            style: {
-                whiteSpace: 'pre' as any,
-                textWrap: 'whitespace',
-            },
-        }),
+        render: (record, index) => descriptionRender(record.description ?? undefined, record, index),
         sorter: (sourceA, sourceB) =>
             (extractFieldDescription(sourceA).sanitizedDescription ? 1 : 0) -
             (extractFieldDescription(sourceB).sanitizedDescription ? 1 : 0),
@@ -179,22 +147,21 @@ export default function CompactSchemaTable({
         return (data && data.count) ?? 0;
     }
 
-    const usageColumn = {
-        width: '100',
+    const usageColumn: Column<ExtendedSchemaFields> = {
+        width: '100px',
         title: tc('usage'),
-        dataIndex: 'fieldPath',
         key: 'usage',
-        render: usageStatsRenderer,
+        render: (record) => usageStatsRenderer(record.fieldPath),
         sorter: (sourceA, sourceB) => getCount(sourceA.fieldPath) - getCount(sourceB.fieldPath),
     };
 
-    let allColumns: ColumnsType<ExtendedSchemaFields> = [fieldColumn, descriptionColumn];
+    let allColumns = [fieldColumn, descriptionColumn];
 
     if (hasUsageStats) {
         allColumns = [...allColumns, usageColumn];
     }
 
-    const rowClassName = (record) => {
+    const rowClassName = (record: ExtendedSchemaFields) => {
         let className = '';
 
         if (expandedDrawerFieldPath === record.fieldPath) {
@@ -209,17 +176,18 @@ export default function CompactSchemaTable({
     return (
         <TableContainer fullHeight={fullHeight}>
             <Table
-                size="small"
                 columns={allColumns}
-                dataSource={shortenedRows}
+                data={shortenedRows}
                 rowKey="fieldPath"
-                pagination={false}
                 rowClassName={rowClassName}
-                onRow={(record) => ({
+                rowProps={(record) => ({
                     id: `column-${record.fieldPath}`,
                 })}
-                scroll={{ x: SCROLL_X }}
+                scrollX={SCROLL_X}
+                isBorderless
                 expandable={{
+                    childrenColumnName: CHILDREN_FIELD,
+                    indentSize: 15,
                     expandIcon: (props) => <ExpandIcon {...props} isCompact />,
                 }}
             />

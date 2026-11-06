@@ -1,6 +1,5 @@
 import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
-import { FormInstance } from 'antd/es/form/Form';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from 'styled-components';
@@ -8,7 +7,7 @@ import { useTheme } from 'styled-components';
 import { SelectFormItem, SelectWrapper } from '@app/entityV2/shared/tabs/Incident/AcrylComponents/styledComponents';
 import { INCIDENT_OPTION_LABEL_MAPPING } from '@app/entityV2/shared/tabs/Incident/constant';
 import { IncidentConstant } from '@app/entityV2/shared/tabs/Incident/types';
-import { SimpleSelect } from '@src/alchemy-components';
+import { FormInstance, SimpleSelect } from '@src/alchemy-components';
 import { IconLabel } from '@src/alchemy-components/components/IconLabel';
 import { IconType } from '@src/alchemy-components/components/IconLabel/types';
 import { IncidentPriorityLabel } from '@src/alchemy-components/components/IncidentPriorityLabel';
@@ -143,6 +142,8 @@ export const IncidentSelectField = ({
             label={label}
             name={name}
             rules={[{ required: isRequiredField, message: requiredMessage }]}
+            // The required mark was never shown for these selects; the rule still validates.
+            required={false}
             initialValue={value}
             customStyle={customStyle}
         >

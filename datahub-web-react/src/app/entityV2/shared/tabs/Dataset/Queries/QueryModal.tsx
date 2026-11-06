@@ -25,7 +25,7 @@ const QueryDetails = styled.div`
     padding: 28px 28px 28px 28px;
 `;
 
-const QueryTitleContainer = styled.div`
+const QueryTitle = styled(Heading)`
     margin-bottom: 16px;
     word-break: break-word;
 `;
@@ -98,11 +98,9 @@ export default function QueryModal({ query, title, description, showDetails = tr
             </QueryContainer>
             {showDetails && (
                 <QueryDetails>
-                    <QueryTitleContainer>
-                        <Heading type="h4" size="2xl" weight="semiBold" color={title ? 'text' : 'textSecondary'}>
-                            {title || t('queryCard.noTitle')}
-                        </Heading>
-                    </QueryTitleContainer>
+                    <QueryTitle type="h4" size="2xl" weight="semiBold" color={title ? 'text' : 'textSecondary'}>
+                        {title || t('queryCard.noTitle')}
+                    </QueryTitle>
                     <StyledViewer readOnly secondary={!title} content={description || t('queryCard.noDescription')} />
                 </QueryDetails>
             )}

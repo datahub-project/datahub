@@ -1,5 +1,4 @@
-import { Text } from '@components';
-import { Table } from 'antd';
+import { Table, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -37,10 +36,15 @@ const SummaryContainer = styled.div`
     align-items: center;
 `;
 
-const StyledTable = styled(Table)`
+const TableWrapper = styled.div`
     width: 100%;
     border-radius: 8px;
     box-shadow: ${(props) => props.theme.colors.shadowXs};
+`;
+
+const FooterCell = styled.td`
+    padding: 16px;
+    border-top: 1px solid ${(props) => props.theme.colors.border};
 `;
 
 type Props = {
@@ -55,7 +59,8 @@ export const DataQualityContractSummary = ({ contracts, showAction = false }: Pr
 
     const columns = [
         {
-            title: () => <ColumnHeader>{t('contractColumn.assertion')}</ColumnHeader>,
+            key: 'assertion',
+            title: <ColumnHeader>{t('contractColumn.assertion')}</ColumnHeader>,
             render: (assertion: Assertion) => (
                 <>
                     {assertion.info?.type === AssertionType.Dataset && assertion.info?.datasetAssertion && (
@@ -112,9 +117,8 @@ export const DataQualityContractSummary = ({ contracts, showAction = false }: Pr
             ),
         },
         {
-            title: () => (
-                <ColumnHeader style={{ display: 'flex', justifyContent: 'center' }}>{tl('status')}</ColumnHeader>
-            ),
+            key: 'status',
+            title: <ColumnHeader style={{ display: 'flex', justifyContent: 'center' }}>{tl('status')}</ColumnHeader>,
             render: (assertion: Assertion) => <DataContractAssertionStatus assertion={assertion} />,
         },
     ];
@@ -128,21 +132,27 @@ export const DataQualityContractSummary = ({ contracts, showAction = false }: Pr
         <Container>
             <TitleText>{t('contractSection.dataQuality')}</TitleText>
             <SummaryContainer>
-                <StyledTable
-                    pagination={false}
-                    columns={columns}
-                    dataSource={data}
-                    footer={() => (
-                        <DataContractSummaryFooter
-                            assertions={assertions}
-                            passingText={t('contractStatus.passingText.dataQuality')}
-                            failingText={t('contractStatus.failingText.dataQuality')}
-                            errorText={t('contractStatus.errorText.dataQuality')}
-                            actionText={t('contractStatus.action.viewDataQuality')}
-                            showAction={showAction}
-                        />
-                    )}
-                />
+                <TableWrapper>
+                    <Table
+                        columns={columns}
+                        data={data}
+                        rowKey="key"
+                        footer={
+                            <tr>
+                                <FooterCell colSpan={columns.length}>
+                                    <DataContractSummaryFooter
+                                        assertions={assertions}
+                                        passingText={t('contractStatus.passingText.dataQuality')}
+                                        failingText={t('contractStatus.failingText.dataQuality')}
+                                        errorText={t('contractStatus.errorText.dataQuality')}
+                                        actionText={t('contractStatus.action.viewDataQuality')}
+                                        showAction={showAction}
+                                    />
+                                </FooterCell>
+                            </tr>
+                        }
+                    />
+                </TableWrapper>
             </SummaryContainer>
         </Container>
     );

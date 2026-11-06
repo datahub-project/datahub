@@ -1,4 +1,4 @@
-import { Form } from 'antd';
+import { Form } from '@components';
 import styled from 'styled-components';
 
 import { Button } from '@src/alchemy-components';
@@ -65,12 +65,13 @@ export const ModalHeading = styled.span`
     color: ${(props) => props.theme.colors.text};
 `;
 
+// Form.Item renders its label row as the first child and the control slot as the last.
 export const FormItem = styled(Form.Item)`
-    .ant-form-item-label > label {
-        color: ${(props) => props.theme.colors.text} !important;
+    & > div:first-child {
+        color: ${(props) => props.theme.colors.text};
         font-size: 12px;
     }
-    .ant-form-item-control textarea {
+    & textarea {
         font-weight: 400;
         font-size: 14px;
     }

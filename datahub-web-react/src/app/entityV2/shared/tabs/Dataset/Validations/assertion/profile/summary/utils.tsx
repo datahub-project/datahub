@@ -67,8 +67,7 @@ const InlineText = styled(Text).attrs({ type: 'span' })`
     word-break: break-word;
 `;
 
-// A plain span rather than alchemy Text: Tooltip children must forward their ref to a DOM node
-const SecondaryLabelText = styled.span`
+const SecondaryLabelText = styled(Text).attrs({ type: 'span' })`
     color: ${(props) => props.theme.colors.textDisabled};
     font-size: 12px;
     word-break: break-word;

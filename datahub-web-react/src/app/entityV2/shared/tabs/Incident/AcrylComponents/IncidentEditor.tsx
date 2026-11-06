@@ -1,4 +1,4 @@
-import { Form } from 'antd';
+import { Form } from '@components';
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
@@ -74,7 +74,7 @@ export const IncidentEditor = ({
         linkedAssets: cachedLinkedAssets,
         entity,
     });
-    const formValues = Form.useWatch([], form);
+    const formValues = Form.useWatch(undefined, form);
 
     useEffect(() => {
         // Set the initial value for the custom category field when it becomes visible
@@ -102,7 +102,7 @@ export const IncidentEditor = ({
     }, [formValues?.status]);
 
     const handleValuesChange = (changedValues: any) => {
-        Object.keys(changedValues).forEach((fieldName) => form.setFields([{ name: fieldName, errors: [] }]));
+        Object.keys(changedValues).forEach((fieldName) => form.setFields([{ name: [fieldName], errors: [] }]));
         // Update custom type status based on its value
         const changedFormValues = form.getFieldsValue();
         const { title, description, type, customType } = changedFormValues;
@@ -149,6 +149,7 @@ export const IncidentEditor = ({
         <SelectFormItem
             label={t('editor.resolutionNoteLabel')}
             name="message"
+            trigger="setValue"
             rules={[{ required: false }]}
             customStyle={{
                 color: themeConfig.colors.text,
@@ -176,7 +177,7 @@ export const IncidentEditor = ({
             }}
         >
             <StyledFormElements data-testid="incident-editor-form-container">
-                <InputFormItem label={tl('name')} name="title">
+                <InputFormItem label={tl('name')} name="title" trigger="setValue">
                     <Input
                         label=""
                         placeholder={t('editor.namePlaceholder')}
@@ -202,7 +203,7 @@ export const IncidentEditor = ({
                     value={formValues?.[INCIDENT_OPTION_LABEL_MAPPING.category.fieldName]}
                 />
                 {showCustomCategory && (
-                    <SelectFormItem label={t('editor.customCategoryLabel')} name="customType">
+                    <SelectFormItem label={t('editor.customCategoryLabel')} name="customType" trigger="setValue">
                         <HalfWidthInput
                             label=""
                             placeholder={t('editor.customCategoryPlaceholder')}

@@ -1,5 +1,4 @@
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
-import { Typography } from 'antd';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
@@ -9,24 +8,23 @@ import CompactMarkdownViewer from '@app/entityV2/shared/tabs/Documentation/compo
 import { ValueColumnData } from '@app/entityV2/shared/tabs/Properties/types';
 import HoverCardAttributionDetails from '@app/sharedV2/propagation/HoverCardAttributionDetails';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { MatchText, OverflowText, Tooltip } from '@src/alchemy-components';
+import { MatchText, OverflowText, Text, Tooltip } from '@src/alchemy-components';
 import { getSchemaFieldParentLink } from '@src/app/entityV2/schemaField/utils';
 import { CompactEntityNameComponent } from '@src/app/recommendations/renderer/component/CompactEntityNameComponent';
 import ActorPill from '@src/app/sharedV2/owners/ActorPill';
 import { Entity, EntityType, MetadataAttribution, OwnerType } from '@src/types.generated';
 
-// A plain span rather than alchemy Text: Tooltip children must forward their ref to a DOM node
-const ValueText = styled.span<{ size: number; $isProposed?: boolean }>`
+const ValueText = styled(Text).attrs({ type: 'span' })<{ $size: number; $isProposed?: boolean }>`
     font-family: 'Manrope';
     font-weight: 400;
-    font-size: ${(props) => props.size}px;
+    font-size: ${(props) => props.$size}px;
     color: ${(props) => props.theme.colors.textSecondary};
     display: block;
     width: 100%;
 
     .remirror-editor.ProseMirror,
     .datahub-editor-content {
-        font-size: ${(props) => props.size}px;
+        font-size: ${(props) => props.$size}px;
     }
 
     ${(props) =>
@@ -96,7 +94,7 @@ const EntityNameText = styled(OverflowText)`
 
 // With `ellipsis`, truncates and shows the full name in a tooltip when it overflows.
 const EntityName = ({ children, ellipsis }: { children: string; ellipsis?: { tooltip: boolean } }) =>
-    ellipsis ? <EntityNameText text={children} /> : <span>{children}</span>;
+    ellipsis ? <EntityNameText text={children} /> : <Text type="span">{children}</Text>;
 
 const HighlightedValue = styled.span`
     line-height: 1.5;
@@ -164,14 +162,14 @@ export default function StructuredPropertyValue({
 
     const tooltipContent = (
         <div>
-            <span>{value.value?.toString()}</span>
+            <Text type="span">{value.value?.toString()}</Text>
             <HoverCardAttributionDetails propagationDetails={{ attribution }} />
         </div>
     );
 
     return (
         <Tooltip placement="topLeft" title={!value.entity && !!attribution && tooltipContent}>
-            <ValueText size={size} data-testid={dataTestId}>
+            <ValueText $size={size} data-testid={dataTestId}>
                 {value.entity ? (
                     valueEntityRender
                 ) : (
@@ -191,9 +189,9 @@ export default function StructuredPropertyValue({
                         ) : (
                             <>
                                 {truncateText ? (
-                                    <Typography.Text ellipsis={{ tooltip: attribution ? false : { showArrow: false } }}>
+                                    <EntityNameText showTooltip={!attribution} showArrow={false}>
                                         {value.value?.toString() || <div style={{ minHeight: 22 }} />}
-                                    </Typography.Text>
+                                    </EntityNameText>
                                 ) : (
                                     <HighlightedValue>
                                         {value.value?.toString() ? (

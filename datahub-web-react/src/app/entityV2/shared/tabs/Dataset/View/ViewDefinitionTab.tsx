@@ -21,7 +21,7 @@ const InfoSection = styled.div`
     padding: 16px 20px;
 `;
 
-const SectionTitleContainer = styled.div`
+const SectionTitle = styled(Heading)`
     margin-bottom: 8px;
     word-break: break-word;
 `;
@@ -72,11 +72,9 @@ export default function ViewDefinitionTab() {
     return (
         <>
             <InfoSection>
-                <SectionTitleContainer>
-                    <Heading type="h5" size="lg" weight="semiBold">
-                        {t('viewDefinitionTab.detailsHeading')}
-                    </Heading>
-                </SectionTitleContainer>
+                <SectionTitle type="h5" size="lg" weight="semiBold">
+                    {t('viewDefinitionTab.detailsHeading')}
+                </SectionTitle>
                 <InfoItemContainer justifyContent={JUSTIFY_CONTENT_LEFT}>
                     <InfoItem title={t('viewDefinitionTab.materializedLabel')}>
                         <InfoItemContent>
@@ -92,11 +90,9 @@ export default function ViewDefinitionTab() {
             </InfoSection>
             {canViewQueries ? (
                 <InfoSection>
-                    <SectionTitleContainer>
-                        <Heading type="h5" size="lg" weight="semiBold">
-                            {t('viewDefinitionTab.logicHeading')}
-                        </Heading>
-                    </SectionTitleContainer>
+                    <SectionTitle type="h5" size="lg" weight="semiBold">
+                        {t('viewDefinitionTab.logicHeading')}
+                    </SectionTitle>
                     <CodeBlockWrapper>
                         <CodeBlock
                             code={code}
@@ -110,11 +106,9 @@ export default function ViewDefinitionTab() {
                 </InfoSection>
             ) : (
                 <InfoSection>
-                    <SectionTitleContainer>
-                        <Heading type="h5" size="lg" weight="semiBold">
-                            {t('viewDefinitionTab.logicHeading')}
-                        </Heading>
-                    </SectionTitleContainer>
+                    <SectionTitle type="h5" size="lg" weight="semiBold">
+                        {t('viewDefinitionTab.logicHeading')}
+                    </SectionTitle>
                     <Text type="span" color="textSecondary">
                         {t('viewDefinitionTab.noViewPermission')}
                     </Text>
