@@ -1,4 +1,4 @@
-import { Avatar, Button, EmptyState, Menu, Pagination, Tooltip, toast } from '@components';
+import { Avatar, Button, EmptyState, Menu, Pagination, Text, Tooltip, toast } from '@components';
 import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
 import { UserMinus } from '@phosphor-icons/react/dist/csr/UserMinus';
 import { UserPlus } from '@phosphor-icons/react/dist/csr/UserPlus';
@@ -26,10 +26,7 @@ const AddMember = styled(Button)`
     margin: 13px 13px 30px 30px;
 `;
 
-const MemberNameSection = styled.div`
-    font-size: 20px;
-    line-height: 28px;
-    color: ${(props) => props.theme.colors.text};
+const MemberNameSection = styled(Text).attrs({ type: 'div', size: '2xl', color: 'text', lineHeight: 'lg' })`
     display: flex;
     align-items: center;
     justify-content: start;
@@ -61,11 +58,8 @@ const MemberEditIcon = styled.div`
     float: right;
 `;
 
-const Name = styled.span`
-    font-weight: bold;
-    font-size: 14px;
+const Name = styled(Text).attrs({ type: 'span', size: 'md', weight: 'bold', color: 'text' })`
     line-height: 22px;
-    color: ${(props) => props.theme.colors.text};
     margin-left: 8px;
 `;
 

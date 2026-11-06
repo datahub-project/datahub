@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -24,9 +25,7 @@ const ColumnsContainer = styled(HorizontalScroller)`
     }
 `;
 
-const Column = styled.div`
-    font-weight: bold;
-    font-size: 12px;
+const Column = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold' })`
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -47,11 +46,7 @@ const Heading = styled.div`
     margin-bottom: 4px;
 `;
 
-const Title = styled.div`
-    font-size: 12px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
-`;
+const Title = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'semiBold', color: 'text' })``;
 
 interface Props {
     columns: SidebarStatsColumn[];

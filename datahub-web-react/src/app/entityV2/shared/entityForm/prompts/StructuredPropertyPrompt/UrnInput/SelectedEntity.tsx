@@ -1,4 +1,4 @@
-import { OverflowText } from '@components';
+import { OverflowText, Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -7,10 +7,9 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity } from '@types';
 
-const SelectedEntityWrapper = styled.div`
+const SelectedEntityWrapper = styled(Text).attrs({ type: 'div', size: 'md' })`
     display: flex;
     align-items: center;
-    font-size: 14px;
     overflow: hidden;
 `;
 

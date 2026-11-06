@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import { Globe } from '@phosphor-icons/react/dist/csr/Globe';
 import { Lock } from '@phosphor-icons/react/dist/csr/Lock';
 import { SquaresFour } from '@phosphor-icons/react/dist/csr/SquaresFour';
@@ -49,10 +49,6 @@ const Wrapper = styled.div<{ $isShowNavBarRedesign?: boolean }>`
                 }
             }
         }
-        .select-view-label {
-            font-size: 14px;
-            font-weight: 700;
-        }
     }
 `;
 
@@ -98,7 +94,11 @@ export default function ViewTypeSelectV1({ publicViews, privateViews, onTypeSele
                         </Tooltip>
                     </div>
                 </div>
-                {!isShowNavBarRedesign && <div className="select-view-label">{t('viewSelect.selectYourView')}</div>}
+                {!isShowNavBarRedesign && (
+                    <Text className="select-view-label" type="div" size="md" weight="bold">
+                        {t('viewSelect.selectYourView')}
+                    </Text>
+                )}
             </div>
         </Wrapper>
     );

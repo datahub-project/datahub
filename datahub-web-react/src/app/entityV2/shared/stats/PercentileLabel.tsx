@@ -1,13 +1,10 @@
-import { Popover } from '@components';
+import { Popover, Text } from '@components';
 import React from 'react';
 import styled, { useTheme } from 'styled-components';
 
 import { percentileToColor, percentileToLabel } from '@app/entityV2/shared/stats/statsUtils';
 
-const Description = styled.div`
-    color: ${(props) => props.theme.colors.textOnFillBrand};
-    font-size: 14px;
-`;
+const Description = styled(Text).attrs({ type: 'div', size: 'md', color: 'textOnFillBrand' })``;
 
 const Label = styled.span<{ color?: string }>`
     border-radius: 8px;

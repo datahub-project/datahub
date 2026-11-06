@@ -26,11 +26,7 @@ const Section = styled.div`
     gap: 8px;
 `;
 
-const SectionTitle = styled.div`
-    font-size: 16px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
-`;
+const SectionTitle = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold', color: 'text' })``;
 
 const Table = styled.table`
     width: 100%;
@@ -68,20 +64,18 @@ const ParamName = styled.span`
     color: ${(props) => props.theme.colors.text};
 `;
 
-const RequiredBadge = styled.span<{ $required: boolean }>`
-    font-size: 12px;
-    font-weight: 600;
-    color: ${(props) => (props.$required ? props.theme.colors.textBrand : props.theme.colors.textSecondary)};
-`;
+const RequiredBadge = styled(Text).attrs<{ $required: boolean }>((props) => ({
+    type: 'span',
+    size: 'sm',
+    weight: 'semiBold',
+    color: props.$required ? 'textBrand' : 'textSecondary',
+}))<{ $required: boolean }>``;
 
 const SecondaryText = styled.span`
     color: ${(props) => props.theme.colors.textSecondary};
 `;
 
-const EmptyText = styled.div`
-    font-size: 13px;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
+const EmptyText = styled(Text).attrs({ type: 'div', size: 'md', color: 'textSecondary' })``;
 
 const ReturnsRow = styled.div`
     display: flex;

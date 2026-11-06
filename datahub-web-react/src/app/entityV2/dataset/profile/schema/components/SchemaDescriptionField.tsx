@@ -34,7 +34,13 @@ const ExpandedActions = styled.div`
     height: 10px;
 `;
 
-const DescriptionContainer = styled.div`
+const DescriptionContainer = styled(Text).attrs({
+    type: 'div',
+    size: 'sm',
+    weight: 'normal',
+    color: 'text',
+    lineHeight: 'md',
+})`
     position: relative;
     display: inline-block;
     text-overflow: ellipsis;
@@ -42,10 +48,6 @@ const DescriptionContainer = styled.div`
     white-space: nowrap;
     width: 100%;
     min-height: 22px;
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 24px;
-    color: ${(props) => props.theme.colors.text};
     vertical-align: middle;
     &:hover ${EditIconButton} {
         display: inline-flex;

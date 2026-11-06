@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { Database } from '@phosphor-icons/react/dist/csr/Database';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,9 +10,7 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 import { SearchResultFields_Domain_Fragment } from '@graphql/search.generated';
 import { EntityType } from '@types';
 
-const Wrapper = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
+const Wrapper = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textSecondary' })`
     display: flex;
     align-items: center;
 

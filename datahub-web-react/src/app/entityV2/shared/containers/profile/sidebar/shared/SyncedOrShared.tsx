@@ -1,4 +1,4 @@
-import { Icon, Pill, Tooltip } from '@components';
+import { Icon, Pill, Text, Tooltip } from '@components';
 import { ArrowsLeftRight } from '@phosphor-icons/react/dist/csr/ArrowsLeftRight';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
@@ -36,11 +36,7 @@ const DetailRow = styled.div`
     flex-wrap: wrap;
 `;
 
-const SyncedSharedText = styled.span`
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 700;
-    font-size: 12px;
-`;
+const SyncedSharedText = styled(Text).attrs({ type: 'span', size: 'sm', weight: 'bold', color: 'text' })``;
 
 interface Props {
     labelText: string;

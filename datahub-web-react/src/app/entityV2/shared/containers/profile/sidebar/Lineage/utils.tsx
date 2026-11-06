@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import i18next from 'i18next';
 import React from 'react';
 import styled from 'styled-components';
@@ -8,8 +9,8 @@ import { AggregationMetadata, EntityType, FacetMetadata, SearchAcrossLineageResu
 
 const UNIT_SEPARATOR = '␞';
 
-const SummaryText = styled.span`
-    font-weight: bold;
+const SummaryText = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'bold' })`
+    line-height: inherit;
 `;
 
 type LineageDirectionTypeSummary = {

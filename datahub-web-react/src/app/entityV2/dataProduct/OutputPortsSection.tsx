@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
 import React, { useEffect, useState } from 'react';
@@ -32,11 +33,7 @@ const StyledHorizontalList = styled(HorizontalList)`
 `;
 
 const LoadMoreButton = styled(Card)`
-    font-size: 16px;
-    font-weight: 400;
-    font-family: Mulish;
     padding: 10px 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const COUNT = 10;
@@ -104,8 +101,10 @@ export const OutputPortsSection = () => {
                     })}
                 {showLoadMoreButton && (
                     <LoadMoreButton onClick={loadMore}>
-                        <ArrowsClockwise style={{ marginRight: 4 }} />
-                        {t('dataProduct.loadMore')}
+                        <Text type="span" size="lg" color="textSecondary">
+                            <ArrowsClockwise style={{ marginRight: 4 }} />
+                            {t('dataProduct.loadMore')}
+                        </Text>
                     </LoadMoreButton>
                 )}
                 {/* KEEPING THIS COMMENTED UNTIL DESIGN IS READY FOR OUTPUT PORT */}

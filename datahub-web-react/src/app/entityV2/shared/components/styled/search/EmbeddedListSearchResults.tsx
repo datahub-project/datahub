@@ -1,4 +1,4 @@
-import { Icon, Loader, Pagination, Text } from '@components';
+import { Badge, Icon, Loader, Pagination, Text } from '@components';
 import { Globe } from '@phosphor-icons/react/dist/csr/Globe';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import React from 'react';
@@ -141,25 +141,7 @@ const Pill = styled.div<{ selected?: boolean }>`
     background: ${(props) => (props.selected ? props.theme.colors.bgSurfaceBrand : 'none')};
 `;
 
-const Count = styled.div<{ selected: boolean }>`
-    background-color: ${(props) =>
-        props.selected ? props.theme.colors.buttonFillBrand : props.theme.colors.bgSurfaceDarker};
-    color: ${(props) => (props.selected ? props.theme.colors.textOnFillBrand : props.theme.colors.textSecondary)};
-    border-radius: 20px;
-    min-width: 25px;
-    padding: 2px 4px;
-
-    display: flex;
-    align-items: center;
-    justify-content: center;
-
-    font-size: 11px;
-`;
-
-const ViewLabel = styled.span`
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 16px;
+const ViewLabel = styled(Text).attrs({ type: 'span', size: 'lg', weight: 'bold', color: 'textSecondary' })`
     margin-right: 8px;
 `;
 
@@ -271,7 +253,15 @@ export const EmbeddedListSearchResults = ({
                             <Pill selected={!selectedViewUrn} onClick={() => setSelectedViewUrn?.(undefined)}>
                                 <Icon icon={Globe} size="xl" color={!selectedViewUrn ? 'iconBrand' : 'icon'} />
                                 <span>{tc('all')}</span>
-                                {allSearchCount > 0 && <Count selected={!selectedViewUrn}>{allSearchCount}</Count>}
+                                {allSearchCount > 0 && (
+                                    <Badge
+                                        count={allSearchCount}
+                                        overflowCount={Number.MAX_SAFE_INTEGER}
+                                        size="sm"
+                                        color={!selectedViewUrn ? 'primary' : 'gray'}
+                                        clickable={false}
+                                    />
+                                )}
                             </Pill>
                             {defaultViewUrn === view.urn && (
                                 <Pill
@@ -280,7 +270,13 @@ export const EmbeddedListSearchResults = ({
                                 >
                                     <span>{view.name}</span>
                                     {defaultViewCount > 0 && (
-                                        <Count selected={selectedViewUrn === view.urn}>{defaultViewCount}</Count>
+                                        <Badge
+                                            count={defaultViewCount}
+                                            overflowCount={Number.MAX_SAFE_INTEGER}
+                                            size="sm"
+                                            color={selectedViewUrn === view.urn ? 'primary' : 'gray'}
+                                            clickable={false}
+                                        />
                                     )}
                                 </Pill>
                             )}

@@ -1,4 +1,4 @@
-import { Avatar } from '@components';
+import { Avatar, Text } from '@components';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
@@ -120,11 +120,9 @@ const NoteContent = styled.div`
     max-width: inherit;
 `;
 
-const NoteHeader = styled.div`
+const NoteHeader = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textTertiary' })`
     align-items: center;
     display: flex;
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 const NoteTime = styled.div`
@@ -136,10 +134,7 @@ const NoteOwner = styled.div`
     min-width: 24px;
 `;
 
-const NoteTitle = styled.div`
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 20px;
+const NoteTitle = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold', lineHeight: 'sm' })`
     max-width: inherit;
     overflow: hidden;
     text-overflow: ellipsis;

@@ -13,8 +13,8 @@ import { Form, Modal, Text, toast } from '@src/alchemy-components';
 import { useUpdateParentNodeMutation } from '@graphql/glossary.generated';
 import { Entity, EntityType } from '@types';
 
-const OptionalWrapper = styled.span`
-    font-weight: normal;
+const OptionalWrapper = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'normal' })`
+    line-height: inherit;
 `;
 
 interface Props {

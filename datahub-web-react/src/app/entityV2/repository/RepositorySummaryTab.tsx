@@ -1,4 +1,4 @@
-import { Pill, Tooltip } from '@components';
+import { Link as AlchemyLink, Pill, Tooltip } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -21,16 +21,10 @@ const FactsStrip = styled.div`
     gap: 8px;
 `;
 
-const ExternalLink = styled.a`
+const ExternalLink = styled(AlchemyLink)`
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.hyperlinks};
-    &:hover {
-        text-decoration: underline;
-    }
 `;
 
 /**

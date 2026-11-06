@@ -1,4 +1,4 @@
-import { Button, Tooltip } from '@components';
+import { Button, Text, Tooltip } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import React, { useState } from 'react';
@@ -71,12 +71,10 @@ const ActionsMenuWrapper = styled.div`
     }
 `;
 
-const Breadcrumb = styled.div`
+const Breadcrumb = styled(Text).attrs({ type: 'div', size: 'md', color: 'textSecondary' })`
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
     margin-bottom: 0px;
 `;
 

@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -34,12 +35,10 @@ const EntityDetailsContainer = styled.div`
     gap: 5px;
 `;
 
-const NameWrapper = styled.div`
+const NameWrapper = styled(Text).attrs({ type: 'div', size: 'lg' })`
     display: flex;
     gap: 6px;
     align-items: center;
-
-    font-size: 16px;
 `;
 
 const SidebarEntityHeader = () => {

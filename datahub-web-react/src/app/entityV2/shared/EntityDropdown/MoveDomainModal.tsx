@@ -15,8 +15,8 @@ import { Form, Modal, Text, toast } from '@src/alchemy-components';
 import { useMoveDomainMutation } from '@graphql/domain.generated';
 import { DataHubPageModuleType, EntityType } from '@types';
 
-const OptionalWrapper = styled.span`
-    font-weight: normal;
+const OptionalWrapper = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'normal' })`
+    line-height: inherit;
 `;
 
 interface Props {

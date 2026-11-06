@@ -1,7 +1,6 @@
 import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTheme } from 'styled-components';
 import styled from 'styled-components/macro';
 
 import ExpandingStat from '@app/entityV2/dataset/shared/ExpandingStat';
@@ -11,14 +10,11 @@ import LastUpdated from '@app/sharedV2/LastUpdated';
 import { formatNumber, formatNumberWithoutAbbreviation } from '@app/sharedV2/formatNumber';
 import { countFormatter, needsFormatting } from '@utils/formatter';
 
-const StatText = styled.span<{ color: string }>`
-    color: ${(props) => props.color};
+// Always tertiary: the old `color` prop was overridden by the theme color declared after it.
+const StatText = styled(Text).attrs({ type: 'span', size: 'sm', color: 'textTertiary' })`
     @media (min-width: 1160px) {
         white-space: nowrap;
     }
-    font-size: 12px;
-    font-family: 'Mulish', sans-serif;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 type Props = {
@@ -31,6 +27,8 @@ type Props = {
     uniqueUserCountLast30Days?: number | null;
     uniqueUserPercentileLast30Days?: number | null;
     lastUpdatedMs?: number | null;
+    // Still accepted from callers; stat text always renders in the tertiary text color.
+    // eslint-disable-next-line react/no-unused-prop-types
     color?: string;
     platformName?: string;
     platformLogoUrl?: string | null;
@@ -49,16 +47,13 @@ export const DatasetStatsSummary = ({
     uniqueUserCountLast30Days,
     uniqueUserPercentileLast30Days,
     lastUpdatedMs,
-    color,
     platformName,
     platformLogoUrl,
     subTypes,
     mode = 'normal',
 }: Props) => {
     const { t } = useTranslation('entity.types');
-    const theme = useTheme();
     const isTooltipMode = mode === 'tooltip-content';
-    const displayedColor = isTooltipMode ? '' : (color ?? theme.colors.textTertiary);
 
     const statsViews = [
         !!rowCount && (
@@ -68,7 +63,7 @@ export const DatasetStatsSummary = ({
                     const formatCount = (value: number) =>
                         isExpanded ? formatNumberWithoutAbbreviation(value) : countFormatter(value);
                     return (
-                        <StatText color={displayedColor}>
+                        <StatText>
                             {/* <TableOutlined style={{ marginRight: 8, color: displayedColor }} /> */}
                             {t('dataset.rowsColumnsCount', {
                                 count: rowCount,
@@ -81,7 +76,7 @@ export const DatasetStatsSummary = ({
             />
         ),
         (!!queryCountLast30Days || !!totalSqlQueries) && (
-            <StatText color={displayedColor}>
+            <StatText>
                 {/* <ConsoleSqlOutlined style={{ marginRight: 8, color: displayedColor }} /> */}
                 {queryCountLast30Days
                     ? t('dataset.queriesCount', {
@@ -105,7 +100,7 @@ export const DatasetStatsSummary = ({
             </StatText>
         ),
         !!uniqueUserCountLast30Days && (
-            <StatText color={displayedColor}>
+            <StatText>
                 {/* <TeamOutlined style={{ marginRight: 8, color: displayedColor }} /> */}
                 {t('shared.usersCount', {
                     count: uniqueUserCountLast30Days,
@@ -124,7 +119,7 @@ export const DatasetStatsSummary = ({
             </StatText>
         ),
         !!lastUpdatedMs && (
-            <StatText color={displayedColor}>
+            <StatText>
                 <LastUpdated
                     time={lastUpdatedMs}
                     platformName={platformName}

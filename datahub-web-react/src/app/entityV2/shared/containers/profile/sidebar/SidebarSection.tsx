@@ -1,4 +1,4 @@
-import { Icon } from '@components';
+import { Icon, Text } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import React, { useState } from 'react';
@@ -45,13 +45,10 @@ const CaretIcon = styled.div`
     color: ${(props) => props.theme.colors.icon};
 `;
 
-const Title = styled.span`
+const Title = styled(Text).attrs({ type: 'span', size: 'md', weight: 'bold', color: 'text' })`
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 700;
-    font-size: 14px;
     display: flex;
     align-items: center;
 `;

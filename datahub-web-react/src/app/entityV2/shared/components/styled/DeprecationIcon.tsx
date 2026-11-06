@@ -53,13 +53,7 @@ const ThinDivider = styled(Divider)`
 `;
 
 const IconGroup = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.text};
-
-    &:hover {
-        color: ${(props) => props.theme.colors.textBrand};
-        cursor: pointer;
-    }
+    cursor: pointer;
 `;
 
 type Props = {

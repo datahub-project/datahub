@@ -1,4 +1,4 @@
-import { Button } from '@components';
+import { Button, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -17,28 +17,13 @@ const PromptWrapper = styled.div<{ displayBulkStyles?: boolean }>`
     ${(props) => props.displayBulkStyles && `color: ${props.theme.colors.textOnFillDefault};`}
 `;
 
-const PromptTitle = styled.div<{ displayBulkStyles?: boolean }>`
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 20px;
-    ${(props) => props.displayBulkStyles && `font-size: 20px;`}
-`;
+const PromptTitle = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold', lineHeight: 'sm' })``;
 
-const RequiredText = styled.span<{ displayBulkStyles?: boolean }>`
-    font-size: 12px;
+const RequiredText = styled(Text).attrs({ type: 'span', size: 'sm', color: 'textError' })`
     margin-left: 4px;
-    color: ${(props) => props.theme.colors.textError};
-    ${(props) =>
-        props.displayBulkStyles &&
-        `
-        color: ${props.theme.colors.textOnFillError};
-        margin-left: 8px;
-    `}
 `;
 
-export const PromptSubTitle = styled.div`
-    font-size: 14px;
-    font-weight: 500;
+export const PromptSubTitle = styled(Text).attrs({ type: 'div', size: 'md', weight: 'medium' })`
     line-height: 18px;
     margin-top: 4px;
 `;

@@ -1,3 +1,4 @@
+import { Badge } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -15,14 +16,7 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 import { GetChartQuery } from '@graphql/chart.generated';
 import { Entity, EntityType } from '@types';
 
-const Count = styled.div`
-    padding: 1px 8px;
-    display: flex;
-    justify-content: center;
-    border-radius: 10px;
-    background-color: ${(props) => props.theme.colors.bgSurface};
-    font-size: 10px;
-    font-weight: 400;
+const CountWrapper = styled.span`
     margin-left: 8px;
 `;
 
@@ -76,7 +70,16 @@ export default function ChartSummaryOverview() {
                             <MainSection>
                                 <StyledTitle>
                                     {t('shared.dataSources')}
-                                    <Count>{dataSources.length} </Count>
+                                    <CountWrapper>
+                                        <Badge
+                                            count={dataSources.length ?? 0}
+                                            overflowCount={Number.MAX_SAFE_INTEGER}
+                                            size="sm"
+                                            color="gray"
+                                            showZero
+                                            clickable={false}
+                                        />
+                                    </CountWrapper>
                                 </StyledTitle>
                                 <HorizontalList>
                                     {dataSources.map((dataSource) => (
@@ -108,7 +111,16 @@ export default function ChartSummaryOverview() {
                 <>
                     <StyledTitle>
                         {entityRegistry.getEntityName(EntityType.Dashboard)}
-                        <Count>{dashboards?.length}</Count>
+                        <CountWrapper>
+                            <Badge
+                                count={dashboards?.length ?? 0}
+                                overflowCount={Number.MAX_SAFE_INTEGER}
+                                size="sm"
+                                color="gray"
+                                showZero
+                                clickable={false}
+                            />
+                        </CountWrapper>
                     </StyledTitle>
                     <HorizontalList>
                         {dashboards.map((dashboard) => (

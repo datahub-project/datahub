@@ -53,9 +53,9 @@ export const StyledReadFilled = styled(BookOpen).attrs({ weight: 'fill' })<{ add
     ${(props) => props.addLineHeight && `line-height: 24px;`}
 `;
 
-export const CTAWrapper = styled.div<{ shouldDisplayBackground?: boolean }>`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
+export const CTAWrapper = styled(Text).attrs({ type: 'div', size: 'md', color: 'text' })<{
+    shouldDisplayBackground?: boolean;
+}>`
     ${(props) =>
         props.shouldDisplayBackground &&
         `

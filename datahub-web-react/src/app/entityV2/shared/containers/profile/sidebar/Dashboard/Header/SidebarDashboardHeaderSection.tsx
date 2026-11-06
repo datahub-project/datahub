@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -10,11 +10,7 @@ import { getDashboardPopularityTier, userExists } from '@app/entityV2/shared/con
 import { SidebarStatsColumn, getPopularityColumn } from '@app/entityV2/shared/containers/profile/utils';
 import { formatNumber, formatNumberWithoutAbbreviation } from '@app/sharedV2/formatNumber';
 
-const StatContent = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 600;
-`;
+const StatContent = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'semiBold', color: 'textSecondary' })``;
 
 const SidebarDashboardHeaderSection = () => {
     const { t } = useTranslation('entity.shared.containers');
