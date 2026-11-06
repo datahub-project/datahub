@@ -106,7 +106,6 @@ const IngestionBoxTopRow = styled.div`
 
 const IngestionRowCount = styled(Text)`
     margin-right: 10px;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 type Props = {
@@ -139,7 +138,7 @@ const IngestionContents: React.FC<RenderIngestionContentsProps> = ({ items, getK
                 <Card
                     title={
                         <IngestionBoxTopRow>
-                            <IngestionRowCount size="xl" weight="bold">
+                            <IngestionRowCount size="xl" weight="bold" color="text">
                                 {formatNumber(item.count)}
                             </IngestionRowCount>
                             <Pill

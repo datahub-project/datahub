@@ -28,10 +28,6 @@ const OptionContent = styled.div`
     flex-direction: column;
 `;
 
-const OptionDescription = styled(Text)`
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
 const ModalFooter = styled.div`
     display: flex;
     justify-content: flex-end;
@@ -166,9 +162,9 @@ export default function SelectServiceAccountModal({ visible, onClose, onSelectSe
                                         {option.label}
                                     </Text>
                                     {account?.description && (
-                                        <OptionDescription size="sm" color="inherit">
+                                        <Text color="textSecondary" size="sm">
                                             {account.description}
-                                        </OptionDescription>
+                                        </Text>
                                     )}
                                 </OptionContent>
                             );

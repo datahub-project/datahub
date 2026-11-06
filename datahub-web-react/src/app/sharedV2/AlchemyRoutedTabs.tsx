@@ -30,6 +30,8 @@ interface AlchemyRoutedTabsProps {
         count?: number;
     }>;
     onTabChange?: (selectedTab: string) => void;
+    /** Passed through to the alchemy Tabs `styleOptions` (the container always fills its parent). */
+    styleOptions?: React.ComponentProps<typeof Tabs>['styleOptions'];
 }
 
 const RoutedTabsStyle = styled.div`
@@ -68,7 +70,7 @@ const RouteContainer = styled.div`
  * A tab view using Alchemy components where each tab is associated with a route mounted on top of the current path.
  * This permits direct navigation to a particular tab via URL.
  */
-export const AlchemyRoutedTabs = ({ defaultPath, tabs, onTabChange }: AlchemyRoutedTabsProps) => {
+export const AlchemyRoutedTabs = ({ defaultPath, tabs, onTabChange, styleOptions }: AlchemyRoutedTabsProps) => {
     const { path, url } = useRouteMatch();
     const { pathname } = useLocation();
     const history = useHistory();
@@ -150,7 +152,7 @@ export const AlchemyRoutedTabs = ({ defaultPath, tabs, onTabChange }: AlchemyRou
                             urlMap={urlMap}
                             onUrlChange={(newUrl) => history.replace(newUrl)}
                             getCurrentUrl={() => pathname}
-                            styleOptions={{ containerHeight: 'full' }}
+                            styleOptions={{ ...styleOptions, containerHeight: 'full' }}
                         />
                     </ErrorBoundary>
                 </Route>

@@ -91,7 +91,6 @@ const ModuleContent = styled.div<{ $hasFooter?: boolean }>`
 
 const ShowMoreButton = styled(Button)`
     margin: 0 16px 0 auto;
-    padding-right: 8px;
 `;
 
 const EmptyListHint = styled.div`

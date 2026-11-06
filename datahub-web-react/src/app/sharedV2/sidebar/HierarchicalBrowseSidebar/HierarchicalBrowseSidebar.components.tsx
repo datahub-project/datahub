@@ -27,13 +27,7 @@ const scrollbar = css`
     scrollbar-color: ${(props) => `${props.theme.colors.scrollbarThumb} ${props.theme.colors.scrollbarTrack}`};
 `;
 
-export const SidebarCreateButton = styled(Button)`
-    padding: 2px;
-    svg {
-        width: 20px;
-        height: 20px;
-    }
-`;
+export const SidebarCreateButton = Button;
 
 export const SearchSlot = styled.div`
     display: flex;

@@ -1,4 +1,4 @@
-import { Icon, Text } from '@components';
+import { Pill, Text } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import React, { useCallback, useMemo } from 'react';
 import styled from 'styled-components';
@@ -21,14 +21,6 @@ const StyledTag = styled.span`
 const ActorWrapper = styled.div`
     margin-top: 2px;
     margin-right: 2px;
-`;
-
-const CloseIcon = styled(Icon)`
-    cursor: pointer;
-
-    &:hover {
-        color: ${(props) => props.theme.colors.iconHover};
-    }
 `;
 
 export interface Props {
@@ -137,10 +129,14 @@ export default function GroupsSelect({
             // ActorPill renders nothing without an actor, so an unresolved urn needs its own pill.
             if (!selectedItem) {
                 return (
-                    <StyledTag key={option.value} onMouseDown={onPreventMouseDown}>
-                        <Text size="sm">{option.label}</Text>
-                        <CloseIcon icon={X} size="sm" onClick={() => onDeselectGroupActor(option.value)} />
-                    </StyledTag>
+                    <ActorWrapper key={option.value} onMouseDown={onPreventMouseDown}>
+                        <Pill
+                            label={option.label}
+                            size="sm"
+                            rightIcon={X}
+                            onClickRightIcon={() => onDeselectGroupActor(option.value)}
+                        />
+                    </ActorWrapper>
                 );
             }
             return (

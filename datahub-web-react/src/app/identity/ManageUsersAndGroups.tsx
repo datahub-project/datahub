@@ -147,7 +147,11 @@ export const ManageUsersAndGroups = ({ version }: Props) => {
                 onCreateGroup={() => setIsCreatingGroup(true)}
             />
             <Content>
-                <AlchemyRoutedTabs defaultPath={defaultTabPath} tabs={getTabs()} />
+                <AlchemyRoutedTabs
+                    defaultPath={defaultTabPath}
+                    tabs={getTabs()}
+                    styleOptions={{ navMarginBottom: 0 }}
+                />
             </Content>
             {isViewingInviteToken && (
                 <ViewInviteTokenModal open={isViewingInviteToken} onClose={() => setIsViewingInviteToken(false)} />

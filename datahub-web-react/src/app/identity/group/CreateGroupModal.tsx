@@ -195,7 +195,8 @@ export default function CreateGroupModal({ onClose, onCreate }: Props) {
                 />
             </FormSection>
             <AdvancedButton
-                variant="text"
+                variant="link"
+                color="gray"
                 onClick={() => setShowAdvanced(!showAdvanced)}
                 icon={{
                     icon: showAdvanced ? CaretDown : CaretRight,

@@ -2,18 +2,9 @@ import { Button, Tooltip } from '@components';
 import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
 
 import ImportDocumentsModal from '@app/context/import/ImportDocumentsModal';
 import { ImportUseCase } from '@app/context/import/import.types';
-
-const StyledButton = styled(Button)`
-    padding: 2px;
-    svg {
-        width: 20px;
-        height: 20px;
-    }
-`;
 
 type ImportDocumentsButtonProps = {
     useCase?: ImportUseCase;
@@ -33,7 +24,7 @@ export default function ImportDocumentsButton({
         <>
             <Tooltip title={t('context.import.buttonTooltip')} placement="bottom" showArrow={false}>
                 <span style={{ display: 'inline-block' }}>
-                    <StyledButton
+                    <Button
                         variant="filled"
                         color="primary"
                         isCircle

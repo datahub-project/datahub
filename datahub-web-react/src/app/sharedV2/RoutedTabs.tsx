@@ -15,6 +15,8 @@ interface Props {
         };
     }>;
     onTabChange?: (selectedTab: string) => void;
+    /** Passed through to the alchemy Tabs `styleOptions` (the container always fills its parent). */
+    styleOptions?: React.ComponentProps<typeof Tabs>['styleOptions'];
 }
 
 const RoutedTabsStyle = styled.div`
@@ -34,7 +36,7 @@ const RouteContainer = styled.div`
  * A tab view where each tab is associated with a route mounted on top of the current path.
  * This permits direct navigation to a particular tab via URL.
  */
-export const RoutedTabs = ({ defaultPath, tabs, onTabChange }: Props) => {
+export const RoutedTabs = ({ defaultPath, tabs, onTabChange, styleOptions }: Props) => {
     const { isExact, url } = useRouteMatch();
     const { pathname } = useLocation();
     const history = useHistory();
@@ -64,7 +66,7 @@ export const RoutedTabs = ({ defaultPath, tabs, onTabChange }: Props) => {
                 selectedTab={activePath}
                 onTabClick={(tab: string) => onTabChange?.(tab)}
                 onChange={(newPath) => history.replace(`${url}/${newPath}`)}
-                styleOptions={{ containerHeight: 'full' }}
+                styleOptions={{ ...styleOptions, containerHeight: 'full' }}
                 destroyInactiveTabPane
             />
         </RoutedTabsStyle>

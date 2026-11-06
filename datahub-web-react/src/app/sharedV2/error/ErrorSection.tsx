@@ -3,6 +3,7 @@ import { Trans, useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
 
 import { Heading } from '@components/components/Heading';
+import { Link } from '@components/components/Link';
 import { Text } from '@components/components/Text';
 
 import dataHubLogo from '@images/datahublogo.png';
@@ -18,10 +19,7 @@ const Logo = styled.img`
 `;
 
 const TitleText = styled(Text)`
-    font-size: 18px;
-    font-weight: 600;
     margin-left: 8px;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const TitleSection = styled.div`
@@ -36,10 +34,6 @@ const MessageSection = styled.div`
 
 const MessageTitle = styled.div`
     margin-bottom: 12px;
-`;
-
-const DetailParagraph = styled(Text)`
-    font-size: 14px;
 `;
 
 const ResourceList = styled.ul`
@@ -82,7 +76,9 @@ export const ErrorSection = (): JSX.Element => {
             <div>
                 <TitleSection>
                     <Logo src={themeLogo} alt={themeConfig.content.title} />
-                    <TitleText type="span">{themeConfig.content.title}</TitleText>
+                    <TitleText type="span" size="xl" weight="semiBold" color="textSecondary">
+                        {themeConfig.content.title}
+                    </TitleText>
                 </TitleSection>
                 <MessageSection>
                     <MessageTitle>
@@ -90,16 +86,16 @@ export const ErrorSection = (): JSX.Element => {
                             {t('section.title')}
                         </Heading>
                     </MessageTitle>
-                    <DetailParagraph color="textSecondary">{t('section.description')}</DetailParagraph>
+                    <Text color="textSecondary">{t('section.description')}</Text>
                 </MessageSection>
                 <div>
-                    <DetailParagraph color="textSecondary">
+                    <Text color="textSecondary">
                         <Trans t={t} i18nKey="section.needSupport" components={{ bold: <b /> }} />
-                    </DetailParagraph>
+                    </Text>
                     <ResourceList>
                         {resources.map((resource) => (
                             <ResourceListItem key={resource.path}>
-                                <a href={resource.path}>{resource.label}</a>
+                                <Link href={resource.path}>{resource.label}</Link>
                             </ResourceListItem>
                         ))}
                     </ResourceList>

@@ -48,10 +48,6 @@ const Section = styled.div`
     gap: 6px;
 `;
 
-const SectionLabel = styled(Text)`
-    color: ${({ theme }) => theme.colors.text};
-`;
-
 const PillRow = styled.div`
     display: flex;
     flex-wrap: wrap;
@@ -117,9 +113,9 @@ export default function SidebarDisplaySelect({
             <Panel data-testid={`${dataTestId}-panel`}>
                 {sections.map((section) => (
                     <Section key={section.key}>
-                        <SectionLabel weight="bold" size="sm">
+                        <Text color="text" weight="bold" size="sm">
                             {section.label}
-                        </SectionLabel>
+                        </Text>
                         <PillRow role="group" aria-label={section.label}>
                             {section.options.map((option) => {
                                 const isSelected = option.value === section.value;

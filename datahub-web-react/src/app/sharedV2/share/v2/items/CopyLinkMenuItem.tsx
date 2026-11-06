@@ -1,4 +1,4 @@
-import { Text } from '@components';
+import { Icon, Text } from '@components';
 import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { LinkSimple } from '@phosphor-icons/react/dist/csr/LinkSimple';
 import React, { useState } from 'react';
@@ -15,15 +15,10 @@ type Props = {
     text: string;
 };
 
-const SimpleMenuItem = styled(Text)`
+const SimpleMenuItem = styled.div`
     display: flex;
     align-items: center;
     gap: 12px;
-    color: ${(props) => props.theme.colors.text};
-
-    svg {
-        color: ${(props) => props.theme.colors.icon};
-    }
 `;
 
 export function SimpleCopyLinkMenuItem({ urn, entityType, text }: Props) {
@@ -39,8 +34,8 @@ export function SimpleCopyLinkMenuItem({ urn, entityType, text }: Props) {
                 setIsClicked(true);
             }}
         >
-            {isClicked ? <Check size={14} /> : <LinkSimple size={14} />}
-            {text}
+            <Icon icon={isClicked ? Check : LinkSimple} size="md" color="icon" />
+            <Text color="text">{text}</Text>
         </SimpleMenuItem>
     );
 }

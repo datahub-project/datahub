@@ -7,11 +7,6 @@ import styled from 'styled-components';
 import { StructuredReportItemContext } from '@app/ingestV2/executions/components/reporting/StructuredReportItemContext';
 import { StructuredReportLogEntry } from '@app/ingestV2/executions/components/reporting/types';
 
-const StyledCard = styled(Card)`
-    padding: 8px;
-    width: 100%;
-`;
-
 const Content = styled.div`
     border-radius: 8px;
     margin-top: 8px;
@@ -24,11 +19,6 @@ const HeaderContainer = styled.div`
     align-items: center;
     cursor: pointer;
     gap: 8px;
-`;
-
-const ChevronIcon = styled(Icon)`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 12px;
 `;
 
 interface Props {
@@ -47,13 +37,14 @@ export function StructuredReportItem({ item, color, textColor, icon, defaultActi
     };
 
     return (
-        <StyledCard
+        <Card
             style={{ backgroundColor: color }}
             onClick={toggleExpanded}
+            width="100%"
             icon={
                 <HeaderContainer>
                     {icon && <Icon icon={icon} style={{ color: textColor }} size="md" />}
-                    <ChevronIcon icon={isExpanded ? CaretUp : CaretDown} style={{ color: textColor }} size="md" />
+                    <Icon icon={isExpanded ? CaretUp : CaretDown} style={{ color: textColor }} size="md" />
                 </HeaderContainer>
             }
             title={
@@ -66,7 +57,6 @@ export function StructuredReportItem({ item, color, textColor, icon, defaultActi
                     {item.message}
                 </Text>
             }
-            width="100%"
             isCardClickable
         >
             {isExpanded && (
@@ -74,6 +64,6 @@ export function StructuredReportItem({ item, color, textColor, icon, defaultActi
                     <StructuredReportItemContext item={item} />
                 </Content>
             )}
-        </StyledCard>
+        </Card>
     );
 }

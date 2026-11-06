@@ -47,16 +47,8 @@ const OptionalWrapper = styled.span`
     font-weight: normal;
 `;
 
-const StyledButton = styled(Button)`
-    && {
-        padding: 0;
-    }
-`;
-
 const HelpText = styled(Text)`
-    && {
-        margin-bottom: 1em;
-    }
+    margin-bottom: 1em;
 `;
 
 // Ensures that any newly added datatype is automatically included in the user dropdown.
@@ -246,12 +238,15 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                             </Text>
                         }
                     >
-                        <StyledButton variant="link" onClick={() => setIsDocumentationModalVisible(true)}>
-                            <PencilSimple />
+                        <Button
+                            variant="link"
+                            icon={{ icon: PencilSimple }}
+                            onClick={() => setIsDocumentationModalVisible(true)}
+                        >
                             {documentation
                                 ? t('businessAttribute.editDocumentation')
                                 : t('businessAttribute.addDocumentation')}
-                        </StyledButton>
+                        </Button>
                         {isDocumentationModalVisible && (
                             <DescriptionModal
                                 title={t('businessAttribute.addDocumentation')}

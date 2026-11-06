@@ -60,11 +60,6 @@ const CopyButton = styled(Button)`
     position: absolute;
     top: ${spacing.xsm};
     right: ${spacing.xsm};
-    background: ${(props) => props.theme.colors.bg};
-
-    &:hover {
-        background: ${(props) => props.theme.colors.bgHover};
-    }
 `;
 
 const Kbd = styled.code`
@@ -75,10 +70,6 @@ const Kbd = styled.code`
     border-radius: ${radius.sm};
     font-family: ${typography.fonts.mono};
     font-size: ${typography.fontSizes.sm};
-`;
-
-const ExpirationText = styled(Text)`
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 const Link = styled.a`
@@ -148,11 +139,13 @@ export const AccessTokenModal = ({ visible, onClose, accessToken, expiresInText 
                     <Text size="md" weight="semiBold">
                         {t('tokenSectionTitle')}
                     </Text>
-                    <ExpirationText size="sm">{expiresInText}</ExpirationText>
+                    <Text color="textTertiary" size="sm">
+                        {expiresInText}
+                    </Text>
                     <CodeBlock>
                         <CodeContent data-testid="access-token-value">{accessToken}</CodeContent>
                         <CopyButton
-                            variant="text"
+                            variant="secondary"
                             size="sm"
                             onClick={() => copyToClipboard(accessToken, t('tokenCopyLabel'))}
                             data-testid="copy-token-button"
@@ -173,7 +166,7 @@ export const AccessTokenModal = ({ visible, onClose, accessToken, expiresInText 
                     <CodeBlock>
                         <CodeContent data-testid="access-token-curl">{accessTokenCurl}</CodeContent>
                         <CopyButton
-                            variant="text"
+                            variant="secondary"
                             size="sm"
                             onClick={() => copyToClipboard(accessTokenCurl, t('curlCopyLabel'))}
                             data-testid="copy-curl-button"

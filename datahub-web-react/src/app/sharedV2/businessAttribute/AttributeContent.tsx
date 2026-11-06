@@ -3,7 +3,6 @@ import { Globe } from '@phosphor-icons/react/dist/csr/Globe';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
 
 import { useHasMatchedFieldByUrn } from '@app/search/context/SearchResultContext';
 import { MatchedFieldName } from '@app/search/matches/constants';
@@ -13,18 +12,6 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { useRemoveBusinessAttributeMutation } from '@graphql/mutations.generated';
 import { BusinessAttributeAssociation, EntityType } from '@types';
-
-const StyledAttribute = styled(Pill)<{ $highlightAttribute?: boolean }>`
-    cursor: pointer;
-    white-space: normal;
-    &&& {
-        ${(props) =>
-            props.$highlightAttribute &&
-            `background: ${props.theme.colors.bgSurfaceBrand};
-            border: 1px solid ${props.theme.colors.borderBrand};
-        `}
-    }
-`;
 
 interface Props {
     businessAttribute: BusinessAttributeAssociation | undefined;
@@ -99,19 +86,20 @@ export default function AttributeContent({
 
     return (
         <>
-            <StyledAttribute
+            <Pill
                 label={entityRegistry.getDisplayName(
                     EntityType.BusinessAttribute,
                     businessAttribute?.businessAttribute,
                 )}
-                customIconRenderer={() => <Globe style={{ marginRight: '4px' }} />}
+                leftIcon={Globe}
                 customStyle={fontSize ? { fontSize } : undefined}
                 rightIcon={canRemove && !readOnly ? X : undefined}
                 onClickRightIcon={(e) => {
                     e.preventDefault();
                     removeAttribute(businessAttribute as BusinessAttributeAssociation);
                 }}
-                $highlightAttribute={highlightAttribute}
+                color={highlightAttribute ? 'primary' : 'gray'}
+                clickable
             />
             {!!attributeToRemove && (
                 <StopPropagation>

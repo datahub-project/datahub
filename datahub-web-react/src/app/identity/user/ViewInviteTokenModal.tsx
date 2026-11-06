@@ -20,11 +20,7 @@ const ModalSection = styled.div`
 `;
 
 const ModalSectionFooter = styled(Text)`
-    &&&& {
-        padding: 0px;
-        margin: 0px;
-        margin-bottom: 4px;
-    }
+    margin: 0 0 4px;
 `;
 
 const InviteLinkDiv = styled.div`
