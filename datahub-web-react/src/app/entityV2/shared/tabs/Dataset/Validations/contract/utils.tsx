@@ -1,3 +1,4 @@
+import { Icon } from '@components';
 import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { Prohibit } from '@phosphor-icons/react/dist/csr/Prohibit';
@@ -15,24 +16,25 @@ import { Assertion, AssertionType, DataContract, DataContractState } from '@type
 export const getContractSummaryIcon = (
     state: DataContractState,
     summary: AssertionStatusSummary,
-    colors: ColorTheme,
+    // Kept for callers; icon colors now come from the alchemy Icon color tokens.
+    _colors?: ColorTheme,
 ) => {
     if (state === DataContractState.Pending) {
-        return <Clock style={{ color: colors.iconDisabled, fontSize: 28 }} />;
+        return <Icon icon={Clock} color="iconDisabled" size="4xl" />;
     }
     if (summary.total === 0) {
-        return <Prohibit style={{ color: colors.iconDisabled, fontSize: 28 }} />;
+        return <Icon icon={Prohibit} color="iconDisabled" size="4xl" />;
     }
     if (summary.passing === summary.total) {
-        return <Check style={{ color: colors.iconSuccess, fontSize: 28 }} />;
+        return <Icon icon={Check} color="green" size="4xl" />;
     }
     if (summary.failing > 0) {
-        return <X style={{ color: colors.iconError, fontSize: 28 }} />;
+        return <Icon icon={X} color="red" size="4xl" />;
     }
     if (summary.erroring > 0) {
-        return <Warning weight="fill" style={{ color: colors.iconWarning, fontSize: 28 }} />;
+        return <Icon icon={Warning} weight="fill" color="yellow" size="4xl" />;
     }
-    return <Prohibit style={{ color: colors.iconDisabled, fontSize: 28 }} />;
+    return <Icon icon={Prohibit} color="iconDisabled" size="4xl" />;
 };
 
 export const getContractSummaryTitle = (state: DataContractState, summary: AssertionStatusSummary) => {

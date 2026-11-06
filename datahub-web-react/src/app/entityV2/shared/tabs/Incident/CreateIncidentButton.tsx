@@ -69,8 +69,9 @@ export const CreateIncidentButton = ({ privileges, setShowIncidentBuilder, setEn
                         disabled={!canEditIncidents}
                         data-testid={getTestId()}
                         className="create-incident-button"
+                        icon={{ icon: Plus }}
                     >
-                        <Plus size={14} /> {tc('create')}
+                        {tc('create')}
                     </CreateButton>
                 </Dropdown>
             ) : (
@@ -80,8 +81,9 @@ export const CreateIncidentButton = ({ privileges, setShowIncidentBuilder, setEn
                         disabled={!canEditIncidents}
                         data-testid={getTestId()}
                         className="create-incident-button"
+                        icon={{ icon: Plus }}
                     >
-                        <Plus size={14} /> {tc('create')}
+                        {tc('create')}
                     </CreateButton>
                 </Tooltip>
             )}

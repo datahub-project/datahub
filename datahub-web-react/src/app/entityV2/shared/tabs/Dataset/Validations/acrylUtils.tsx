@@ -1,3 +1,4 @@
+import { Icon } from '@components';
 import { Plugs } from '@phosphor-icons/react/dist/csr/Plugs';
 import i18next from 'i18next';
 import React from 'react';
@@ -11,13 +12,8 @@ import { GetDatasetAssertionsWithRunEventsQuery } from '@src/graphql/dataset.gen
 
 import { Assertion, AssertionResultType, AssertionType, EntityType } from '@types';
 
-const StyledApiOutlined = styled(Plugs)`
-    && {
-        margin: 0px;
-        padding: 0px;
-        margin-right: 8px;
-        font-size: 18px;
-    }
+const StyledApiOutlined = styled(Icon).attrs({ icon: Plugs, size: 'xl' })`
+    margin-right: 8px;
 `;
 
 const getStyledIconComponent = (type: AssertionType) => {

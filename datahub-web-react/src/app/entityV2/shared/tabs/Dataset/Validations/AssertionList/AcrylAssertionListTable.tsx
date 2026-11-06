@@ -67,9 +67,6 @@ export const AcrylAssertionListTable = ({
         if (record.groupName) {
             return 'group-header';
         }
-        if (record.urn === focusedAssertionUrn) {
-            return 'acryl-selected-table-row';
-        }
         return 'acryl-assertions-table-row';
     };
 
@@ -106,6 +103,7 @@ export const AcrylAssertionListTable = ({
                         rowClassName={rowClassName}
                         handleSortColumnChange={handleSortColumnChange}
                         rowKey="urn"
+                        focusedRowKey={focusedAssertionUrn}
                         rowDataTestId={() => 'assertion-row'}
                     />
                     <Pagination

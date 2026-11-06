@@ -1,7 +1,6 @@
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { useTheme } from 'styled-components';
 
 import {
     ActivityStatusText,
@@ -19,7 +18,6 @@ type TimelineContentProps = {
 };
 
 export default function IncidentActivityContent({ incidentActivities }: TimelineContentProps) {
-    const theme = useTheme();
     const { t } = useTranslation('entity.profile.incident');
     const { action, actor, time, message } = incidentActivities;
     const getUserName = useGetUserName();
@@ -53,8 +51,8 @@ export default function IncidentActivityContent({ incidentActivities }: Timeline
                         values={{ action }}
                     />
                 </Text>
-                <Text style={{ color: theme.colors.textSecondary }}>{getTimeFromNow(time)}</Text>
-                {message ? <Text style={{ color: theme.colors.textSecondary }}>{message}</Text> : null}
+                <Text color="textSecondary">{getTimeFromNow(time)}</Text>
+                {message ? <Text color="textSecondary">{message}</Text> : null}
             </ContentRow>
         </Content>
     );

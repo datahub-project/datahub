@@ -62,15 +62,10 @@ export const IncidentListTable = ({ incidentData, filter, refetch, privileges }:
         setExpandedGroupIds((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
     };
 
-    const rowClassName = (record) => {
-        if (record.groupName) {
-            return 'group-header';
-        }
-        if (record.urn === focusIncidentUrn) {
-            return 'acryl-selected-table-row';
-        }
-        return 'acryl-incident-table-row';
-    };
+    const rowClassName = (record) => (record.groupName ? 'group-header' : 'acryl-incident-table-row');
+
+    // Group rows have no urn; key them by group name so only incident rows can match the focused urn.
+    const getRowKey = (record) => record.urn ?? record.name;
 
     const onRowClick = (record) => {
         setFocusIncidentUrn(record.urn);
@@ -88,6 +83,8 @@ export const IncidentListTable = ({ incidentData, filter, refetch, privileges }:
                     data={groupBy ? getGroupData() : incidentData.incidents || []}
                     showHeader
                     isScrollable
+                    rowKey={getRowKey}
+                    focusedRowKey={focusIncidentUrn}
                     rowClassName={rowClassName}
                     handleSortColumnChange={({
                         sortColumn,
@@ -110,6 +107,8 @@ export const IncidentListTable = ({ incidentData, filter, refetch, privileges }:
                                     isBorderless
                                     isExpandedInnerTable
                                     onRowClick={onRowClick}
+                                    rowKey={getRowKey}
+                                    focusedRowKey={focusIncidentUrn}
                                     rowClassName={rowClassName}
                                     rowDataTestId={rowDataTestId}
                                 />
