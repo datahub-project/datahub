@@ -127,6 +127,71 @@ describe('Form', () => {
         expect(screen.getByTestId('watched')).toHaveTextContent('seeded');
     });
 
+    it('useWatch in a parent sees initialValues applied by a child Form', () => {
+        const Parent = () => {
+            const [form] = useForm();
+            const name = useWatch('name', form);
+            return (
+                <>
+                    <span data-testid="watched">{name}</span>
+                    <Form form={form} initialValues={{ name: 'orders' }}>
+                        <Form.Item name="name" trigger="setValue">
+                            <TextControl />
+                        </Form.Item>
+                    </Form>
+                </>
+            );
+        };
+        render(withTheme(<Parent />));
+
+        expect(screen.getByTestId('watched')).toHaveTextContent('orders');
+    });
+
+    it('applies initialValues from every Form that shares an instance', () => {
+        let form: FormInstance | undefined;
+        const Harness = () => {
+            const [instance] = useForm();
+            form = instance;
+            return (
+                <>
+                    <Form form={instance} initialValues={{ title: 'Links' }} />
+                    <Form form={instance} initialValues={{ url: 'https://example.com' }} />
+                </>
+            );
+        };
+        render(withTheme(<Harness />));
+
+        expect(form?.getFieldsValue()).toEqual({ title: 'Links', url: 'https://example.com' });
+    });
+
+    it('rejects whitespace-only input on optional fields with a whitespace rule', async () => {
+        let form: FormInstance | undefined;
+        const Harness = () => {
+            const [instance] = useForm();
+            form = instance;
+            return (
+                <Form form={instance} initialValues={{ email: '   ' }}>
+                    <Form.Item name="email" rules={[{ whitespace: true, message: 'Not blank' }]} trigger="setValue">
+                        <TextControl />
+                    </Form.Item>
+                </Form>
+            );
+        };
+        render(withTheme(<Harness />));
+
+        await act(async () => {
+            await expect(form?.validateFields()).rejects.toMatchObject({
+                errorFields: [{ name: ['email'], errors: ['Not blank'] }],
+            });
+        });
+    });
+
+    it('passes autoComplete to the form element', () => {
+        const { container } = render(withTheme(<Form autoComplete="off" />));
+
+        expect(container.querySelector('form')).toHaveAttribute('autocomplete', 'off');
+    });
+
     it('Form.List adds and removes rows with nested field names', async () => {
         let form: FormInstance | undefined;
         const Harness = () => {

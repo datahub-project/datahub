@@ -1,5 +1,5 @@
 import { Form } from '@components';
-import React, { useEffect } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
@@ -30,9 +30,6 @@ const DocumentationModal = () => {
 
     const nameValue = Form.useWatch('name', form);
     const contentValue = Form.useWatch('content', form);
-    // The alchemy Form seeds initial values (Form initialValues, Form.Item initialValue) without notifying
-    // watchers that already rendered, like the ones above. Notify once after mount so they pick them up.
-    useEffect(() => form.setFieldsValue({}), [form]);
 
     const isDisabled = !nameValue?.trim() || !contentValue?.trim();
 

@@ -73,6 +73,10 @@ export type FormProps = {
     children?: React.ReactNode;
     dataTestId?: string;
     id?: string;
+    /** Passed to the <form> element, e.g. `off` to suppress browser autofill. */
+    autoComplete?: string;
+    onKeyDown?: React.KeyboardEventHandler<HTMLFormElement>;
+    onKeyPress?: React.KeyboardEventHandler<HTMLFormElement>;
 };
 
 export type FormItemProps = {

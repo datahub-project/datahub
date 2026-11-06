@@ -66,17 +66,20 @@ function useStoreSelector<T>(store: FormStore, select: () => T): T {
     const lastRef = useRef(select());
     lastRef.current = select();
 
-    useEffect(
-        () =>
-            store.subscribe(() => {
-                const next = selectRef.current();
-                if (!Object.is(next, lastRef.current)) {
-                    lastRef.current = next;
-                    forceRender();
-                }
-            }),
-        [store],
-    );
+    useEffect(() => {
+        const check = () => {
+            const next = selectRef.current();
+            if (!Object.is(next, lastRef.current)) {
+                lastRef.current = next;
+                forceRender();
+            }
+        };
+        const unsubscribe = store.subscribe(check);
+        // Values can change between render and subscribing (e.g. a child Form applying
+        // initialValues, or a field registering its initialValue); catch up once.
+        check();
+        return unsubscribe;
+    }, [store]);
     return lastRef.current;
 }
 
@@ -128,10 +131,21 @@ function FormRoot({
     children,
     dataTestId,
     id,
+    autoComplete,
+    onKeyDown,
+    onKeyPress,
 }: FormProps) {
     const [instance] = useForm(form);
     const store = storeFor(instance);
-    store.initialize(initialValues);
+    // Apply initial values synchronously so this render's fields see them, and remember whether
+    // to tell watchers that rendered earlier (e.g. useWatch in a parent) once mounted.
+    const appliedInitialValuesRef = useRef<boolean | null>(null);
+    if (appliedInitialValuesRef.current === null) {
+        appliedInitialValuesRef.current = store.initialize(initialValues);
+    }
+    useEffect(() => {
+        if (appliedInitialValuesRef.current) store.refresh();
+    }, [store]);
     store.setCallbacks({ onValuesChange, onFieldsChange, onFinish, onFinishFailed });
 
     const context = useMemo(
@@ -143,6 +157,9 @@ function FormRoot({
         <FormContext.Provider value={context}>
             <FormElement
                 id={id}
+                autoComplete={autoComplete}
+                onKeyDown={onKeyDown}
+                onKeyPress={onKeyPress}
                 className={className}
                 style={style}
                 $layout={layout}

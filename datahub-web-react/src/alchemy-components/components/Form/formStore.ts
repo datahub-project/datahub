@@ -61,10 +61,9 @@ function measure(value: any): number | undefined {
 async function checkRule(rule: FormRule, value: any): Promise<string | null> {
     const fail = (fallback: string) => (typeof rule.message === 'string' ? rule.message : fallback);
 
-    if (rule.required) {
-        const blank = rule.whitespace && typeof value === 'string' && value.trim() === '';
-        if (isEmpty(value) || blank) return fail('This field is required');
-    }
+    const isBlank = rule.whitespace && typeof value === 'string' && value !== '' && value.trim() === '';
+    if (rule.required && (isEmpty(value) || isBlank)) return fail('This field is required');
+    if (isBlank) return fail('This field cannot be blank');
     if (!isEmpty(value)) {
         const size = measure(value);
         if (rule.len !== undefined && size !== undefined && size !== rule.len) return fail(`Must be ${rule.len}`);
@@ -108,8 +107,6 @@ export class FormStore {
 
     private callbacks: Callbacks = {};
 
-    private initialized = false;
-
     readonly instance: FormInstance;
 
     constructor() {
@@ -137,11 +134,27 @@ export class FormStore {
     }
 
     // Applies `initialValues` once, the first time a <Form> mounts with this store.
-    initialize(initialValues: FormValues | undefined) {
-        if (this.initialized) return;
-        this.initialized = true;
-        this.initialValues = initialValues ?? {};
-        this.values = { ...this.initialValues, ...this.values };
+    // Applies `initialValues` the first time each <Form> using this store mounts. Several forms can
+    // share one instance; later forms only fill in values that are still unset. Returns whether
+    // anything was applied, so the form can tell watchers that rendered before it to re-read.
+    initialize(initialValues: FormValues | undefined): boolean {
+        if (!initialValues) return false;
+        let applied = false;
+        Object.entries(initialValues).forEach(([name, value]) => {
+            if (this.values[name] === undefined) {
+                this.values = { ...this.values, [name]: value };
+                applied = true;
+            }
+            if (this.initialValues[name] === undefined) {
+                this.initialValues = { ...this.initialValues, [name]: value };
+            }
+        });
+        return applied;
+    }
+
+    /** Re-run every subscriber's selector, e.g. after values were set during render. */
+    refresh() {
+        this.notify();
     }
 
     subscribe(listener: Listener): () => void {
