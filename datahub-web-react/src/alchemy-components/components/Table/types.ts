@@ -68,6 +68,35 @@ export interface TableProps<T> extends TableHTMLAttributes<HTMLTableElement> {
     rowProps?: (record: T, index: number) => RowHTMLProps;
     /** Table width when it should scroll horizontally (e.g. 'max-content' or '1200px'). */
     scrollX?: string;
+    /**
+     * Renders only the rows near the viewport (plus spacer rows), for very long tables. The table
+     * scrolls inside a container of `height`; rows may differ in height and are measured as they render.
+     */
+    virtualized?: VirtualizedProps;
+    /** Imperative handle, e.g. to scroll a row into view. */
+    tableRef?: React.Ref<TableHandle>;
+}
+
+export interface VirtualizedProps {
+    /** Height of the scroll container: px number or any CSS length (e.g. '100%' of a sized parent). */
+    height: number | string;
+    /** Height assumed for rows that haven't been rendered yet, in px. Defaults to 48. */
+    estimatedRowHeight?: number;
+    /** Rows rendered beyond each edge of the viewport. Defaults to 8. */
+    overscan?: number;
+}
+
+export interface TableScrollOptions {
+    /** Where the row ends up: top of the body (default), centered, or the minimal scroll that shows it. */
+    align?: 'start' | 'center' | 'nearest';
+    behavior?: ScrollBehavior;
+}
+
+export interface TableHandle {
+    /** Scrolls to a row by its position among the displayed rows (tree rows flattened, collapsed children excluded). */
+    scrollToIndex: (index: number, options?: TableScrollOptions) => void;
+    /** Scrolls to a displayed row by its `rowKey`. Returns false if no displayed row has that key. */
+    scrollToRowKey: (key: string, options?: TableScrollOptions) => boolean;
 }
 
 export interface RowSelectionProps<T> {

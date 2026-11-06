@@ -1,8 +1,8 @@
 import { BADGE } from '@geometricpanda/storybook-addon-badges';
 import { Meta, StoryObj } from '@storybook/react';
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 
-import { SortingState } from '@components/components/Table/types';
+import { SortingState, TableHandle } from '@components/components/Table/types';
 
 import { AlignmentOptions } from '@src/alchemy-components/theme/config';
 
@@ -471,3 +471,73 @@ export const WithFixedColumnAndEllipsis = () => (
 export const WithEmptyState = () => (
     <Table columns={[{ title: 'Column 1', key: 'column1', dataIndex: 'column1' }]} data={[]} emptyState="No rows" />
 );
+
+type VirtualRow = { path: string; name: string; type: string; tags: string; children?: VirtualRow[] };
+
+// Every 7th row gets several wrapping tags, so rows differ in height.
+function buildVirtualRows(count: number): VirtualRow[] {
+    return Array.from({ length: count }, (_, i) => ({
+        path: `field_${i}`,
+        name: `field_${i}`,
+        type: i % 10 === 0 ? 'struct' : 'string',
+        tags: i % 7 === 0 ? 'pii, sensitive, customer-data, retained-90-days, gdpr' : 'pii',
+        children:
+            i % 10 === 0
+                ? Array.from({ length: 3 }, (__, j) => ({
+                      path: `field_${i}.child_${j}`,
+                      name: `child_${j}`,
+                      type: 'string',
+                      tags: '',
+                  }))
+                : undefined,
+    }));
+}
+
+// 5,000 rows (plus nested children) with only the rows near the viewport rendered.
+export const WithVirtualizedRows = () => {
+    const data = useMemo(() => buildVirtualRows(5000), []);
+    const tableRef = useRef<TableHandle>(null);
+    const [target, setTarget] = useState('2500');
+    return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '8px' }}>
+                <input value={target} onChange={(e) => setTarget(e.target.value)} />
+                <button type="button" onClick={() => tableRef.current?.scrollToIndex(Number(target))}>
+                    Scroll to index
+                </button>
+                <button
+                    type="button"
+                    onClick={() => tableRef.current?.scrollToRowKey(`field_${target}`, { align: 'center' })}
+                >
+                    Scroll to field_N
+                </button>
+            </div>
+            <Table
+                tableRef={tableRef}
+                virtualized={{ height: 480, estimatedRowHeight: 48 }}
+                scrollX="max-content"
+                rowKey="path"
+                expandable={{ childrenColumnName: 'children' }}
+                columns={[
+                    {
+                        title: 'Name',
+                        key: 'name',
+                        dataIndex: 'name',
+                        fixed: 'left',
+                        width: '200px',
+                        sorter: (a: VirtualRow, b: VirtualRow) => a.name.localeCompare(b.name),
+                    },
+                    { title: 'Type', key: 'type', dataIndex: 'type', width: '120px' },
+                    {
+                        title: 'Tags',
+                        key: 'tags',
+                        width: '160px',
+                        render: (record: VirtualRow) => <div style={{ whiteSpace: 'normal' }}>{record.tags}</div>,
+                    },
+                    { title: 'Path', key: 'path', dataIndex: 'path', width: '300px' },
+                ]}
+                data={data}
+            />
+        </div>
+    );
+};

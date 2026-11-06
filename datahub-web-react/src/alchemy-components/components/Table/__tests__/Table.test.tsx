@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import React from 'react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import React, { createRef } from 'react';
 import { ThemeProvider } from 'styled-components';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Table } from '@components/components/Table/Table';
-import { Column, SortingState, TableProps } from '@components/components/Table/types';
+import { Column, SortingState, TableHandle, TableProps } from '@components/components/Table/types';
+import { VIRTUAL_ROW_KEY_ATTRIBUTE } from '@components/components/Table/useVirtualRows';
 
 import themeV2 from '@conf/theme/themeV2';
 
@@ -170,5 +171,102 @@ describe('Table rows, columns and empty state', () => {
         const [cell] = screen.getAllByTestId('name');
         expect(cell.textContent).toBe('beta');
         expect(getComputedStyle(cell.firstElementChild as Element).textOverflow).toBe('ellipsis');
+    });
+});
+
+describe('Table virtualization', () => {
+    const ROW_HEIGHT = 30;
+    const VIEWPORT_HEIGHT = 300;
+    const LONG_LIST: Row[] = Array.from({ length: 1000 }, (_, i) => ({ id: `r${i}`, name: `row-${i}` }));
+    // jsdom has no layout: give body rows a height (per row key) and the scroll container a viewport.
+    let rowHeights: Record<string, number> = {};
+
+    beforeEach(() => {
+        rowHeights = {};
+        vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(VIEWPORT_HEIGHT);
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function getRect(this: Element) {
+            const key = this.getAttribute(VIRTUAL_ROW_KEY_ATTRIBUTE);
+            const height = key === null ? 0 : (rowHeights[key] ?? ROW_HEIGHT);
+            return { height, width: 0, top: 0, left: 0, bottom: height, right: 0, x: 0, y: 0, toJSON: () => ({}) };
+        });
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    function renderVirtualized(props: Partial<TableProps<Row>> = {}) {
+        const tableRef = createRef<TableHandle>();
+        const result = renderTable({
+            data: LONG_LIST,
+            virtualized: { height: VIEWPORT_HEIGHT, estimatedRowHeight: ROW_HEIGHT, overscan: 2 },
+            tableRef,
+            ...props,
+        });
+        const container = result.container.querySelector('table')?.parentElement as HTMLElement;
+        let scrollTop = 0;
+        Object.defineProperty(container, 'scrollTop', {
+            configurable: true,
+            get: () => scrollTop,
+            set: (value: number) => {
+                scrollTop = value;
+            },
+        });
+        return { ...result, tableRef, container };
+    }
+
+    it('renders only a window of rows for a long list', () => {
+        renderVirtualized();
+        const names = visibleNames();
+        expect(names[0]).toBe('row-0');
+        expect(names.length).toBeLessThan(20);
+        expect(screen.queryByText('row-999')).toBeNull();
+        expect(screen.getByTestId('table-virtual-spacer')).toBeInTheDocument();
+    });
+
+    it('renders later rows when scrolled', () => {
+        const { container } = renderVirtualized();
+        container.scrollTop = 100 * ROW_HEIGHT;
+        fireEvent.scroll(container);
+        expect(screen.getByText('row-100')).toBeInTheDocument();
+        expect(screen.queryByText('row-0')).toBeNull();
+    });
+
+    it('scrollToIndex brings a row into view, using measured row heights', () => {
+        rowHeights = { r1: 90 };
+        const { tableRef, container } = renderVirtualized();
+        act(() => tableRef.current?.scrollToIndex(5));
+        // Row 1 was rendered and measured at 90px; the rows before index 5 add up to 4 * 30 + 90.
+        expect(container.scrollTop).toBe(4 * ROW_HEIGHT + 90);
+
+        act(() => tableRef.current?.scrollToIndex(500));
+        expect(screen.getByText('row-500')).toBeInTheDocument();
+        expect(screen.queryByText('row-0')).toBeNull();
+        expect(container.scrollTop).toBe(499 * ROW_HEIGHT + 90);
+    });
+
+    it('expands tree rows and scrolls to a nested row by key', () => {
+        const tree: Row[] = LONG_LIST.map((row) =>
+            row.id === 'r600' ? { ...row, children: [{ id: 'r600.child', name: 'row-600-child' }] } : row,
+        );
+        const { tableRef } = renderVirtualized({ data: tree, expandable: { childrenColumnName: 'children' } });
+        expect(tableRef.current?.scrollToRowKey('r600.child')).toBe(false);
+
+        act(() => {
+            tableRef.current?.scrollToRowKey('r600');
+        });
+        fireEvent.click(screen.getByTestId('table-row-expand-icon'));
+        expect(screen.getByText('row-600-child')).toBeInTheDocument();
+
+        act(() => {
+            expect(tableRef.current?.scrollToRowKey('r600.child', { align: 'nearest' })).toBe(true);
+        });
+        expect(screen.getByText('row-600-child')).toBeInTheDocument();
+    });
+
+    it('renders every row when not virtualized', () => {
+        renderTable({ data: LONG_LIST.slice(0, 50) });
+        expect(visibleNames()).toHaveLength(50);
+        expect(screen.queryByTestId('table-virtual-spacer')).toBeNull();
     });
 });
