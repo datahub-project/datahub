@@ -1,8 +1,8 @@
 import { grey } from '@ant-design/colors';
 import { ApolloError } from '@apollo/client';
-import { Button, Divider, Text, toast } from '@components';
+import { Button, ClampedText, Divider, Text, TextArea, toast } from '@components';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
-import { Typography } from 'antd';
 import ColorHash from 'color-hash';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChromePicker } from 'react-color';
@@ -170,7 +170,75 @@ const OwnersContainer = styled.div`
     gap: 4px;
 `;
 
-const { Paragraph } = Typography;
+const DescriptionRow = styled.div`
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 5px 0px;
+`;
+
+const DescriptionText = styled(ClampedText)`
+    font-size: 12px;
+    line-height: 15px;
+`;
+
+type EditableDescriptionProps = {
+    value: string;
+    onSave: (value: string) => void;
+    emptyText: React.ReactNode;
+};
+
+// Inline-editable description: Enter or blur saves, Escape cancels.
+function EditableDescription({ value, onSave, emptyText }: EditableDescriptionProps) {
+    const { t: tcActions } = useTranslation('common.actions');
+    const [isEditing, setIsEditing] = useState(false);
+    const [draft, setDraft] = useState(value);
+
+    const startEditing = () => {
+        setDraft(value);
+        setIsEditing(true);
+    };
+
+    const save = () => {
+        setIsEditing(false);
+        onSave(draft.trim());
+    };
+
+    if (isEditing) {
+        return (
+            <TextArea
+                autoFocus
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={save}
+                onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                        setIsEditing(false);
+                    } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                        e.preventDefault();
+                        save();
+                    }
+                }}
+            />
+        );
+    }
+
+    return (
+        <DescriptionRow>
+            <DescriptionText type="div" lineClamp={2} expandable={{ expandLabel: tcActions('readMore') }}>
+                {value || emptyText}
+            </DescriptionText>
+            <Button
+                variant="text"
+                color="gray"
+                size="sm"
+                icon={{ icon: PencilSimple }}
+                aria-label={tcActions('edit')}
+                onClick={startEditing}
+            />
+        </DescriptionRow>
+    );
+}
 
 type Props = {
     urn: string;
@@ -194,7 +262,6 @@ const generateColor = new ColorHash({
 export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSearchResults, renderActions }: Props) {
     const { t } = useTranslation('shared.tags');
     const { t: tcFeedback } = useTranslation('common.feedback');
-    const { t: tcActions } = useTranslation('common.actions');
     const { t: tcLabels } = useTranslation('common.labels');
     const history = useHistory();
     const entityRegistry = useEntityRegistry();
@@ -373,13 +440,11 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
             <Divider />
             {/* Tag Description */}
             <DescriptionLabel>{t('about')}</DescriptionLabel>
-            <Paragraph
-                style={{ fontSize: '12px', lineHeight: '15px', padding: '5px 0px' }}
-                editable={{ onChange: handleSaveDescription }}
-                ellipsis={{ rows: 2, expandable: true, symbol: tcActions('readMore') }}
-            >
-                {updatedDescription || <EmptyValue>{tcLabels('none')}</EmptyValue>}
-            </Paragraph>
+            <EditableDescription
+                value={updatedDescription}
+                onSave={handleSaveDescription}
+                emptyText={<EmptyValue>{tcLabels('none')}</EmptyValue>}
+            />
             <Divider />
             {/* Tag Charts, Datasets and Owners */}
             <DetailsLayout>

@@ -1,10 +1,9 @@
-import type { ItemType } from 'antd/lib/menu/hooks/useItems';
 import React, { useMemo } from 'react';
 import styled from 'styled-components';
 
 import OptionsDropdownMenu from '@app/searchV2/filters/OptionsDropdownMenu';
 import { FilterValue, TimeBucketFilterField } from '@app/searchV2/filters/types';
-import { OptionMenu } from '@app/searchV2/filters/value/styledComponents';
+import { OptionMenu, OptionMenuItem } from '@app/searchV2/filters/value/styledComponents';
 import dayjs from '@utils/dayjs';
 
 const FilterOptionWrapper = styled.div`
@@ -35,7 +34,7 @@ interface Props {
 export default function TimeBucketMenu({ field, values, type = 'card', onChangeValues, onApply, className }: Props) {
     const filterMenuOptions = useMemo(
         () =>
-            field.options.map(({ label, startOffsetMillis }): ItemType => {
+            field.options.map(({ label, startOffsetMillis }): OptionMenuItem => {
                 const timestamp = dayjs()
                     .subtract(startOffsetMillis, 'milliseconds')
                     .startOf('day')

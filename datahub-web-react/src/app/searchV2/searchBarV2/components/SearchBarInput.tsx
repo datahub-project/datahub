@@ -1,5 +1,4 @@
 import { XCircle } from '@phosphor-icons/react/dist/csr/XCircle';
-import { InputRef } from 'antd';
 import React, { forwardRef, useCallback, useEffect, useState } from 'react';
 import styled from 'styled-components';
 
@@ -8,6 +7,8 @@ import ViewSelectButtonWithPopover from '@app/entityV2/view/select/ViewSelectBut
 import { V2_SEARCH_BAR_VIEWS } from '@app/onboarding/configV2/HomePageOnboardingConfig';
 import { Icon, SearchBar, radius, transition } from '@src/alchemy-components';
 import { useShowNavBarRedesign } from '@src/app/useShowNavBarRedesign';
+
+type InputRef = React.ElementRef<typeof SearchBar>;
 
 const StyledSearchBar = styled(SearchBar)<{ $isShowNavBarRedesign?: boolean }>`
     border-width: 2px !important;

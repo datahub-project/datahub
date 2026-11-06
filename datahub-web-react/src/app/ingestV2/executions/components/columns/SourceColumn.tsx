@@ -1,12 +1,13 @@
-import { Typography } from 'antd';
+import { OverflowText } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import { ExecutionRequestRecord } from '@app/ingestV2/executions/types';
 import { NameColumn } from '@app/ingestV2/source/IngestionSourceTableColumns';
 
-const TextContainer = styled(Typography.Text)`
+const TextContainer = styled(OverflowText)`
+    white-space: nowrap;
     color: ${(props) => props.theme.colors.textSecondary};
 `;
 
@@ -16,7 +17,6 @@ interface Props {
 }
 
 export default function SourceColumn({ record, navigateToSource }: Props) {
-    const theme = useTheme();
     const { t } = useTranslation('ingestion');
 
     if (record.type && record.name) {
@@ -24,15 +24,7 @@ export default function SourceColumn({ record, navigateToSource }: Props) {
     }
 
     return (
-        <TextContainer
-            ellipsis={{
-                tooltip: {
-                    title: record.name,
-                    overlayInnerStyle: { color: theme.colors.textSecondary },
-                    showArrow: false,
-                },
-            }}
-        >
+        <TextContainer tooltip={record.name} showArrow={false}>
             {t('executions.deletedSource')}
         </TextContainer>
     );

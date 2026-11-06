@@ -1,5 +1,4 @@
-import { Text } from '@components';
-import { Typography } from 'antd';
+import { OverflowText, Text } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
@@ -13,6 +12,10 @@ import { getParentEntities } from '@app/searchV2/filters/utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity, EntityType } from '@types';
+
+const EntityName = styled(OverflowText)`
+    white-space: nowrap;
+`;
 
 const AutoCompleteEntityWrapper = styled.div`
     display: flex;
@@ -112,12 +115,12 @@ export default function AutoCompleteEntity({ query, entity, siblings, hasParentT
                             {showParentEntities && <ParentEntities parentEntities={parentEntities} />}
                         </ItemHeader>
                     )}
-                    <Typography.Text ellipsis={hasParentTooltip ? {} : { tooltip: { title: displayName } }}>
+                    <EntityName tooltip={displayName} showTooltip={!hasParentTooltip}>
                         <Text type="span" size="inherit" weight="semiBold">
                             {matchedText}
                         </Text>
                         {unmatchedText}
-                    </Typography.Text>
+                    </EntityName>
                 </SuggestionText>
             </ContentWrapper>
             {subtype && <Subtype>{subtype.toLocaleLowerCase()}</Subtype>}

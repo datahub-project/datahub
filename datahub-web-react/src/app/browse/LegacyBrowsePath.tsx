@@ -1,8 +1,8 @@
+import { Breadcrumb } from '@components';
 import { Eye } from '@phosphor-icons/react/dist/csr/Eye';
 import { GitFork } from '@phosphor-icons/react/dist/csr/GitFork';
-import { Breadcrumb, Row } from 'antd';
 import React, { ComponentProps } from 'react';
-import { Link, useHistory, useLocation } from 'react-router-dom';
+import { useHistory, useLocation } from 'react-router-dom';
 import styled from 'styled-components';
 
 import { navigateToLineageUrl } from '@app/lineageV3/utils/navigateToLineageUrl';
@@ -45,7 +45,7 @@ const HoverableGitFork = styled(({ $isSelected: _, ...props }: HoverableIconProp
     transform: rotate(90deg);
 `;
 
-const BrowseRow = styled(Row)`
+const BrowseRow = styled.div`
     padding: 10px 100px;
     border-bottom: 1px solid ${(props) => props.theme.colors.border};
     background-color: ${(props) => props.theme.colors.bg};
@@ -68,28 +68,27 @@ export const LegacyBrowsePath = ({ type, path, lineageSupported, isProfilePage, 
 
     const baseBrowsePath = `${PageRoutes.BROWSE}/${entityRegistry.getPathName(type)}`;
 
-    const pathCrumbs = path.map((part, index) => (
-        <Breadcrumb.Item key={`${part || index}`}>
-            <Link
-                to={
-                    (isProfilePage && index === path.length - 1) || !isBrowsable
-                        ? '#'
-                        : `${baseBrowsePath}/${createPartialPath(path.slice(0, index + 1))}`
-                }
-            >
-                {part}
-            </Link>
-        </Breadcrumb.Item>
-    ));
+    const pathCrumbs = path.map((part, index) => ({
+        key: `${index}-${part}`,
+        label: part,
+        href:
+            (isProfilePage && index === path.length - 1) || !isBrowsable
+                ? '#'
+                : `${baseBrowsePath}/${createPartialPath(path.slice(0, index + 1))}`,
+    }));
 
     return (
         <BrowseRow>
-            <Breadcrumb style={{ fontSize: '16px' }}>
-                <Breadcrumb.Item>
-                    <Link to={isBrowsable ? baseBrowsePath : '#'}>{entityRegistry.getCollectionName(type)}</Link>
-                </Breadcrumb.Item>
-                {pathCrumbs}
-            </Breadcrumb>
+            <Breadcrumb
+                items={[
+                    {
+                        key: 'collection',
+                        label: entityRegistry.getCollectionName(type),
+                        href: isBrowsable ? baseBrowsePath : '#',
+                    },
+                    ...pathCrumbs,
+                ]}
+            />
             {lineageSupported && (
                 <LineageIconGroup>
                     <HoverableEye

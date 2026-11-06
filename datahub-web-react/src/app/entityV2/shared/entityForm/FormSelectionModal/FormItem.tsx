@@ -95,7 +95,7 @@ export default function FormItem({ formAssociation, selectFormUrn }: Props) {
                 </FormInfoWrapper>
             </div>
             <Tooltip title={!isUserAssigned ? t('notAssignedTooltip') : undefined}>
-                <WhiteButton type="primary" onClick={() => selectFormUrn(form.urn)} disabled={!isUserAssigned}>
+                <WhiteButton variant="outline" onClick={() => selectFormUrn(form.urn)} disabled={!isUserAssigned}>
                     {isComplete && tc('view')}
                     {!isComplete && <>{showVerificationInfo ? t('verify') : t('statusComplete')}</>}
                 </WhiteButton>

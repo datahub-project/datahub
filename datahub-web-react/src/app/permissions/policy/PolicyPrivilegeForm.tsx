@@ -1,5 +1,4 @@
-import { Text } from '@components';
-import { Form } from 'antd';
+import { Form, Text } from '@components';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -384,7 +383,7 @@ export default function PolicyPrivilegeForm({
     return (
         <PrivilegesForm layout="vertical">
             {showResourceFilterInput && (
-                <Form.Item label={<Text weight="bold">{t('privilegeForm.resourceTypeLabel')}</Text>} labelAlign="right">
+                <Form.Item label={<Text weight="bold">{t('privilegeForm.resourceTypeLabel')}</Text>}>
                     <DescriptionParagraph type="p" color="textSecondary">
                         <Trans t={t} i18nKey="privilegeForm.resourceTypeDescription" components={{ bold: <b /> }} />
                     </DescriptionParagraph>

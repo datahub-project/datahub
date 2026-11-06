@@ -1,5 +1,4 @@
 import { X } from '@phosphor-icons/react/dist/csr/X';
-import Text from 'antd/lib/typography/Text';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -7,7 +6,7 @@ import styled from 'styled-components/macro';
 import { DEFAULT_SYSTEM_ACTOR_URNS } from '@app/entityV2/shared/constants';
 import UserAvatar from '@app/lineageV3/manualLineage/UserAvatar';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Icon } from '@src/alchemy-components';
+import { Icon, OverflowText } from '@src/alchemy-components';
 
 import { CorpUser, Entity } from '@types';
 
@@ -29,7 +28,9 @@ const NameAndLogoWrapper = styled.span`
     max-width: 85%;
 `;
 
-const EntityName = styled(Text)`
+const EntityName = styled(OverflowText)`
+    min-width: 0;
+    white-space: nowrap;
     font-size: 14px;
     font-weight: bold;
 `;
@@ -60,9 +61,7 @@ export default function EntityEdge({ entity, removeEntity, createdOn, createdAct
         <EntityItem data-testid="lineage-entity-item">
             <NameAndLogoWrapper>
                 {platformLogoUrl && <PlatformLogo src={platformLogoUrl} alt={t('manualLineage.platformLogoAlt')} />}{' '}
-                <EntityName ellipsis={{ tooltip: entityRegistry.getDisplayName(entity.type, entity) }}>
-                    {entityRegistry.getDisplayName(entity.type, entity)}
-                </EntityName>
+                <EntityName text={entityRegistry.getDisplayName(entity.type, entity)} />
             </NameAndLogoWrapper>
             <AvatarWrapper>
                 {shouldDisplayAvatar && (

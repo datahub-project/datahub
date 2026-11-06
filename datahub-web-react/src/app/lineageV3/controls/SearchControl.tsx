@@ -1,9 +1,8 @@
-import { Button } from '@components';
+import { Button, SearchBar } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { X } from '@phosphor-icons/react/dist/csr/X';
-import { Input, InputRef } from 'antd';
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDebounce } from 'react-use';
@@ -19,11 +18,13 @@ const StyledPanel = styled(Panel)`
     margin-top: 20px;
 `;
 
-const StyledInput = styled(Input)<{ width: number }>`
+type SearchInputRef = React.ElementRef<typeof SearchBar>;
+
+const StyledInput = styled(SearchBar)`
     ${inputContainerStyles};
     min-width: 50px;
     min-height: 50px;
-    width: ${({ width }) => width}px;
+    width: ${({ width }) => width};
 
     display: flex;
     align-items: center;
@@ -55,7 +56,7 @@ export default function SearchControl() {
     const { searchQuery, setSearchQuery, setSearchedEntity } = useContext(LineageVisualizationContext);
     const [isFocused, setIsFocused] = useState(false);
 
-    const inputRef = useRef<InputRef>(null);
+    const inputRef = useRef<SearchInputRef>(null);
     useCaptureKeyboardSearch(inputRef, setIsFocused);
 
     const matchedNodes = useComputeMatchedNodes();
@@ -89,13 +90,15 @@ export default function SearchControl() {
             <StyledInput
                 ref={inputRef}
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(value) => setSearchQuery(value)}
                 onPressEnter={(e) => {
                     if (e.shiftKey) prev();
                     else next();
                 }}
-                placeholder={isOpen ? t('controls.search.placeholder') : undefined}
-                width={isOpen || isOpenDelayed ? 250 : 40}
+                placeholder={isOpen ? t('controls.search.placeholder') : ''}
+                width={isOpen || isOpenDelayed ? '250px' : '40px'}
+                height="50px"
+                allowClear={false}
                 prefix={isOpen ? <OpenSearchIcon /> : <ClosedSearchIcon />}
                 suffix={
                     isOpen &&
@@ -161,7 +164,7 @@ function useAssignSearchedEntity(matchedNodes: string[]) {
     return searchIndex;
 }
 
-function useCaptureKeyboardSearch(inputRef: React.RefObject<InputRef>, setIsFocused: (value: boolean) => void) {
+function useCaptureKeyboardSearch(inputRef: React.RefObject<SearchInputRef>, setIsFocused: (value: boolean) => void) {
     const { isFocused } = useContext(LineageVisualizationContext);
 
     const handleKeyPress = useCallback(
