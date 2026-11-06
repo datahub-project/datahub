@@ -1,10 +1,9 @@
-import { toast } from '@components';
+import { Pill, toast } from '@components';
 import { Globe } from '@phosphor-icons/react/dist/csr/Globe';
-import { Tag } from 'antd';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import React, { useState } from 'react';
-import Highlight from 'react-highlighter';
 import { useTranslation } from 'react-i18next';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import { useHasMatchedFieldByUrn } from '@app/search/context/SearchResultContext';
 import { MatchedFieldName } from '@app/search/matches/constants';
@@ -15,15 +14,16 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 import { useRemoveBusinessAttributeMutation } from '@graphql/mutations.generated';
 import { BusinessAttributeAssociation, EntityType } from '@types';
 
-const StyledAttribute = styled(Tag)<{ fontSize?: number; highlightAttribute?: boolean }>`
+const StyledAttribute = styled(Pill)<{ $highlightAttribute?: boolean }>`
+    cursor: pointer;
+    white-space: normal;
     &&& {
         ${(props) =>
-            props.highlightAttribute &&
+            props.$highlightAttribute &&
             `background: ${props.theme.colors.bgSurfaceBrand};
             border: 1px solid ${props.theme.colors.borderBrand};
         `}
     }
-    ${(props) => props.fontSize && `font-size: ${props.fontSize}px;`}
 `;
 
 interface Props {
@@ -31,6 +31,7 @@ interface Props {
     entityUrn?: string;
     canRemove?: boolean;
     readOnly?: boolean;
+    /** No longer rendered: the alchemy Pill label is plain text. Kept so callers don't break. */
     highlightText?: string;
     fontSize?: number;
     onOpenModal?: () => void;
@@ -41,7 +42,7 @@ export default function AttributeContent({
     businessAttribute,
     canRemove,
     readOnly,
-    highlightText,
+    highlightText: _highlightText,
     fontSize,
     onOpenModal,
     entityUrn,
@@ -49,8 +50,6 @@ export default function AttributeContent({
 }: Props) {
     const { t } = useTranslation('shared.business-attribute');
     const { t: tc } = useTranslation('common.actions');
-    const theme = useTheme();
-    const highlightMatchStyle = { background: theme.colors.bgHighlight, padding: '0' };
     const entityRegistry = useEntityRegistry();
     const [removeBusinessAttributeMutation] = useRemoveBusinessAttributeMutation();
     const highlightAttribute = useHasMatchedFieldByUrn(
@@ -101,20 +100,19 @@ export default function AttributeContent({
     return (
         <>
             <StyledAttribute
-                style={{ cursor: 'pointer', whiteSpace: 'normal' }}
-                closable={canRemove && !readOnly}
-                onClose={(e) => {
+                label={entityRegistry.getDisplayName(
+                    EntityType.BusinessAttribute,
+                    businessAttribute?.businessAttribute,
+                )}
+                customIconRenderer={() => <Globe style={{ marginRight: '4px' }} />}
+                customStyle={fontSize ? { fontSize } : undefined}
+                rightIcon={canRemove && !readOnly ? X : undefined}
+                onClickRightIcon={(e) => {
                     e.preventDefault();
                     removeAttribute(businessAttribute as BusinessAttributeAssociation);
                 }}
-                fontSize={fontSize}
-                highlightAttribute={highlightAttribute}
-            >
-                <Globe style={{ marginRight: '4px' }} />
-                <Highlight style={{ marginLeft: 0 }} matchStyle={highlightMatchStyle} search={highlightText}>
-                    {entityRegistry.getDisplayName(EntityType.BusinessAttribute, businessAttribute?.businessAttribute)}
-                </Highlight>
-            </StyledAttribute>
+                $highlightAttribute={highlightAttribute}
+            />
             {!!attributeToRemove && (
                 <StopPropagation>
                     <ConfirmationModal

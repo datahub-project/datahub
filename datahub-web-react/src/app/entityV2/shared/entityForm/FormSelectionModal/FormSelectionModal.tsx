@@ -1,5 +1,6 @@
-import { Modal } from 'antd';
+import { Modal } from '@components';
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 
 import FormSelector from '@app/entityV2/shared/entityForm/FormSelectionModal/FormSelector';
 
@@ -14,8 +15,14 @@ export default function FormSelectionModal({
     hideFormSelectionModal,
     selectFormUrn,
 }: Props) {
+    const { t } = useTranslation('entity.form');
     return (
-        <Modal open={isFormSelectionModalVisible} onCancel={hideFormSelectionModal} footer={null}>
+        <Modal
+            title={t('selectFormTitle')}
+            open={isFormSelectionModalVisible}
+            onCancel={hideFormSelectionModal}
+            footer={null}
+        >
             <FormSelector selectFormUrn={selectFormUrn} />
         </Modal>
     );

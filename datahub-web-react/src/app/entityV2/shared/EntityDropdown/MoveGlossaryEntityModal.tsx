@@ -1,4 +1,3 @@
-import { Form } from 'antd';
 import React, { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -9,14 +8,10 @@ import { useGlossaryEntityData } from '@app/entityV2/shared/GlossaryEntityContex
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { getGlossaryRootToUpdate, getParentNodeToUpdate, updateGlossarySidebar } from '@app/glossaryV2/utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Modal, Text, toast } from '@src/alchemy-components';
+import { Form, Modal, Text, toast } from '@src/alchemy-components';
 
 import { useUpdateParentNodeMutation } from '@graphql/glossary.generated';
 import { Entity, EntityType } from '@types';
-
-const StyledItem = styled(Form.Item)`
-    margin-bottom: 0;
-`;
 
 const OptionalWrapper = styled.span`
     font-weight: normal;
@@ -116,13 +111,13 @@ function MoveGlossaryEntityModal({ onClose, urn, entityData, entityType }: Props
                         </Text>
                     }
                 >
-                    <StyledItem name="parent">
+                    <Form.Item name="parent" noStyle>
                         <NodeParentSelect
                             selectedParentUrn={selectedParentUrn}
                             setSelectedParentUrn={setSelectedParentUrn}
                             isMoving
                         />
-                    </StyledItem>
+                    </Form.Item>
                 </Form.Item>
             </Form>
         </Modal>

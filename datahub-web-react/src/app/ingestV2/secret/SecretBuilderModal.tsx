@@ -1,11 +1,10 @@
-import { Form, Input } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { SecretBuilderState } from '@app/ingestV2/secret/types';
 import { useEnterKeyListener } from '@app/sharedV2/useEnterKeyListener';
-import { Modal, Text } from '@src/alchemy-components';
+import { Form, Input, Modal, Text, TextArea } from '@src/alchemy-components';
 
 const NAME_FIELD_NAME = 'name';
 const DESCRIPTION_FIELD_NAME = 'description';
@@ -13,6 +12,13 @@ const VALUE_FIELD_NAME = 'value';
 
 const HelpText = styled(Text)`
     margin-bottom: 1em;
+`;
+
+// Nested under a labelled item, so it should not add its own bottom spacing.
+const FieldItem = styled(Form.Item)`
+    && {
+        margin-bottom: 0;
+    }
 `;
 
 type Props = {
@@ -119,8 +125,8 @@ export const SecretBuilderModal = ({ initialState, editSecret, open, onSubmit, o
                     }
                 >
                     <HelpText>{t('secret.nameHelp')}</HelpText>
-                    <Form.Item
-                        data-testid="secret-modal-name-input"
+                    <FieldItem
+                        dataTestId="secret-modal-name-input"
                         name={NAME_FIELD_NAME}
                         rules={[
                             {
@@ -134,10 +140,10 @@ export const SecretBuilderModal = ({ initialState, editSecret, open, onSubmit, o
                                 message: t('secret.namePattern'),
                             },
                         ]}
-                        hasFeedback
+                        trigger="setValue"
                     >
-                        <Input placeholder={t('secret.namePlaceholder')} disabled={editSecret !== undefined} />
-                    </Form.Item>
+                        <Input placeholder={t('secret.namePlaceholder')} isDisabled={editSecret !== undefined} />
+                    </FieldItem>
                 </Form.Item>
                 <Form.Item
                     label={
@@ -147,8 +153,8 @@ export const SecretBuilderModal = ({ initialState, editSecret, open, onSubmit, o
                     }
                 >
                     <HelpText>{t('secret.valueHelp')}</HelpText>
-                    <Form.Item
-                        data-testid="secret-modal-value-input"
+                    <FieldItem
+                        dataTestId="secret-modal-value-input"
                         name={VALUE_FIELD_NAME}
                         rules={[
                             {
@@ -158,10 +164,9 @@ export const SecretBuilderModal = ({ initialState, editSecret, open, onSubmit, o
                             // { whitespace: true },
                             { min: 1 },
                         ]}
-                        hasFeedback
                     >
-                        <Input.TextArea placeholder={t('secret.valuePlaceholder')} autoComplete="false" />
-                    </Form.Item>
+                        <TextArea placeholder={t('secret.valuePlaceholder')} autoComplete="false" />
+                    </FieldItem>
                 </Form.Item>
                 <Form.Item
                     label={
@@ -171,14 +176,13 @@ export const SecretBuilderModal = ({ initialState, editSecret, open, onSubmit, o
                     }
                 >
                     <HelpText>{t('secret.descriptionHelp')}</HelpText>
-                    <Form.Item
-                        data-testid="secret-modal-description-input"
+                    <FieldItem
+                        dataTestId="secret-modal-description-input"
                         name={DESCRIPTION_FIELD_NAME}
                         rules={[{ whitespace: true }, { min: 1, max: 500 }]}
-                        hasFeedback
                     >
-                        <Input.TextArea placeholder={t('secret.descriptionPlaceholder')} />
-                    </Form.Item>
+                        <TextArea placeholder={t('secret.descriptionPlaceholder')} />
+                    </FieldItem>
                 </Form.Item>
             </Form>
         </Modal>

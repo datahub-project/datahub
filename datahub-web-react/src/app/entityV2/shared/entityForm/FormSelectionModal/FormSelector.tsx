@@ -1,4 +1,4 @@
-import { Divider } from 'antd';
+import { Divider } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -11,18 +11,14 @@ const FormSelectorWrapper = styled.div`
     font-size: 14px;
 `;
 
-const HeaderText = styled.div`
-    font-size: 16px;
-    font-weight: 600;
-    margin-bottom: 8px;
-`;
-
 const Subheader = styled.div`
     margin-bottom: 8px;
 `;
 
 const StyledDivider = styled(Divider)`
-    margin: 8px 0;
+    && {
+        margin: 8px 0;
+    }
 `;
 
 interface Props {
@@ -36,7 +32,6 @@ export default function FormSelector({ selectFormUrn }: Props) {
 
     return (
         <FormSelectorWrapper>
-            <HeaderText>{t('selectFormTitle')}</HeaderText>
             <Subheader>{t('selectFormDescription')}</Subheader>
             {formAssociations.map((formAssociation, index) => (
                 <div key={formAssociation.form.urn}>

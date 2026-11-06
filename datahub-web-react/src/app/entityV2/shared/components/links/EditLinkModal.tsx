@@ -1,4 +1,4 @@
-import { Form } from 'antd';
+import { Form } from '@components';
 import React, { useCallback } from 'react';
 
 import AddEditLinkModal from '@app/entityV2/shared/components/links/AddEditLinkModal';
@@ -17,12 +17,12 @@ interface Props {
 export function EditLinkModal({ link, onClose }: Props) {
     const isDocumentationFileUploadV1Enabled = useIsDocumentationFileUploadV1Enabled();
     const { handleUpdateLink, showInAssetPreview, setShowInAssetPreview } = useLinkUtils(link);
-    const [form] = Form.useForm<LinkFormData>();
+    const [form] = Form.useForm();
 
     const handleUpdate = useCallback(() => {
         if (link) {
             form.validateFields()
-                .then((values) => handleUpdateLink(values))
+                .then((values) => handleUpdateLink(values as LinkFormData))
                 .then(() => onClose());
         }
     }, [handleUpdateLink, onClose, link, form]);

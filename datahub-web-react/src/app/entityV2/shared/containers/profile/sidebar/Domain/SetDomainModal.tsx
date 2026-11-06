@@ -1,5 +1,4 @@
-import { Form, Select } from 'antd';
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import domainAutocompleteOptions from '@app/domainV2/DomainAutocompleteOptions';
@@ -13,7 +12,7 @@ import { getReloadableKeyType } from '@app/sharedV2/reloadableContext/utils';
 import { BrowserWrapper } from '@app/sharedV2/tags/BrowserWrapper';
 import { useEnterKeyListener } from '@app/sharedV2/useEnterKeyListener';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { EmptyState, Modal, toast } from '@src/alchemy-components';
+import { AutoComplete, EmptyState, Input, Modal, toast } from '@src/alchemy-components';
 import analytics, { EntityActionType, EventType } from '@src/app/analytics';
 import { getModalDomContainer } from '@src/utils/focus';
 
@@ -43,7 +42,8 @@ export const SetDomainModal = ({ urns, onCloseModal, refetch, defaultValue, onOk
     const entityRegistry = useEntityRegistry();
     const { entityType } = useEntityContext();
     const [isFocusedOnInput, setIsFocusedOnInput] = useState(false);
-    const [inputValue, setInputValue] = useState('');
+    // Text typed into the search input; undefined while not searching, so the input shows the selected domain.
+    const [inputValue, setInputValue] = useState<string | undefined>();
     const [selectedDomain, setSelectedDomain] = useState<SelectedDomain | undefined>(
         defaultValue
             ? {
@@ -57,11 +57,10 @@ export const SetDomainModal = ({ urns, onCloseModal, refetch, defaultValue, onOk
     const domainSearchResults: Entity[] = domainSearchData?.autoComplete?.entities || [];
 
     const [batchSetDomainMutation] = useBatchSetDomainMutation();
-    const inputEl = useRef(null);
-    const isShowingDomainNavigator = !inputValue && isFocusedOnInput;
+    const isShowingDomainNavigator = !inputValue?.trim() && isFocusedOnInput;
 
     const onModalClose = () => {
-        setInputValue('');
+        setInputValue(undefined);
         setSelectedDomain(undefined);
         onCloseModal();
     };
@@ -80,12 +79,12 @@ export const SetDomainModal = ({ urns, onCloseModal, refetch, defaultValue, onOk
         }
     };
 
-    const domainResult = !inputValue.length ? [] : domainSearchResults;
+    const domainResult = !inputValue?.trim() ? [] : domainSearchResults;
 
     const onSelectDomain = (newUrn: string) => {
-        if (inputEl && inputEl.current) {
-            (inputEl.current as any).blur();
-        }
+        (document.activeElement as HTMLElement | null)?.blur();
+        setIsFocusedOnInput(false);
+        setInputValue(undefined);
         const filteredDomains = domainResult?.filter((entity) => entity.urn === newUrn).map((entity) => entity) || [];
         if (filteredDomains.length) {
             const domain = filteredDomains[0];
@@ -105,11 +104,6 @@ export const SetDomainModal = ({ urns, onCloseModal, refetch, defaultValue, onOk
             urn: domain.urn,
         });
     }
-
-    const onDeselectDomain = () => {
-        setInputValue('');
-        setSelectedDomain(undefined);
-    };
 
     const sendAnalytics = () => {
         const isBatchAction = urns.length > 1;
@@ -185,7 +179,7 @@ export const SetDomainModal = ({ urns, onCloseModal, refetch, defaultValue, onOk
             });
     };
 
-    const selectValue = (selectedDomain && [selectedDomain?.displayName]) || undefined;
+    const selectValue = inputValue ?? selectedDomain?.displayName ?? '';
 
     // Handle the Enter press
     useEnterKeyListener({
@@ -193,7 +187,7 @@ export const SetDomainModal = ({ urns, onCloseModal, refetch, defaultValue, onOk
     });
 
     function handleBlur() {
-        setInputValue('');
+        setInputValue(undefined);
     }
 
     function handleClickOutside() {
@@ -225,36 +219,31 @@ export const SetDomainModal = ({ urns, onCloseModal, refetch, defaultValue, onOk
             getContainer={getModalDomContainer}
             data-testid="set-domain-modal"
         >
-            <Form component={false}>
-                <Form.Item>
-                    <ClickOutside onClickOutside={handleClickOutside}>
-                        <Select
-                            autoFocus
-                            showSearch
-                            filterOption={false}
-                            defaultActiveFirstOption={false}
-                            placeholder={t('sidebar.domain.searchPlaceholder')}
-                            onSelect={(domainUrn: any) => onSelectDomain(domainUrn)}
-                            onDeselect={onDeselectDomain}
-                            onSearch={(value: string) => {
-                                handleSearch(value.trim());
-                                setInputValue(value.trim());
-                            }}
-                            ref={inputEl}
-                            value={selectValue}
-                            onBlur={handleBlur}
-                            onFocus={() => setIsFocusedOnInput(true)}
-                            dropdownStyle={isShowingDomainNavigator ? { display: 'none' } : {}}
-                            notFoundContent={<EmptyState title={t('sidebar.domain.emptyText')} size="sm" />}
-                            options={domainAutocompleteOptions(domainResult, searchLoading, entityRegistry)}
-                            data-testid="set-domain-select"
-                        />
-                        <BrowserWrapper isHidden={!isShowingDomainNavigator}>
-                            <DomainNavigator selectDomainOverride={selectDomainFromBrowser} />
-                        </BrowserWrapper>
-                    </ClickOutside>
-                </Form.Item>
-            </Form>
+            <ClickOutside onClickOutside={handleClickOutside}>
+                {/* Focus and blur bubble from the inner input; tracked here to toggle the domain browser. */}
+                <div onFocus={() => setIsFocusedOnInput(true)} onBlur={handleBlur}>
+                    <AutoComplete
+                        filterOption={false}
+                        defaultActiveFirstOption={false}
+                        onSelect={(domainUrn: string) => onSelectDomain(domainUrn)}
+                        onSearch={(value: string) => {
+                            handleSearch(value.trim());
+                            setInputValue(value);
+                        }}
+                        value={selectValue}
+                        dropdownStyle={isShowingDomainNavigator ? { display: 'none' } : {}}
+                        notFoundContent={<EmptyState title={t('sidebar.domain.emptyText')} size="sm" />}
+                        options={domainAutocompleteOptions(domainResult, searchLoading, entityRegistry)}
+                        dataTestId="set-domain-select"
+                        clickOutsideWidth="100%"
+                    >
+                        <Input autoFocus placeholder={t('sidebar.domain.searchPlaceholder')} />
+                    </AutoComplete>
+                </div>
+                <BrowserWrapper isHidden={!isShowingDomainNavigator}>
+                    <DomainNavigator selectDomainOverride={selectDomainFromBrowser} />
+                </BrowserWrapper>
+            </ClickOutside>
         </Modal>
     );
 };

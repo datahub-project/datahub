@@ -1,6 +1,5 @@
-import { Modal, Text, Tooltip, toast } from '@components';
+import { Form, Input, Modal, Text, Tooltip, toast } from '@components';
 import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
-import { Form, Input } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -127,14 +126,8 @@ export default function UserEditProfileModal({ visible, onClose, onSave, editMod
                 },
             ]}
         >
-            <Form
-                form={form}
-                initialValues={{ ...editModalData }}
-                autoComplete="off"
-                layout="vertical"
-                onFieldsChange={() =>
-                    setSaveButtonEnabled(form.getFieldsError().some((field) => field.errors.length > 0))
-                }
+            <div
+                role="presentation"
                 onKeyPress={(event) => {
                     if (event.key === 'Enter') {
                         event.preventDefault();
@@ -142,187 +135,197 @@ export default function UserEditProfileModal({ visible, onClose, onSave, editMod
                     }
                 }}
             >
-                <Form.Item
-                    name="name"
-                    label={
-                        <Text type="span" weight="semiBold">
-                            {tl('name')}
-                        </Text>
+                <Form
+                    form={form}
+                    initialValues={{ ...editModalData }}
+                    layout="vertical"
+                    onFieldsChange={() =>
+                        setSaveButtonEnabled(form.getFieldsError().some((field) => field.errors.length > 0))
                     }
-                    rules={[
-                        {
-                            required: true,
-                            message: t('user.enterDisplayNameError'),
-                        },
-                        { whitespace: true },
-                        { min: 2, max: 50 },
-                        {
-                            pattern: USER_NAME_REGEX,
-                            message: '',
-                        },
-                    ]}
-                    hasFeedback
-                >
-                    <Input
-                        // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
-                        placeholder="John Smith"
-                        value={data.name}
-                        onChange={(event) => setData({ ...data, name: event.target.value })}
-                        disabled={readOnlyModeEnabled}
-                    />
-                </Form.Item>
-                <Form.Item
-                    name="title"
-                    label={
-                        <Text type="span" weight="semiBold">
-                            {t('user.titleRoleLabel')}
-                        </Text>
-                    }
-                    rules={[{ whitespace: true }, { min: 2, max: 50 }]}
-                    hasFeedback
-                >
-                    <Input
-                        // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
-                        placeholder="Data Analyst"
-                        value={data.title}
-                        onChange={(event) => setData({ ...data, title: event.target.value })}
-                        disabled={readOnlyModeEnabled}
-                    />
-                </Form.Item>
-                <Tooltip
-                    title={t('user.editImageUrlDisabledTooltip')}
-                    overlayStyle={readOnlyModeEnabled ? {} : { display: 'none' }}
-                    placement="bottom"
                 >
                     <Form.Item
-                        name="image"
+                        name="name"
+                        trigger="setValue"
                         label={
                             <Text type="span" weight="semiBold">
-                                {t('user.imageUrlLabel')}
+                                {tl('name')}
                             </Text>
                         }
-                        rules={[{ whitespace: true }, { type: 'url', message: t('user.invalidUrlError') }]}
-                        hasFeedback
+                        rules={[
+                            {
+                                required: true,
+                                message: t('user.enterDisplayNameError'),
+                            },
+                            { whitespace: true },
+                            { min: 2, max: 50 },
+                            {
+                                pattern: USER_NAME_REGEX,
+                                message: '',
+                            },
+                        ]}
                     >
                         <Input
                             // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
-                            placeholder="https://www.example.com/photo.png"
-                            value={data.image}
-                            onChange={(event) => setData({ ...data, image: event.target.value })}
-                            disabled={readOnlyModeEnabled}
+                            placeholder="John Smith"
+                            value={data.name}
+                            setValue={(value) => setData({ ...data, name: value })}
+                            isDisabled={readOnlyModeEnabled}
                         />
                     </Form.Item>
-                </Tooltip>
-                <Form.Item
-                    name="team"
-                    label={
-                        <Text type="span" weight="semiBold">
-                            {t('user.teamLabel')}
-                        </Text>
-                    }
-                    rules={[{ whitespace: true }, { min: 2, max: 50 }]}
-                >
-                    <Input
-                        // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
-                        placeholder="Product Engineering"
-                        value={data.team}
-                        onChange={(event) => setData({ ...data, team: event.target.value })}
-                        disabled={readOnlyModeEnabled}
-                    />
-                </Form.Item>
-                <Form.Item
-                    name="email"
-                    label={
-                        <Text type="span" weight="semiBold">
-                            {t('shared.emailLabel')}
-                        </Text>
-                    }
-                    rules={[
-                        {
-                            required: true,
-                            message: t('user.enterEmailError'),
-                        },
-                        {
-                            type: 'email',
-                            message: t('shared.invalidEmailError'),
-                        },
-                        { whitespace: true },
-                        { min: 2, max: 50 },
-                    ]}
-                    hasFeedback
-                >
-                    <Input
-                        // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
-                        placeholder="john.smith@example.com"
-                        value={data.email}
-                        onChange={(event) => setData({ ...data, email: event.target.value })}
-                        disabled={readOnlyModeEnabled}
-                    />
-                </Form.Item>
-                <Form.Item
-                    name="slack"
-                    label={
-                        <>
+                    <Form.Item
+                        name="title"
+                        trigger="setValue"
+                        label={
                             <Text type="span" weight="semiBold">
-                                {t('user.slackMemberIdLabel')}
+                                {t('user.titleRoleLabel')}
                             </Text>
-                        </>
-                    }
-                    rules={[{ whitespace: true }, { min: 2, max: 50 }]}
-                    hasFeedback
-                >
-                    <StyledInput
-                        placeholder="ABC12345678"
-                        value={data.slack}
-                        onChange={(event) => setData({ ...data, slack: event.target.value })}
-                        disabled={readOnlyModeEnabled}
-                    />
-                </Form.Item>
-                <StyledText color="textSecondary">
-                    <Trans
-                        t={t}
-                        i18nKey="user.slackMemberIdHelp"
-                        components={{
-                            icon: <DotsThreeVertical />,
-                            anchor: (
-                                // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label
-                                <a
-                                    href="https://slack.com/intl/en-ca/help/articles/212906697-Where-can-I-find-my-Slack-member-ID-"
-                                    target="_blank"
-                                    rel="noreferrer"
-                                />
-                            ),
-                        }}
-                    />
-                </StyledText>
-                <Form.Item
-                    name="phone"
-                    label={
-                        <Text type="span" weight="semiBold">
-                            {t('shared.phoneLabel')}
-                        </Text>
-                    }
-                    rules={[
-                        {
-                            pattern: PHONE_REGEX,
-                            message: t('user.invalidPhoneError'),
-                        },
-                        {
-                            min: 5,
-                            max: 15,
-                        },
-                    ]}
-                    hasFeedback
-                >
-                    <Input
-                        // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
-                        placeholder="444-999-9999"
-                        value={data.phone}
-                        onChange={(event) => setData({ ...data, phone: event.target.value })}
-                        disabled={readOnlyModeEnabled}
-                    />
-                </Form.Item>
-            </Form>
+                        }
+                        rules={[{ whitespace: true }, { min: 2, max: 50 }]}
+                    >
+                        <Input
+                            // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
+                            placeholder="Data Analyst"
+                            value={data.title}
+                            setValue={(value) => setData({ ...data, title: value })}
+                            isDisabled={readOnlyModeEnabled}
+                        />
+                    </Form.Item>
+                    <Tooltip
+                        title={t('user.editImageUrlDisabledTooltip')}
+                        overlayStyle={readOnlyModeEnabled ? {} : { display: 'none' }}
+                        placement="bottom"
+                    >
+                        <Form.Item
+                            name="image"
+                            trigger="setValue"
+                            label={
+                                <Text type="span" weight="semiBold">
+                                    {t('user.imageUrlLabel')}
+                                </Text>
+                            }
+                            rules={[{ whitespace: true }, { type: 'url', message: t('user.invalidUrlError') }]}
+                        >
+                            <Input
+                                // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
+                                placeholder="https://www.example.com/photo.png"
+                                value={data.image}
+                                setValue={(value) => setData({ ...data, image: value })}
+                                isDisabled={readOnlyModeEnabled}
+                            />
+                        </Form.Item>
+                    </Tooltip>
+                    <Form.Item
+                        name="team"
+                        trigger="setValue"
+                        label={
+                            <Text type="span" weight="semiBold">
+                                {t('user.teamLabel')}
+                            </Text>
+                        }
+                        rules={[{ whitespace: true }, { min: 2, max: 50 }]}
+                    >
+                        <Input
+                            // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
+                            placeholder="Product Engineering"
+                            value={data.team}
+                            setValue={(value) => setData({ ...data, team: value })}
+                            isDisabled={readOnlyModeEnabled}
+                        />
+                    </Form.Item>
+                    <Form.Item
+                        name="email"
+                        trigger="setValue"
+                        label={
+                            <Text type="span" weight="semiBold">
+                                {t('shared.emailLabel')}
+                            </Text>
+                        }
+                        rules={[
+                            {
+                                required: true,
+                                message: t('user.enterEmailError'),
+                            },
+                            {
+                                type: 'email',
+                                message: t('shared.invalidEmailError'),
+                            },
+                            { whitespace: true },
+                            { min: 2, max: 50 },
+                        ]}
+                    >
+                        <Input
+                            // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
+                            placeholder="john.smith@example.com"
+                            value={data.email}
+                            setValue={(value) => setData({ ...data, email: value })}
+                            isDisabled={readOnlyModeEnabled}
+                        />
+                    </Form.Item>
+                    <Form.Item
+                        name="slack"
+                        trigger="setValue"
+                        label={
+                            <>
+                                <Text type="span" weight="semiBold">
+                                    {t('user.slackMemberIdLabel')}
+                                </Text>
+                            </>
+                        }
+                        rules={[{ whitespace: true }, { min: 2, max: 50 }]}
+                    >
+                        <StyledInput
+                            placeholder="ABC12345678"
+                            value={data.slack}
+                            setValue={(value) => setData({ ...data, slack: value })}
+                            isDisabled={readOnlyModeEnabled}
+                        />
+                    </Form.Item>
+                    <StyledText color="textSecondary">
+                        <Trans
+                            t={t}
+                            i18nKey="user.slackMemberIdHelp"
+                            components={{
+                                icon: <DotsThreeVertical />,
+                                anchor: (
+                                    // eslint-disable-next-line jsx-a11y/anchor-has-content, jsx-a11y/control-has-associated-label
+                                    <a
+                                        href="https://slack.com/intl/en-ca/help/articles/212906697-Where-can-I-find-my-Slack-member-ID-"
+                                        target="_blank"
+                                        rel="noreferrer"
+                                    />
+                                ),
+                            }}
+                        />
+                    </StyledText>
+                    <Form.Item
+                        name="phone"
+                        trigger="setValue"
+                        label={
+                            <Text type="span" weight="semiBold">
+                                {t('shared.phoneLabel')}
+                            </Text>
+                        }
+                        rules={[
+                            {
+                                pattern: PHONE_REGEX,
+                                message: t('user.invalidPhoneError'),
+                            },
+                            {
+                                min: 5,
+                                max: 15,
+                            },
+                        ]}
+                    >
+                        <Input
+                            // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
+                            placeholder="444-999-9999"
+                            value={data.phone}
+                            setValue={(value) => setData({ ...data, phone: value })}
+                            isDisabled={readOnlyModeEnabled}
+                        />
+                    </Form.Item>
+                </Form>
+            </div>
         </Modal>
     );
 }

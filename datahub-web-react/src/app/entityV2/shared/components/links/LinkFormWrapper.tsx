@@ -1,5 +1,4 @@
-import { ButtonTabs, Input } from '@components';
-import { Form } from 'antd';
+import { ButtonTabs, Form, Input } from '@components';
 import React, { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -20,7 +19,7 @@ export function LinkFormWrapper({ initialValues }: Props) {
     const { t: tc } = useTranslation('common.actions');
     const isDocumentationFileUploadV1Enabled = useIsDocumentationFileUploadV1Enabled();
 
-    const form = Form.useFormInstance<LinkFormData>();
+    const form = Form.useFormInstance();
     const setVariant = useCallback(
         (variant: LinkFormVariant) => {
             form.setFieldValue('variant', variant);
@@ -78,12 +77,9 @@ export function LinkFormWrapper({ initialValues }: Props) {
 
     return (
         <>
-            <Form.Item
-                data-testid="link-form-modal-variant"
-                name="variant"
-                initialValue={initialValues?.variant}
-                hidden
-            />
+            <Form.Item name="variant" initialValue={initialValues?.variant} noStyle>
+                <input type="hidden" data-testid="link-form-modal-variant" />
+            </Form.Item>
 
             {isDocumentationFileUploadV1Enabled ? (
                 <ButtonTabs tabs={tabs} onTabClick={onTabChanged} defaultKey={defaultTabKey} />
@@ -99,6 +95,7 @@ export function LinkFormWrapper({ initialValues }: Props) {
                         message: t('links.labelRequired'),
                     },
                 ]}
+                trigger="setValue"
             >
                 <Input
                     label={t('links.fieldLabel')}
