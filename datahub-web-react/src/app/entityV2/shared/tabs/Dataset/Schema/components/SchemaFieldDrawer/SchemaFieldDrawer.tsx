@@ -43,17 +43,6 @@ const DrawerContent = styled.div`
     height: 100%;
 `;
 
-const TimelineHeader = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 16px;
-    font-weight: 700;
-    line-height: 24px;
-    overflow: hidden;
-    display: block;
-    cursor: pointer;
-    word-break: break-word;
-`;
-
 const TimelineHeaderWrapper = styled.div`
     padding: 16px;
     display: flex;
@@ -307,7 +296,9 @@ export default function SchemaFieldDrawer({
                 >
                     <DrawerContent>
                         <TimelineHeaderWrapper>
-                            <TimelineHeader>{t('fieldDrawer.timelineForTable')}</TimelineHeader>
+                            <Text size="lg" weight="bold" color="text">
+                                {t('fieldDrawer.timelineForTable')}
+                            </Text>
                         </TimelineHeaderWrapper>
                         <SchemaTimelineSection />
                     </DrawerContent>

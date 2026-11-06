@@ -14,19 +14,20 @@ type Props = {
     displayTransparent?: boolean;
 };
 
-const StyledPill = styled(Pill)<{ $displayTransparent?: boolean }>`
+const StyledPill = styled(Pill)`
     margin: 4px 0 4px 8px;
-    ${(props) => props.$displayTransparent && 'background-color: transparent; border-color: transparent;'}
 `;
 
 type PropertyTypeBadgeProps = {
     count: string;
+    /** @deprecated No longer changes the look: the badge always renders as an outline Pill. */
     displayTransparent?: boolean;
     className?: string;
 };
 
 // Forwards its ref so it can be a Tooltip child.
 export const PropertyTypeBadge = forwardRef<HTMLDivElement, PropertyTypeBadgeProps>(
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     ({ count, displayTransparent, className, ...rest }, ref) => (
         <StyledPill
             ref={ref}
@@ -36,7 +37,6 @@ export const PropertyTypeBadge = forwardRef<HTMLDivElement, PropertyTypeBadgePro
             size="sm"
             clickable={false}
             className={className}
-            $displayTransparent={displayTransparent}
             {...rest}
         />
     ),

@@ -18,8 +18,6 @@ const StyledIframe = styled.iframe`
 
 const StyledEmpty = styled(EmptyState)`
     margin-top: 28px;
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 export const EmbedTab = () => {

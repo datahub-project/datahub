@@ -25,14 +25,12 @@ import { Maybe, SchemaFieldEntity } from '@src/types.generated';
 const PROPERTY_ROW_KEY = 'qualifiedName';
 const CHILDREN_FIELD = 'children';
 
-const StyledTable = styled(Table)`
-    &&& tbody > tr > td {
-        border: none;
-    }
-    &&& .row-icon-container {
+// Aligns the expand toggle rendered by ExpandIcon with the property name.
+const TableWrapper = styled.div`
+    .row-icon-container {
         margin-bottom: 4px;
     }
-` as typeof Table;
+`;
 
 interface Props {
     properties?: {
@@ -131,11 +129,11 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
                     refetch={refetch}
                 />
             )}
-            <div data-testid="entity-properties-table">
+            <TableWrapper data-testid="entity-properties-table">
                 {isLoadingFieldProperties ? (
                     <Loading />
                 ) : (
-                    <StyledTable
+                    <Table
                         columns={propertyTableColumns}
                         data={dataSource}
                         emptyState={<EmptyState title={t('properties.empty')} size="sm" />}
@@ -159,7 +157,7 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
                         }}
                     />
                 )}
-            </div>
+            </TableWrapper>
         </>
     );
 };

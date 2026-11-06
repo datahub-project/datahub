@@ -1,3 +1,4 @@
+import { EmptyState } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
@@ -34,13 +35,6 @@ const NoDataContainer = styled.div`
     display: flex;
     flex-direction: column;
     align-items: center;
-`;
-
-const Section = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-weight: 700;
-    font-size: 12px;
-    line-height: 24px;
 `;
 
 const NoStatsIcon = styled(NoStatsAvailble)`
@@ -104,8 +98,7 @@ export default function StatsSidebarColumnTab({ properties, lookbackWindow }: Pr
     if (!fieldProfile) {
         return (
             <NoDataContainer>
-                <NoStatsIcon />
-                <Section>{t('statsSidebar.noColumnStatsFound')}</Section>
+                <EmptyState title={t('statsSidebar.noColumnStatsFound')} image={<NoStatsIcon />} size="sm" />
             </NoDataContainer>
         );
     }

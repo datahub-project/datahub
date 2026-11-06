@@ -22,8 +22,7 @@ const TestResultsContainer = styled.div`
 `;
 
 const TestName = styled(Heading)`
-    margin: 0 0 4px 0;
-    padding: 0px;
+    margin-bottom: 4px;
 `;
 
 const TitleHeading = styled(Heading)`
@@ -34,10 +33,6 @@ const DescriptionRow = styled.div`
     display: flex;
     align-items: center;
     gap: 8px;
-`;
-
-const SecondaryText = styled(Text)`
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 type ResultsTableRow = {
@@ -99,14 +94,16 @@ export const TestResultsList = ({ title, results }: Props) => {
                                     {record.name}
                                 </TestName>
                                 <DescriptionRow>
-                                    <SecondaryText type="span">{record.category}</SecondaryText>
+                                    <Text type="span" color="textTertiary">
+                                        {record.category}
+                                    </Text>
                                     <Divider type="vertical" />
                                     {record.description ? (
                                         <Text type="span">{record.description}</Text>
                                     ) : (
-                                        <SecondaryText type="span">
+                                        <Text type="span" color="textTertiary">
                                             {tc('entity.profile.queries:queryCard.noDescription')}
-                                        </SecondaryText>
+                                        </Text>
                                     )}
                                 </DescriptionRow>
                             </div>

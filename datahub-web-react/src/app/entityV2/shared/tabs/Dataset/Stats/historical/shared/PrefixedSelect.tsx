@@ -15,17 +15,12 @@ const Container = styled.span`
     gap: 8px;
 `;
 
-const SubHeaderText = styled(Text).attrs({ type: 'span' })`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    line-height: inherit;
-    word-break: break-word;
-`;
-
 export default function PrefixedSelect({ prefixText, values, value, setValue }: Props): JSX.Element {
     return (
         <Container>
-            <SubHeaderText>{prefixText}</SubHeaderText>
+            <Text type="span" color="textSecondary">
+                {prefixText}
+            </Text>
             <SimpleSelect
                 options={values.map((val) => ({ value: val, label: val }))}
                 values={[value]}

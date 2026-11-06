@@ -6,12 +6,7 @@ import styled from 'styled-components';
 import NoMarkdownViewer from '@app/entityV2/shared/components/styled/StripMarkdownText';
 import { toLocalDateString } from '@app/sharedV2/time/timeUtils';
 
-const Title = styled(Heading)<{ secondary?: boolean }>`
-    && {
-        margin: 0px;
-        padding: 0px;
-        color: ${(props) => (props.secondary && props.theme.colors.textTertiary) || props.theme.colors.text};
-    }
+const Title = styled(Heading)`
     max-height: 40px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -48,12 +43,6 @@ const Date = styled.div`
     align-items: center;
 `;
 
-const EmptyText = styled.div`
-    && {
-        color: ${(props) => props.theme.colors.textTertiary};
-    }
-`;
-
 type Props = {
     title?: string;
     description?: string;
@@ -67,7 +56,7 @@ export default function QueryCardDetails({ title, description, createdAtMs, onCl
     return (
         <Details>
             <Header>
-                <Title secondary={!title} type="h5">
+                <Title type="h5" color={title ? 'text' : 'textTertiary'}>
                     {title || t('queryCard.noTitle')}
                 </Title>
             </Header>
@@ -80,7 +69,7 @@ export default function QueryCardDetails({ title, description, createdAtMs, onCl
                     >
                         {description}
                     </NoMarkdownViewer>
-                )) || <EmptyText>{t('queryCard.noDescription')}</EmptyText>}
+                )) || <Text color="textTertiary">{t('queryCard.noDescription')}</Text>}
             </Description>
             <Date>
                 {(createdAtMs && (

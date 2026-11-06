@@ -4,27 +4,11 @@ import { TreeStructure } from '@phosphor-icons/react/dist/csr/TreeStructure';
 import * as React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useHistory, useLocation } from 'react-router';
-import styled from 'styled-components/macro';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { useGetEntityWithSchema } from '@app/entityV2/shared/tabs/Dataset/Schema/useGetEntitySchema';
 import { downgradeV2FieldPath } from '@app/lineageV3/utils/downgradeV2FieldPath';
 import updateQueryParams from '@app/sharedV2/updateQueryParams';
-
-const StyledButton = styled(Button)<{ $isSelected: boolean }>`
-    && {
-        transition: color 0s;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        height: auto;
-        padding: 4px 8px;
-        font-size: 12px;
-        font-weight: 700;
-        line-height: 16px;
-        color: ${(props) => (props.$isSelected ? props.theme.colors.textBrand : props.theme.colors.text)};
-    }
-`;
 
 interface Props {
     selectedColumn?: string;
@@ -87,16 +71,17 @@ export default function ColumnsLineageSelect({
                 />
             )}
             <Tooltip title={columnButtonTooltip} showArrow={false}>
-                <StyledButton
+                <Button
                     variant="text"
+                    color={isColumnLevelLineage ? 'primary' : 'gray'}
+                    size="sm"
+                    icon={{ icon: TreeStructure }}
                     onClick={() => setIsColumnLevelLineage(!isColumnLevelLineage)}
                     data-testid="column-lineage-toggle"
-                    $isSelected={isColumnLevelLineage}
                 >
-                    <TreeStructure size={16} />
                     <Trans i18nKey="lineage:columnLineage.buttonLabel" components={{ b: <b /> }} />
                     <CaretDown size={12} />
-                </StyledButton>
+                </Button>
             </Tooltip>
         </>
     );

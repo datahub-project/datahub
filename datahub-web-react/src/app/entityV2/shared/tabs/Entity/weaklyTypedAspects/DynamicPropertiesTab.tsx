@@ -18,11 +18,7 @@ type PropertyRow = {
     value: any;
 };
 
-const NameText = styled(Text).attrs({ type: 'span' })`
-    font-weight: 600;
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.text};
-    line-height: inherit;
+const NameText = styled(Text)`
     word-break: break-word;
 `;
 
@@ -37,7 +33,11 @@ export default function DynamicTabularTab({ payload: rawPayload }: Props) {
             title: tc('name'),
             key: NAME_COLUMN_KEY,
             sorter: (a: PropertyRow, b: PropertyRow) => a.key.localeCompare(b.key),
-            render: (row: PropertyRow) => <NameText>{row.key}</NameText>,
+            render: (row: PropertyRow) => (
+                <NameText type="span" size="sm" weight="semiBold" color="text">
+                    {row.key}
+                </NameText>
+            ),
         },
         {
             title: tc('value'),

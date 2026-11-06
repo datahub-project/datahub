@@ -24,15 +24,6 @@ const SummaryMessage = styled.div`
     margin-left: 12px;
 `;
 
-const SummaryTitle = styled(Heading)`
-    padding-bottom: 0px;
-    margin-bottom: 0px;
-`;
-
-const SubtitleText = styled(Text)`
-    color: ${(props) => props.theme.colors.textTertiary};
-`;
-
 type TestsSummary = {
     failing: number;
     passing: number;
@@ -79,10 +70,12 @@ export const TestResultsSummary = ({ summary }: Props) => {
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                         {summaryIcon}
                         <SummaryMessage>
-                            <SummaryTitle type="h5" size="lg" weight="semiBold">
+                            <Heading type="h5" size="lg" weight="semiBold">
                                 {summaryMessage}
-                            </SummaryTitle>
-                            <SubtitleText type="span">{subtitleMessage}</SubtitleText>
+                            </Heading>
+                            <Text type="span" color="textTertiary">
+                                {subtitleMessage}
+                            </Text>
                         </SummaryMessage>
                     </div>
                 </Tooltip>

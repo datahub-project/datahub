@@ -13,8 +13,7 @@ import SchemaEditableContext from '@app/sharedV2/SchemaEditableContext';
 import { SchemaField } from '@types';
 
 const NoSchema = styled(EmptyState)`
-    color: ${(props) => props.theme.colors.textDisabled};
-    padding-top: 60px;
+    margin-top: 60px;
 `;
 
 const SchemaTableContainer = styled.div`

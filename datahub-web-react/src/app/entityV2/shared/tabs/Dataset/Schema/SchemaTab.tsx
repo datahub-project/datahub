@@ -38,8 +38,7 @@ import { GetDatasetQuery } from '@graphql/dataset.generated';
 import { ChangeCategoryType } from '@types';
 
 const NoSchema = styled(EmptyState)`
-    color: ${(props) => props.theme.colors.textDisabled};
-    padding-top: 60px;
+    margin-top: 60px;
 `;
 
 // height: 100% on purpose. The tab pane does not give this container a definite flex

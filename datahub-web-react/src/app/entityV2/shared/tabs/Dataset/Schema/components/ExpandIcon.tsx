@@ -64,25 +64,8 @@ const DepthContainer = styled.div<{ multipleDigits?: boolean }>`
     align-items: center;
 `;
 
-const DepthNumber = styled(Text).attrs({ type: 'span' })`
+const DepthNumber = styled(Text)`
     margin-left: 4px;
-    background: transparent;
-    color: ${(props) => props.theme.colors.textOnFillDefault};
-    font-size: 10px;
-    font-weight: 400;
-    line-height: inherit;
-    word-break: break-word;
-`;
-
-const StyledTooltip = styled(Tooltip)`
-    .alchemy-floating-overlay-inner {
-        border-radius: 3px;
-        background: ${(props) => props.theme.colors.bgSurface};
-        font-size: 10px;
-        font-weight: 400;
-        line-height: 24px;
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
 `;
 
 const DEPTH_PADDING = 15;
@@ -113,7 +96,7 @@ export default function ExpandIcon(props: Props) {
                             <Prefix padding={5 + DEPTH_PADDING * (k + 1)} />
                         ))}
                         <Padding padding={DEPTH_PADDING * (record.depth + 1)} />
-                        <StyledTooltip
+                        <Tooltip
                             placement="bottom"
                             title={t('expandIcon.levelsNested', { count: record.depth + 1 })}
                             getPopupContainer={(triggerNode) => triggerNode}
@@ -123,10 +106,18 @@ export default function ExpandIcon(props: Props) {
                             <RowIconContainer className="row-icon">
                                 <Rows size={16} />
                                 <DepthContainer multipleDigits={record.depth >= 9} className="depth-container">
-                                    <DepthNumber className="depth-text">{record.depth + 1}</DepthNumber>
+                                    <DepthNumber
+                                        type="span"
+                                        size="xs"
+                                        color="textOnFillDefault"
+                                        lineHeight="none"
+                                        className="depth-text"
+                                    >
+                                        {record.depth + 1}
+                                    </DepthNumber>
                                 </DepthContainer>
                             </RowIconContainer>
-                        </StyledTooltip>
+                        </Tooltip>
                     </>
                 )}
                 {expandable &&

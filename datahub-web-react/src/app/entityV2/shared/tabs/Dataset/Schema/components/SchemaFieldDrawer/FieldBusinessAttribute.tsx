@@ -42,7 +42,7 @@ export default function FieldBusinessAttribute({ expandedField, refetch }: Props
                 content={businessAttributeContent}
                 collapsible
             />
-            <StyledDivider dashed />
+            <StyledDivider />
         </>
     );
 }

@@ -86,17 +86,9 @@ const NoStatsIcon = styled(NoStatsAvailble)`
     color: ${(props) => props.theme.colors.bg};
 `;
 
-const QueriesTitle = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.text};
-    && {
-        margin: 0px;
-        font-size: 16px;
-        font-weight: 700;
-        align-self: flex-start;
-        margin: 10px 0 0 10px;
-    }
-    line-height: inherit;
-    word-break: break-word;
+const QueriesTitle = styled(Text)`
+    align-self: flex-start;
+    margin: 10px 0 0 10px;
 `;
 
 export default function SchemaFieldQueriesSidebarTab({ properties: { fieldPath } }: Props) {
@@ -140,7 +132,11 @@ export default function SchemaFieldQueriesSidebarTab({ properties: { fieldPath }
                 <EmptyState title={t('queriesSidebarTab.noQueriesFound')} image={<NoStatsIcon />} size="sm" />
             )}
             {loading && <Loading />}
-            {!loading && firstQueries.length > 0 && <QueriesTitle>{t('queriesSidebarTab.sectionTitle')}</QueriesTitle>}
+            {!loading && firstQueries.length > 0 && (
+                <QueriesTitle type="span" size="lg" weight="bold" color="text">
+                    {t('queriesSidebarTab.sectionTitle')}
+                </QueriesTitle>
+            )}
 
             {firstQueries.length > 0 &&
                 firstQueries.map((query, idx) => (
