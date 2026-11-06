@@ -51,10 +51,8 @@ const PrivilegesForm = styled(Form)`
 `;
 
 const DescriptionParagraph = styled(Text)`
-    && {
-        display: block;
-        margin-bottom: 8px;
-    }
+    display: block;
+    margin-bottom: 8px;
 `;
 
 /**

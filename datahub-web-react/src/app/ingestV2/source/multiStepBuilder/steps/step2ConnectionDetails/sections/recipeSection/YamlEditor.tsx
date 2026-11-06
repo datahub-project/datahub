@@ -1,4 +1,4 @@
-import { Button, Icon, Text, borders, radius, spacing, toast, typography } from '@components';
+import { Button, Text, borders, radius, spacing, toast, typography } from '@components';
 import Editor from '@monaco-editor/react';
 import { ArrowsInLineVertical } from '@phosphor-icons/react/dist/csr/ArrowsInLineVertical';
 import { ArrowsOutLineVertical } from '@phosphor-icons/react/dist/csr/ArrowsOutLineVertical';
@@ -48,10 +48,6 @@ const EditorWrapper = styled.div`
         height: 6px !important;
         border-radius: 4px;
     }
-`;
-
-const NoPaddingButton = styled(Button)`
-    padding: 0;
 `;
 
 const LINE_HEIGHT = 19;
@@ -124,22 +120,19 @@ export function YamlEditor({ value, onChange, defaultHeight = '30vh' }: Props) {
                     YAML
                 </Text>
                 <Spacer />
-                <NoPaddingButton variant="text" size="md" color="gray" onClick={onCopy}>
-                    <Icon size="md" icon={Copy} /> {tc('copy')}
-                </NoPaddingButton>
-                <NoPaddingButton
+                <Button variant="text" size="md" color="gray" icon={{ icon: Copy }} onClick={onCopy}>
+                    {tc('copy')}
+                </Button>
+                <Button
                     variant="text"
                     size="md"
                     color="gray"
+                    isCircle
+                    icon={{ icon: isExpanded ? ArrowsInLineVertical : ArrowsOutLineVertical, size: 'lg' }}
                     onClick={toggleExpanded}
+                    aria-label={isExpanded ? tc('collapse') : tc('expand')}
                     data-testid="toggle-expand-button"
-                >
-                    {isExpanded ? (
-                        <Icon size="lg" icon={ArrowsInLineVertical} />
-                    ) : (
-                        <Icon size="lg" icon={ArrowsOutLineVertical} />
-                    )}
-                </NoPaddingButton>
+                />
             </Header>
             <EditorWrapper ref={editorWrapperRef} data-testid="yaml-editor-container">
                 <Editor

@@ -16,9 +16,7 @@ const HelpText = styled(Text)`
 
 // Nested under a labelled item, so it should not add its own bottom spacing.
 const FieldItem = styled(Form.Item)`
-    && {
-        margin-bottom: 0;
-    }
+    margin-bottom: 0;
 `;
 
 type Props = {

@@ -46,10 +46,7 @@ const IconWrapper = styled.div<{ color?: string; backgroundColor?: string }>`
     margin-right: 14px;
     min-width: 50px;
     padding: 6px;
-
-    && {
-        font-size: 30px;
-    }
+    font-size: 30px;
 `;
 
 const Count = styled.div`

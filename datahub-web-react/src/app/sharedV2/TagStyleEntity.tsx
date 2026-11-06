@@ -1,6 +1,5 @@
-import { grey } from '@ant-design/colors';
 import { ApolloError } from '@apollo/client';
-import { Button, ClampedText, Divider, Text, TextArea, toast } from '@components';
+import { Button, ClampedText, Divider, Heading, Text, TextArea, toast } from '@components';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import ColorHash from 'color-hash';
@@ -47,25 +46,8 @@ type SearchResultsInterface = {
     facets?: Maybe<Array<FacetMetadata>>;
 };
 
-const TitleLabel = styled.span`
-    && {
-        color: ${grey[2]};
-        font-size: 12px;
-        display: block;
-        line-height: 20px;
-        font-weight: 700;
-    }
-`;
-
-const TitleText = styled.span`
-    && {
-        color: ${grey[10]};
-        font-weight: 700;
-        font-size: 20px;
-        line-height: 28px;
-        display: inline-block;
-        margin: 0px 7px;
-    }
+const TitleText = styled(Heading)`
+    margin: 0px 7px;
 `;
 
 const ColorPicker = styled.div`
@@ -85,22 +67,6 @@ const ColorPickerPopOver = styled.div`
     z-index: 100;
 `;
 
-const DescriptionLabel = styled.span`
-    && {
-        text-align: left;
-        font-weight: bold;
-        font-size: 14px;
-        line-height: 28px;
-        color: ${(props) => props.theme.colors.text};
-    }
-`;
-
-const EmptyValue = styled.span`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-style: italic;
-    font-weight: 100;
-`;
-
 const DetailsLayout = styled.div`
     display: flex;
     justify-content: space-between;
@@ -109,42 +75,6 @@ const DetailsLayout = styled.div`
 const StatsBox = styled.div`
     width: 180px;
     justify-content: left;
-`;
-
-const StatsLabel = styled.span`
-    && {
-        color: ${grey[10]};
-        font-size: 14px;
-        font-weight: 700;
-        line-height: 28px;
-    }
-`;
-
-const StatsButton = styled(Button)`
-    padding: 0px 0px;
-    margin-top: 0px;
-    font-weight: 700;
-    font-size: 12px;
-    line-height: 20px;
-`;
-
-const EmptyStatsText = styled.span`
-    font-size: 15px;
-    font-style: italic;
-`;
-
-const OwnerButtonEmptyTitle = styled.span`
-    font-weight: 700;
-    font-size: 12px;
-    line-height: 20px;
-    color: ${grey[10]};
-`;
-
-const OwnerButtonTitle = styled.span`
-    font-weight: 500;
-    font-size: 12px;
-    line-height: 20px;
-    color: ${grey[10]};
 `;
 
 const TagName = styled.div`
@@ -175,11 +105,6 @@ const DescriptionRow = styled.div`
     align-items: flex-start;
     gap: 4px;
     padding: 5px 0px;
-`;
-
-const DescriptionText = styled(ClampedText)`
-    font-size: 12px;
-    line-height: 15px;
 `;
 
 type EditableDescriptionProps = {
@@ -225,9 +150,9 @@ function EditableDescription({ value, onSave, emptyText }: EditableDescriptionPr
 
     return (
         <DescriptionRow>
-            <DescriptionText type="div" lineClamp={2} expandable={{ expandLabel: tcActions('readMore') }}>
+            <ClampedText type="div" size="sm" lineClamp={2} expandable={{ expandLabel: tcActions('readMore') }}>
                 {value || emptyText}
-            </DescriptionText>
+            </ClampedText>
             <Button
                 variant="text"
                 color="gray"
@@ -408,12 +333,14 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
             {/* Tag Title */}
             <TagHeader>
                 <div>
-                    <TitleLabel>{t('tagLabel')}</TitleLabel>
+                    <Text size="sm" weight="bold" color="textTertiary">
+                        {t('tagLabel')}
+                    </Text>
                     <TagName>
                         <ColorPicker>
                             <ColorPickerButton style={{ backgroundColor: colorValue }} onClick={handlePickerClick} />
                         </ColorPicker>
-                        <TitleText>
+                        <TitleText type="h3" size="2xl" weight="bold">
                             {(data?.tag && entityRegistry.getDisplayName(EntityType.Tag, data?.tag)) || ''}
                         </TitleText>
                         {data?.tag?.deprecation?.deprecated && (
@@ -439,26 +366,24 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
             </TagHeader>
             <Divider />
             {/* Tag Description */}
-            <DescriptionLabel>{t('about')}</DescriptionLabel>
+            <Text weight="bold">{t('about')}</Text>
             <EditableDescription
                 value={updatedDescription}
                 onSave={handleSaveDescription}
-                emptyText={<EmptyValue>{tcLabels('none')}</EmptyValue>}
+                emptyText={
+                    <Text type="span" size="sm" color="textTertiary">
+                        {tcLabels('none')}
+                    </Text>
+                }
             />
             <Divider />
             {/* Tag Charts, Datasets and Owners */}
             <DetailsLayout>
                 <StatsBox>
-                    <StatsLabel>{t('appliedTo')}</StatsLabel>
-                    {facetLoading && (
-                        <div>
-                            <EmptyStatsText>{tcFeedback('loading')}</EmptyStatsText>
-                        </div>
-                    )}
+                    <Text weight="bold">{t('appliedTo')}</Text>
+                    {facetLoading && <Text color="textSecondary">{tcFeedback('loading')}</Text>}
                     {!facetLoading && aggregations && aggregations?.length === 0 && (
-                        <div>
-                            <EmptyStatsText>{t('noEntities')}</EmptyStatsText>
-                        </div>
+                        <Text color="textSecondary">{t('noEntities')}</Text>
                     )}
                     {!facetLoading &&
                         aggregations &&
@@ -468,7 +393,8 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
                             }
                             return (
                                 <div key={aggregation?.value}>
-                                    <StatsButton
+                                    <Button
+                                        size="sm"
                                         onClick={() =>
                                             navigateToSearchUrl({
                                                 filters: [
@@ -489,13 +415,13 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
                                             {/* eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) interpolated entity collection name from registry; only the ">" separator is literal */}
                                             {entityRegistry.getCollectionName(aggregation?.value as EntityType)} &gt;
                                         </span>
-                                    </StatsButton>
+                                    </Button>
                                 </div>
                             );
                         })}
                 </StatsBox>
                 <div>
-                    <StatsLabel>{tcLabels('owners')}</StatsLabel>
+                    <Text weight="bold">{tcLabels('owners')}</Text>
                     <OwnersContainer>
                         {data?.tag?.ownership?.owners?.map((owner) => (
                             <ExpandedOwner entityUrn={urn} owner={owner} refetch={refetch} hideHoverCard />
@@ -512,11 +438,7 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
                             icon={{ icon: Plus }}
                             onClick={() => setShowAddModal(true)}
                         >
-                            {ownersEmpty ? (
-                                <OwnerButtonEmptyTitle>{t('addOwners')}</OwnerButtonEmptyTitle>
-                            ) : (
-                                <OwnerButtonTitle>{t('addOwners')}</OwnerButtonTitle>
-                            )}
+                            {t('addOwners')}
                         </Button>
                     </OwnersContainer>
                     <div>

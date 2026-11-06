@@ -19,9 +19,7 @@ const PageContainer = styled.div`
 `;
 
 const PageHeaderContainer = styled.div`
-    && {
-        padding-left: 24px;
-    }
+    padding-left: 24px;
 `;
 
 const PageTitle = styled.div`
@@ -33,15 +31,7 @@ const Content = styled.div`
     display: flex;
     flex-direction: column;
     overflow: auto;
-    &&& .ant-tabs-nav {
-        margin: 0;
-    }
     color: ${(props) => props.theme.colors.text};
-    // height: calc(100vh - 60px);
-
-    &&& .ant-tabs > .ant-tabs-nav .ant-tabs-nav-wrap {
-        padding-left: 28px;
-    }
 `;
 
 enum TabType {
@@ -111,7 +101,12 @@ export const ManageIdentities = ({ version }: Props) => {
                 <Text color="textSecondary">{t('pageSubTitle')}</Text>
             </PageHeaderContainer>
             <Content>
-                <RoutedTabs defaultPath={defaultTabPath} tabs={getTabs()} onTabChange={onTabChange} />
+                <RoutedTabs
+                    defaultPath={defaultTabPath}
+                    tabs={getTabs()}
+                    onTabChange={onTabChange}
+                    styleOptions={{ navMarginBottom: 0, navMarginLeft: 28 }}
+                />
             </Content>
         </PageContainer>
     );

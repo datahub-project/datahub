@@ -5,10 +5,11 @@ import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 
 import DomainItemMenu from '@app/domainV2/DomainItemMenu';
+import { DomainColoredIcon } from '@app/entityV2/shared/links/DomainColoredIcon';
 import { OwnerAvatarGroup } from '@app/sharedV2/owners/OwnerAvatarGroup';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
-import { Maybe, Ownership } from '@types';
+import { Domain, Maybe, Ownership } from '@types';
 
 interface DomainEntry {
     name: string;
@@ -16,11 +17,17 @@ interface DomainEntry {
     urn: string;
     ownership?: Maybe<Ownership>;
     url: string;
+    domain?: Domain;
 }
 
 const AvatarGroupWrapper = styled.div`
     margin-right: 10px;
     display: inline-block;
+`;
+
+const NameLink = styled(Link)`
+    display: inline-flex;
+    align-items: center;
 `;
 
 const DomainNameContainer = styled.div`
@@ -38,8 +45,8 @@ export function DomainListMenuColumn(handleDelete: (urn: string) => void) {
 export function DomainNameColumn(logoIcon: JSX.Element, t: TFunction<'governance.domain'>) {
     return (record: DomainEntry) => (
         <span data-testid={record.urn}>
-            <Link to={record.url}>
-                {logoIcon}
+            <NameLink to={record.url}>
+                {record.domain ? <DomainColoredIcon domain={record.domain} size={24} fontSize={12} /> : logoIcon}
                 <DomainNameContainer>
                     <Text type="span">{record.name}</Text>
                 </DomainNameContainer>
@@ -48,7 +55,7 @@ export function DomainNameColumn(logoIcon: JSX.Element, t: TFunction<'governance
                         <Pill label={t('column.entitiesTag', { formattedCount: record.entities })} size="sm" />
                     </span>
                 </Tooltip>
-            </Link>
+            </NameLink>
         </span>
     );
 }

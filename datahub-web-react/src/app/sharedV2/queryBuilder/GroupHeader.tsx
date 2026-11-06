@@ -71,8 +71,9 @@ const GroupHeader = ({
                 <Tooltip showArrow={false} title={t('group.andTooltip')}>
                     <OperationButton
                         variant="text"
+                        color="gray"
                         onClick={(e) => selectOperator(e, LogicalOperatorType.AND)}
-                        isSelected={selectedOperation === LogicalOperatorType.AND}
+                        isActive={selectedOperation === LogicalOperatorType.AND}
                         data-testid="query-builder-all-button"
                     >
                         {t('group.allLabel')}
@@ -81,8 +82,9 @@ const GroupHeader = ({
                 <Tooltip showArrow={false} title={t('group.orTooltip')}>
                     <OperationButton
                         variant="text"
+                        color="gray"
                         onClick={(e) => selectOperator(e, LogicalOperatorType.OR)}
-                        isSelected={selectedOperation === LogicalOperatorType.OR}
+                        isActive={selectedOperation === LogicalOperatorType.OR}
                         data-testid="query-builder-any-button"
                     >
                         {t('group.anyLabel')}
@@ -91,8 +93,9 @@ const GroupHeader = ({
                 <Tooltip showArrow={false} title={t('group.notTooltip')}>
                     <OperationButton
                         variant="text"
+                        color="gray"
                         onClick={(e) => selectOperator(e, LogicalOperatorType.NOT)}
-                        isSelected={selectedOperation === LogicalOperatorType.NOT}
+                        isActive={selectedOperation === LogicalOperatorType.NOT}
                         data-testid="query-builder-none-button"
                     >
                         {t('group.noneLabel')}

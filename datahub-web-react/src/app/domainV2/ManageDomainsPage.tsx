@@ -12,9 +12,7 @@ const PageContainer = styled.div`
 `;
 
 const PageHeaderContainer = styled.div`
-    && {
-        padding-left: 24px;
-    }
+    padding-left: 24px;
 `;
 
 const PageTitle = styled.div`

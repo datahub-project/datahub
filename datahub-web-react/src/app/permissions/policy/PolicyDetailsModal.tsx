@@ -54,7 +54,7 @@ const ThinDivider = styled(Divider)`
 
 const Privileges = styled.div`
     & > div {
-        margin-top: 5px !important;
+        margin-top: 5px;
     }
 `;
 

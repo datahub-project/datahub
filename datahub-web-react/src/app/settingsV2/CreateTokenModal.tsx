@@ -51,10 +51,6 @@ const ExpirationContainer = styled.div`
     gap: ${spacing.xsm};
 `;
 
-const ExpirationText = styled(Text)<{ $isWarning?: boolean }>`
-    ${(props) => props.$isWarning && props.theme?.colors?.textError && `color: ${props.theme.colors.textError};`}
-`;
-
 const ModalFooter = styled.div`
     display: flex;
     justify-content: flex-end;
@@ -279,9 +275,9 @@ export default function CreateTokenModal({
                                 isDisabled={lockToNoExpiry}
                                 dataTestId="create-token-duration"
                             />
-                            <ExpirationText size="sm" color="gray" $isWarning={hasSelectedNoExpiration}>
+                            <Text size="sm" color={hasSelectedNoExpiration ? 'textError' : 'gray'}>
                                 {getTokenExpireDate(selectedDuration)}
-                            </ExpirationText>
+                            </Text>
                         </ExpirationContainer>
                     </FormContainer>
                 </Modal>

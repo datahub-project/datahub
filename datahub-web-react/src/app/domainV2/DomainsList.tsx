@@ -20,7 +20,7 @@ import { scrollToTop } from '@app/sharedV2/searchUtils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { useListDomainsQuery } from '@graphql/domain.generated';
-import { EntityType, Maybe, Ownership } from '@types';
+import { Domain, EntityType, Maybe, Ownership } from '@types';
 
 const DomainsContainer = styled.div``;
 
@@ -35,10 +35,6 @@ const DomainsPaginationContainer = styled.div`
     align-items: center;
 `;
 
-const PaginationInfo = styled(Text)`
-    padding: 0px;
-`;
-
 const DEFAULT_PAGE_SIZE = 25;
 
 type DomainRow = {
@@ -47,6 +43,7 @@ type DomainRow = {
     entities: string;
     ownership?: Maybe<Ownership>;
     url: string;
+    domain?: Domain;
 };
 
 export const DomainsList = () => {
@@ -136,6 +133,7 @@ export const DomainsList = () => {
             entities: totalEntitiesText,
             ownership: domain.ownership,
             url,
+            domain: domain as Domain,
         };
     });
 
@@ -179,7 +177,7 @@ export const DomainsList = () => {
                     emptyState={<EmptyState title={t('list.empty')} size="sm" />}
                 />
                 <DomainsPaginationContainer>
-                    <PaginationInfo>
+                    <Text>
                         <Trans
                             t={t}
                             i18nKey="list.paginationRange"
@@ -190,7 +188,7 @@ export const DomainsList = () => {
                             }}
                             components={{ bold: <b /> }}
                         />
-                    </PaginationInfo>
+                    </Text>
                     <Pagination
                         currentPage={page}
                         itemsPerPage={pageSize}

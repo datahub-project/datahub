@@ -53,12 +53,8 @@ const truncatedTextStyles = `
     white-space: nowrap;
 `;
 
-export const PropName = styled(Text)`
+export const PropName = styled(Text).attrs({ size: 'md', weight: 'semiBold', color: 'text' })`
     ${truncatedTextStyles}
-    font-size: 14px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
-    line-height: normal;
 
     :hover {
         cursor: pointer;
@@ -66,12 +62,8 @@ export const PropName = styled(Text)`
     }
 `;
 
-export const PropDescription = styled(Text)`
+export const PropDescription = styled(Text).attrs({ size: 'md', color: 'textSecondary' })`
     ${truncatedTextStyles}
-    font-size: 14px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
-    line-height: normal;
 `;
 
 export const NameColumn = styled.div`

@@ -19,7 +19,7 @@ export function RotatingTriangle({
             size="sm"
             isCircle
             deg={isOpen ? 90 : 0}
-            icon={{ icon: CaretRight, size: 'inherit' }}
+            icon={{ icon: CaretRight, size: 'lg' }}
             onClick={onClick}
             data-testid={dataTestId}
         />

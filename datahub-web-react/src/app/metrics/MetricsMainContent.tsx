@@ -111,7 +111,6 @@ const MetricsModuleHeader = styled(ModuleHeader)`
 // button sitting below the scrollable content.
 const ShowMoreButton = styled(Button)`
     margin: 0 16px 0 auto;
-    padding-right: 8px;
 `;
 
 const EmptyListHint = styled.div`

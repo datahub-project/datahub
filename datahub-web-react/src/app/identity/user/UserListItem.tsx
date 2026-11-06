@@ -1,4 +1,4 @@
-import { Avatar, Menu, Text, Tooltip, toast } from '@components';
+import { Avatar, Menu, Pill, Text, Tooltip, toast } from '@components';
 import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
 import { LockOpen } from '@phosphor-icons/react/dist/csr/LockOpen';
@@ -45,12 +45,6 @@ const ListItem = styled.div`
     align-items: center;
     padding: 12px 24px;
     border-bottom: 1px solid ${(props) => props.theme.colors.border};
-`;
-
-const StatusTag = styled(Text)`
-    padding: 2px 8px;
-    border: 1px solid ${(props) => props.theme.colors.border};
-    border-radius: 4px;
 `;
 
 const UserHeaderContainer = styled.div`
@@ -184,13 +178,12 @@ export default function UserListItem({
                         </div>
                         {userStatus && (
                             <Tooltip title={userStatusToolTip}>
-                                <StatusTag
-                                    type="span"
+                                <Pill
+                                    variant="squareOutline"
                                     size="sm"
-                                    color={userStatus === CorpUserStatus.Active ? 'textBrand' : 'textDisabled'}
-                                >
-                                    {userStatus}
-                                </StatusTag>
+                                    color={userStatus === CorpUserStatus.Active ? 'primary' : 'gray'}
+                                    label={userStatus}
+                                />
                             </Tooltip>
                         )}
                     </UserHeaderContainer>

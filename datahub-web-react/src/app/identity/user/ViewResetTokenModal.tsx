@@ -17,18 +17,11 @@ const ModalSection = styled.div`
 `;
 
 const ModalSectionHeader = styled(Text)`
-    &&&& {
-        padding: 0px;
-        margin: 0px;
-        margin-bottom: 4px;
-    }
+    margin: 0 0 4px;
 `;
 
 const ModalSectionParagraph = styled(Text)`
-    &&&& {
-        padding: 0px;
-        margin: 0px;
-    }
+    margin: 0;
 `;
 
 const CreateResetTokenButton = styled(Button)`

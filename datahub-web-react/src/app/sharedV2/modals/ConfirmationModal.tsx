@@ -1,28 +1,8 @@
-import { Modal, Text, typography } from '@components';
+import { Modal, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
 
 import { ModalButton } from '@components/components/Modal/Modal';
-
-const StyledModal = styled(Modal)`
-    font-family: ${typography.fonts.body};
-
-    &&& .ant-modal-content {
-        box-shadow: ${(props) => props.theme.colors.shadowLg};
-        border-radius: 12px;
-    }
-
-    .ant-modal-header {
-        border-bottom: 0;
-        padding-bottom: 0;
-        border-radius: 12px !important;
-    }
-
-    .ant-modal-body {
-        padding: 12px 24px;
-    }
-`;
 
 interface Props {
     isOpen: boolean;
@@ -54,7 +34,7 @@ export const ConfirmationModal = ({
     const { t } = useTranslation('shared.misc');
     const { t: tc } = useTranslation('common.actions');
     return (
-        <StyledModal
+        <Modal
             open={isOpen}
             onCancel={closeOnPrimaryAction ? handleConfirm : handleClose}
             centered
@@ -80,6 +60,6 @@ export const ConfirmationModal = ({
             <Text size="lg" color="text">
                 {modalText || t('confirmationModal.areYouSure')}
             </Text>
-        </StyledModal>
+        </Modal>
     );
 };
