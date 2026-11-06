@@ -40,24 +40,6 @@ const TimeLine = styled(VerticalTimeline)`
     }
 `;
 
-const DateText = styled(Text).attrs({ type: 'span' })`
-    font-size: 10px;
-    font-style: normal;
-    font-weight: 500;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    word-break: break-word;
-`;
-
-const Event = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: -0.12px;
-    line-height: inherit;
-    word-break: break-word;
-`;
-
 export const SchemaTimelineSection = () => {
     const { t } = useTranslation('entity.profile.timeline');
     const theme = useTheme();
@@ -113,9 +95,14 @@ export const SchemaTimelineSection = () => {
                     >
                         {entry.title && (
                             <>
-                                <DateText> {entry.time}</DateText>
+                                <Text type="span" size="xs" weight="medium" color="textSecondary" lineHeight="xs">
+                                    {' '}
+                                    {entry.time}
+                                </Text>
                                 <div>
-                                    <Event>{entry.title} </Event>
+                                    <Text type="span" size="sm" weight="medium" color="textSecondary">
+                                        {entry.title}{' '}
+                                    </Text>
                                 </div>
                             </>
                         )}

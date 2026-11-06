@@ -6,7 +6,7 @@ import { CodeBlock } from '@components/components/CodeBlock';
 import { Editor } from '@components/components/Editor';
 
 import { SQL_LANGUAGE } from '@app/entityV2/shared/tabs/Dataset/Queries/utils/constants';
-import { Heading, Modal } from '@src/alchemy-components';
+import { Heading, Modal, Text } from '@src/alchemy-components';
 
 const StyledModal = styled(Modal)`
     top: 4vh;
@@ -30,14 +30,6 @@ const QueryTitle = styled(Heading)`
     word-break: break-word;
 `;
 
-const StyledViewer = styled(Editor)<{ secondary?: boolean }>`
-    .remirror-editor.ProseMirror,
-    .datahub-editor-content {
-        padding: 0;
-        color: ${(props) => (props.secondary && props.theme.colors.textSecondary) || undefined};
-    }
-`;
-
 const QueryContainer = styled.div`
     min-height: 50vh;
     max-height: 80vh;
@@ -48,10 +40,6 @@ const QueryContainer = styled.div`
 
 const NestedCode = styled(CodeBlock)`
     height: 100%;
-
-    pre {
-        padding: 12px !important;
-    }
 `;
 
 type Props = {
@@ -101,7 +89,11 @@ export default function QueryModal({ query, title, description, showDetails = tr
                     <QueryTitle type="h4" size="2xl" weight="semiBold" color={title ? 'text' : 'textSecondary'}>
                         {title || t('queryCard.noTitle')}
                     </QueryTitle>
-                    <StyledViewer readOnly secondary={!title} content={description || t('queryCard.noDescription')} />
+                    {description ? (
+                        <Editor readOnly content={description} />
+                    ) : (
+                        <Text color="textSecondary">{t('queryCard.noDescription')}</Text>
+                    )}
                 </QueryDetails>
             )}
         </StyledModal>

@@ -41,11 +41,7 @@ const StatLabel = styled.div`
     }
 `;
 
-const LabelText = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 24px;
+const LabelText = styled(Text)`
     width: ${maxLabelWidth}px;
     margin-right: 8px;
     word-break: break-word;
@@ -174,7 +170,9 @@ export function StatsSidebarContent({ properties }: Props) {
                         if (stat.value === undefined || stat.value === null) return null;
                         return (
                             <StatLabel key={stat.name}>
-                                <LabelText>{stat.name}</LabelText>
+                                <LabelText type="span" size="sm" color="textSecondary">
+                                    {stat.name}
+                                </LabelText>
                                 <StatValue isDecreasing={stat.trend?.[1] || false}>{stat.value}</StatValue>
                                 <TrendLines>{stat.trend?.[0]}</TrendLines>
                             </StatLabel>

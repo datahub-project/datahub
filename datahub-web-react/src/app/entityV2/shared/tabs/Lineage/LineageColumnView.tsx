@@ -1,15 +1,14 @@
-import { Button, SimpleSelect, Text, Tooltip } from '@components';
+import { Button, SimpleSelect, Tooltip } from '@components';
 import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
 import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { ArrowsClockwise } from '@phosphor-icons/react/dist/csr/ArrowsClockwise';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
-import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import { Graph } from '@phosphor-icons/react/dist/csr/Graph';
 import * as QueryString from 'query-string';
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
-import styled, { keyframes } from 'styled-components';
+import styled from 'styled-components';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import TabToolbar from '@app/entityV2/shared/components/styled/TabToolbar';
@@ -28,14 +27,6 @@ import { Direction } from '@src/app/lineageV3/types';
 
 import { EntityType, LineageDirection, LineageSearchPath } from '@types';
 
-const spin = keyframes`
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-`;
-
-const SpinningCircleNotch = styled(CircleNotch)`
-    animation: ${spin} 1s linear infinite;
-`;
 const StyledTabToolbar = styled(TabToolbar)`
     justify-content: space-between;
     z-index: 2;
@@ -51,31 +42,6 @@ const RightButtonsWrapper = styled.div`
     display: flex;
     gap: 4px;
 `;
-
-const StyledCaretDown = styled(CaretDown).attrs({ size: 12 })``;
-
-const ToolbarActionButton = styled(Button)`
-    && {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        height: auto;
-        padding: 4px 8px;
-        font-size: 12px;
-        font-weight: 700;
-        line-height: 16px;
-        color: ${(props) => props.theme.colors.text};
-    }
-`;
-
-const ButtonLabel = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: inherit;
-    line-height: inherit;
-    word-break: break-word;
-`;
-
-const RefreshCacheButton = styled(ToolbarActionButton)``;
 
 interface SchemaFieldEntityData extends GenericEntityProperties {
     fieldPath?: string;
@@ -155,13 +121,11 @@ export function LineageColumnView({ defaultDirection, setVisualizeViewInEditMode
                         )}
                         width="fit-content"
                         renderSelectBase={({ onClick }) => (
-                            <ToolbarActionButton variant="text" onClick={onClick}>
+                            <Button variant="text" color="gray" size="sm" onClick={onClick}>
                                 {selectedDirection?.icon}
-                                <ButtonLabel>
-                                    <b>{selectedDirection?.label}</b>
-                                </ButtonLabel>
-                                <StyledCaretDown />
-                            </ToolbarActionButton>
+                                {selectedDirection?.label}
+                                <CaretDown size={12} />
+                            </Button>
                         )}
                     />
                 </LeftButtonsWrapper>
@@ -169,13 +133,10 @@ export function LineageColumnView({ defaultDirection, setVisualizeViewInEditMode
                     <ManageLineageMenuForImpactAnalysis
                         setVisualizeViewInEditMode={setVisualizeViewInEditMode}
                         menuIcon={
-                            <ToolbarActionButton variant="text">
-                                <Graph size={16} />
-                                <ButtonLabel>
-                                    <b>{tcAction('edit')}</b>
-                                </ButtonLabel>
-                                <StyledCaretDown />
-                            </ToolbarActionButton>
+                            <Button variant="text" color="gray" size="sm" icon={{ icon: Graph }}>
+                                {tcAction('edit')}
+                                <CaretDown size={12} />
+                            </Button>
                         }
                         entityType={entityType}
                         canEditLineage={canEditLineage}
@@ -191,12 +152,17 @@ export function LineageColumnView({ defaultDirection, setVisualizeViewInEditMode
                     )}
                     <LineageTabTimeSelector />
                     <Tooltip title={isLoading ? t('refresh.loadingTooltip') : t('refresh.tooltip')} showArrow={false}>
-                        <RefreshCacheButton variant="text" onClick={() => setSkipCache(true)} disabled={isLoading}>
-                            {isLoading ? <SpinningCircleNotch size={16} /> : <ArrowsClockwise size={16} />}
-                            <ButtonLabel>
-                                <b>{tcAction('refresh')}</b>
-                            </ButtonLabel>
-                        </RefreshCacheButton>
+                        <Button
+                            variant="text"
+                            color="gray"
+                            size="sm"
+                            icon={{ icon: ArrowsClockwise }}
+                            isLoading={isLoading}
+                            onClick={() => setSkipCache(true)}
+                            disabled={isLoading}
+                        >
+                            {tcAction('refresh')}
+                        </Button>
                     </Tooltip>
                 </RightButtonsWrapper>
             </StyledTabToolbar>

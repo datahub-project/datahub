@@ -1,4 +1,4 @@
-import { Button, Modal, Table, Text } from '@components';
+import { Button, Modal, Table } from '@components';
 import i18next from 'i18next';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -14,11 +14,6 @@ import { DatasetProfile } from '@types';
 const ChartTableWrapper = styled.div`
     margin-top: 16px;
     width: 100%;
-`;
-
-const UnderlinedText = styled(Text)`
-    color: ${(props) => props.theme.colors.text};
-    text-decoration: underline;
 `;
 
 type Props = {
@@ -73,10 +68,8 @@ export default function ProfilingRunsChart({ profiles, areAllProfilesPartitioned
             key: 'Date',
             render: (record: (typeof tableData)[number], index: number) => {
                 return (
-                    <Button variant="text" color="gray" onClick={() => showProfileModal(index)}>
-                        <UnderlinedText type="span">
-                            {FULL_TABLE_PARTITION_KEYS.includes(record.partition) ? record.timestamp : record.partition}
-                        </UnderlinedText>
+                    <Button variant="link" color="gray" onClick={() => showProfileModal(index)}>
+                        {FULL_TABLE_PARTITION_KEYS.includes(record.partition) ? record.timestamp : record.partition}
                     </Button>
                 );
             },

@@ -7,24 +7,15 @@ import { PropertyRow } from '@app/entityV2/shared/tabs/Properties/types';
 
 const MIN_CONTENT = 'min-content' as const;
 
-const ParentNameText = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
-    font-family: Manrope;
-    font-weight: 600;
-    line-height: 20px;
+const ParentNameText = styled(Text)`
     word-wrap: break-word;
     padding-left: 4px;
     display: flex;
     align-items: center;
 `;
 
-const ChildNameText = styled(Text).attrs({ type: 'span' })`
+const ChildNameText = styled(Text)`
     align-self: stretch;
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
-    font-family: Manrope;
-    font-weight: 500;
     word-wrap: break-word;
     display: block;
     overflow: hidden;
@@ -41,11 +32,6 @@ const NameLabelWrapper = styled.span`
     max-width: 80%;
 `;
 
-const ChildCountText = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
-`;
-
 interface Props {
     propertyRow: PropertyRow;
     filterText?: string;
@@ -59,7 +45,7 @@ export default function NameColumn({ propertyRow, filterText }: Props) {
         <>
             {propertyRow.children ? (
                 <NameLabelWrapper>
-                    <ParentNameText>
+                    <ParentNameText type="span" weight="semiBold" color="text" lineHeight="sm">
                         <MatchText
                             type="span"
                             size="inherit"
@@ -68,7 +54,9 @@ export default function NameColumn({ propertyRow, filterText }: Props) {
                         />
                     </ParentNameText>
                     {propertyRow.childrenCount ? (
-                        <ChildCountText>&nbsp;({propertyRow.childrenCount})</ChildCountText>
+                        <Text type="span" size="sm" color="text">
+                            &nbsp;({propertyRow.childrenCount})
+                        </Text>
                     ) : (
                         <span />
                     )}
@@ -81,7 +69,7 @@ export default function NameColumn({ propertyRow, filterText }: Props) {
                         overlayStyle={{ minWidth: MIN_CONTENT }}
                         title={structuredProperty ? <StructuredPropertyTooltip propertyRow={propertyRow} /> : ''}
                     >
-                        <ChildNameText>
+                        <ChildNameText type="span" size="sm" weight="medium" color="text">
                             <MatchText
                                 type="span"
                                 size="inherit"

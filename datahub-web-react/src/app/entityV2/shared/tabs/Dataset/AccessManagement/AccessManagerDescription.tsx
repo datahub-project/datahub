@@ -10,7 +10,6 @@ type Props = {
 // A link-styled button: the toggle has no destination. align-self keeps the click target to the label.
 const ToggleButton = styled(Button)`
     align-self: flex-start;
-    padding: 0;
 `;
 
 const DescriptionContainer = styled.div`

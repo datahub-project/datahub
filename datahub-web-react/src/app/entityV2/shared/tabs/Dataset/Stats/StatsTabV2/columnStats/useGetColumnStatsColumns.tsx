@@ -10,8 +10,8 @@ import { Button } from '@src/alchemy-components';
 import { AlignmentOptions } from '@src/alchemy-components/theme/config';
 import { capitalizeFirstLetter } from '@src/app/sharedV2/textUtil';
 
+// OverflowText only truncates single-line content.
 const ColumnName = styled(OverflowText)`
-    color: ${(props) => props.theme.colors.text};
     white-space: nowrap;
 `;
 

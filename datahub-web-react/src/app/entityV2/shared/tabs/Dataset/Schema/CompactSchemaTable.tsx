@@ -45,24 +45,11 @@ const TableContainer = styled.div<{ fullHeight?: boolean }>`
         ${(props) => !props.fullHeight && 'padding: 8px 8px 8px 0px'};
         white-space: pre;
     }
-
-    &&& .selected-row * {
-        color: ${(props) => props.theme.colors.textOnFillBrand};
-        background-color: ${(props) => props.theme.colors.bgSurfaceBrand};
-    }
 `;
 
 const ViewMoreLink = styled(Link)`
     display: inline-block;
     padding: 0 7px;
-    line-height: 24px;
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-weight: 500;
-    :hover {
-        color: ${(props) => props.theme.colors.text};
-        opacity: 1;
-        text-decoration: none;
-    }
 `;
 
 const KEYBOARD_CONTROL_DEBOUNCE_MS = 50;
@@ -180,6 +167,7 @@ export default function CompactSchemaTable({
                 data={shortenedRows}
                 rowKey="fieldPath"
                 rowClassName={rowClassName}
+                focusedRowKey={expandedDrawerFieldPath}
                 rowProps={(record) => ({
                     id: `column-${record.fieldPath}`,
                 })}

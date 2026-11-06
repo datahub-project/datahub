@@ -3,9 +3,10 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { ExpandedActorGroup } from '@app/entityV2/shared/components/styled/ExpandedActorGroup';
 import { InfoItem } from '@app/entityV2/shared/components/styled/InfoItem';
 import { formatNumberWithoutAbbreviation } from '@app/sharedV2/formatNumber';
+import { OwnerAvatarGroup } from '@app/sharedV2/owners/OwnerAvatarGroup';
+import { useEntityRegistry } from '@app/useEntityRegistry';
 import { countFormatter } from '@utils/formatter/index';
 
 import { CorpUser, Maybe, PartitionSpec, PartitionType, UserUsageCounts } from '@types';
@@ -30,10 +31,7 @@ const SectionTitle = styled(Heading)`
     word-break: break-word;
 `;
 
-const StatValue = styled(Text).attrs({ type: 'span' })<{ $fontSize: number }>`
-    color: ${(props) => props.theme.colors.text};
-    font-size: ${(props) => props.$fontSize}px;
-    font-weight: 600;
+const StatValue = styled(Text)`
     word-break: break-word;
 `;
 
@@ -56,6 +54,7 @@ export default function TableStats({
 }: Props) {
     const { t } = useTranslation('entity.profile.stats');
     const { t: tl } = useTranslation('common.labels');
+    const entityRegistry = useEntityRegistry();
     // If there are less than 4 items, simply stack the stat views.
     const justifyContent = !queryCount && !users ? 'default' : 'space-between';
     const lastReportedTimeString = lastReportedTime || t('tableStats.unknown');
@@ -85,7 +84,13 @@ export default function TableStats({
                 {rowCount && (
                     <InfoItem title={tl('rows')}>
                         <Tooltip title={formatNumberWithoutAbbreviation(rowCount)} placement="right">
-                            <StatValue $fontSize={24} data-testid="table-stats-rowcount">
+                            <StatValue
+                                type="span"
+                                size="4xl"
+                                weight="semiBold"
+                                color="text"
+                                data-testid="table-stats-rowcount"
+                            >
                                 {countFormatter(rowCount)}
                             </StatValue>
                         </Tooltip>
@@ -93,27 +98,26 @@ export default function TableStats({
                 )}
                 {columnCount && (
                     <InfoItem title={tl('columns')}>
-                        <StatValue $fontSize={24}>{columnCount}</StatValue>
+                        <StatValue type="span" size="4xl" weight="semiBold" color="text">
+                            {columnCount}
+                        </StatValue>
                     </InfoItem>
                 )}
                 {queryCount && (
                     <InfoItem title={t('tableStats.monthlyQueriesLabel')}>
-                        <StatValue $fontSize={24}>{queryCount}</StatValue>
+                        <StatValue type="span" size="4xl" weight="semiBold" color="text">
+                            {queryCount}
+                        </StatValue>
                     </InfoItem>
                 )}
                 {sortedUsers && sortedUsers.length > 0 && (
                     <InfoItem title={t('tableStats.topUsersLabel')} width="inherit">
                         <div style={{ paddingTop: 8 }}>
-                            <ExpandedActorGroup
-                                containerStyle={{
-                                    justifyContent: 'left',
-                                }}
-                                actors={
-                                    sortedUsers
-                                        .filter((user) => user && user?.user !== undefined && user?.user !== null)
-                                        .map((user) => user?.user as CorpUser) || []
-                                }
-                                max={4}
+                            <OwnerAvatarGroup
+                                owners={sortedUsers
+                                    .filter((user) => user && user?.user !== undefined && user?.user !== null)
+                                    .map((user) => ({ owner: user?.user as CorpUser }))}
+                                entityRegistry={entityRegistry}
                             />
                         </div>
                     </InfoItem>
@@ -121,7 +125,9 @@ export default function TableStats({
                 {lastUpdatedTime && (
                     <InfoItem title={t('tableStats.lastUpdatedLabel')} width="220px">
                         <Tooltip title={t('tableStats.lastReportedAt', { time: lastReportedTimeString })}>
-                            <StatValue $fontSize={16}>{lastUpdatedTime}</StatValue>
+                            <StatValue type="span" size="lg" weight="semiBold" color="text">
+                                {lastUpdatedTime}
+                            </StatValue>
                         </Tooltip>
                     </InfoItem>
                 )}

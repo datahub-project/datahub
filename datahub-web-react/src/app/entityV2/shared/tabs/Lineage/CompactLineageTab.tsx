@@ -1,4 +1,4 @@
-import { Button, Divider, Icon, Pill, TabButtons, Tooltip } from '@components';
+import { Button, Divider, Pill, TabButtons, Tooltip } from '@components';
 import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
 import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
@@ -23,10 +23,7 @@ const Container = styled.div`
 `;
 
 const ThinDivider = styled(Divider)`
-    && {
-        margin: 0px;
-        padding: 0px;
-    }
+    margin: 0;
 `;
 
 const Actions = styled.div`
@@ -49,26 +46,12 @@ const LevelFilters = styled.div`
     gap: 12px;
 `;
 
-const AdvancedFiltersButton = styled(Button)<{ $isSelected: boolean }>`
-    && {
-        padding: 0px 4px;
-        font-size: 16px;
-        color: ${(props) => (props.$isSelected ? props.theme.colors.textSelected : props.theme.colors.textTertiary)};
-    }
+const StyledArrowDownOutlined = styled(ArrowDown).attrs({ size: 10 })`
+    margin-right: 4px;
 `;
 
-const StyledArrowDownOutlined = styled(ArrowDown)`
-    && {
-        margin-right: 4px;
-        font-size: 10px;
-    }
-`;
-
-const StyledArrowUpOutlined = styled(ArrowUp)`
-    && {
-        margin-right: 4px;
-        font-size: 10px;
-    }
+const StyledArrowUpOutlined = styled(ArrowUp).attrs({ size: 10 })`
+    margin-right: 4px;
 `;
 
 const Results = styled.div`
@@ -214,13 +197,15 @@ export const CompactLineageTab = ({ defaultDirection }: { defaultDirection: Line
                     title={!showAdvancedFilters ? t('searchBar.showTooltip') : t('searchBar.hideTooltip')}
                     showArrow={false}
                 >
-                    <AdvancedFiltersButton
-                        variant="link"
-                        $isSelected={showAdvancedFilters}
+                    <Button
+                        variant="text"
+                        color={showAdvancedFilters ? 'primary' : 'gray'}
+                        size="sm"
+                        isCircle
+                        icon={{ icon: MagnifyingGlass }}
+                        aria-label={!showAdvancedFilters ? t('searchBar.showTooltip') : t('searchBar.hideTooltip')}
                         onClick={() => setShowAdvancedFilters(!showAdvancedFilters)}
-                    >
-                        <Icon icon={MagnifyingGlass} />
-                    </AdvancedFiltersButton>
+                    />
                 </Tooltip>
             </Filters>
             <ThinDivider />

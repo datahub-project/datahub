@@ -27,12 +27,6 @@ import { Document, DocumentSourceType } from '@types';
 const NewDocumentButton = styled(Button)`
     width: 100%;
     justify-content: start;
-    color: ${(props) => props.theme.colors.textSecondary};
-    &:hover {
-        background: ${(props) => props.theme.colors.bgHover};
-        box-shadow: ${(props) => props.theme.colors.shadowFocus};
-    }
-    padding: 12px 8px;
 `;
 
 type AddContextDocumentPopoverProps = {
@@ -186,6 +180,7 @@ export const AddContextDocumentPopover: React.FC<AddContextDocumentPopoverProps>
         <NewDocumentButton
             icon={{ icon: Plus }}
             variant="text"
+            color="gray"
             onClick={() => handleCreateDocument(null)}
             disabled={isCreating}
             data-testid="new-document-root-button"

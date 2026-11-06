@@ -5,14 +5,8 @@ import styled from 'styled-components';
 
 // margin-right keeps the spacing antd Tag applied between sample values
 const StyledPill = styled(Pill)`
-    cursor: pointer;
     max-width: 250px;
     margin-right: 8px;
-
-    &&:hover {
-        color: ${(props) => props.theme.colors.textHover};
-        border-color: ${(props) => props.theme.colors.borderBrand};
-    }
 `;
 
 type Props = {

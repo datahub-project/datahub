@@ -12,8 +12,6 @@ const HeaderContainer = styled.div`
     gap: 8px;
 `;
 
-const PillSkeleton = styled(Skeleton.Button).attrs({ width: 50, height: 28 })``;
-
 type TimelineHeaderProps = {
     day?: string | null;
     numberOfChanges: number;
@@ -32,7 +30,7 @@ export default function TimelineHeader({ day, numberOfChanges, loading }: Timeli
                 {formattedDay}
             </Text>
             {loading ? (
-                <PillSkeleton shape="round" active />
+                <Skeleton.Button width={50} height={28} shape="round" active />
             ) : (
                 <Pill
                     label={t('timelineHeader.changesCount', {

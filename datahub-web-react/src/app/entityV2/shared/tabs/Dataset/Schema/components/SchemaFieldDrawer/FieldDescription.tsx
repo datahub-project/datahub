@@ -191,7 +191,7 @@ export default function FieldDescription({ expandedField, editableFieldInfo, edi
                     editorProps={editorProps}
                 />
             )}
-            <StyledDivider dashed />
+            <StyledDivider />
         </>
     );
 }

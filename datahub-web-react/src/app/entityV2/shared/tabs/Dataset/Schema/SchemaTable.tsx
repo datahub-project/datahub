@@ -69,21 +69,6 @@ const TableContainer = styled.div<{ isSearchActive: boolean; hasRowWithDepth: bo
         max-width: 400px;
     }
 
-    &&& .selected-row * {
-        .ant-typography mark {
-            background-color: ${(props) => props.theme.colors.bgHighlight} !important;
-        }
-
-        .row-icon-tooltip .alchemy-floating-overlay-inner {
-            background: ${(props) => props.theme.colors.bgSurface} !important;
-            color: ${(props) => props.theme.colors.text} !important;
-        }
-
-        .ant-tag {
-            background-color: ${(props) => props.theme.colors.bg};
-        }
-    }
-
     &&& .selected-row {
         background: ${(props) => props.theme.colors.border} !important;
     }
@@ -104,10 +89,6 @@ const TableContainer = styled.div<{ isSearchActive: boolean; hasRowWithDepth: bo
     &&& .expanded-child > td {
         .depth-container {
             background: ${(props) => props.theme.colors.bgSurfaceBrand};
-        }
-
-        .depth-text {
-            background: transparent;
         }
     }
 `;

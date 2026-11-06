@@ -1,21 +1,11 @@
 import { Card, Text } from '@components';
 import React, { useMemo } from 'react';
-import styled, { useTheme } from 'styled-components';
+import { useTheme } from 'styled-components';
 
 import { ChartContainer } from '@app/analyticsDashboardV2/components/ChartContainer';
 import { TimeSeriesChart } from '@app/analyticsDashboardV2/components/TimeSeriesChart';
 
 import { DateInterval, DateRange } from '@types';
-
-const ChartTitle = styled(Text).attrs({ type: 'span' })`
-    && {
-        text-align: left;
-        font-size: 12px;
-        color: ${(props) => props.theme.colors.textSecondary};
-        line-height: inherit;
-    }
-    word-break: break-word;
-`;
 
 type Point = {
     timeMs: number;
@@ -75,7 +65,9 @@ export default function StatChart({
     return (
         <Card padding={padding} style={{ visibility: visible ? 'visible' : 'hidden' }}>
             <ChartContainer>
-                <ChartTitle>{title}</ChartTitle>
+                <Text type="span" size="sm" color="textSecondary">
+                    {title}
+                </Text>
                 <TimeSeriesChart
                     style={{
                         lineColor: resolvedLineColor,

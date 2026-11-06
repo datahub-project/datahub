@@ -56,27 +56,8 @@ const MarkAsDeprecatedButtonContainer = styled.div`
     margin-left: -4px;
 `;
 
-const DetailLabel = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 16px;
-    word-break: break-word;
-`;
-
-const DetailValue = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.textSecondary};
-    opacity: 0.5;
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 16px;
+const DetailValue = styled(Text)`
     width: max-content;
-    word-break: break-word;
-`;
-
-const StyledButton = styled(Button)`
-    padding-left: 4px;
-    padding-right: 4px;
 `;
 
 type FieldDetailsProps = {
@@ -123,8 +104,10 @@ export const FieldDetails = ({ fieldPath, deprecation, usageStats, refetch, refe
             )}
             <FieldDetailsContent>
                 <PopularityContainer>
-                    <DetailLabel>{t('fieldDetails.popularity')}</DetailLabel>
-                    <DetailValue>
+                    <Text type="span" size="sm" weight="semiBold" color="text" lineHeight="xs">
+                        {t('fieldDetails.popularity')}
+                    </Text>
+                    <DetailValue type="span" size="sm" weight="medium" color="textTertiary" lineHeight="xs">
                         <FieldPopularity
                             isFieldSelected={false}
                             usageStats={usageStats}
@@ -134,9 +117,11 @@ export const FieldDetails = ({ fieldPath, deprecation, usageStats, refetch, refe
                     </DetailValue>
                 </PopularityContainer>
                 <NotesWrapper>
-                    <DetailLabel>{t('fieldDetails.notes')}</DetailLabel>
+                    <Text type="span" size="sm" weight="semiBold" color="text" lineHeight="xs">
+                        {t('fieldDetails.notes')}
+                    </Text>
                     {isSchemaEditable && (
-                        <StyledButton
+                        <Button
                             variant="text"
                             size="sm"
                             color="gray"
@@ -145,11 +130,13 @@ export const FieldDetails = ({ fieldPath, deprecation, usageStats, refetch, refe
                             }}
                         >
                             {t('fieldDetails.addNote')}
-                        </StyledButton>
+                        </Button>
                     )}
                 </NotesWrapper>
                 <DeprecationWrapper>
-                    <DetailLabel>{t('fieldDetails.deprecation')}</DetailLabel>
+                    <Text type="span" size="sm" weight="semiBold" color="text" lineHeight="xs">
+                        {t('fieldDetails.deprecation')}
+                    </Text>
                     {!deprecation?.deprecated && (
                         <MarkAsDeprecatedButtonContainer>
                             <MarkAsDeprecatedButton onClick={() => setIsDeprecationModalVisible(true)} />

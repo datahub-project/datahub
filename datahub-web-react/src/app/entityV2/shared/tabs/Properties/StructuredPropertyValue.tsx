@@ -9,24 +9,28 @@ import { ValueColumnData } from '@app/entityV2/shared/tabs/Properties/types';
 import HoverCardAttributionDetails from '@app/sharedV2/propagation/HoverCardAttributionDetails';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { MatchText, OverflowText, Text, Tooltip } from '@src/alchemy-components';
+import { FontSizeOptions } from '@src/alchemy-components/theme/config';
 import { getSchemaFieldParentLink } from '@src/app/entityV2/schemaField/utils';
 import { CompactEntityNameComponent } from '@src/app/recommendations/renderer/component/CompactEntityNameComponent';
 import ActorPill from '@src/app/sharedV2/owners/ActorPill';
-import { Entity, EntityType, MetadataAttribution, OwnerType } from '@src/types.generated';
+import { DataProductLink } from '@src/app/sharedV2/tags/DataProductLink';
+import { DomainLink } from '@src/app/sharedV2/tags/DomainLink';
+import TagLink from '@src/app/sharedV2/tags/TagLink';
+import Term from '@src/app/sharedV2/tags/term/Term';
+import {
+    DataProduct,
+    Domain,
+    Entity,
+    EntityType,
+    GlossaryTerm,
+    MetadataAttribution,
+    OwnerType,
+    Tag,
+} from '@src/types.generated';
 
-const ValueText = styled(Text).attrs({ type: 'span' })<{ $size: number; $isProposed?: boolean }>`
-    font-family: 'Manrope';
-    font-weight: 400;
-    font-size: ${(props) => props.$size}px;
-    color: ${(props) => props.theme.colors.textSecondary};
+const ValueText = styled(Text)<{ $isProposed?: boolean }>`
     display: block;
     width: 100%;
-
-    .remirror-editor.ProseMirror,
-    .datahub-editor-content {
-        font-size: ${(props) => props.$size}px;
-    }
-
     ${(props) =>
         props.$isProposed &&
         `
@@ -61,10 +65,6 @@ const EntityWrapper = styled.div<{ $isProposed?: boolean }>`
 `;
 
 const BorderedContainer = styled.div<{ $isProposed?: boolean; $isStraightBorder?: boolean }>`
-    span {
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
-
     ${(props) =>
         props.$isProposed &&
         `
@@ -100,6 +100,14 @@ const HighlightedValue = styled.span`
     line-height: 1.5;
     text-wrap: wrap;
 `;
+
+// Maps the pixel `size` callers pass onto the nearest alchemy font size.
+function getTextSize(size: number): FontSizeOptions {
+    if (size <= 10) return 'xs';
+    if (size <= 12) return 'sm';
+    if (size <= 14) return 'md';
+    return 'lg';
+}
 
 interface Props {
     value: ValueColumnData;
@@ -137,12 +145,22 @@ export default function StructuredPropertyValue({
         const isUserOrGroup =
             entityToRender.type === EntityType.CorpUser || entityToRender.type === EntityType.CorpGroup;
 
+        const hydratedEntity = hydratedEntityMap?.[value.entity.urn];
+
         if (isUserOrGroup) {
             valueEntityRender = <ActorPill actor={entityToRender as OwnerType} />;
-        } else if (hydratedEntityMap && hydratedEntityMap[value.entity.urn]) {
+        } else if (hydratedEntity?.type === EntityType.Tag) {
+            valueEntityRender = <TagLink tag={hydratedEntity as Tag} />;
+        } else if (hydratedEntity?.type === EntityType.GlossaryTerm) {
             valueEntityRender = (
-                <CompactEntityNameComponent entity={hydratedEntityMap[value.entity.urn]} showFullTooltip />
+                <Term term={{ term: hydratedEntity as GlossaryTerm, associatedUrn: hydratedEntity.urn }} />
             );
+        } else if (hydratedEntity?.type === EntityType.Domain) {
+            valueEntityRender = <DomainLink domain={hydratedEntity as Domain} />;
+        } else if (hydratedEntity?.type === EntityType.DataProduct) {
+            valueEntityRender = <DataProductLink dataProduct={hydratedEntity as DataProduct} />;
+        } else if (hydratedEntity) {
+            valueEntityRender = <CompactEntityNameComponent entity={hydratedEntity} showFullTooltip />;
         } else {
             valueEntityRender = (
                 <EntityWrapper>
@@ -169,7 +187,7 @@ export default function StructuredPropertyValue({
 
     return (
         <Tooltip placement="topLeft" title={!value.entity && !!attribution && tooltipContent}>
-            <ValueText $size={size} data-testid={dataTestId}>
+            <ValueText type="span" size={getTextSize(size)} color="textSecondary" data-testid={dataTestId}>
                 {value.entity ? (
                     valueEntityRender
                 ) : (

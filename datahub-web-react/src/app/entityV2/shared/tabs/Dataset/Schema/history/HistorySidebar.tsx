@@ -1,3 +1,4 @@
+import { Button, EmptyState } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -101,14 +102,6 @@ const ChangeTransactionList = styled.div`
     flex: 1;
 `;
 
-const CloseIcon = styled.div`
-    display: flex;
-    &&:hover {
-        cursor: pointer;
-        stroke: ${(props) => props.theme.colors.textOnFillBrand};
-    }
-`;
-
 const HistoryFooter = styled.div`
     padding: 12px 26px;
     text-align: center;
@@ -203,11 +196,8 @@ const VersionCountBadge = styled.span`
     margin-left: 2px;
 `;
 
-const EmptyVersionHistory = styled.div`
-    padding: 24px 0;
-    text-align: center;
-    font-size: 13px;
-    color: ${({ theme }) => theme.colors.textTertiary};
+const EmptyVersionHistory = styled(EmptyState)`
+    margin: 24px 0;
 `;
 
 interface Props {
@@ -239,6 +229,7 @@ const HistorySidebar = ({
     defaultShowAllVersions,
 }: Props) => {
     const { t } = useTranslation('entity.profile.schema');
+    const { t: tc } = useTranslation('common.actions');
     const entityRegistry = useEntityRegistry();
     const buildEntityPath = useMemo(
         () => (entityUrn: string) => {
@@ -449,9 +440,16 @@ const HistorySidebar = ({
             <DrawerContent data-testid="schema-blame-history-panel">
                 <FieldHeaderWrapper>
                     {t('historySidebar.changeHistory')}
-                    <CloseIcon data-testid="history-close-btn" onClick={() => onClose()}>
-                        <X />
-                    </CloseIcon>
+                    <Button
+                        variant="text"
+                        color="white"
+                        size="sm"
+                        isCircle
+                        icon={{ icon: X }}
+                        data-testid="history-close-btn"
+                        aria-label={tc('close')}
+                        onClick={() => onClose()}
+                    />
                 </FieldHeaderWrapper>
 
                 {versionSetUrn && (
@@ -574,7 +572,7 @@ const HistorySidebar = ({
                         ))
                         .reverse()}
                     {filteredEntries.length === 0 && showAllVersions && !hasError && (
-                        <EmptyVersionHistory>{t('historySidebar.noVersionHistory')}</EmptyVersionHistory>
+                        <EmptyVersionHistory title={t('historySidebar.noVersionHistory')} size="sm" />
                     )}
                 </ChangeTransactionList>
 

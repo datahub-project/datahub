@@ -1,4 +1,4 @@
-import { Button, Divider } from '@components';
+import { Button, Divider, Text } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -47,12 +47,6 @@ const RightGroup = styled.div`
 
 const MenuWrapper = styled.div`
     margin-right: 5px;
-`;
-
-const FieldText = styled.div`
-    font-size: 12px;
-    line-height: 24px;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 const StyledDivider = styled(Divider)`
@@ -113,7 +107,9 @@ export default function FieldHeader({ expandedField, setExpandedDrawerFieldPath 
                     {expandedField.nullable && <NullableLabel />}
                     <FieldPath displayName={displayName} setExpandedDrawerFieldPath={setExpandedDrawerFieldPath} />
                 </TitleWrapper>
-                <FieldText>{tc('column')}</FieldText>
+                <Text size="sm" color="textTertiary">
+                    {tc('column')}
+                </Text>
             </NameTypesWrapper>
             <RightGroup>
                 <MenuWrapper>

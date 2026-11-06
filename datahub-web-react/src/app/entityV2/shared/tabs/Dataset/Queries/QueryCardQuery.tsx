@@ -2,7 +2,6 @@ import React from 'react';
 import styled from 'styled-components';
 
 import { CodeBlock } from '@components/components/CodeBlock';
-import { CodeBlockContent } from '@components/components/CodeBlock/components';
 
 import { SQL_LANGUAGE } from '@app/entityV2/shared/tabs/Dataset/Queries/utils/constants';
 
@@ -29,10 +28,6 @@ const Statement = styled.div<{ fullHeight?: boolean; isCompact?: boolean }>`
 // clipped SQL rather than alongside it.
 const NestedCode = styled(CodeBlock)`
     height: 100%;
-
-    ${CodeBlockContent}::-webkit-scrollbar {
-        display: none;
-    }
 `;
 
 type Props = {

@@ -17,19 +17,9 @@ const StatSection = styled.div`
     padding: 20px 20px;
 `;
 
+// OverflowText only truncates single-line content.
 const NameText = styled(OverflowText)`
-    font-family: 'Roboto Mono', monospace;
-    font-weight: 600;
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.text};
     white-space: nowrap;
-`;
-
-const UnknownValueText = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.textDisabled};
-    font-size: inherit;
-    line-height: inherit;
-    word-break: break-word;
 `;
 
 // Matches antd Typography.Title's bottom margin
@@ -87,7 +77,11 @@ export default function ColumnStats({ columnStats, partitionSpec }: Props) {
      * Returns a placeholder value to show in the column data table when data is null.
      */
     const unknownValue = () => {
-        return <UnknownValueText>{t('columnStats.unknown')}</UnknownValueText>;
+        return (
+            <Text type="span" size="inherit" color="textDisabled">
+                {t('columnStats.unknown')}
+            </Text>
+        );
     };
 
     /**
