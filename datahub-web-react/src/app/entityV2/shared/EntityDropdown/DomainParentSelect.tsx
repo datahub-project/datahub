@@ -103,6 +103,7 @@ export default function DomainParentSelect({ selectedParentUrn, setSelectedParen
             {/* Focus bubbles from the inner input; tracked here so the domain browser opens on focus. */}
             <div onFocus={handleFocus}>
                 <AutoComplete
+                    style={{ width: '100%' }}
                     value={inputValue}
                     filterOption={false}
                     defaultActiveFirstOption={false}

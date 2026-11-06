@@ -223,6 +223,7 @@ export const SetDomainModal = ({ urns, onCloseModal, refetch, defaultValue, onOk
                 {/* Focus and blur bubble from the inner input; tracked here to toggle the domain browser. */}
                 <div onFocus={() => setIsFocusedOnInput(true)} onBlur={handleBlur}>
                     <AutoComplete
+                        style={{ width: '100%' }}
                         filterOption={false}
                         defaultActiveFirstOption={false}
                         onSelect={(domainUrn: string) => onSelectDomain(domainUrn)}
