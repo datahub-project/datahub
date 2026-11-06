@@ -3,7 +3,7 @@ import { CaretLeft } from '@phosphor-icons/react/dist/csr/CaretLeft';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled, { keyframes } from 'styled-components';
 
@@ -29,9 +29,22 @@ import {
     TreeExpandButton,
     TreeExpandSpacer,
 } from '@components/components/Table/components';
-import { Column, ExpandIconProps, SortingState, TableProps } from '@components/components/Table/types';
+import {
+    Column,
+    ExpandIconProps,
+    SortingState,
+    TableHandle,
+    TableProps,
+    TableScrollOptions,
+} from '@components/components/Table/types';
 import { useGetSelectionColumn } from '@components/components/Table/useGetSelectionColumn';
 import { useTableExpansion } from '@components/components/Table/useTableExpansion';
+import {
+    DEFAULT_ESTIMATED_ROW_HEIGHT,
+    DEFAULT_OVERSCAN,
+    VIRTUAL_ROW_KEY_ATTRIBUTE,
+    useVirtualRows,
+} from '@components/components/Table/useVirtualRows';
 import {
     FlatRow,
     flattenTreeRows,
@@ -82,6 +95,15 @@ function DefaultExpandIcon<T>({ record, expanded, expandable, onExpand }: Expand
     );
 }
 
+// Stands in for the rows outside the rendered window so the scroll height stays right.
+function VirtualSpacerRow({ height, colSpan }: { height: number; colSpan: number }) {
+    return (
+        <tr aria-hidden="true" data-testid="table-virtual-spacer">
+            <td aria-hidden="true" colSpan={colSpan} style={{ height, padding: 0, border: 'none' }} />
+        </tr>
+    );
+}
+
 function applyEllipsis<T>(column: Column<T>, content: React.ReactNode): React.ReactNode {
     if (!column.ellipsis) return content;
     if (typeof content === 'string' || typeof content === 'number') return <OverflowText text={String(content)} />;
@@ -125,6 +147,8 @@ export const Table = <T,>({
     emptyState,
     rowProps,
     scrollX,
+    virtualized,
+    tableRef,
     ...props
 }: TableProps<T>) => {
     const { t } = useTranslation('alchemy');
@@ -148,6 +172,46 @@ export const Table = <T,>({
               depth: 0,
               hasChildren: false,
           }));
+
+    const containerRef = useRef<HTMLDivElement>(null);
+    const tbodyRef = useRef<HTMLTableSectionElement>(null);
+    // Non-virtualized rows by display index, so the imperative handle can scroll to them too.
+    const rowElementsRef = useRef(new Map<number, HTMLTableRowElement>());
+    const isVirtualized = !!virtualized;
+    const virtualRows = useVirtualRows({
+        enabled: isVirtualized,
+        rowKeys: flatRows.map((row) => row.key),
+        height: virtualized?.height,
+        estimatedRowHeight: virtualized?.estimatedRowHeight ?? DEFAULT_ESTIMATED_ROW_HEIGHT,
+        overscan: virtualized?.overscan ?? DEFAULT_OVERSCAN,
+        containerRef,
+        tbodyRef,
+    });
+    const scrollVirtualRowToIndex = virtualRows.scrollToIndex;
+    const flatRowsRef = useRef(flatRows);
+    flatRowsRef.current = flatRows;
+
+    useImperativeHandle(tableRef, (): TableHandle => {
+        const scrollToIndex = (index: number, options: TableScrollOptions = {}) => {
+            if (isVirtualized) {
+                scrollVirtualRowToIndex(index, options);
+                return;
+            }
+            rowElementsRef.current.get(index)?.scrollIntoView?.({
+                block: options.align ?? 'start',
+                behavior: options.behavior,
+            });
+        };
+        return {
+            scrollToIndex,
+            scrollToRowKey: (key, options) => {
+                const index = flatRowsRef.current.findIndex((row) => row.key === key);
+                if (index < 0) return false;
+                scrollToIndex(index, options);
+                return true;
+            },
+        };
+    }, [isVirtualized, scrollVirtualRowToIndex]);
 
     const hasFixedColumn = columns.some((column) => column.fixed === 'left');
     const selectionColumn = useGetSelectionColumn(data, rowKey, rowSelection).map((column) =>
@@ -208,7 +272,15 @@ export const Table = <T,>({
         );
 
     return (
-        <Container isScrollable={isScrollable} maxHeight={maxHeight} isBorderless={isBorderless}>
+        <Container
+            ref={containerRef}
+            isScrollable={isScrollable || isVirtualized}
+            maxHeight={maxHeight}
+            isBorderless={isBorderless}
+            $isVirtualized={isVirtualized}
+            onScroll={isVirtualized ? virtualRows.onScroll : undefined}
+            style={virtualized ? { height: virtualized.height } : undefined}
+        >
             <BaseTable $width={scrollX} {...props}>
                 {/* Render the table header if enabled */}
                 {showHeader && (
@@ -250,13 +322,19 @@ export const Table = <T,>({
                     </TableHeader>
                 )}
                 {/* Render table body with rows and cells */}
-                <tbody>
+                <tbody ref={tbodyRef}>
                     {flatRows.length === 0 && emptyState && (
                         <tr>
                             <EmptyStateCell colSpan={finalColumns.length}>{emptyState}</EmptyStateCell>
                         </tr>
                     )}
-                    {flatRows.map(({ record: row, key: rowId, depth, hasChildren }, index) => {
+                    {virtualRows.topPadding > 0 && (
+                        <VirtualSpacerRow height={virtualRows.topPadding} colSpan={finalColumns.length} />
+                    )}
+                    {flatRows.slice(virtualRows.start, virtualRows.end).map((flatRow, windowIndex) => {
+                        const { record: row, key: rowId, depth, hasChildren } = flatRow;
+                        const index = virtualRows.start + windowIndex;
+                        const virtualRowAttributes = isVirtualized ? { [VIRTUAL_ROW_KEY_ATTRIBUTE]: rowId } : {};
                         const isTreeRow = !!childrenColumnName;
                         const isExpanded = isTreeRow ? expandedKeys.has(rowId) : isRowExpanded(row, rowId);
                         const canExpand = !isTreeRow && expandable?.rowExpandable?.(row); // Check if row is expandable
@@ -305,6 +383,10 @@ export const Table = <T,>({
                                     isFocused={isFocused}
                                     className={className} // Add row-specific class
                                     ref={(el) => {
+                                        if (!isVirtualized) {
+                                            if (el) rowElementsRef.current.set(index, el);
+                                            else rowElementsRef.current.delete(index);
+                                        }
                                         if (rowRefs && el) {
                                             const currentRefs = rowRefs.current;
                                             currentRefs[index] = el;
@@ -313,6 +395,7 @@ export const Table = <T,>({
                                     isRowClickable={isRowClickable}
                                     data-testid={rowDataTestId?.(row)}
                                     canHover
+                                    {...virtualRowAttributes}
                                     {...extraRowProps}
                                 >
                                     {/* Render each cell in the row */}
@@ -409,7 +492,11 @@ export const Table = <T,>({
                                 </TableRow>
                                 {/* Render expanded content if row is expanded */}
                                 {!isTreeRow && isExpanded && expandable?.expandedRowRender && (
-                                    <TableRow isRowClickable={isRowClickable} canHover={false}>
+                                    <TableRow
+                                        isRowClickable={isRowClickable}
+                                        canHover={false}
+                                        {...virtualRowAttributes}
+                                    >
                                         <TableCell
                                             colSpan={columns.length + (expandable?.expandIconPosition ? 1 : 0)}
                                             style={{ padding: 0, fontWeight: 'normal' }}
@@ -430,6 +517,9 @@ export const Table = <T,>({
                             </React.Fragment>
                         );
                     })}
+                    {virtualRows.bottomPadding > 0 && (
+                        <VirtualSpacerRow height={virtualRows.bottomPadding} colSpan={finalColumns.length} />
+                    )}
                     {renderScrollObserver?.()}
                     {footer}
                 </tbody>

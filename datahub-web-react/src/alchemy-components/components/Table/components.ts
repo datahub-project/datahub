@@ -5,24 +5,34 @@ import { Icon } from '@components/components/Icon';
 import { borders, radius, spacing, typography } from '@src/alchemy-components/theme';
 import { AlignmentOptions } from '@src/alchemy-components/theme/config';
 
-export const TableContainer = styled.div<{ isScrollable?: boolean; maxHeight?: string; isBorderless?: boolean }>(
-    ({ isScrollable, maxHeight, isBorderless, theme }) => ({
-        borderRadius: isBorderless ? radius.none : radius.lg,
-        border: isBorderless ? borders.none : `1px solid ${theme.colors.border}`,
-        overflow: isScrollable ? 'auto' : 'hidden',
-        width: '100%',
-        maxHeight: maxHeight || '100%',
+export const TableContainer = styled.div<{
+    isScrollable?: boolean;
+    maxHeight?: string;
+    isBorderless?: boolean;
+    $isVirtualized?: boolean;
+}>(({ isScrollable, maxHeight, isBorderless, $isVirtualized, theme }) => ({
+    borderRadius: isBorderless ? radius.none : radius.lg,
+    border: isBorderless ? borders.none : `1px solid ${theme.colors.border}`,
+    overflow: isScrollable ? 'auto' : 'hidden',
+    width: '100%',
+    maxHeight: maxHeight || '100%',
 
-        '&::-webkit-scrollbar': {
-            height: '8px', // For horizontal scrollbar - visible
-            width: '0px', // For vertical scrollbar - invisible
-        },
+    // Virtualized tables keep the native scrollbars: with thousands of rows the vertical one is the
+    // only position cue. They also turn off browser scroll anchoring, since the virtualizer itself
+    // compensates for rows that change height above the viewport.
+    ...($isVirtualized
+        ? { overflowAnchor: 'none' as const }
+        : {
+              '&::-webkit-scrollbar': {
+                  height: '8px', // For horizontal scrollbar - visible
+                  width: '0px', // For vertical scrollbar - invisible
+              },
+          }),
 
-        '& .selected-row': {
-            background: `${theme.colors.bgHover} !important`,
-        },
-    }),
-);
+    '& .selected-row': {
+        background: `${theme.colors.bgHover} !important`,
+    },
+}));
 
 // `$width` (e.g. 'max-content') lets the table grow wider than its container and scroll horizontally.
 export const BaseTable = styled.table<{ $width?: string }>(({ $width }) => ({
