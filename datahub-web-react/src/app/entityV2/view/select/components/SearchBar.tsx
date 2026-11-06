@@ -1,4 +1,4 @@
-import { SearchBar as AlchemySearchBar } from '@components';
+import { SearchBar as AlchemySearchBar, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -21,10 +21,6 @@ const Wrapper = styled.div<{ $isShowNavBarRedesign?: boolean; $fullWidth?: boole
         gap: 1rem;
         align-items: center;
         .manage {
-            color: ${(props) =>
-                props.$isShowNavBarRedesign ? props.theme.colors.textSecondary : props.theme.colors.iconBrand};
-            font-size: 12px;
-            font-weight: 700;
             cursor: pointer;
             white-space: nowrap;
         }
@@ -59,9 +55,17 @@ export default function SearchBar({ onClickManageViews, onChangeSearch, minWidth
                     $isShowNavBarRedesign={isShowNavBarRedesign}
                     $minWidth={minWidth}
                 />
-                <div className="manage" onClick={() => onClickManageViews()} role="none">
+                <Text
+                    className="manage"
+                    type="div"
+                    size="sm"
+                    weight="bold"
+                    color={isShowNavBarRedesign ? 'textSecondary' : 'textBrand'}
+                    onClick={() => onClickManageViews()}
+                    role="none"
+                >
                     {t('viewSelect.manageAll')}
-                </div>
+                </Text>
             </div>
         </Wrapper>
     );

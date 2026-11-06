@@ -1,4 +1,4 @@
-import { Checkbox } from '@components';
+import { Checkbox, Text } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -19,12 +19,11 @@ const OptionList = styled.div`
 `;
 
 // The whole row toggles, like antd's checkbox label did; the box sits left of the text.
-const FilterOption = styled.div`
+const FilterOption = styled(Text).attrs({ type: 'div', size: 'md' })`
     display: flex;
     align-items: center;
     gap: 8px;
     cursor: pointer;
-    font-size: 14px;
     line-height: 22px;
     padding-top: 5px;
     padding-bottom: 5px;

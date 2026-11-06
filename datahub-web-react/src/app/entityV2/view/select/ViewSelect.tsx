@@ -14,45 +14,8 @@ import { convertViewToBuilderState } from '@app/entityV2/view/utils';
 import { useShowNavBarRedesign } from '@src/app/useShowNavBarRedesign';
 
 const ViewSelectContainer = styled.div`
-    &&& {
-        display: flex;
-        align-items: center;
-        padding: 0px 0px;
-
-        .ant-select {
-            .ant-select-selection-search {
-                position: absolute;
-            }
-
-            &.ant-select-open {
-                .ant-select-selection-placeholder,
-                .ant-select-selection-item {
-                    color: ${(props) => props.theme.colors.bg};
-                }
-            }
-
-            &:not(.ant-select-open) {
-                .ant-select-selection-placeholder,
-                .ant-select-selection-item {
-                    color: ${(props) => props.theme.colors.bg};
-                }
-            }
-
-            .ant-select-selection-placeholder {
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                height: 100%;
-            }
-
-            .ant-select-selection-item {
-                font-weight: 700;
-                font-size: 14px;
-                text-align: right;
-                padding: 0px;
-            }
-        }
-    }
+    display: flex;
+    align-items: center;
 `;
 
 const overlayInnerStyle = {

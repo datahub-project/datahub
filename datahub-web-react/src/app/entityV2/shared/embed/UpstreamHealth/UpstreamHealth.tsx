@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -17,9 +18,7 @@ import { useEntityRegistry } from '@src/app/useEntityRegistry';
 import { useSearchAcrossLineageQuery } from '@graphql/search.generated';
 import { FilterOperator, LineageDirection } from '@types';
 
-const Title = styled.div`
-    font-size: 14px;
-    font-weight: 600;
+const Title = styled(Text).attrs({ type: 'div', size: 'md', weight: 'semiBold' })`
     display: flex;
     align-items: center;
 `;

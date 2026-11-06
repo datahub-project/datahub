@@ -1,13 +1,11 @@
+import { Text } from '@components';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
 
 import { ActionType } from '@app/entityV2/shared/containers/profile/sidebar/shared/utils';
 
-const HeaderText = styled.span`
-    font-size: 14px;
-    font-weight: 500;
-`;
+const HeaderText = styled(Text).attrs({ type: 'span', size: 'md', weight: 'medium' })``;
 
 const Container = styled.div`
     font-family: Mulish;
@@ -20,8 +18,8 @@ const Wrapper = styled.div`
     margin: 12px 0;
 `;
 
-const BoldText = styled.span`
-    font-weight: 600;
+const BoldText = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'semiBold' })`
+    line-height: inherit;
 `;
 
 const ColoredContainer = styled.div<{ $bgColor: string; $textColor: string }>`

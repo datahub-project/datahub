@@ -1,4 +1,4 @@
-import { Button, Divider, toast } from '@components';
+import { Button, Divider, Text, toast } from '@components';
 import React, { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -8,13 +8,11 @@ import { PromptWrapper } from '@app/entityV2/shared/entityForm/prompts/Prompt';
 
 import { useVerifyFormMutation } from '@graphql/form.generated';
 
-const ContentWrapper = styled.div`
+const ContentWrapper = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold' })`
     display: flex;
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    font-size: 16px;
-    font-weight: 600;
 `;
 
 const VerifyButton = styled(Button)`

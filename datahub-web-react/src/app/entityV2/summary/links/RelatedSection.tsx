@@ -49,9 +49,7 @@ const HeaderRight = styled.div`
     flex-shrink: 0;
 `;
 
-const EmptyState = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textTertiary};
+const EmptyState = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textTertiary' })`
     padding: 8px 0;
 `;
 

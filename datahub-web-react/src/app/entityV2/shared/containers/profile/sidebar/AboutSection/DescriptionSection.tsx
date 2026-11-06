@@ -1,13 +1,16 @@
+import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
 import CompactMarkdownViewer from '@app/entityV2/shared/tabs/Documentation/components/CompactMarkdownViewer';
 
-const ContentWrapper = styled.div`
-    font-size: 12px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.textSecondary};
-    line-height: 20px;
+const ContentWrapper = styled(Text).attrs({
+    type: 'div',
+    size: 'sm',
+    weight: 'medium',
+    color: 'textSecondary',
+    lineHeight: 'sm',
+})`
     white-space: break-spaces;
     width: 100%;
 `;

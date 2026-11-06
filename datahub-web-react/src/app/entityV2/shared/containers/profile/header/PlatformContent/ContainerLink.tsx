@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { Maybe } from 'graphql/jsutils/Maybe';
 import React from 'react';
 import { Link } from 'react-router-dom';
@@ -9,9 +10,7 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Container, EntityType } from '@types';
 
-const ContainerText = styled.span`
-    font-size: 14px;
-    line-height: 20px;
+const ContainerText = styled(Text).attrs({ type: 'span', size: 'md', lineHeight: 'sm' })`
     margin-left: 6px;
 `;
 

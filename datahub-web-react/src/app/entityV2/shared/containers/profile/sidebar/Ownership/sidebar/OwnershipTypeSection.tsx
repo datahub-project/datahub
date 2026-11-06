@@ -16,12 +16,12 @@ const OwnershipTypeContainer = styled.div`
     max-width: inherit;
 `;
 
-const OwnershipTypeNameText = styled.span`
-    font-family: 'Mulish', sans-serif;
-    font-weight: 500;
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
+const OwnershipTypeNameText = styled(Text).attrs({
+    type: 'span',
+    size: 'sm',
+    weight: 'medium',
+    color: 'textSecondary',
+})``;
 
 const OwnersContainer = styled.div`
     display: flex;

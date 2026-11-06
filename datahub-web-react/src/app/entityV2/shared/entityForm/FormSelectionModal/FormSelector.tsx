@@ -1,4 +1,4 @@
-import { Divider } from '@components';
+import { Divider, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -7,9 +7,7 @@ import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { getFormAssociations } from '@app/entityV2/shared/containers/profile/sidebar/FormInfo/utils';
 import FormItem from '@app/entityV2/shared/entityForm/FormSelectionModal/FormItem';
 
-const FormSelectorWrapper = styled.div`
-    font-size: 14px;
-`;
+const FormSelectorWrapper = styled(Text).attrs({ type: 'div', size: 'md' })``;
 
 const Subheader = styled.div`
     margin-bottom: 8px;

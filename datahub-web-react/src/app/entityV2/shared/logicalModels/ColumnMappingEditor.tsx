@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { SimpleSelect } from '@src/alchemy-components';
+import { SimpleSelect, Text } from '@src/alchemy-components';
 
 export type ColumnMapping = { parentFieldPath: string; childFieldPath: string };
 
@@ -13,9 +13,9 @@ const Row = styled.div`
     margin-bottom: 8px;
 `;
 
-const ParentLabel = styled.div`
+const ParentLabel = styled(Text).attrs({ type: 'div', size: 'inherit', weight: 'semiBold' })`
+    line-height: inherit;
     width: 180px;
-    font-weight: 600;
 `;
 
 const NONE = '__none__';

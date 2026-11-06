@@ -11,7 +11,7 @@ import LogicalModelPlatformSelect, {
 import LogicalModelSchemaBuilder from '@app/entityV2/shared/logicalModels/LogicalModelSchemaBuilder';
 import { LogicalModelColumnDraft } from '@app/entityV2/shared/logicalModels/logicalModels.types';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Input, Modal, toast } from '@src/alchemy-components';
+import { Input, Modal, Text, toast } from '@src/alchemy-components';
 
 import { useCreateLogicalModelMutation } from '@graphql/logical.generated';
 import { EntityType, FabricType, SchemaFieldDataType } from '@types';
@@ -38,16 +38,12 @@ const FieldWrapper = styled.div`
     margin-bottom: 16px;
 `;
 
-const UrnPreview = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textSecondary};
+const UrnPreview = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textSecondary' })`
     margin-bottom: 16px;
     word-break: break-all;
 `;
 
-const PlatformNameError = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textError};
+const PlatformNameError = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textError' })`
     margin-top: -8px;
     margin-bottom: 8px;
 `;

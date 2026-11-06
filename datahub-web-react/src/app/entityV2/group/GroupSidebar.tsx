@@ -1,4 +1,4 @@
-import { toast } from '@components';
+import { Text, toast } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -16,10 +16,7 @@ type Props = {
     refetch: () => Promise<any>;
 };
 
-export const MemberCount = styled.div`
-    font-size: 10px;
-    color: ${(props) => props.theme.colors.bg};
-    font-weight: 400;
+export const MemberCount = styled(Text).attrs({ type: 'div', size: 'xs', weight: 'normal', color: 'bg' })`
     text-align: left;
 `;
 

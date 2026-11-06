@@ -1,4 +1,4 @@
-import { Button } from '@components';
+import { Button, Text } from '@components';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -9,8 +9,8 @@ const StyledMatchingViewsLabel = styled.div`
     color: ${(props) => props.theme.colors.textSecondary};
 `;
 
-const ViewName = styled.strong`
-    font-weight: 600;
+const ViewName = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'semiBold' })`
+    line-height: inherit;
 `;
 
 // alchemy link buttons have no padding; keep the gap antd's link button padding gave.

@@ -11,8 +11,8 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 import { useMoveDataProductMutation } from '@graphql/dataProduct.generated';
 import { DataProduct, EntityType } from '@types';
 
-const OptionalWrapper = styled.span`
-    font-weight: normal;
+const OptionalWrapper = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'normal' })`
+    line-height: inherit;
 `;
 
 const Field = styled.div`
