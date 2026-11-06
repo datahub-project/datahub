@@ -21,10 +21,6 @@ const HorizontalList = styled.div`
     overflow: hidden;
 `;
 
-const HeaderSkeleton = styled(Skeleton.Button)`
-    border-radius: 12px;
-`;
-
 interface Props {
     Component: React.FC<SkeletonButtonProps>;
     showHeader?: boolean;
@@ -36,7 +32,7 @@ export const HorizontalListSkeletons = ({ Component, showHeader = true, count = 
         <SkeletonContainer>
             {showHeader && (
                 <SectionHeader>
-                    <HeaderSkeleton active size="sm" shape="square" width="10rem" height={24} />
+                    <Skeleton.Button active size="sm" shape="square" width="10rem" height={24} />
                 </SectionHeader>
             )}
             <HorizontalList>

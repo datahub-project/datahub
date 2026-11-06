@@ -5,27 +5,9 @@ import styled from 'styled-components';
 
 import OnboardingContext from '@app/onboarding/OnboardingContext';
 
-// This modal has no title or footer, so hide the alchemy Modal's header bar.
-const ModalStyle = styled(Modal)`
-    &&&& .ant-modal-content {
-        border-radius: 8px;
-        border: 1px solid ${(props) => props.theme.colors.border};
-        border-bottom: unset;
-    }
-
-    &&&& .ant-modal-header {
-        display: none;
-    }
-
-    &&&& .ant-modal-body {
-        padding: 0;
-    }
-`;
-
 const ProgressTrack = styled.div`
     width: 100%;
     height: 4px;
-    margin-top: 8px;
     border-radius: 12px;
     background-color: ${(props) => props.theme.colors.bg};
     overflow: hidden;
@@ -37,15 +19,6 @@ const ProgressFill = styled.div<{ $percent: number }>`
     border-radius: 12px;
     background-color: ${(props) => props.theme.colors.buttonFillBrand};
     transition: width 0.3s ease;
-`;
-
-const ModalContent = styled.span`
-    font-weight: 700;
-    display: flex;
-    justify-content: center;
-    color: ${(props) => props.theme.colors.text};
-    padding: 25px 0 0;
-    font-size: 16px;
 `;
 
 const modalMaskStyle = {
@@ -75,19 +48,18 @@ export default function PersonalizationLoadingModal() {
     }, [increaseProgress]);
 
     return (
-        <ModalStyle
+        <Modal
             open={isUserInitializing}
             footer={null}
-            title={null}
+            title={t('personalizationModal.loadingText')}
             closable={false}
             wrapClassName="popup-modal"
             centered
             maskStyle={modalMaskStyle}
         >
-            <ModalContent>{t('personalizationModal.loadingText')}</ModalContent>
             <ProgressTrack role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
                 <ProgressFill $percent={percent} />
             </ProgressTrack>
-        </ModalStyle>
+        </Modal>
     );
 }

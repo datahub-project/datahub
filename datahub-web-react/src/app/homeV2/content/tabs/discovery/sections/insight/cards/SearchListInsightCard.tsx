@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Button, Text, Tooltip } from '@components';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -25,13 +25,10 @@ const Header = styled.div`
     margin-bottom: 12px;
 `;
 
-const Title = styled.div`
-    font-size: 16px;
-    font-weight: bold;
+const Title = styled(Text)`
     display: flex;
     align-items: center;
     justify-content: start;
-    color: ${(props) => props.theme.colors.text};
     white-space: nowrap;
     margin-right: 20px;
 `;
@@ -39,19 +36,6 @@ const Title = styled.div`
 const Icon = styled.div`
     display: flex;
     margin-right: 8px;
-`;
-
-const ShowAll = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 700;
-
-    :hover {
-        cursor: pointer;
-        text-decoration: underline;
-    }
-
-    white-space: nowrap;
 `;
 
 type Props = {
@@ -120,12 +104,14 @@ export const SearchListInsightCard = ({ id, title, icon, tip, query, types, filt
             <InsightCard id={id} minWidth={INSIGHT_CARD_MIN_WIDTH} maxWidth={500}>
                 <Header>
                     <Tooltip title={tip} showArrow={false} placement="top">
-                        <Title>
+                        <Title type="div" size="lg" weight="bold">
                             {icon && <Icon>{icon}</Icon>}
                             {title}
                         </Title>
                     </Tooltip>
-                    <ShowAll onClick={handleViewAll}>{tc('viewAll')}</ShowAll>
+                    <Button variant="link" color="gray" size="sm" onClick={handleViewAll}>
+                        {tc('viewAll')}
+                    </Button>
                 </Header>
                 <EntityLinkList
                     entities={assets}

@@ -4,13 +4,7 @@ import styled from 'styled-components';
 
 const Container = styled.div`
     display: flex;
-`;
-
-const CardSkeleton = styled(Skeleton.Input)`
-    && {
-        margin-right: 12px;
-        border-radius: 8px;
-    }
+    gap: 12px;
 `;
 
 interface Props {
@@ -21,7 +15,7 @@ export default function SearchFiltersLoadingSection({ noOfLoadingSkeletons = 4 }
     return (
         <Container>
             {Array.from({ length: noOfLoadingSkeletons }).map(() => (
-                <CardSkeleton active size="md" />
+                <Skeleton.Input active size="md" />
             ))}
         </Container>
     );

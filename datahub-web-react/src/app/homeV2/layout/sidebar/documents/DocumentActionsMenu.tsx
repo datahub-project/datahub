@@ -2,7 +2,6 @@ import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVerti
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory } from 'react-router-dom';
-import styled from 'styled-components';
 
 import { DocumentTreeNode, useDocumentTree } from '@app/document/DocumentTreeContext';
 import { useDeleteDocumentTreeMutation } from '@app/document/hooks/useDocumentTreeMutations';
@@ -15,15 +14,6 @@ import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { Button, Menu, Popover } from '@src/alchemy-components';
 import { ItemType } from '@src/alchemy-components/components/Menu/types';
-
-const MenuButton = styled(Button)`
-    padding: 2px !important;
-    min-width: 0;
-
-    &:hover {
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
-`;
 
 interface DocumentActionsMenuProps {
     documentUrn: string;
@@ -137,7 +127,7 @@ export const DocumentActionsMenu: React.FC<DocumentActionsMenuProps> = ({
                     setMenuOpen(open);
                 }}
             >
-                <MenuButton
+                <Button
                     data-testid="document-actions-menu-button"
                     icon={{
                         icon: DotsThreeVertical,

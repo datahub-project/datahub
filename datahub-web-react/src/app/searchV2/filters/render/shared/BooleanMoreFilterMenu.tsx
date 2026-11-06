@@ -7,14 +7,7 @@ const STYLE_NO_SHADOW: CSSProperties = { boxShadow: 'none' };
 
 const StyledButton = styled(Button)`
     width: 100%;
-    height: 32px;
-    padding: 4px 15px;
     justify-content: center;
-    border: none;
-    font-weight: 400;
-    background-color: ${(props) => props.theme.colors.buttonFillBrand};
-    color: ${(props) => props.theme.colors.textOnFillBrand};
-    border-radius: 0;
 `;
 
 const DropdownMenu = styled.div`
@@ -23,13 +16,6 @@ const DropdownMenu = styled.div`
     box-shadow: ${(props) => props.theme.colors.shadowMd};
     overflow: hidden;
     min-width: 200px;
-
-    .ant-dropdown-menu-title-content {
-        background-color: ${(props) => props.theme.colors.bg};
-        &:hover {
-            background-color: ${(props) => props.theme.colors.bg};
-        }
-    }
 `;
 
 const ScrollableContent = styled.div`

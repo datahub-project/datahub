@@ -32,10 +32,7 @@ type Props = {
 export default function NavSkeleton({ isCollapsed }: Props) {
     const menuItem = (
         <FlexWrapper>
-            <Skeleton.Button
-                active
-                style={{ width: isCollapsed ? '24px' : '235px', height: '24px', minWidth: '24px' }}
-            />
+            <Skeleton.Button active width={isCollapsed ? 24 : 235} height={24} />
         </FlexWrapper>
     );
 

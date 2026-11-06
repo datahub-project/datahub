@@ -1,5 +1,5 @@
 /* eslint-disable import/no-cycle */
-import { Button, Dropdown, Popover } from '@components';
+import { Button, Dropdown, Popover, Text } from '@components';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,31 +18,13 @@ const FieldMenu = styled.div`
     max-height: 400px;
     overflow: auto;
     border-radius: 8px;
-
-    &&& {
-        .ant-dropdown-menu-item {
-            border-radius: 8px;
-            margin: 4px 8px;
-        }
-
-        .ant-dropdown-menu-submenu-expand-icon {
-            display: none;
-        }
-    }
 `;
 
 const ValueMenuWrapper = styled.div``;
 
 const Icon = styled.div`
     margin-right: 8px;
-
-    && {
-        color: ${(props) => props.theme.colors.textTertiary};
-    }
-`;
-
-const Text = styled.div`
-    font-size: 14px;
+    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 const Option = styled.div`
@@ -53,8 +35,6 @@ const Option = styled.div`
 `;
 
 const AddFilterButton = styled(Button)`
-    margin: 0px;
-    padding: 4px;
     width: fit-content;
 `;
 
@@ -95,8 +75,7 @@ export default function AddFilterDropdown({ fields = DEFAULT_FILTER_FIELDS, onAd
             menu={{ items }}
             dropdownRender={(menu) => <FieldMenu>{menu}</FieldMenu>}
         >
-            <AddFilterButton variant="text">
-                <Plus size={12} />
+            <AddFilterButton variant="text" icon={{ icon: Plus, size: 'sm' }}>
                 {t('filters.addFilter')}
             </AddFilterButton>
         </Dropdown>
@@ -155,7 +134,9 @@ function FilterPopover({ field, onAddFilter, setDropdownOpen, includeCount }: Po
         >
             <Option onClick={(e) => e?.stopPropagation()}>
                 {icon && <Icon>{icon}</Icon>}
-                <Text>{field.displayName}</Text>
+                <Text type="span" size="md">
+                    {field.displayName}
+                </Text>
             </Option>
         </Popover>
     );

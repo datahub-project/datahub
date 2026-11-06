@@ -23,11 +23,7 @@ const Content = styled.div`
 `;
 
 const Message = styled(Text)`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
     margin: 5px;
-    line-height: 12px;
-    font-weight: 400;
     text-align: center;
     display: flex;
 `;
@@ -42,9 +38,7 @@ const StyledLink = styled(Link)`
     :hover {
         background-color: ${(props) => props.theme.colors.bgHover};
 
-        ${Message} {
-            text-decoration: underline;
-        }
+        text-decoration: underline;
     }
 `;
 
@@ -73,7 +67,9 @@ export default function HealthPopover({ health, baseUrl }: Props) {
             {health.map((item) => (
                 <StyledLink key={item.type} to={`${baseUrl}${healthUrlSuffix(item)}`} {...linkProps}>
                     <Icon>{healthIcon(item)}</Icon>
-                    <Message type="span">{healthMessage(item)}</Message>
+                    <Message type="span" size="sm">
+                        {healthMessage(item)}
+                    </Message>
                 </StyledLink>
             ))}
         </Content>

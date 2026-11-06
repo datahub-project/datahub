@@ -1,4 +1,4 @@
-import { Button, Icon, Text } from '@components';
+import { Button, Icon, OverflowText, Text } from '@components';
 import { ArrowsCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowsCounterClockwise';
 import { ExclamationMark } from '@phosphor-icons/react/dist/csr/ExclamationMark';
 import React from 'react';
@@ -16,9 +16,8 @@ const Container = styled.div`
 `;
 
 const StyledText = styled(Text)`
-    text-overflow: ellipsis;
+    min-width: 0;
     white-space: nowrap;
-    overflow: hidden;
 `;
 
 const StyledIcon = styled(Icon)`
@@ -36,8 +35,8 @@ export default function SmallModuleFallback({ moduleProps, fallbackProps }: Prop
         <SmallModule {...moduleProps}>
             <Container>
                 <StyledIcon icon={ExclamationMark} color="gray" colorLevel={1800} size="4xl" />
-                <StyledText weight="bold" size="lg" color="gray" colorLevel={600}>
-                    {t('error.smallText')}
+                <StyledText type="div" weight="bold" size="lg" color="gray" colorLevel={600}>
+                    <OverflowText text={t('error.smallText')} />
                 </StyledText>
                 <Button
                     icon={{ icon: ArrowsCounterClockwise, size: '2xl' }}

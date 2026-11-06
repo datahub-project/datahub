@@ -11,34 +11,8 @@ import { useQuickFiltersContext } from '@providers/QuickFiltersContext';
 
 import { QuickFilter as QuickFilterType } from '@types';
 
-const QuickFilterWrapper = styled(Button)<{ $selected: boolean }>`
-    height: 32px;
-    border: 1px solid ${(props) => props.theme.colors.border};
-    border-radius: 16px;
-    box-shadow: none;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.text};
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 0;
-    padding: 2px 10px;
-    font-size: 14px;
+const QuickFilterWrapper = styled(Button)`
     margin: 4px;
-
-    &:hover {
-        color: ${(props) => props.theme.colors.text};
-    }
-
-    ${(props) =>
-        props.$selected &&
-        `
-        border: 1px solid ${props.theme.colors.borderBrand};
-        background-color: ${props.theme.colors.bgSurfaceBrand};
-        &:hover {
-            background-color: ${props.theme.colors.bgSurfaceBrand};
-        }
-    `}
 `;
 
 const LabelWrapper = styled.span`
@@ -92,10 +66,10 @@ export default function QuickFilter({ quickFilter, searchQuery, setIsDropdownVis
 
     return (
         <QuickFilterWrapper
-            variant="outline"
-            color="gray"
+            variant={isSelected ? 'secondary' : 'outline'}
+            color={isSelected ? 'primary' : 'gray'}
+            size="sm"
             onClick={handleClick}
-            $selected={isSelected}
             data-testid={`quick-filter-${quickFilter.value}`}
         >
             {icon}

@@ -61,7 +61,6 @@ const RightSection = styled.div`
 `;
 
 const VerticalDivider = styled(Divider)`
-    color: ${(props) => props.theme.colors.border};
     height: auto;
 `;
 

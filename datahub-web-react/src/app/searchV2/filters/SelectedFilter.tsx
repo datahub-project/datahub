@@ -64,16 +64,6 @@ const FilterName = styled.div`
     align-items: center;
 `;
 
-const RemoveButton = styled(Button)`
-    padding: 0px;
-    margin: 0px;
-    width: 20px;
-    height: 20px;
-    margin-left: 0px;
-    justify-content: center;
-    color: ${(props) => props.theme.colors.text};
-`;
-
 interface SelectedFilterProps {
     predicate: FilterPredicate;
     onChangeOperator: (operator: FilterOperatorType) => void;
@@ -140,9 +130,11 @@ export default function SelectedFilter({
                     </Values>
                 </ValueSelector>
             )}
-            <RemoveButton
+            <Button
                 variant="text"
                 color="gray"
+                size="xs"
+                isCircle
                 icon={{ icon: X, size: 'sm' }}
                 onClick={onRemoveFilter}
                 data-testid={`remove-filter-${field.field}`}

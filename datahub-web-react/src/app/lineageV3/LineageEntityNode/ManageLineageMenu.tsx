@@ -8,7 +8,7 @@ import * as QueryString from 'query-string';
 import React, { Dispatch, SetStateAction, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory, useLocation } from 'react-router-dom';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import { ENTITY_TYPES_WITH_MANUAL_LINEAGE } from '@app/entityV2/shared/constants';
 import { LineageEntity, onClickPreventSelect } from '@app/lineageV3/common';
@@ -78,7 +78,6 @@ export default function ManageLineageMenu({
     onManageLineage,
 }: Props) {
     const { t } = useTranslation('lineage');
-    const theme = useTheme();
     const [isModalVisible, setIsModalVisible] = useState(false);
     const [lineageDirection, setLineageDirection] = useState<LineageDirection>(LineageDirection.Upstream);
     const location = useLocation();
@@ -222,7 +221,7 @@ export default function ManageLineageMenu({
                     open={isOpen}
                     overlayStyle={{ zIndex: DROPDOWN_Z_INDEX }}
                     placement="topRight"
-                    menu={{ items, style: { boxShadow: 'initial', border: `1px solid ${theme.colors.border}` } }}
+                    menu={{ items }}
                 >
                     <Icon icon={DotsThreeVertical} color="icon" />
                 </Dropdown>

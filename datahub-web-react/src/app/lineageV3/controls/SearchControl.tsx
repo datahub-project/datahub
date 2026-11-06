@@ -9,8 +9,6 @@ import { useDebounce } from 'react-use';
 import { Panel } from 'reactflow';
 import styled from 'styled-components';
 
-import { inputContainerStyles } from '@components/components/Input/components';
-
 import LineageVisualizationContext from '@app/lineageV3/LineageVisualizationContext';
 import { LineageDisplayContext, LineageNodesContext } from '@app/lineageV3/common';
 
@@ -21,7 +19,6 @@ const StyledPanel = styled(Panel)`
 type SearchInputRef = React.ElementRef<typeof SearchBar>;
 
 const StyledInput = styled(SearchBar)`
-    ${inputContainerStyles};
     min-width: 50px;
     min-height: 50px;
     width: ${({ width }) => width};
@@ -29,11 +26,6 @@ const StyledInput = styled(SearchBar)`
     display: flex;
     align-items: center;
     justify-content: center;
-
-    font-size: 14px;
-
-    border-color: ${(props) => props.theme.colors.border} !important;
-    box-shadow: none !important;
 `;
 
 const ClosedSearchIcon = styled(MagnifyingGlass)`

@@ -26,6 +26,7 @@ import ManageLineageModal from '@app/lineageV3/manualLineage/ManageLineageModal'
 import useRefetchLineage from '@app/lineageV3/queries/useRefetchLineage';
 import { getLineageUrl } from '@app/lineageV3/utils/lineageUtils';
 import HealthIcon from '@app/previewV2/HealthIcon';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { useGetQueryQuery } from '@graphql/query.generated';
@@ -93,10 +94,7 @@ const CustomHandle = styled(Handle)<{ position: Position; $onEdge: boolean }>`
     }};
 `;
 
-const CustomIcon = styled.img`
-    height: 1em;
-    width: 1em;
-`;
+const PLATFORM_ICON_STYLES = { padding: 0 };
 
 const PopoverWrapper = styled(NodeWrapper)`
     cursor: auto;
@@ -152,7 +150,15 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
                 </HomeIndicatorWrapper>
             )}
             <IconWrapper>
-                {icon && <CustomIcon src={icon} alt={entity?.platform?.name} />}
+                {icon && (
+                    <PlatformIcon
+                        platform={entity?.platform}
+                        customLogoUrl={icon}
+                        alt={entity?.platform?.name}
+                        size={18}
+                        styles={PLATFORM_ICON_STYLES}
+                    />
+                )}
                 {!icon && isQuery && <Icon icon={Tilde} color="gray" size="inherit" />}
                 {/* After hydration, fall back to the type icon when there is no platform logo
                     (common for DataJobs under a Dataset root). Otherwise the node stays a
@@ -222,7 +228,7 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
                         <StyledVersioningBadge
                             showPopover={false}
                             versionProperties={entity.versionProperties}
-                            size="inherit"
+                            size="xs"
                         />
                     )
                 }

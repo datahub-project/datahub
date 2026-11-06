@@ -1,4 +1,4 @@
-import { TooltipPlacement } from '@components';
+import { Icon, TooltipPlacement } from '@components';
 import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import React from 'react';
 import styled from 'styled-components/macro';
@@ -20,7 +20,8 @@ const NameWrapper = styled.span<{ addMargin: boolean }>`
     ${(props) => props.addMargin && 'margin: 2px 0;'}
 `;
 
-const StyledArrow = styled(ArrowRight)`
+const ArrowWrapper = styled.span`
+    display: inline-flex;
     color: ${(props) => props.theme.colors.textSecondary};
     margin: 0 4px;
 `;
@@ -29,9 +30,7 @@ const FullWidthContainer = styled.span`
     max-width: 100%;
 `;
 
-const StyledPlatformIcon = styled(PlatformIcon)`
-    padding: 0;
-`;
+const FALLBACK_ICON_STYLES = { padding: 0 };
 
 type CompactEntityNameProps = {
     entity: Entity;
@@ -71,7 +70,12 @@ export const CompactEntityNameComponent = ({
     const platformLogoUrl = genericProps?.platform?.properties?.logoUrl;
     const displayName = entityRegistry.getDisplayName(processedEntity.type, processedEntity);
     const fallbackIcon = (
-        <StyledPlatformIcon platform={genericProps?.platform} size={12} alt={genericProps?.platform?.name} />
+        <PlatformIcon
+            platform={genericProps?.platform}
+            size={12}
+            alt={genericProps?.platform?.name}
+            styles={FALLBACK_ICON_STYLES}
+        />
     );
     const url = entityRegistry.getEntityUrl(processedEntity.type, processedEntity.urn, linkUrlParams);
 
@@ -101,7 +105,11 @@ export const CompactEntityNameComponent = ({
                     />
                 </FullWidthContainer>
             </HoverEntityTooltip>
-            {showArrow && <StyledArrow />}
+            {showArrow && (
+                <ArrowWrapper>
+                    <Icon icon={ArrowRight} size="lg" color="inherit" />
+                </ArrowWrapper>
+            )}
         </NameWrapper>
     );
 };

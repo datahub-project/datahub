@@ -1,4 +1,4 @@
-import { OverflowText } from '@components';
+import { Icon, OverflowText } from '@components';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import React, { useRef } from 'react';
 import styled from 'styled-components';
@@ -26,11 +26,6 @@ const StyledValueSelector = styled(ValueSelector)<{ width: number; height: numbe
     position: absolute;
     top: -${(props) => props.height}px;
     ${(props) => (props.isElementOutsideWindow ? 'right' : 'left')}: ${(props) => props.width}px;
-`;
-
-const StyledRightOutlined = styled(CaretRight)`
-    font-size: 12px;
-    height: 12px;
 `;
 
 interface Props {
@@ -81,7 +76,7 @@ export default function MoreFilterOption({ filter, filterPredicates, activeFilte
                         {displayName} {numActiveFilters ? `(${numActiveFilters}) ` : ''}
                     </DisplayName>
                 </IconNameWrapper>
-                <StyledRightOutlined />
+                <Icon icon={CaretRight} size="sm" />
             </MoreFilterOptionLabel>
         </StyledValueSelector>
     );

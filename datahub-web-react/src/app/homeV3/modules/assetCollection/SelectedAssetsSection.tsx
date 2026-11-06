@@ -1,4 +1,4 @@
-import { Text } from '@components';
+import { Button, EmptyState, Text } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import isEqual from 'lodash/isEqual';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -7,7 +7,7 @@ import styled from 'styled-components';
 
 import DraggableEntityItem from '@app/homeV3/modules/assetCollection/dragAndDrop/DraggableEntityItem';
 import VerticalDragAndDrop from '@app/homeV3/modules/assetCollection/dragAndDrop/VerticalDragAndDrop';
-import { EmptyContainer, StyledIcon } from '@app/homeV3/styledComponents';
+import { EmptyContainer } from '@app/homeV3/styledComponents';
 import { useGetEntities } from '@app/sharedV2/useGetEntities';
 
 import { DataHubPageModuleType, Entity } from '@types';
@@ -36,6 +36,7 @@ type Props = {
 
 const SelectedAssetsSection = ({ selectedAssetUrns, setSelectedAssetUrns }: Props) => {
     const { t } = useTranslation('modules');
+    const { t: tc } = useTranslation('common.actions');
     const [orderedUrns, setOrderedUrns] = useState(selectedAssetUrns);
 
     useEffect(() => {
@@ -76,10 +77,13 @@ const SelectedAssetsSection = ({ selectedAssetUrns, setSelectedAssetUrns }: Prop
 
     const renderRemoveAsset = (entity: Entity) => {
         return (
-            <StyledIcon
-                icon={X}
+            <Button
+                variant="text"
                 color="gray"
-                size="md"
+                size="sm"
+                isCircle
+                icon={{ icon: X, size: 'md' }}
+                aria-label={tc('remove')}
                 onClick={(e) => {
                     e.preventDefault();
                     handleRemoveAsset(entity);
@@ -104,7 +108,7 @@ const SelectedAssetsSection = ({ selectedAssetUrns, setSelectedAssetUrns }: Prop
     } else {
         content = (
             <EmptyContainer>
-                <Text color="gray">{t('assetCollection.noAssetsSelected')}</Text>
+                <EmptyState size="sm" title={t('assetCollection.noAssetsSelected')} />
             </EmptyContainer>
         );
     }
