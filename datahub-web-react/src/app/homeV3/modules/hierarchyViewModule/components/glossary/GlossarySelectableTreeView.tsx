@@ -1,4 +1,4 @@
-import { Form } from 'antd';
+import { Form } from '@components';
 import React, { useCallback } from 'react';
 import styled from 'styled-components';
 

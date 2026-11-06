@@ -1,8 +1,9 @@
-import { Button, Table } from 'antd';
-import type { ColumnsType } from 'antd/lib/table';
+import { Button, Column, Link, Table } from '@components';
 import React, { useMemo } from 'react';
 import { useHistory } from 'react-router';
 import styled from 'styled-components';
+
+import { SortingState } from '@components/components/Table/types';
 
 import { navigateToSearchUrl } from '@app/search/utils/navigateToSearchUrl';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -17,7 +18,7 @@ type TableCellProps = {
     cell: Cell;
 };
 
-const StyledTable = styled(Table)`
+const TableWrapper = styled.div`
     padding-top: 16px;
     width: 100%;
 `;
@@ -26,8 +27,6 @@ const TableLink = styled(Button)`
     &&& {
         padding: 0px;
         font-weight: 400;
-        margin-top: -6px;
-        margin-bottom: -6px;
     }
 `;
 
@@ -46,7 +45,7 @@ const TableCell = ({ cell }: TableCellProps) => {
     if (cell.linkParams?.searchParams) {
         return (
             <TableLink
-                type="link"
+                variant="link"
                 onClick={() =>
                     onClickQuery(
                         cell.linkParams?.searchParams?.query || '',
@@ -61,15 +60,15 @@ const TableCell = ({ cell }: TableCellProps) => {
     }
     if (cell.linkParams?.entityProfileParams) {
         return (
-            <TableLink
-                type="link"
+            <Link
+                target="_self"
                 href={entityRegistry.getEntityUrl(
                     cell.linkParams?.entityProfileParams?.type,
                     cell.linkParams?.entityProfileParams?.urn,
                 )}
             >
                 {cell.value}
-            </TableLink>
+            </Link>
         );
     }
     return <span>{cell.value}</span>;
@@ -110,21 +109,27 @@ export const TableChart = ({ chartData }: Props) => {
         return { numericByIndex: numeric, defaultSortColumn: defaultSort };
     }, [chartData.rows, chartData.columns]);
 
-    const columns: ColumnsType<TableRow> = chartData.columns.map((column, i) => {
+    const columns: Column<TableRow>[] = chartData.columns.map((column, i) => {
         const isSortable = numericByIndex[i];
         return {
             title: column,
             key: column,
             dataIndex: column,
-            render: (cell: Cell) => <TableCell cell={cell} />,
+            render: (row: TableRow) => <TableCell cell={row[column]} />,
             ...(isSortable && {
                 sorter: (a: TableRow, b: TableRow) => parseSortValue(a[column]) - parseSortValue(b[column]),
-                defaultSortOrder: column === defaultSortColumn ? ('descend' as const) : undefined,
             }),
         };
     });
 
     return (
-        <StyledTable columns={columns as ColumnsType<object>} dataSource={tableData} pagination={false} size="small" />
+        <TableWrapper>
+            <Table
+                columns={columns}
+                data={tableData}
+                defaultSortColumn={defaultSortColumn}
+                defaultSortOrder={SortingState.DESCENDING}
+            />
+        </TableWrapper>
     );
 };

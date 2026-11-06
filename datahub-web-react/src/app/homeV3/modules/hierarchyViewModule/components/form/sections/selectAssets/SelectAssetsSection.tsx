@@ -1,5 +1,4 @@
-import { ButtonTabs, Text } from '@components';
-import { Form } from 'antd';
+import { ButtonTabs, Form, Text } from '@components';
 import React, { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
