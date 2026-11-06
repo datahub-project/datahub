@@ -28,7 +28,6 @@ const TypeIconContainer = styled.div`
 `;
 
 const TypeSubtitle = styled(Text)<{ hasicon?: string }>`
-    font-size: 8px;
     text-align: center;
     text-transform: uppercase;
     ${(props) => (props.hasicon ? '' : 'margin-top: 4px;')}
@@ -77,6 +76,7 @@ export default function MlFeatureDataTypeIcon({ dataType }: Props) {
                 {IconComponent && <Icon icon={IconComponent} style={{ fontSize: size }} />}
                 <TypeSubtitle
                     type="span"
+                    size="xs"
                     color="textSecondary"
                     /* eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) programmatic flag value for styled-component prop, not user-facing copy */
                     hasicon={IconComponent ? 'yes' : undefined}

@@ -1,4 +1,4 @@
-import { Button, Popover, SearchBar } from '@components';
+import { Button, Popover, SearchBar, Text } from '@components';
 import { FadersHorizontal } from '@phosphor-icons/react/dist/csr/FadersHorizontal';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -7,11 +7,7 @@ import styled from 'styled-components';
 import SchemaFilterSelectContent from '@app/entityV2/dataset/profile/schema/components/SchemaFilterSelectContent';
 import { SchemaFilterType } from '@app/entityV2/shared/tabs/Dataset/Schema/utils/filterSchemaRows';
 
-const MatchLabelText = styled.span`
-    font-size: 12px;
-    font-style: normal;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.textSecondary};
+const MatchLabelText = styled(Text).attrs({ type: 'span', size: 'sm', weight: 'bold', color: 'textSecondary' })`
     padding-left: 10px;
     margin-top: 5px;
 `;

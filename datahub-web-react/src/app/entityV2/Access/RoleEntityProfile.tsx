@@ -21,43 +21,14 @@ type RolePageParams = {
     urn: string;
 };
 
-const TitleLabel = styled(Text).attrs({ type: 'span', size: 'inherit' })`
-    line-height: inherit;
-    &&& {
-        color: ${(props) => props.theme.colors.textTertiary};
-        font-size: 12px;
-        display: block;
-        line-height: 20px;
-        font-weight: 700;
-    }
+const TitleText = styled(Text)`
+    display: inline-block;
+    margin: 0px 7px;
 `;
 
-const DescriptionLabel = styled(Text).attrs({ type: 'span', size: 'inherit' })`
-    line-height: inherit;
-    &&& {
-        text-align: left;
-        font-weight: bold;
-        font-size: 14px;
-        line-height: 28px;
-        color: ${(props) => props.theme.colors.text};
-    }
-`;
-
-const TitleText = styled(Text).attrs({ type: 'span', size: 'inherit' })`
-    line-height: inherit;
-    &&& {
-        color: ${(props) => props.theme.colors.text};
-        font-weight: 700;
-        font-size: 20px;
-        line-height: 28px;
-        display: inline-block;
-        margin: 0px 7px;
-    }
-`;
-
-// Keeps antd Paragraph's 1em bottom margin.
-const Paragraph = styled(Text).attrs({ type: 'p' })`
+const Paragraph = styled(Text)`
     margin-bottom: 1em;
+    padding: 5px 0px;
 `;
 
 export default function RoleEntityProfile() {
@@ -70,14 +41,18 @@ export default function RoleEntityProfile() {
     return (
         <PageContainer>
             {loading && <LoadingMessage type="loading" content={tf('loading')} />}
-            <TitleLabel>{t('role.name')}</TitleLabel>
-            <TitleText>{data?.role?.properties?.name}</TitleText>
+            <Text type="div" size="sm" weight="bold" color="textTertiary">
+                {t('role.name')}
+            </Text>
+            <TitleText type="span" size="2xl" weight="bold" color="text">
+                {data?.role?.properties?.name}
+            </TitleText>
             <Divider />
             {/* Role Description */}
-            <DescriptionLabel>{t('tab.about')}</DescriptionLabel>
-            <Paragraph style={{ fontSize: '12px', lineHeight: '15px', padding: '5px 0px' }}>
-                {data?.role?.properties?.description}
-            </Paragraph>
+            <Text type="div" size="md" weight="bold" color="text">
+                {t('tab.about')}
+            </Text>
+            <Paragraph size="sm">{data?.role?.properties?.description}</Paragraph>
         </PageContainer>
     );
 }

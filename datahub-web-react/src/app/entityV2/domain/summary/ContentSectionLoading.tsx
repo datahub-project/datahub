@@ -8,17 +8,13 @@ const Row = styled.div`
     gap: 8px;
 `;
 
-const TypeSkeleton = styled(Skeleton.Input)`
-    border-radius: 8px;
-`;
-
 export default function ContentSectionLoading() {
     return (
         <Row>
-            <TypeSkeleton width={60} height={60} />
-            <TypeSkeleton width={60} height={60} />
-            <TypeSkeleton width={60} height={60} />
-            <TypeSkeleton width={60} height={60} />
+            <Skeleton.Input width={60} height={60} />
+            <Skeleton.Input width={60} height={60} />
+            <Skeleton.Input width={60} height={60} />
+            <Skeleton.Input width={60} height={60} />
         </Row>
     );
 }

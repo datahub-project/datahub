@@ -16,10 +16,8 @@ import { Operation, UsageQueryResult } from '@types';
 /* eslint-disable i18next/no-literal-string -- route tab name identifiers, not UI text */
 /* eslint-enable i18next/no-literal-string */
 
-const HeaderInfoBody = styled(Text).attrs({ type: 'span', size: 'inherit' })`
+const HeaderInfoBody = styled(Text).attrs({ type: 'span', size: 'lg', color: 'text' })`
     line-height: inherit;
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 const HeaderContainer = styled.div`

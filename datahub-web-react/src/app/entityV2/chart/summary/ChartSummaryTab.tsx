@@ -15,8 +15,6 @@ import SummaryAboutSection from '@app/entityV2/shared/summary/SummaryAboutSectio
 import { LOOKER_URN, MODE_URN, TABLEAU_URN } from '@app/ingest/source/builder/constants';
 
 const StyledDivider = styled(Divider)`
-    width: 100%;
-    border-top-width: 2px;
     margin: 10px 0;
 `;
 

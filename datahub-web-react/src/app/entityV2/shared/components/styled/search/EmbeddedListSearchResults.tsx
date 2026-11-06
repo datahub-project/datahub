@@ -40,10 +40,6 @@ const SearchBody = styled.div<{ showFilters?: boolean }>`
                `};
 `;
 
-const PaginationInfo = styled(Text)`
-    padding: 0px;
-`;
-
 const FiltersContainer = styled.div`
     grid-area: filters;
     background-color: ${(props) => props.theme.colors.bg};
@@ -92,7 +88,6 @@ const ViewMessageRow = styled.div`
 
 const StyledPagination = styled(Pagination)`
     margin: 0px;
-    padding: 0px;
 `;
 
 const LoadingContainer = styled.div`
@@ -343,7 +338,7 @@ export const EmbeddedListSearchResults = ({
                 </ResultContainer>
                 <PaginationInfoContainer data-testid="embedded-list-search-pagination">
                     <PaginationRow>
-                        <PaginationInfo>
+                        <Text>
                             <Trans
                                 t={t}
                                 i18nKey="embeddedSearch.paginationRange"
@@ -354,7 +349,7 @@ export const EmbeddedListSearchResults = ({
                                     total: totalResults,
                                 }}
                             />
-                        </PaginationInfo>
+                        </Text>
                         <StyledPagination
                             currentPage={page}
                             itemsPerPage={numResultsPerPage}

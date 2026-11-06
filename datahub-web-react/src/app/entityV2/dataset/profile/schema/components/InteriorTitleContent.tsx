@@ -38,12 +38,10 @@ const DeprecatedContainer = styled.div`
     color: ${(props) => props.theme.colors.textSecondary};
 `;
 
-const FieldPathText = styled(Text).attrs({ type: 'span', size: 'inherit' })<{ $isCompact: boolean }>`
-    line-height: inherit;
-    font-size: 12px;
+const FieldPathText = styled(Text).attrs({ type: 'span', size: 'sm', weight: 'semiBold', color: 'textSecondary' })<{
+    $isCompact: boolean;
+}>`
     line-height: ${(props) => (props.$isCompact ? '14px' : '24px')};
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.textSecondary};
 
     display: flex;
     align-items: center;

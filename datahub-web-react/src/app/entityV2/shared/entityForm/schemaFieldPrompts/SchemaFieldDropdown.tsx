@@ -1,4 +1,4 @@
-import { CollapsiblePanel } from '@components';
+import { CollapsiblePanel, Text } from '@components';
 import React, { useState } from 'react';
 import styled from 'styled-components';
 
@@ -9,11 +9,9 @@ import { FormPrompt, SchemaField } from '@types';
 
 const PANEL_TEST_ID = 'schema-field-dropdown';
 
-const HeaderContent = styled.div`
+const HeaderContent = styled(Text).attrs({ type: 'div', size: 'md', weight: 'bold' })`
     flex: 1;
     min-width: 0;
-    font-size: 14px;
-    font-weight: bold;
     text-align: left;
 `;
 

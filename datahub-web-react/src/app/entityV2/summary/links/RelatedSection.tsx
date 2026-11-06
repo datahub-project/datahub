@@ -49,11 +49,6 @@ const HeaderRight = styled.div`
     flex-shrink: 0;
 `;
 
-const SectionTitle = styled(Text)`
-    font-weight: 700;
-    font-size: 12px;
-`;
-
 const EmptyState = styled.div`
     font-size: 12px;
     color: ${(props) => props.theme.colors.textTertiary};
@@ -200,9 +195,9 @@ export default function RelatedSection({ hideLinksButton }: RelatedSectionProps)
         <>
             <SectionHeader data-testid="resources-section-header">
                 <HeaderLeft>
-                    <SectionTitle weight="bold" color="text" size="sm">
+                    <Text weight="bold" color="text" size="sm">
                         {t('links.resourcesTitle')}
-                    </SectionTitle>
+                    </Text>
                     {itemCount > 0 && (
                         <Pill
                             label={String(itemCount)}

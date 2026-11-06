@@ -22,9 +22,8 @@ import {
     SubTypes,
 } from '@types';
 
-const StatText = styled(Text).attrs({ type: 'span', size: 'inherit' })`
+const StatText = styled(Text).attrs({ type: 'span', size: 'inherit', color: 'textSecondary' })`
     line-height: inherit;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 export const Preview = ({

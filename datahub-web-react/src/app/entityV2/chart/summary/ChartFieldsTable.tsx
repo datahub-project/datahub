@@ -86,30 +86,27 @@ const TypeWrapper = styled.span`
     width: 11px;
 `;
 
-const FieldPathText = styled(Text)`
-    font-size: 12px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.text};
-`;
-
 const Description = styled(Text)`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 function nameRender(fieldPath: string, row: SchemaField) {
     return (
-        <FieldPathText type="span">
+        <Text type="span" size="sm" weight="medium" color="text">
             <TypeWrapper>
                 <CompactFieldIconWithTooltip type={row.type} nativeDataType={row.nativeDataType} />
             </TypeWrapper>
             {fieldPath}
-        </FieldPathText>
+        </Text>
     );
 }
 
 function descriptionRender(description: string) {
-    return <Description type="span">{description}</Description>;
+    return (
+        <Description type="span" color="text">
+            {description}
+        </Description>
+    );
 }

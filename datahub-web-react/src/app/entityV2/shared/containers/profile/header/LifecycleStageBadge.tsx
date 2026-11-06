@@ -4,12 +4,6 @@ import styled, { useTheme } from 'styled-components';
 import { Pill, Text, Tooltip } from '@src/alchemy-components';
 import { ColorOptions, SizeOptions } from '@src/alchemy-components/theme/config/types';
 
-const StyledTooltip = styled(Tooltip)`
-    .ant-tooltip-inner {
-        border-radius: 8px;
-    }
-`;
-
 const BadgeContainer = styled.div`
     display: flex;
 `;
@@ -76,7 +70,7 @@ export default function LifecycleStageBadge({ lifecycleStage, size = 'md' }: Pro
     ) : null;
 
     return (
-        <StyledTooltip
+        <Tooltip
             showArrow={false}
             title={tooltipContent}
             color={theme.colors.bg}
@@ -85,6 +79,6 @@ export default function LifecycleStageBadge({ lifecycleStage, size = 'md' }: Pro
             <BadgeContainer>
                 <Pill label={label} size={size} color={color} clickable={false} />
             </BadgeContainer>
-        </StyledTooltip>
+        </Tooltip>
     );
 }

@@ -17,7 +17,6 @@ import RequiredPromptsRemaining from '@app/entityV2/shared/containers/profile/si
 const StyledButton = styled(Button)`
     width: 100%;
     margin-top: 12px;
-    font-size: 14px;
     display: flex;
     align-items: center;
     justify-content: center;

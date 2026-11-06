@@ -40,7 +40,7 @@ const NameLink = styled(Link)`
     font-size: 0.9rem;
 
     &:hover {
-        color: ${(props) => props.theme.colors.textInformation} !important;
+        color: ${(props) => props.theme.colors.textInformation};
     }
 `;
 

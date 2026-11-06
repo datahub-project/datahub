@@ -1,3 +1,4 @@
+import { Divider } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -33,11 +34,8 @@ const SummaryColumn = styled.div<{ n: number }>`
     flex-grow: 1;
 `;
 
-const HorizontalDivider = styled.hr<{ margin: number }>`
-    align-self: stretch;
-    height: 1px;
+const HorizontalDivider = styled(Divider)<{ margin: number }>`
     margin: 10px ${({ margin }) => margin}px;
-    opacity: 0.2;
 `;
 
 export function SummaryColumns({ children }: { children: React.ReactNode[] }) {

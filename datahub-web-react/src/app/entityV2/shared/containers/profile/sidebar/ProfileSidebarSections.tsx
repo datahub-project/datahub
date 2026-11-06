@@ -43,9 +43,7 @@ const LoadingWrapper = styled.div`
 `;
 
 const SkeletonDivider = styled(Divider)`
-    && {
-        margin: 10px 0 20px 0;
-    }
+    margin: 10px 0 20px 0;
 `;
 
 type Props = {

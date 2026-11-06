@@ -12,7 +12,7 @@ import {
 } from '@app/entityV2/shared/EntityDropdown/useDataProductTreeOptions';
 import { DataProductLink } from '@app/sharedV2/tags/DataProductLink';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Loader, SimpleSelect } from '@src/alchemy-components';
+import { Button, Loader, SimpleSelect } from '@src/alchemy-components';
 
 import { useScrollDataProductsLazyQuery } from '@graphql/marketplaceBrowse.generated';
 import { DataProduct, EntityType } from '@types';
@@ -39,22 +39,8 @@ const LoadingRow = styled(OptionRow)`
     }
 `;
 
-const CaretButton = styled.button`
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    background: transparent;
-    border: none;
-    color: ${(props) => props.theme.colors.icon};
-    cursor: pointer;
+const CaretButton = styled(Button)`
     flex-shrink: 0;
-
-    :hover {
-        color: ${(props) => props.theme.colors.iconHover};
-    }
 `;
 
 const OptionLabel = styled.span`
@@ -196,6 +182,10 @@ export default function DataProductParentSelect({
                 <OptionRow $depth={depth} data-testid={`parent-data-product-option-${option.value}`}>
                     <CaretButton
                         type="button"
+                        variant="text"
+                        color="gray"
+                        size="xs"
+                        icon={{ icon: CaretIcon, size: 'md' }}
                         aria-label={isExpanded ? `Collapse ${option.label}` : `Expand ${option.label}`}
                         aria-expanded={isExpanded}
                         onMouseDown={(e) => e.preventDefault()}
@@ -204,9 +194,7 @@ export default function DataProductParentSelect({
                             if (hasChildren) handleCaretClick(option.value);
                         }}
                         style={{ visibility: hasChildren ? 'visible' : 'hidden' }}
-                    >
-                        <CaretIcon size={14} weight="regular" />
-                    </CaretButton>
+                    />
                     {option.entity ? (
                         <DataProductLink dataProduct={option.entity} readOnly fontSize={13} />
                     ) : (

@@ -17,7 +17,6 @@ const NamesColumn = styled.div`
 `;
 
 const NameSkeleton = styled(Skeleton.Input)`
-    border-radius: 4px;
     margin-right: 12px;
 `;
 

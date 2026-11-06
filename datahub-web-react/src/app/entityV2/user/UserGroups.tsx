@@ -1,4 +1,4 @@
-import { Pagination, Tooltip } from '@components';
+import { Pagination, Text, Tooltip } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -77,29 +77,17 @@ const GroupItem = styled.div`
     overflow: hidden;
 `;
 
-const GroupTitle = styled.span`
-    font-size: 14px;
-    line-height: 22px;
-    font-weight: bold;
-    color: ${(props) => props.theme.colors.text};
+const GroupTitle = styled(Text).attrs({ type: 'span', size: 'md', weight: 'bold', color: 'text' })`
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
 `;
 
-const GroupMember = styled.span`
-    font-weight: 500;
-    font-size: 12px;
-    line-height: 23px;
-    color: ${(props) => props.theme.colors.textSecondary};
+const GroupMember = styled(Text).attrs({ type: 'span', size: 'sm', weight: 'medium', color: 'textSecondary' })`
     padding-left: 7px;
 `;
 
-const GroupDescription = styled.span`
-    font-weight: 500;
-    font-size: 12px;
-    line-height: 20px;
-    color: ${(props) => props.theme.colors.text};
+const GroupDescription = styled(Text).attrs({ type: 'span', size: 'sm', weight: 'medium', color: 'text' })`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

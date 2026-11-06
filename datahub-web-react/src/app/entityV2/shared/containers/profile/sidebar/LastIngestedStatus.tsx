@@ -1,5 +1,5 @@
 import { green, orange, red } from '@ant-design/colors';
-import { Popover } from '@components';
+import { Popover, Text } from '@components';
 import { Question } from '@phosphor-icons/react/dist/csr/Question';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
@@ -22,9 +22,7 @@ const StyledDot = styled.div<{ color: string }>`
     vertical-align: middle;
 `;
 
-const Title = styled.div`
-    font-size: 12px;
-    font-weight: bold;
+const Title = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold' })`
     display: flex;
     align-items: center;
     margin-bottom: 5px;
@@ -48,9 +46,7 @@ const RelativeDescription = styled.div`
     margin-bottom: 5px;
 `;
 
-const SubText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 10px;
+const SubText = styled(Text).attrs({ type: 'div', size: 'xs', color: 'textTertiary' })`
     font-style: italic;
 `;
 

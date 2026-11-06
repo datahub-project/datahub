@@ -13,7 +13,7 @@ import { deriveGlossaryLabelFromUrn } from '@app/glossaryV2/utils';
 import { useGlossaryTreeEntities } from '@app/sharedV2/tags/useGlossaryTreeEntities';
 import { TermTreeOption, useTermTreeOptions } from '@app/sharedV2/tags/useTermTreeOptions';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Loader, SimpleSelect } from '@src/alchemy-components';
+import { Button, Loader, SimpleSelect } from '@src/alchemy-components';
 
 import { useGetAutoCompleteResultsLazyQuery } from '@graphql/search.generated';
 import { Entity, EntityType, GlossaryNode } from '@types';
@@ -41,22 +41,8 @@ const LoadingRow = styled(OptionRow)`
     }
 `;
 
-const CaretButton = styled.button`
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    background: transparent;
-    border: none;
-    color: ${(props) => props.theme.colors.icon};
-    cursor: pointer;
+const CaretButton = styled(Button)`
     flex-shrink: 0;
-
-    :hover {
-        color: ${(props) => props.theme.colors.iconHover};
-    }
 `;
 
 const NodeLabel = styled.span`
@@ -223,6 +209,10 @@ function NodeParentSelect({ selectedParentUrn, setSelectedParentUrn, isMoving, o
                 <OptionRow $depth={depth} data-testid={`node-parent-option-${option.label}`}>
                     <CaretButton
                         type="button"
+                        variant="text"
+                        color="gray"
+                        size="xs"
+                        icon={{ icon: CaretIcon, size: 'md' }}
                         aria-label={isExpanded ? `Collapse ${option.label}` : `Expand ${option.label}`}
                         aria-expanded={isExpanded}
                         // Stops alchemy SimpleSelect from treating this as an option click.
@@ -232,9 +222,7 @@ function NodeParentSelect({ selectedParentUrn, setSelectedParentUrn, isMoving, o
                             if (hasChildren) handleCaretClick(option.value);
                         }}
                         style={{ visibility: hasChildren ? 'visible' : 'hidden' }}
-                    >
-                        <CaretIcon size={14} weight="regular" />
-                    </CaretButton>
+                    />
                     <GlossaryColoredIcon color={color} icon={BookmarksSimple} size={20} iconSize={12} />
                     <NodeLabel>{option.label}</NodeLabel>
                 </OptionRow>

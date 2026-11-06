@@ -20,9 +20,7 @@ import { useBatchAddOwnersMutation, useBatchRemoveOwnersMutation } from '@graphq
 import { DataHubPageModuleType, Entity, EntityType, OwnerEntityType } from '@types';
 
 const HelpText = styled(Text)`
-    && {
-        margin-bottom: 1em;
-    }
+    margin-bottom: 1em;
 `;
 
 const FormSection = styled.div`

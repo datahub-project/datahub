@@ -16,9 +16,7 @@ const Subheader = styled.div`
 `;
 
 const StyledDivider = styled(Divider)`
-    && {
-        margin: 8px 0;
-    }
+    margin: 8px 0;
 `;
 
 interface Props {

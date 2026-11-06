@@ -10,6 +10,7 @@ import {
     StyledTooltip,
 } from '@app/entityV2/shared/containers/profile/header/PlatformContent/ParentNodesView';
 import ParentEntities from '@app/search/filters/ParentEntities';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { useIsShowSeparateSiblingsEnabled } from '@src/app/useAppConfig';
 
 import { Container, Entity } from '@types';
@@ -20,13 +21,8 @@ const LogoIcon = styled.span`
     margin-right: 4px;
 `;
 
-// Plain img: LoadedImage adds padding and a large error placeholder that don't fit a 17px logo.
-const PreviewImage = styled.img`
-    max-height: 17px;
-    width: auto;
-    object-fit: contain;
-    background-color: transparent;
-`;
+const PLATFORM_LOGO_SIZE = 17;
+const PLATFORM_LOGO_STYLES = { padding: 0, background: 'transparent' };
 
 const PlatformContentWrapper = styled.div`
     display: flex;
@@ -36,11 +32,8 @@ const PlatformContentWrapper = styled.div`
     flex: 1;
 `;
 
-const PlatformText = styled(Text).attrs({ type: 'span', size: 'inherit' })`
+const PlatformText = styled(Text).attrs({ type: 'span', size: 'xs', weight: 'normal', color: 'textSecondary' })`
     line-height: inherit;
-    font-size: 10px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
     text-transform: capitalize;
     white-space: nowrap;
 `;
@@ -113,14 +106,27 @@ function PlatformContentView(props: Props) {
                     <LogoIcon>
                         {!platformLogoUrl && !platformLogoUrls && entityLogoComponent}
                         {!!platformLogoUrl && !showSiblingPlatformLogos && (
-                            <PreviewImage src={platformLogoUrl} alt={platformName} />
+                            <PlatformIcon
+                                platform={null}
+                                customLogoUrl={platformLogoUrl}
+                                alt={platformName}
+                                size={PLATFORM_LOGO_SIZE}
+                                styles={PLATFORM_LOGO_STYLES}
+                            />
                         )}
                         {!!showSiblingPlatformLogos &&
-                            platformLogoUrls.slice(0, 2).map((platformLogoUrlsEntry) => (
-                                <>
-                                    <PreviewImage src={platformLogoUrlsEntry || ''} alt={platformName} />
-                                </>
-                            ))}
+                            platformLogoUrls
+                                .slice(0, 2)
+                                .map((platformLogoUrlsEntry) => (
+                                    <PlatformIcon
+                                        key={platformLogoUrlsEntry}
+                                        platform={null}
+                                        customLogoUrl={platformLogoUrlsEntry || undefined}
+                                        alt={platformName}
+                                        size={PLATFORM_LOGO_SIZE}
+                                        styles={PLATFORM_LOGO_STYLES}
+                                    />
+                                ))}
                     </LogoIcon>
                     <PlatformText>
                         {/* eslint-disable-next-line i18next/no-literal-string -- separator joining platform names, not standalone UI text */}

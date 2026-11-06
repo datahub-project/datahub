@@ -1,3 +1,4 @@
+import { Divider } from '@components';
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import styled from 'styled-components';
@@ -14,10 +15,8 @@ export const Title = styled.div`
     align-items: center;
 `;
 
-export const StyledDivider = styled.hr`
+export const StyledDivider = styled(Divider)`
     margin: 12px 0 0 0;
-    border: none;
-    border-top: 1px solid ${(props) => props.theme.colors.border};
 `;
 
 export const StyledBookIcon = styled(BookOpen).attrs({ size: 18 })<{ $addLineHeight?: boolean }>`

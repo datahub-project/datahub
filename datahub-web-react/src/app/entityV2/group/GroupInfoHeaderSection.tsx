@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Heading, Tooltip } from '@components';
 import { Lock } from '@phosphor-icons/react/dist/csr/Lock';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -21,24 +21,13 @@ const NameRow = styled.div`
     min-width: 0;
 `;
 
-// Plain h3 keeps the heading semantics; alchemy Heading doesn't forward className for these overrides.
-const GroupName = styled.h3`
-    font-weight: 600;
-    line-height: 1.35;
-    margin-top: 0;
-    word-wrap: break-word;
-    text-align: left;
+const GroupName = styled(Heading)`
     flex: 1;
     min-width: 0;
-    &&& {
-        margin-bottom: 0;
-        word-break: break-all;
-        font-size: 12px;
-        color: ${(props) => props.theme.colors.bg};
-        text-overflow: ellipsis;
-        overflow: hidden;
-        white-space: nowrap;
-    }
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 `;
 
 const ExternalGroupLock = styled(Lock).attrs({ size: 11 })`
@@ -66,7 +55,9 @@ export const GroupInfoHeaderSection = ({
         <GroupHeader>
             <NameRow>
                 <Tooltip title={groupName}>
-                    <GroupName data-testid="group-profile-name">{groupName}</GroupName>
+                    <GroupName type="h3" size="sm" weight="semiBold" color="bg" data-testid="group-profile-name">
+                        {groupName}
+                    </GroupName>
                 </Tooltip>
                 {isExternalGroup && (
                     <Tooltip title={getExternalGroupMembershipTooltip(externalGroupType)}>

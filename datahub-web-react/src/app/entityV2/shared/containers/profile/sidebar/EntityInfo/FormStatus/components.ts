@@ -1,4 +1,4 @@
-import { Divider } from '@components';
+import { Divider, Text } from '@components';
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
 import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
@@ -29,16 +29,12 @@ export const GrayWarningCircle = styled(WarningCircle).attrs({ size: 18, weight:
     color: ${(props) => props.theme.colors.icon};
 `;
 
-export const Title = styled.div`
-    font-size: 16px;
-    font-weight: 600;
+export const Title = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold' })`
     margin-bottom: 4px;
 `;
 
 export const StyledDivider = styled(Divider)`
-    && {
-        margin: 12px 0 0 0;
-    }
+    margin: 12px 0 0 0;
 `;
 
 export const StyledReadOutlined = styled(BookOpen)<{ addLineHeight?: boolean }>`

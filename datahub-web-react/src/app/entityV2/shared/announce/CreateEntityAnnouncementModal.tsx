@@ -19,15 +19,11 @@ import { useCreatePostMutation, useUpdatePostMutation } from '@graphql/mutations
 import { MediaType, PostContentType, PostType, SubResourceType } from '@types';
 
 const FieldLabel = styled(Text)`
-    && {
-        margin-bottom: 1em;
-    }
+    margin-bottom: 1em;
 `;
 
 const SubFormItem = styled(Form.Item)`
-    && {
-        margin-bottom: 24px;
-    }
+    margin-bottom: 24px;
 `;
 
 type Props = {
