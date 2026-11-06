@@ -5,13 +5,8 @@ import styled from 'styled-components';
 
 import { formatNumber } from '@app/sharedV2/formatNumber';
 
-const EntityCountText = styled(Text).attrs({ type: 'span', size: 'inherit' })`
-    line-height: inherit;
+const EntityCountText = styled(Text).attrs({ type: 'span', size: 'sm', weight: 'normal', color: 'textTertiary' })`
     display: inline-block;
-    font-size: 12px;
-    line-height: 20px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 interface Props {

@@ -17,7 +17,6 @@ const Body = styled.div``;
 
 const HeaderSkeleton = styled(Skeleton.Input)`
     margin: 0px 12px 12px 0px;
-    border-radius: 8px;
 `;
 
 const CardWrapper = styled.div`
@@ -26,7 +25,6 @@ const CardWrapper = styled.div`
 
 const CardSkeleton = styled(Skeleton.Input)`
     margin: 0px 12px 12px 0px;
-    border-radius: 8px;
 `;
 
 export const TableLoadingSkeleton = () => {

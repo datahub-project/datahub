@@ -1,4 +1,4 @@
-import { Skeleton } from '@components';
+import { Skeleton, Text } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -45,12 +45,9 @@ const CurrentSection = styled.div`
     flex-direction: column;
 `;
 
-const SectionHeader = styled.div`
+const SectionHeader = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'medium', color: 'textTertiary' })`
     padding-left: 20px;
     margin-top: 10px;
-    font-size: 16px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 const ScrollableContent = styled.div`

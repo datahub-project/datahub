@@ -20,11 +20,6 @@ const FeaturesContainer = styled.div`
     margin-bottom: 100px;
 `;
 
-// antd Typography.Text forced the body text color, so keep the name from taking the link color.
-const FeatureName = styled(Text)`
-    color: ${(props) => props.theme.colors.text};
-`;
-
 // alchemy table cells don't wrap by default; descriptions and tags should.
 const WrappingCell = styled.div`
     white-space: normal;
@@ -79,9 +74,9 @@ export default function TableOfMlFeatures({ features }: Props) {
         width: '100px',
         render: (feature) => (
             <Link to={entityRegistry.getEntityUrl(feature.type, feature.urn)}>
-                <FeatureName type="span" weight="semiBold">
+                <Text type="span" weight="semiBold" color="text">
                     {feature.name}
-                </FeatureName>
+                </Text>
             </Link>
         ),
     };

@@ -1,3 +1,4 @@
+import { Heading } from '@components';
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import React from 'react';
 import styled from 'styled-components';
@@ -38,13 +39,9 @@ export const SummaryHeaderButtonGroup = styled.div`
     gap: 16px;
 `;
 
-export const HeaderTitle = styled.h3`
+export const HeaderTitle = styled(Heading).attrs({ type: 'h3', size: 'xl', weight: 'medium', color: 'text' })`
     align-items: center;
     display: flex;
-    font-size: 18px;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 500;
-    margin: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     text-transform: capitalize;

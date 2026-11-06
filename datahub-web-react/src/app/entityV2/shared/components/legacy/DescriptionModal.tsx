@@ -7,20 +7,6 @@ import { Editor } from '@components/components/Editor';
 import { EditorProps } from '@components/components/Editor/types';
 import { ModalButton } from '@components/components/Modal/Modal';
 
-const FormLabel = styled(Text).attrs({ type: 'span' })`
-    && {
-        font-size: 10px;
-        font-weight: bold;
-    }
-`;
-
-const StyledViewer = styled(Editor)`
-    .remirror-editor.ProseMirror,
-    .datahub-editor-content {
-        padding: 0;
-    }
-`;
-
 const OriginalDocumentation = styled(Form.Item)`
     && {
         margin-bottom: 12px;
@@ -85,13 +71,25 @@ export default function UpdateDescriptionModal({
         >
             <Form layout="vertical">
                 {!isAddDesc && description && original && (
-                    <OriginalDocumentation label={<FormLabel>{t('legacy.original')}</FormLabel>}>
-                        <StyledViewer content={original || ''} readOnly />
+                    <OriginalDocumentation
+                        label={
+                            <Text type="span" size="xs" weight="bold">
+                                {t('legacy.original')}
+                            </Text>
+                        }
+                    >
+                        <Editor content={original || ''} readOnly />
                     </OriginalDocumentation>
                 )}
                 {!isAddDesc && description && propagatedDescription && (
-                    <OriginalDocumentation label={<FormLabel>{t('legacy.propagated')}</FormLabel>}>
-                        <StyledViewer content={propagatedDescription || ''} readOnly />
+                    <OriginalDocumentation
+                        label={
+                            <Text type="span" size="xs" weight="bold">
+                                {t('legacy.propagated')}
+                            </Text>
+                        }
+                    >
+                        <Editor content={propagatedDescription || ''} readOnly />
                     </OriginalDocumentation>
                 )}
                 <Form.Item>

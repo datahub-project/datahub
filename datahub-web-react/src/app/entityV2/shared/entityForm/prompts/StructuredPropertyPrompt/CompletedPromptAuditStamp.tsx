@@ -1,4 +1,4 @@
-import { OverflowText } from '@components';
+import { OverflowText, Text } from '@components';
 import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
@@ -16,23 +16,13 @@ const CompletedPromptContainer = styled.div`
     max-width: 350px;
 `;
 
-const AuditStamp = styled.div`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
-    font-family: Manrope;
-    font-weight: 600;
-    line-height: 18px;
+const AuditStamp = styled(Text).attrs({ type: 'div', size: 'md', weight: 'semiBold', color: 'text' })`
     overflow: hidden;
     white-space: nowrap;
     display: flex;
 `;
 
-const AuditStampSubTitle = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-family: Manrope;
-    font-weight: 500;
-    line-height: 16px;
+const AuditStampSubTitle = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'medium', color: 'textSecondary' })`
     word-wrap: break-word;
 `;
 

@@ -29,11 +29,11 @@ const titleStyles = css<{ $showEntityLink?: boolean }>`
 
     ${(props) =>
         props.$showEntityLink &&
-        `
-    :hover {
-        color: ${(p) => p.theme.colors.textHover};
-    }
-    `}
+        css`
+            :hover {
+                color: ${props.theme.colors.textHover};
+            }
+        `}
 `;
 
 const EntityTitle = styled(OverflowText)<{ $showEntityLink?: boolean }>`

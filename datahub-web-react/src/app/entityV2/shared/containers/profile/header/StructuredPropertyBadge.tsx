@@ -12,13 +12,6 @@ import { StructuredProperties } from '@src/types.generated';
 
 export const MAX_PROP_BADGE_WIDTH = 150;
 
-const StyledTooltip = styled(Tooltip)`
-    .alchemy-floating-overlay-inner {
-        border-radius: 8px;
-        box-shadow: ${(props) => props.theme.colors.shadowSm};
-    }
-`;
-
 const TooltipContainer = styled.div`
     display: flex;
     flex-direction: column;
@@ -83,7 +76,7 @@ const StructuredPropertyBadge = ({ structuredProperties, platformUrn, zIndex }: 
     };
 
     return (
-        <StyledTooltip
+        <Tooltip
             showArrow={false}
             title={<BadgeTooltip />}
             overlayInnerStyle={{ width: 250, padding: 16 }}
@@ -92,7 +85,7 @@ const StructuredPropertyBadge = ({ structuredProperties, platformUrn, zIndex }: 
             <BadgeContainer>
                 <Pill label={propRow?.values[0]?.value?.toString() || ''} size="sm" color="primary" clickable={false} />
             </BadgeContainer>
-        </StyledTooltip>
+        </Tooltip>
     );
 };
 

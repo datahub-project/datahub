@@ -1,3 +1,4 @@
+import { TabButtons } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -10,27 +11,14 @@ import { EmbeddedListSearchSection } from '@app/entityV2/shared/components/style
 import { EntityTabPath } from '@app/entityV2/shared/constants';
 import { OUTPUT_PORTS_FIELD } from '@app/search/utils/constants';
 
+const OUTPUT_PORTS_TOGGLE_KEY = 'outputPorts';
+const ALL_ASSETS_TOGGLE_KEY = 'allAssets';
+
 const ToggleHeader = styled.div`
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 12px 20px 0;
-`;
-
-const ToggleOption = styled.button<{ $active?: boolean }>`
-    background: ${(props) => (props.$active ? props.theme.colors.bgSurfaceBrand : 'transparent')};
-    border: 1px solid ${(props) => (props.$active ? props.theme.colors.borderBrand : props.theme.colors.border)};
-    border-radius: 16px;
-    color: ${(props) => (props.$active ? props.theme.colors.textBrand : props.theme.colors.textSecondary)};
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 500;
-    padding: 4px 12px;
-
-    &:hover {
-        color: ${(props) => props.theme.colors.text};
-        border-color: ${(props) => props.theme.colors.borderBrand};
-    }
 `;
 
 const OUTPUT_PORT_FILTER = [{ field: OUTPUT_PORTS_FIELD, values: ['true'] }];
@@ -60,12 +48,20 @@ export function OutputPortsTab() {
     return (
         <>
             <ToggleHeader>
-                <ToggleOption $active type="button">
-                    {t('dataProduct.outputPortsToggle', { count: outputPortsCount })}
-                </ToggleOption>
-                <ToggleOption type="button" onClick={() => routeToTab({ tabName: EntityTabPath.ASSETS })}>
-                    {t('dataProduct.allAssetsToggle', { count: assetsCount })}
-                </ToggleOption>
+                <TabButtons
+                    tabs={[
+                        {
+                            key: OUTPUT_PORTS_TOGGLE_KEY,
+                            label: t('dataProduct.outputPortsToggle', { count: outputPortsCount }),
+                        },
+                        { key: ALL_ASSETS_TOGGLE_KEY, label: t('dataProduct.allAssetsToggle', { count: assetsCount }) },
+                    ]}
+                    activeTab={OUTPUT_PORTS_TOGGLE_KEY}
+                    onTabClick={(key) => {
+                        if (key === ALL_ASSETS_TOGGLE_KEY) routeToTab({ tabName: EntityTabPath.ASSETS });
+                    }}
+                    fit="hug"
+                />
             </ToggleHeader>
             <SearchCardContext.Provider value={{ showRemovalFromList: true }}>
                 <EmbeddedListSearchSection

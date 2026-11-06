@@ -16,7 +16,6 @@ import VerificationAuditStamp from '@app/entityV2/shared/containers/profile/side
 
 const StyledLink = styled(Link)`
     margin-top: 8px;
-    font-size: 12px;
     display: block;
 `;
 

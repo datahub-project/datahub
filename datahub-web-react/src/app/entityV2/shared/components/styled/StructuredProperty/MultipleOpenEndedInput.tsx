@@ -15,7 +15,6 @@ const InputWrapper = styled.div`
 const StyledButton = styled(Button)`
     display: block;
     margin-top: 4px;
-    padding: 0;
 `;
 
 const DeleteButton = styled(Button)`

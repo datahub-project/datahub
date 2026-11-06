@@ -1,4 +1,4 @@
-import { Avatar, Button, EmptyState, Menu, Pagination, Text, Tooltip, toast } from '@components';
+import { Avatar, Button, EmptyState, Menu, Pagination, Tooltip, toast } from '@components';
 import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
 import { UserMinus } from '@phosphor-icons/react/dist/csr/UserMinus';
 import { UserPlus } from '@phosphor-icons/react/dist/csr/UserPlus';
@@ -23,16 +23,7 @@ import { CorpUser, EntityType } from '@types';
  * Styled Components
  */
 const AddMember = styled(Button)`
-    padding: 13px 13px 30px 30px;
-    cursor: pointer;
-`;
-
-const AddMemberText = styled(Text)`
-    font-family: Mulish;
-    font-style: normal;
-    font-weight: 500;
-    font-size: 12px;
-    line-height: 20px;
+    margin: 13px 13px 30px 30px;
 `;
 
 const MemberNameSection = styled.div`
@@ -191,12 +182,13 @@ export default function GroupMembers({ urn, pageSize, isExternalGroup, externalG
                     <div style={{ display: 'inline-block', cursor: isExternalGroup ? 'not-allowed' : 'auto' }}>
                         <AddMember
                             variant="text"
+                            size="sm"
                             icon={{ icon: UserPlus }}
                             disabled={isExternalGroup}
                             onClick={onClickEditMembers}
                             data-testid="add-group-member-button"
                         >
-                            <AddMemberText>{t('group.addMember')}</AddMemberText>
+                            {t('group.addMember')}
                         </AddMember>
                     </div>
                 </Tooltip>

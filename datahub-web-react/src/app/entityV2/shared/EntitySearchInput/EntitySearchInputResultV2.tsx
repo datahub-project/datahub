@@ -10,6 +10,7 @@ import {
 } from '@app/entityV2/shared/EntitySearchSelect/utils';
 import { getDisplayedEntityType } from '@app/entityV2/shared/containers/profile/header/utils';
 import ContextPath from '@app/previewV2/ContextPath';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity } from '@types';
@@ -27,10 +28,9 @@ const TextWrapper = styled.div`
     max-width: 600px;
 `;
 
-const IconContainer = styled.img`
-    height: 24px;
-    min-width: 24px;
-`;
+const PLATFORM_ICON_SIZE = 24;
+// Sits in a list row next to text, so drop PlatformIcon's tile padding and background.
+const PLATFORM_ICON_STYLES = { padding: 0, background: 'transparent' };
 
 type Props = {
     entity: Entity;
@@ -66,13 +66,15 @@ export default function EntitySearchInputResultV2({ entity }: Props) {
     }
 
     const properties = entityRegistry.getGenericEntityProperties(entity.type, entity);
-    const platformIcon = entityRegistry.getPlatformProperties?.(entity.type, entity)?.properties?.logoUrl;
+    const platform = entityRegistry.getPlatformProperties?.(entity.type, entity);
 
     const displayedEntityType = getDisplayedEntityType(properties, entityRegistry, entity.type);
 
     return (
         <Wrapper>
-            {platformIcon && <IconContainer src={platformIcon} />}
+            {platform?.properties?.logoUrl && (
+                <PlatformIcon platform={platform} size={PLATFORM_ICON_SIZE} styles={PLATFORM_ICON_STYLES} />
+            )}
             <TextWrapper>
                 <Text size="md" data-testid={`entity-${entity.urn}`}>
                     {displayNameFromRegistry}

@@ -22,9 +22,6 @@ const VerifyButton = styled(Button)`
     margin-top: 16px;
     width: 60%;
     max-width: 600px;
-    font-size: 16px;
-    font-weight: 600;
-    height: auto;
 `;
 
 interface Props {
@@ -64,7 +61,7 @@ export default function VerificationPrompt({ formUrn, associatedUrn }: Props) {
             <PromptWrapper ref={verificationPrompt}>
                 <ContentWrapper>
                     <span>{t('verificationComplete')}</span>
-                    <VerifyButton variant="filled" onClick={verifyForm}>
+                    <VerifyButton variant="filled" size="lg" onClick={verifyForm}>
                         {t('verifyResponses')}
                     </VerifyButton>
                 </ContentWrapper>

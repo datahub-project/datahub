@@ -42,18 +42,11 @@ const MEMBER_PAGE_SIZE = 15;
  * Styled Components
  */
 const GroupProfileWrapper = styled.div`
-    &&& .ant-tabs-nav {
-        margin: 0;
-    }
-
     background-color: ${(props) => props.theme.colors.bg};
     border-radius: 8px;
     overflow: hidden;
     height: 100%;
     display: flex;
-    &&& .ant-tabs > .ant-tabs-nav .ant-tabs-nav-wrap {
-        padding-left: 15px;
-    }
 `;
 
 // Column widths match the antd Col spans they replace (7/17 from md up, full width below).
