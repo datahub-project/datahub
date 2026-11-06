@@ -1,4 +1,3 @@
-import { SorterResult } from 'antd/lib/table/interface';
 import * as diff from 'diff';
 
 import { KEY_SCHEMA_PREFIX, UNION_TOKEN } from '@app/entityV2/dataset/profile/schema/utils/constants';
@@ -6,6 +5,11 @@ import { ExtendedSchemaFields } from '@app/entityV2/dataset/profile/schema/utils
 import { downgradeV2FieldPath } from '@app/lineageV3/utils/downgradeV2FieldPath';
 
 import { PlatformSchema, SchemaField } from '@types';
+
+// Structurally compatible with antd's `SorterResult`, so table callers can pass either sort state shape.
+export type FieldSortState = {
+    order?: 'ascend' | 'descend' | null;
+};
 
 export function filterKeyFieldPath(showKeySchema: boolean | undefined, field: SchemaField) {
     if (showKeySchema === undefined) return true;
@@ -149,7 +153,7 @@ export function findIndexOfFieldPathExcludingCollapsedFields(
     fieldPath: string,
     expandedRows: Set<string>,
     rows: Array<ExtendedSchemaFields>,
-    sorter: SorterResult<any> | undefined,
+    sorter: FieldSortState | undefined,
     compareFn: ((a: any, b: any) => number) | undefined,
 ) {
     let index = 0; // This will keep track of the index across recursive calls

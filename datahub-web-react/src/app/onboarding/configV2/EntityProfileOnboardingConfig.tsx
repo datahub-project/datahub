@@ -102,7 +102,7 @@ const EntityProfileOnboardingConfig: OnboardingStep[] = [
     },
     {
         id: ENTITY_SIDEBAR_V2_ABOUT_TAB_ID,
-        selector: `[data-sidebar-tab='${EntitySidebarTabKey.SUMMARY}']`,
+        selector: `[data-testid='entity-sidebar-tab-${EntitySidebarTabKey.SUMMARY}']`,
         title: <Trans i18nKey="onboarding:entityProfileV2.summaryTitle" />,
         content: (
             <Text type="div" size="md">
@@ -114,7 +114,7 @@ const EntityProfileOnboardingConfig: OnboardingStep[] = [
     },
     {
         id: ENTITY_SIDEBAR_V2_COLUMNS_TAB_ID,
-        selector: `[data-sidebar-tab='${EntitySidebarTabKey.COLUMNS}']`,
+        selector: `[data-testid='entity-sidebar-tab-${EntitySidebarTabKey.COLUMNS}']`,
         title: <Trans i18nKey="common.labels:columns" />,
         content: (
             <Text type="div" size="md">
@@ -129,7 +129,7 @@ const EntityProfileOnboardingConfig: OnboardingStep[] = [
     },
     {
         id: ENTITY_SIDEBAR_V2_LINEAGE_TAB_ID,
-        selector: `[data-sidebar-tab='${EntitySidebarTabKey.LINEAGE}']`,
+        selector: `[data-testid='entity-sidebar-tab-${EntitySidebarTabKey.LINEAGE}']`,
         title: <Trans i18nKey="onboarding:entityProfileV2.lineageTitle" />,
         content: (
             <Text type="div" size="md">
@@ -141,7 +141,7 @@ const EntityProfileOnboardingConfig: OnboardingStep[] = [
     },
     {
         id: ENTITY_SIDEBAR_V2_PROPERTIES_ID,
-        selector: `[data-sidebar-tab='${EntitySidebarTabKey.PROPERTIES}']`,
+        selector: `[data-testid='entity-sidebar-tab-${EntitySidebarTabKey.PROPERTIES}']`,
         title: <Trans i18nKey="onboarding:entityProfileV2.propertiesTitle" />,
         content: (
             <Text type="div" size="md">

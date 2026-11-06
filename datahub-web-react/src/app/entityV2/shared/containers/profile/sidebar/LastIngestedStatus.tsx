@@ -1,7 +1,6 @@
 import { green, orange, red } from '@ant-design/colors';
 import { Popover } from '@components';
 import { Question } from '@phosphor-icons/react/dist/csr/Question';
-import { Image } from 'antd';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -77,7 +76,8 @@ const TooltipSection = styled.div`
     margin-bottom: 5px;
 `;
 
-const PreviewImage = styled(Image)`
+// Inline platform logo inside the help header text; too small for LoadedImage's loading skeleton.
+const PreviewImage = styled.img`
     max-height: 9px;
     width: auto;
     object-fit: contain;
@@ -166,11 +166,7 @@ function LastIngestedStatus({ lastIngested }: Props) {
                                     <strong>
                                         {platformLogoUrl && (
                                             <>
-                                                <PreviewImage
-                                                    preview={false}
-                                                    src={platformLogoUrl}
-                                                    alt={platformName}
-                                                />
+                                                <PreviewImage src={platformLogoUrl} alt={platformName} />
                                                 &nbsp;
                                             </>
                                         )}

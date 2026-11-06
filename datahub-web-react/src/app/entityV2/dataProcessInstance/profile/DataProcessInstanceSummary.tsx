@@ -1,10 +1,10 @@
-import { Pill } from '@components';
-import { Space, Table, Typography } from 'antd';
-import type { ColumnType } from 'antd/es/table';
+import { EmptyState, Heading, Pill, Table } from '@components';
 import capitalize from 'lodash/capitalize';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
+
+import type { Column } from '@components/components/Table/types';
 
 import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
 import { InfoItem } from '@app/entityV2/shared/components/styled/InfoItem';
@@ -16,6 +16,19 @@ import { DataProcessInstanceRunResultType, MlHyperParam, MlMetric } from '@types
 
 const TabContent = styled.div`
     padding: 16px;
+`;
+
+const VerticalStack = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    width: 100%;
+`;
+
+// alchemy table cells don't wrap by default; metric and param values can be long.
+const WrappingCell = styled.div`
+    white-space: normal;
+    word-break: break-word;
 `;
 
 const InfoItemContainer = styled.div<{ justifyContent }>`
@@ -34,32 +47,35 @@ const InfoItemContent = styled.div`
 export default function DataProcessInstanceSummary() {
     const { t } = useTranslation('entity.types');
     const { t: tl } = useTranslation('common.labels');
+    const { t: ta } = useTranslation('alchemy');
     const baseEntity = useBaseEntity<GetDataProcessInstanceQuery>();
     const dpi = baseEntity?.dataProcessInstance;
 
-    const metricsColumns: ColumnType<MlMetric>[] = [
+    const metricsColumns: Column<MlMetric>[] = [
         {
             title: tl('name'),
-            dataIndex: 'name',
-            width: 450,
-            render: (name) => <span data-testid={`mlmodel-metric-row-${name}`}>{name}</span>,
+            key: 'name',
+            width: '450px',
+            render: ({ name }) => <span data-testid={`mlmodel-metric-row-${name}`}>{name}</span>,
         },
         {
             title: tl('value'),
-            dataIndex: 'value',
+            key: 'value',
+            render: (record) => <WrappingCell>{record.value}</WrappingCell>,
         },
     ];
 
-    const hyperparamsColumns: ColumnType<MlHyperParam>[] = [
+    const hyperparamsColumns: Column<MlHyperParam>[] = [
         {
             title: tl('name'),
-            dataIndex: 'name',
-            width: 450,
-            render: (name) => <span data-testid={`mlmodel-hyperparam-row-${name}`}>{name}</span>,
+            key: 'name',
+            width: '450px',
+            render: ({ name }) => <span data-testid={`mlmodel-hyperparam-row-${name}`}>{name}</span>,
         },
         {
             title: tl('value'),
-            dataIndex: 'value',
+            key: 'value',
+            render: (record) => <WrappingCell>{record.value}</WrappingCell>,
         },
     ];
 
@@ -77,8 +93,10 @@ export default function DataProcessInstanceSummary() {
 
     return (
         <TabContent>
-            <Space direction="vertical" style={{ width: '100%' }} size="large">
-                <Typography.Title level={3}>{tl('details')}</Typography.Title>
+            <VerticalStack>
+                <Heading type="h3" size="4xl" weight="semiBold">
+                    {tl('details')}
+                </Heading>
                 <InfoItemContainer justifyContent="left">
                     <InfoItem title={tl('createdAt')}>
                         <TimestampPopover timestamp={dpi?.properties?.created?.time} title={tl('createdAt')} />
@@ -101,23 +119,29 @@ export default function DataProcessInstanceSummary() {
                         <InfoItemContent>{dpi?.mlTrainingRunProperties?.outputUrls}</InfoItemContent>
                     </InfoItem>
                 </InfoItemContainer>
-                <Typography.Title level={3}>{t('dataProcessInstance.trainingMetrics')}</Typography.Title>
+                <Heading type="h3" size="4xl" weight="semiBold">
+                    {t('dataProcessInstance.trainingMetrics')}
+                </Heading>
                 <div data-testid="mlmodel-training-metrics-table">
-                    <Table
+                    <Table<MlMetric>
                         columns={metricsColumns}
-                        dataSource={dpi?.mlTrainingRunProperties?.trainingMetrics as MlMetric[] | undefined}
-                        pagination={false}
+                        data={(dpi?.mlTrainingRunProperties?.trainingMetrics as MlMetric[] | undefined) ?? []}
+                        emptyState={<EmptyState title={ta('noData')} size="sm" />}
+                        isScrollable
                     />
                 </div>
-                <Typography.Title level={3}>{t('dataProcessInstance.hyperParameters')}</Typography.Title>
+                <Heading type="h3" size="4xl" weight="semiBold">
+                    {t('dataProcessInstance.hyperParameters')}
+                </Heading>
                 <div data-testid="mlmodel-hyperparams-table">
-                    <Table
+                    <Table<MlHyperParam>
                         columns={hyperparamsColumns}
-                        dataSource={dpi?.mlTrainingRunProperties?.hyperParams as MlHyperParam[] | undefined}
-                        pagination={false}
+                        data={(dpi?.mlTrainingRunProperties?.hyperParams as MlHyperParam[] | undefined) ?? []}
+                        emptyState={<EmptyState title={ta('noData')} size="sm" />}
+                        isScrollable
                     />
                 </div>
-            </Space>
+            </VerticalStack>
         </TabContent>
     );
 }

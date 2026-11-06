@@ -1,9 +1,10 @@
-import { Text } from '@components';
-import { Table } from 'antd';
+import { Table, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
+
+import type { Column } from '@components/components/Table/types';
 
 import { EntityTabPath } from '@app/entityV2/shared/constants';
 import { CompactFieldIconWithTooltip } from '@app/sharedV2/icons/CompactFieldIcon';
@@ -17,17 +18,6 @@ const TableContainer = styled.div`
     display: flex;
     flex-direction: column;
     gap: 10px;
-    .ant-table-thead > tr > th {
-        background-color: transparent;
-        font-weight: 700;
-        font-size: 14px;
-        color: ${(props) => props.theme.colors.text};
-    }
-    && .ant-table-tbody > tr > td {
-        padding: 8px 5px;
-        border-bottom: none;
-        border-right: 1px solid ${(props) => props.theme.colors.border};
-    }
 `;
 
 const SeeMoreLink = styled(Link)`
@@ -47,34 +37,29 @@ export default function ChartFieldsTable({ urn, rows }: Props) {
     const entityRegistry = useEntityRegistry();
     const hasSeeMore = rows.length > MAX_ROWS;
 
-    const nameColumn = {
+    const nameColumn: Column<SchemaField> = {
         ellipsis: true,
         width: '45%',
         title: tl('name'),
-        dataIndex: 'fieldPath',
         key: 'fieldPath',
-        filtered: true,
-        render: nameRender,
+        render: (row) => nameRender(row.fieldPath, row),
     };
 
-    const descriptionColumn = {
+    const descriptionColumn: Column<SchemaField> = {
         ellipsis: true,
         width: '45%',
         title: tl('description'),
-        dataIndex: 'description',
         key: 'description',
-        render: descriptionRender,
+        render: (row) => descriptionRender(row.description ?? ''),
     };
 
     return (
         <TableContainer>
-            <Table
-                size="small"
+            <Table<SchemaField>
                 columns={[nameColumn, descriptionColumn]}
-                dataSource={rows.slice(0, MAX_ROWS)}
+                data={rows.slice(0, MAX_ROWS)}
                 rowKey="fieldPath"
-                pagination={false}
-                onRow={(record) => ({
+                rowProps={(record) => ({
                     style: {
                         padding: '0px',
                         maxWidth: '300px',
