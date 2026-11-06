@@ -40,15 +40,7 @@ const FiltersContainer = styled.div`
     display: flex;
 `;
 
-const StyledFilterContainer = styled.div`
-    button {
-        box-shadow: none !important;
-        height: 36px !important;
-        font-size: 14px !important;
-        border-radius: 8px !important;
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
-`;
+const StyledFilterContainer = styled.div``;
 
 export const AcrylAssertionListFilters: React.FC<AcrylAssertionListFiltersProps> = ({
     filteredAssertions,

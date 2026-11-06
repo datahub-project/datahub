@@ -2,7 +2,7 @@ import { Loader, Tooltip } from '@components';
 import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import { LoadingWrapper } from '@app/entityV2/shared/tabs/Incident/AcrylComponents/styledComponents';
 import { IncidentResolutionPopup } from '@app/entityV2/shared/tabs/Incident/IncidentResolutionPopup';
@@ -22,7 +22,6 @@ const Container = styled.div`
 
 const ResolveButton = styled(Button)`
     margin: 0px;
-    padding: 0px;
 `;
 
 export const IncidentResolveButton = ({
@@ -35,7 +34,6 @@ export const IncidentResolveButton = ({
     privileges?: EntityPrivileges;
 }) => {
     const { t } = useTranslation('entity.profile.incident');
-    const theme = useTheme();
     const canEditIncidents = privileges?.canEditIncidents || false;
 
     const me = useUserContext();
@@ -68,10 +66,6 @@ export const IncidentResolveButton = ({
         setShowResolvePopup(!showResolvePopup);
     };
 
-    const checkIconRenderer = () => {
-        return <Check color={theme.colors.iconSuccess} height={9} width={12} />;
-    };
-
     const showPopoverWithResolver = loading ? (
         <LoadingWrapper>
             <Loader size="xs" />
@@ -96,14 +90,14 @@ export const IncidentResolveButton = ({
                     <Pill
                         label={resolverName}
                         clickable={false}
-                        customIconRenderer={checkIconRenderer}
+                        color="green"
+                        variant="filled"
+                        leftIcon={Check}
                         customStyle={{
                             maxWidth: '100px',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
-                            backgroundColor: theme.colors.bgSurfaceSuccess,
-                            color: theme.colors.textSuccess,
                         }}
                     />
                 </div>

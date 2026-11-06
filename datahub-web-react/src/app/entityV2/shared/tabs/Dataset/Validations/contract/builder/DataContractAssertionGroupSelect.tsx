@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -8,18 +9,10 @@ import { getDataContractCategoryLabel } from '@app/entityV2/shared/tabs/Dataset/
 
 import { Assertion } from '@types';
 
-const Category = styled.div`
+const Category = styled(Text)`
     padding: 20px;
-    font-weight: bold;
-    font-size: 14px;
     background-color: ${(props) => props.theme.colors.bgSurface};
     border-radius: 4px;
-`;
-
-const Hint = styled.span`
-    font-weight: normal;
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 type Props = {
@@ -43,8 +36,12 @@ export const DataContractAssertionGroupSelect = ({
     const { t } = useTranslation('entity.profile.validations');
     return (
         <>
-            <Category>
-                {getDataContractCategoryLabel(category)} <Hint> {!multiple && t('contractBuilder.chooseOne')}</Hint>
+            <Category type="div" weight="bold">
+                {getDataContractCategoryLabel(category)}{' '}
+                <Text type="span" color="textSecondary">
+                    {' '}
+                    {!multiple && t('contractBuilder.chooseOne')}
+                </Text>
             </Category>
             <AcrylDatasetAssertionsList
                 assertions={assertions}

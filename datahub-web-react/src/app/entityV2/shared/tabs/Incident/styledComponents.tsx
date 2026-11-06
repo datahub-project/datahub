@@ -6,9 +6,6 @@ import radius from '@src/alchemy-components/theme/foundations/radius';
 import spacing from '@src/alchemy-components/theme/foundations/spacing';
 
 export const StyledTableContainer = styled.div`
-    table tr.acryl-selected-table-row {
-        background-color: ${(props) => props.theme.colors.bgHover};
-    }
     margin: 0px 12px 12px 12px;
 `;
 
@@ -85,19 +82,13 @@ export const ResolverSubTitleContainer = styled.div`
 `;
 export const ResolverSubTitle = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold', color: 'text' })``;
 
-export const ResolverDetails = styled.div`
-    font-size: 14px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
-    width: 250px;
-`;
+export const ResolverDetails = styled(Text).attrs({ type: 'div', color: 'textSecondary' })``;
 
 export const AssigneeAvatarStackContainer = styled.div`
     display: flex;
 `;
 
-export const CategoryType = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
+export const CategoryType = styled(Text).attrs({ type: 'div', color: 'textSecondary' })`
     text-transform: capitalize;
     white-space: nowrap;
     overflow: hidden;
@@ -105,9 +96,7 @@ export const CategoryType = styled.div`
     max-width: 100px;
 `;
 
-export const CreateButton = styled(Button)`
-    height: 40px;
-`;
+export const CreateButton = styled(Button)``;
 
 export const SiblingSelectionDropdownLink = styled.div`
     margin-bottom: 4px;

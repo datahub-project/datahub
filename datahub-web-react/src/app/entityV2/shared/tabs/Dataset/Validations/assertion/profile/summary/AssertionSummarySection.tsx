@@ -1,16 +1,11 @@
+import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
-const Title = styled.div`
-    padding: 0;
-    margin: 0;
-    margin-bottom: 4px;
+const Title = styled(Text)`
+    margin-bottom: 18px;
     display: flex;
     align-items: center;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 600;
-    font-size: 16px;
-    margin-bottom: 18px;
 `;
 
 type Props = {
@@ -21,7 +16,11 @@ type Props = {
 export const AssertionSummarySection = ({ title, children }: Props) => {
     return (
         <>
-            {title ? <Title>{title}</Title> : null}
+            {title ? (
+                <Title type="div" size="lg" weight="semiBold" color="text">
+                    {title}
+                </Title>
+            ) : null}
             {children}
         </>
     );

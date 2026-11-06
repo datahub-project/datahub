@@ -21,7 +21,7 @@ import { buildAssertionUrlSearch } from '@app/entityV2/shared/tabs/Dataset/Valid
 import { AssertionGroup } from '@app/entityV2/shared/tabs/Dataset/Validations/acrylTypes';
 import { getAssertionGroupName } from '@app/entityV2/shared/tabs/Dataset/Validations/acrylUtils';
 import { ASSERTION_TYPE_TO_ICON_MAP } from '@app/entityV2/shared/tabs/Dataset/Validations/shared/constant';
-import { Button } from '@src/alchemy-components';
+import { Button, Text } from '@src/alchemy-components';
 import { useEntityData } from '@src/app/entityV2/shared/EntityContext';
 import { useEntityRegistry } from '@src/app/useEntityRegistry';
 import { AssertionType, EntityType } from '@src/types.generated';
@@ -65,26 +65,13 @@ const AssertionIconWrapper = styled.div`
     height: 36px;
     width: 36px;
     border-radius: 36px;
-    svg {
-        color: ${(props) => props.theme.colors.textTertiary};
-    }
-`;
-
-const AssertionTitle = styled.span`
-    font-size: 16px;
-    font-weight: 700;
+    color: ${(props) => props.theme.colors.icon};
 `;
 
 const AssertionDetailsContainer = styled.div`
     display: flex;
     gap: 12px;
     padding: 12px 24px;
-`;
-
-const AssertionTextContainer = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 14px;
-    font-weight: 600;
 `;
 
 const ChartSectionContainer = styled.div`
@@ -136,8 +123,12 @@ export const AcrylAssertionSummaryCard: React.FC<Props> = ({ group }) => {
             <AssertionDetailsContainer>
                 <AssertionIconWrapper>{icon}</AssertionIconWrapper>
                 <AssertionTypeDetailsContainer>
-                    <AssertionTitle>{name}</AssertionTitle>
-                    <AssertionTextContainer>{headerSubtitle}</AssertionTextContainer>
+                    <Text type="span" size="lg" weight="bold">
+                        {name}
+                    </Text>
+                    <Text type="div" weight="semiBold" color="textTertiary">
+                        {headerSubtitle}
+                    </Text>
                 </AssertionTypeDetailsContainer>
             </AssertionDetailsContainer>
 

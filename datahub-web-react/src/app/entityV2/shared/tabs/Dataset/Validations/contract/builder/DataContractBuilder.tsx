@@ -1,4 +1,4 @@
-import { Button, toast } from '@components';
+import { Button, Text, toast } from '@components';
 import isEqual from 'lodash/isEqual';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -36,10 +36,8 @@ const AssertionsSection = styled.div`
     min-height: 0;
 `;
 
-const HeaderText = styled.div`
+const HeaderText = styled(Text).attrs({ type: 'div', size: 'lg', color: 'textTertiary' })`
     padding: 16px 20px;
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 16px;
 `;
 
 const ActionContainer = styled.div`

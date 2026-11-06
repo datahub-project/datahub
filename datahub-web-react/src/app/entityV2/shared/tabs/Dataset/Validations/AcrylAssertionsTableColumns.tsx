@@ -14,7 +14,6 @@ const DetailsContainer = styled.div`
     &:hover {
         cursor: pointer;
     }
-    font-size: 14px;
 `;
 
 const ActionButtonContainer = styled.div<{ removeRightPadding?: boolean }>`
