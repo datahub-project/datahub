@@ -157,6 +157,8 @@ export class FormStore {
         if (entry.initialValue !== undefined && getIn(this.values, entry.name) === undefined) {
             this.values = setIn(this.values, entry.name, entry.initialValue);
             this.initialValues = setIn(this.initialValues, entry.name, entry.initialValue);
+            // Fields register in an effect, after watchers first read the value; let them re-read it.
+            this.notify();
         }
         return () => {
             if (this.fields.get(key) === entry) this.fields.delete(key);

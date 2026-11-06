@@ -108,6 +108,25 @@ describe('Form', () => {
         expect(screen.getByTestId('watched')).toHaveTextContent('events');
     });
 
+    it('useWatch sees a field initialValue registered after the first render', () => {
+        const Watcher = () => {
+            const name = useWatch('name');
+            return <span data-testid="watched">{name}</span>;
+        };
+        render(
+            withTheme(
+                <Form>
+                    <Watcher />
+                    <Form.Item name="name" initialValue="seeded" trigger="setValue">
+                        <TextControl />
+                    </Form.Item>
+                </Form>,
+            ),
+        );
+
+        expect(screen.getByTestId('watched')).toHaveTextContent('seeded');
+    });
+
     it('Form.List adds and removes rows with nested field names', async () => {
         let form: FormInstance | undefined;
         const Harness = () => {
