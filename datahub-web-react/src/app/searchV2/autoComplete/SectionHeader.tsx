@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -17,11 +18,8 @@ export const EntityTypeLabel = styled.div<{ showBorder?: boolean }>`
         `}
 `;
 
-const SubtypesDescription = styled.span`
-    font-size: 12px;
-    font-weight: 400;
+const SubtypesDescription = styled(Text)`
     margin-left: 8px;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 interface Props {
@@ -36,7 +34,11 @@ export default function SectionHeader({ entityType }: Props) {
     return (
         <EntityTypeLabel showBorder>
             {entityRegistry.getCollectionName(entityType)}
-            {isDatasetType && <SubtypesDescription>{t('autoComplete.datasetsSubtypes')}</SubtypesDescription>}
+            {isDatasetType && (
+                <SubtypesDescription type="span" size="sm" weight="normal" color="textTertiary">
+                    {t('autoComplete.datasetsSubtypes')}
+                </SubtypesDescription>
+            )}
         </EntityTypeLabel>
     );
 }

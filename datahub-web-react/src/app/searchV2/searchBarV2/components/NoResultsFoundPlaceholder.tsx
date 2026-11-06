@@ -14,12 +14,6 @@ const Container = styled.div`
 
 const InlineButton = styled(Button)`
     display: inline;
-    padding: 0px;
-    background: none;
-
-    &:hover {
-        background: none;
-    }
 `;
 
 interface Props {
@@ -72,7 +66,7 @@ export default function NoResultsFoundPlaceholder({
                             // eslint-disable-next-line jsx-a11y/control-has-associated-label
                             clickable: (
                                 <InlineButton
-                                    variant="text"
+                                    variant="link"
                                     onClick={onClearFilters}
                                     data-testid="no-results-found-button-clear"
                                 />

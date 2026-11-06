@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Button, Text, Tooltip } from '@components';
 import React, { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -12,11 +12,8 @@ import { useEntityRegistry } from '@src/app/useEntityRegistry';
 
 import { Entity, EntityType } from '@types';
 
-const Title = styled.div<{ hasAction: boolean }>`
-    ${(props) => props.hasAction && `:hover { cursor: pointer; }`}
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 600;
-    font-size: 16px;
+const Title = styled(Text)<{ $hasAction: boolean }>`
+    ${(props) => props.$hasAction && `:hover { cursor: pointer; }`}
     margin-bottom: 8px;
 `;
 
@@ -26,15 +23,9 @@ const List = styled.div`
     gap: 8px;
 `;
 
-const ShowMoreButton = styled.div`
+const ShowMoreButton = styled(Button)`
     margin-top: 12px;
-    padding: 0px;
-    color: ${(props) => props.theme.colors.textTertiary};
-    :hover {
-        cursor: pointer;
-        color: ${(props) => props.theme.colors.textTertiary};
-        text-decoration: underline;
-    }
+    align-self: flex-start;
 `;
 
 const EntityListContainer = styled.div`
@@ -87,7 +78,13 @@ export const EntityLinkList = ({
     return (
         <EntityListContainer>
             {title && (
-                <Title hasAction={onClickTitle !== undefined} onClick={onClickTitle}>
+                <Title
+                    type="div"
+                    size="lg"
+                    weight="semiBold"
+                    $hasAction={onClickTitle !== undefined}
+                    onClick={onClickTitle}
+                >
                     <Tooltip title={tip} showArrow={false} placement="right">
                         {title}
                     </Tooltip>
@@ -117,7 +114,7 @@ export const EntityLinkList = ({
                     })) || <>{empty || <DefaultEmptyEntityList />}</>}
             </List>
             {showMore && (
-                <ShowMoreButton onClick={onClickMore}>
+                <ShowMoreButton variant="link" color="gray" onClick={onClickMore}>
                     {showMoreComponent || (showMoreCount && <>{tc('showCountMore', { count: showMoreCount })}</>) || (
                         <>{tc('showMore')}</>
                     )}

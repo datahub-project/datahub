@@ -23,13 +23,6 @@ const TableWrapper = styled.div`
     width: 100%;
 `;
 
-const TableLink = styled(Button)`
-    &&& {
-        padding: 0px;
-        font-weight: 400;
-    }
-`;
-
 const TableCell = ({ cell }: TableCellProps) => {
     const history = useHistory();
     const entityRegistry = useEntityRegistry();
@@ -44,7 +37,7 @@ const TableCell = ({ cell }: TableCellProps) => {
 
     if (cell.linkParams?.searchParams) {
         return (
-            <TableLink
+            <Button
                 variant="link"
                 onClick={() =>
                     onClickQuery(
@@ -55,7 +48,7 @@ const TableCell = ({ cell }: TableCellProps) => {
                 }
             >
                 {cell.value}
-            </TableLink>
+            </Button>
         );
     }
     if (cell.linkParams?.entityProfileParams) {

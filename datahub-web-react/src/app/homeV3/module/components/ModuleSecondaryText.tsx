@@ -1,27 +1,14 @@
+import { OverflowText, Text } from '@components';
 import React from 'react';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
-import { NameContainer } from '@app/homeV3/styledComponents';
-
-const SecondaryTextContainer = styled(NameContainer)`
-    font-weight: 400;
-    font-size: 12px;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
-const EllipsisText = styled.span<{ $ellipsis?: boolean }>`
-    font-size: 12px;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.textSecondary};
+const SecondaryText = styled(Text)<{ $ellipsis?: boolean }>`
     white-space: nowrap;
-
     ${(props) =>
         props.$ellipsis &&
         `
             display: block;
-            overflow: hidden;
-            text-overflow: ellipsis;
+            min-width: 0;
             max-width: 100%;
         `}
 `;
@@ -34,27 +21,15 @@ type Props = {
 };
 
 export default function ModuleSecondaryText({ children, className, ellipsis, showTooltipIfTruncated }: Props) {
-    const theme = useTheme();
-
-    if (ellipsis && showTooltipIfTruncated) {
-        return (
-            <SecondaryTextContainer
-                className={className}
-                ellipsis={{
-                    tooltip: {
-                        overlayInnerStyle: { color: theme.colors.textSecondary },
-                        showArrow: false,
-                    },
-                }}
-            >
-                {children}
-            </SecondaryTextContainer>
-        );
-    }
-
     return (
-        <EllipsisText className={className} $ellipsis={ellipsis}>
-            {children}
-        </EllipsisText>
+        <SecondaryText type="span" size="sm" color="textSecondary" className={className} $ellipsis={ellipsis}>
+            {ellipsis ? (
+                <OverflowText showTooltip={!!showTooltipIfTruncated} showArrow={false}>
+                    {children}
+                </OverflowText>
+            ) : (
+                children
+            )}
+        </SecondaryText>
     );
 }

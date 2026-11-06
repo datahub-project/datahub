@@ -1,15 +1,15 @@
 import { Avatar, Tooltip } from '@components';
 import * as React from 'react';
-import styled from 'styled-components';
 
 import { AvatarType } from '@components/components/AvatarStack/types';
 
-import { IconStyleType } from '@app/entityV2/Entity';
 import GlossaryTermPill from '@app/glossaryV2/GlossaryTermPill';
 import { getGlossaryTermColor, useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
 import useGetBrowseV2LabelOverride from '@app/searchV2/filters/useGetBrowseV2LabelOverride';
 import { BROWSE_PATH_V2_FILTER_NAME, ENTITY_FILTER_NAME, MAX_COUNT_VAL } from '@app/searchV2/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
+import { DataProductLink } from '@app/sharedV2/tags/DataProductLink';
 import { DomainLink } from '@app/sharedV2/tags/DomainLink';
 import TagPill from '@app/sharedV2/tags/TagPill';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
@@ -21,6 +21,7 @@ import {
     CorpUser,
     DataPlatform,
     DataPlatformInstance,
+    DataProduct,
     Domain,
     Entity,
     EntityType,
@@ -36,13 +37,13 @@ type Props = {
     hideCount?: boolean;
 };
 
-const PreviewImage = styled.img`
-    max-height: 18px;
-    width: auto;
-    object-fit: contain;
-    background-color: transparent;
-    margin-right: 4px;
-`;
+// The logo sits inline before the label text, so it renders without the shared icon's tile padding.
+const INLINE_PLATFORM_ICON_STYLES = {
+    display: 'inline-flex',
+    verticalAlign: 'middle',
+    padding: 0,
+    marginRight: 4,
+};
 
 // SearchFilterLabel renders custom labels for entity, tag, term & data platform filters. All other filters use the default behavior.
 export const SearchFilterLabel = ({ field, value, entity, count, hideCount }: Props) => {
@@ -95,9 +96,7 @@ export const SearchFilterLabel = ({ field, value, entity, count, hideCount }: Pr
         const truncatedDisplayName = displayName.length > 25 ? `${displayName.slice(0, 25)}...` : displayName;
         return (
             <Tooltip title={displayName}>
-                <span style={{ marginRight: 8 }}>
-                    {entityRegistry.getIcon(EntityType.CorpGroup, 16, IconStyleType.ACCENT)}
-                </span>
+                <Avatar name={displayName} type={AvatarType.group} size="sm" />
                 {truncatedDisplayName}
                 {countText}
             </Tooltip>
@@ -127,7 +126,12 @@ export const SearchFilterLabel = ({ field, value, entity, count, hideCount }: Pr
         return (
             <Tooltip title={displayName}>
                 {!!platform.properties?.logoUrl && (
-                    <PreviewImage src={platform.properties?.logoUrl} alt={displayName} />
+                    <PlatformIcon
+                        platform={platform}
+                        size={18}
+                        alt={displayName}
+                        styles={INLINE_PLATFORM_ICON_STYLES}
+                    />
                 )}
                 <span>
                     {truncatedDisplayName}
@@ -156,7 +160,12 @@ export const SearchFilterLabel = ({ field, value, entity, count, hideCount }: Pr
         return (
             <Tooltip title={displayName}>
                 {!!container.platform?.properties?.logoUrl && (
-                    <PreviewImage src={container.platform?.properties?.logoUrl} alt={container.properties?.name} />
+                    <PlatformIcon
+                        platform={container.platform}
+                        size={18}
+                        alt={container.properties?.name}
+                        styles={INLINE_PLATFORM_ICON_STYLES}
+                    />
                 )}
                 <span>
                     {truncatedDisplayName}
@@ -183,7 +192,7 @@ export const SearchFilterLabel = ({ field, value, entity, count, hideCount }: Pr
         const truncatedName = displayName.length > 25 ? `${displayName.slice(0, 25)}...` : displayName;
         return (
             <Tooltip title={displayName}>
-                {truncatedName}
+                <DataProductLink dataProduct={entity as DataProduct} name={truncatedName} readOnly />
                 {countText}
             </Tooltip>
         );

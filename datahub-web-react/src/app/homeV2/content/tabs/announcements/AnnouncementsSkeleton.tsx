@@ -21,28 +21,21 @@ const SkeletonCol = styled.div`
     gap: 1rem;
 `;
 
-const SkeletonButton = styled(Skeleton.Button)`
-    &&& {
-        border-radius: 4px;
-        height: 63px;
-    }
-`;
-
 export default function AnnouncementsSkeleton() {
     return (
         <Container>
             <SkeletonCol>
                 <Skeleton.Avatar active size="sm" shape="circle" />
-                <SkeletonButton active size="sm" shape="square" block width="10rem" />
+                <Skeleton.Button active size="sm" shape="square" block width="10rem" height={63} />
             </SkeletonCol>
             <SkeletonCol>
-                <SkeletonButton active size="sm" shape="square" block />
+                <Skeleton.Button active size="sm" shape="square" block height={63} />
             </SkeletonCol>
             <SkeletonCol>
-                <SkeletonButton active size="sm" shape="square" block />
+                <Skeleton.Button active size="sm" shape="square" block height={63} />
             </SkeletonCol>
             <SkeletonCol>
-                <SkeletonButton active size="sm" shape="square" block />
+                <Skeleton.Button active size="sm" shape="square" block height={63} />
             </SkeletonCol>
         </Container>
     );

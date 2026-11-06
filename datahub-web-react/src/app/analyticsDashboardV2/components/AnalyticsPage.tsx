@@ -60,10 +60,6 @@ const FilterSection = styled.div`
     align-items: center;
 `;
 
-const DomainSelect = styled(SimpleSelect)`
-    width: 220px;
-`;
-
 const LoaderContainer = styled.div`
     display: flex;
     justify-content: center;
@@ -173,7 +169,7 @@ export const AnalyticsPage = () => {
                                     title={metadataAnalyticsError?.message || t('failedToLoadDomains')}
                                 />
                             )}
-                            <DomainSelect
+                            <SimpleSelect
                                 showSearch
                                 placeholder={t('selectDomain')}
                                 values={[domain]}

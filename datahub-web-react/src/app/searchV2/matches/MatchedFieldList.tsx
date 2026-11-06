@@ -27,7 +27,8 @@ const MatchesContainer = styled.div`
 
 const MatchContainer = styled.div`
     display: flex;
-    padding: 0px 2px;
+    gap: 2px;
+    padding: 4px 2px 4px 10px;
     align-items: center;
     border-radius: 30px;
     background: ${(props) => props.theme.colors.bgSurface};
@@ -37,28 +38,14 @@ const MatchContainer = styled.div`
 
 const MatchHeader = styled(Text)`
     display: flex;
-    padding: 4px 2px 4px 10px;
     align-items: center;
     gap: 4px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-family: Mulish;
-    font-size: 12px;
-    font-style: normal;
-    line-height: normal;
 `;
 
 const MatchText = styled(Text)`
     display: flex;
     justify-content: center;
     align-items: center;
-    border-radius: 50px;
-    background: ${(props) => props.theme.colors.bgSurface};
-    color: ${(props) => props.theme.colors.text};
-    font-family: Mulish;
-    font-size: 12px;
-    font-style: normal;
-    font-weight: 400;
-    line-height: normal;
 `;
 
 const MATCH_GROUP_LIMIT = 3;
@@ -122,14 +109,14 @@ export const MatchedFieldList = ({ customFieldRenderer, matchContext }: Props) =
                         }
                     >
                         <MatchContainer>
-                            <MatchHeader type="span">
+                            <MatchHeader type="span" size="sm" color="textSecondary">
                                 <b>{t('matches.matchedField.matchesLabel')}</b>
                                 {t('matches.matchedField.fieldLabelCount', {
                                     count: groupedMatch.matchedFields.length,
                                     label,
                                 })}
                             </MatchHeader>
-                            <MatchText type="span" key={groupedMatch.fieldName}>
+                            <MatchText type="span" size="sm" key={groupedMatch.fieldName}>
                                 <GroupedMatch
                                     groupedMatch={groupedMatch}
                                     limit={MATCH_GROUP_LIMIT}

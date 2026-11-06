@@ -62,7 +62,6 @@ const LoaderContainer = styled.div`
 
 const ViewAllButton = styled(Button)`
     margin: 0 16px 0 auto;
-    padding-right: 8px;
 `;
 
 interface Props extends ModuleProps {

@@ -23,19 +23,15 @@ export const MATCHES_CONTAINER_HEIGHT = 52;
 export const CARD_OUTLINE_ROOM_PX = 2;
 
 const ResultList = styled.div<{ $isShowNavBarRedesign?: boolean }>`
-    &&& {
-        margin-top: ${(props) => (props.$isShowNavBarRedesign ? '0' : '8px')};
-        width: 100%;
-        border-color: ${(props) => props.theme.colors.border};
-        /* Redesign: page gap to the Navigate sidebar on the left (also room for the selected card's
-           5px left shift), and CARD_OUTLINE_ROOM_PX elsewhere so the scroll container doesn't clip
-           the hovered / selected card outline. */
-        padding: ${(props) =>
-            props.$isShowNavBarRedesign
-                ? `${CARD_OUTLINE_ROOM_PX}px ${CARD_OUTLINE_ROOM_PX}px ${CARD_OUTLINE_ROOM_PX}px ${PAGE_GAP_PX}px`
-                : '0px 12px 0px 16px'};
-        border-radius: 0px;
-    }
+    margin-top: ${(props) => (props.$isShowNavBarRedesign ? '0' : '8px')};
+    width: 100%;
+    /* Redesign: page gap to the Navigate sidebar on the left (also room for the selected card's
+       5px left shift), and CARD_OUTLINE_ROOM_PX elsewhere so the scroll container doesn't clip
+       the hovered / selected card outline. */
+    padding: ${(props) =>
+        props.$isShowNavBarRedesign
+            ? `${CARD_OUTLINE_ROOM_PX}px ${CARD_OUTLINE_ROOM_PX}px ${CARD_OUTLINE_ROOM_PX}px ${PAGE_GAP_PX}px`
+            : '0px 12px 0px 16px'};
 `;
 
 const CheckboxWrapper = styled.div`

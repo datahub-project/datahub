@@ -35,11 +35,6 @@ const IconAndNameContainer = styled.div`
 const IconWrapper = styled.div`
     display: flex;
     align-items: center;
-
-    & .ant-image {
-        display: flex;
-        align-items: center;
-    }
 `;
 
 const TitleContainer = styled.div`

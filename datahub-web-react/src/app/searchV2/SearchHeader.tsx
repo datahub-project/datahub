@@ -105,28 +105,6 @@ const SearchBarContainer = styled.div<{ $isShowNavBarRedesign?: boolean }>`
     `}
 `;
 
-const StyledButton = styled(Button)`
-    color: ${(props) => props.theme.colors.textSecondary};
-    text-align: center;
-
-    font-family: Mulish;
-    font-size: 12px;
-    font-style: normal;
-    font-weight: 700;
-    line-height: normal;
-
-    display: flex;
-    gap: 4px;
-    align-items: center;
-
-    &:hover,
-    :active,
-    :focus {
-        color: ${(props) => props.theme.colors.textTertiary};
-        background-color: transparent;
-    }
-`;
-
 const NavBarTogglerWrapper = styled.div`
     position: fixed;
     left: 20px;
@@ -212,15 +190,16 @@ export const SearchHeader = ({
                                 showCommandK
                             />
                             {isShowNavBarRedesign && (
-                                <StyledButton
+                                <Button
                                     variant="text"
                                     color="gray"
+                                    size="sm"
                                     icon={{ icon: ArrowRight, size: 'sm' }}
                                     iconPosition="right"
                                     onClick={searchViewAll}
                                 >
                                     {t('searchHeader.discover')}
-                                </StyledButton>
+                                </Button>
                             )}
                         </SearchBarContainer>
                     )}

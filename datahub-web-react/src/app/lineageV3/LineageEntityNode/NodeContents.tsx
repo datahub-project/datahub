@@ -117,8 +117,6 @@ const ChildrenTextWrapper = styled.span`
 `;
 
 export const StyledVersioningBadge = styled(VersioningBadge)`
-    padding: 0 4px;
-    line-height: 1;
     max-width: 100px;
 `;
 
@@ -392,7 +390,7 @@ function NodeContents(props: Props & LineageEntity & DisplayedColumns) {
                                 <StyledVersioningBadge
                                     showPopover={false}
                                     versionProperties={entity.versionProperties}
-                                    size="inherit"
+                                    size="xs"
                                 />
                             )}
                         </>

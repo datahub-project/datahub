@@ -47,8 +47,6 @@ const LoadingWrapper = styled.div`
     transform: translateY(-50%);
 `;
 
-const SearchMatchesText = styled(Text)``;
-
 interface Props {
     data: LineageFilter;
     numMatches: number;
@@ -135,11 +133,11 @@ export default function LineageFilterSearch({ data, numMatches, setNumMatches, z
                 />
                 <LoadingWrapper>{loading && <SpinningCircleNotch />}</LoadingWrapper>
             </SearchLine>
-            <SearchMatchesText type="div" size="xs" color="textTertiary" data-testid="matches">
+            <Text type="div" size="xs" color="textTertiary" data-testid="matches">
                 {searchQuery.length >= 3 &&
                     (!loading || !!numMatches) &&
                     t('filter.search.matchCount', { count: numMatches })}
-            </SearchMatchesText>
+            </Text>
         </SearchWrapper>
     );
 }

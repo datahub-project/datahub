@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Icon, Tooltip } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -60,7 +60,7 @@ const EntityLink = ({ entity, targetNode }: Props) => {
                     }}
                     aria-label={t('sidebar.viewEntityProfile', { name: displayName })}
                 >
-                    <ArrowSquareOut size={14} />
+                    <Icon icon={ArrowSquareOut} size="md" />
                 </LinkButton>
             </Tooltip>
         </span>

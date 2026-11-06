@@ -1,4 +1,5 @@
-import { Button, Checkbox } from '@components';
+import { Button, Checkbox, Text } from '@components';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import React, { useState } from 'react';
 import styled from 'styled-components';
@@ -18,13 +19,15 @@ import {
     DOMAINS_FILTER_NAME,
     ENTITY_SUB_TYPE_FILTER_NAME,
     MAX_COUNT_VAL,
+    TAGS_FILTER_NAME,
     TYPE_NAMES_FILTER_NAME,
 } from '@app/searchV2/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
+import TagPill from '@app/sharedV2/tags/TagPill';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
-import { Entity, EntityType } from '@types';
+import { Entity, EntityType, Tag } from '@types';
 
 const FilterOptionWrapper = styled.div<{ addPadding?: boolean }>`
     display: flex;
@@ -63,10 +66,8 @@ export const TagColor = styled.span<{ color: string; colorHash?: string | null }
     margin-right: 3px;
 `;
 
-const CountText = styled.span`
-    font-size: 12px;
+const CountText = styled(Text)`
     margin-left: 6px;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const LabelCountWrapper = styled.div`
@@ -74,27 +75,8 @@ const LabelCountWrapper = styled.div`
     align-items: baseline;
 `;
 
-const ArrowButton = styled(Button)<{ $isOpen: boolean }>`
+const ArrowButton = styled(Button)`
     margin-left: 4px;
-    background-color: transparent;
-    height: 24px;
-
-    svg {
-        height: 12px;
-        width: 12px;
-    }
-
-    &:hover,
-    &:focus,
-    &:active {
-        background-color: transparent;
-    }
-
-    ${(props) =>
-        props.$isOpen &&
-        `
-        transform: rotate(180deg);
-    `}
 `;
 
 const ParentWrapper = styled.div`
@@ -136,6 +118,7 @@ export default function FilterOption({
     );
     const showParentEntityPath = field === DOMAINS_FILTER_NAME && entity?.type === EntityType.Domain;
     const isSubTypeFilter = field === TYPE_NAMES_FILTER_NAME;
+    const isTagOption = field === TAGS_FILTER_NAME && entity?.type === EntityType.Tag;
     const parentEntities: Entity[] = getParentEntities(entity as Entity) || [];
 
     const getCountText = () => {
@@ -169,7 +152,7 @@ export default function FilterOption({
                         onCheckboxChange={updateFilterValues}
                     />
                     <CheckboxContent>
-                        <FilterEntityIcon field={field} entity={entity} icon={icon} />
+                        {!isTagOption && <FilterEntityIcon field={field} entity={entity} icon={icon} />}
                         <LabelWrapper className="test-label">
                             {!showParentEntityPath && parentEntities.length > 0 && (
                                 <ParentWrapper>
@@ -177,21 +160,35 @@ export default function FilterOption({
                                 </ParentWrapper>
                             )}
                             <LabelCountWrapper>
-                                <Label tooltip={label} showArrow={false}>
-                                    {isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}
-                                </Label>
-                                {includeCount && <CountText>{getCountText()}</CountText>}
+                                {isTagOption ? (
+                                    <TagPill
+                                        name={String(label)}
+                                        color={(entity as Tag).properties?.colorHex}
+                                        colorHash={entity?.urn}
+                                        size="sm"
+                                    />
+                                ) : (
+                                    <Label tooltip={label} showArrow={false}>
+                                        {isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}
+                                    </Label>
+                                )}
+                                {includeCount && (
+                                    <CountText type="span" size="sm" color="textSecondary">
+                                        {getCountText()}
+                                    </CountText>
+                                )}
                                 {nestedOptions && nestedOptions.length > 0 && (
                                     <ArrowButton
                                         variant="text"
                                         color="gray"
-                                        icon={{ icon: CaretUp, size: 'sm' }}
+                                        size="xs"
+                                        isCircle
+                                        icon={{ icon: areChildrenVisible ? CaretDown : CaretUp, size: 'sm' }}
                                         onClick={(e) => {
                                             // The row toggles the filter on click; the arrow only expands children.
                                             e.stopPropagation();
                                             setAreChildrenVisible(!areChildrenVisible);
                                         }}
-                                        $isOpen={areChildrenVisible}
                                     />
                                 )}
                             </LabelCountWrapper>

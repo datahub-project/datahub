@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -23,28 +23,20 @@ const Header = styled.div`
     margin-bottom: 12px;
 `;
 
-const Title = styled.div`
-    font-size: 16px;
-    font-weight: bold;
+const Title = styled(Text)`
     display: flex;
     align-items: center;
     justify-content: start;
-    color: ${(props) => props.theme.colors.text};
     white-space: nowrap;
     margin-right: 20px;
 `;
 
 const ShowAll = styled(Link)`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 700;
+    white-space: nowrap;
 
     :hover {
-        cursor: pointer;
         text-decoration: underline;
     }
-
-    white-space: nowrap;
 `;
 
 export const POPULAR_GLOSSARY_TERMS_ID = 'PopularGlossaryTerms';
@@ -113,10 +105,14 @@ export const PopularGlossaryTerms = () => {
                 <InsightCard id={POPULAR_GLOSSARY_TERMS_ID} minWidth={340} maxWidth={500}>
                     <Header>
                         <Tooltip title={t('insights.popularGlossaryTermsTooltip')} showArrow={false} placement="top">
-                            <Title>{title}</Title>
+                            <Title type="div" size="lg" weight="bold">
+                                {title}
+                            </Title>
                         </Tooltip>
                         <ShowAll to={PageRoutes.GLOSSARY} onClick={handleViewAll}>
-                            {tc('viewAll')}
+                            <Text type="span" size="sm" weight="bold" color="textSecondary">
+                                {tc('viewAll')}
+                            </Text>
                         </ShowAll>
                     </Header>
                     <EntityLinkList

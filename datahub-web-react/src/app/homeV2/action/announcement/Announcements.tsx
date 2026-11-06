@@ -1,4 +1,4 @@
-import { Button, Carousel, Tooltip } from '@components';
+import { Button, Card, Carousel, Icon, Tooltip } from '@components';
 import { Bell } from '@phosphor-icons/react/dist/csr/Bell';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import React, { useContext, useEffect, useState } from 'react';
@@ -13,40 +13,8 @@ import AnnouncementsSkeleton from '@app/homeV2/content/tabs/announcements/Announ
 import { useUpdateLastViewedAnnouncementTime } from '@app/homeV2/shared/updateLastViewedAnnouncementTime';
 import OnboardingContext from '@app/onboarding/OnboardingContext';
 
-const Card = styled.div`
-    border: 1px solid ${(props) => props.theme.colors.border};
-    border-radius: 11px;
-    background-color: ${(props) => props.theme.colors.bg};
-    overflow: hidden;
-    padding: 16px 20px 8px 20px;
-    width: 380px;
-`;
-
-const Header = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-`;
-
-const Title = styled.div`
-    font-weight: 600;
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.text};
-    display: flex;
-    align-items: center;
-    justify-content: start;
-`;
-
-const Icon = styled(Bell)`
-    margin-right: 8px;
-    color: ${(props) => props.theme.colors.textSuccess};
-    font-size: 16px;
-`;
-
 const StyledCarousel = styled(Carousel)`
     padding: 12px 0px 20px 0px;
-    font-weight: 600;
-    font-size: 14px;
     overflow: hidden;
 
     /* alchemy Carousel centers slides with a 200px min height; announcements are left-aligned and sized to content */
@@ -55,12 +23,6 @@ const StyledCarousel = styled(Carousel)`
         min-height: 0;
         text-align: left;
     }
-`;
-
-const CloseButton = styled(Button)`
-    margin: 0px;
-    padding: 2px;
-    height: 32px;
 `;
 
 type Props = {
@@ -102,27 +64,31 @@ export const Announcements = ({ setHasAnnouncements }: Props) => {
 
     if (isUserInitializing || loading) {
         return (
-            <Card>
+            <Card width="380px" isCardClickable={false}>
                 <AnnouncementsSkeleton />
             </Card>
         );
     }
 
     return (
-        <Card data-testid="v2-home-page-announcements">
-            <Header>
-                <Title>
-                    <Icon /> {t('announcements.title')}
-                </Title>
+        <Card
+            width="380px"
+            isCardClickable={false}
+            dataTestId="v2-home-page-announcements"
+            icon={<Icon icon={Bell} color="textSuccess" size="lg" />}
+            title={t('announcements.title')}
+            button={
                 <Tooltip placement="left" showArrow={false} title={t('announcements.hideTooltip')}>
-                    <CloseButton
+                    <Button
                         variant="text"
                         color="gray"
+                        isCircle
                         icon={{ icon: X, size: 'sm' }}
                         onClick={hideAnnouncements}
                     />
                 </Tooltip>
-            </Header>
+            }
+        >
             <StyledCarousel autoplaySpeed={8000} autoplay>
                 {sortedAnnouncements.map((announcement) => (
                     <Announcement

@@ -1,4 +1,4 @@
-import { OverflowText, Text } from '@components';
+import { Divider, OverflowText, Pill, Text } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
@@ -35,13 +35,8 @@ const ContentWrapper = styled.div`
     overflow: hidden;
 `;
 
-const Subtype = styled.span`
-    color: ${(props) => props.theme.colors.textSecondary};
-    border: 1px solid ${(props) => props.theme.colors.border};
-    border-radius: 16px;
-    padding: 4px 8px;
-    line-height: 12px;
-    font-size: 12px;
+const SubtypeWrapper = styled.div`
+    flex-shrink: 0;
     margin-right: 8px;
 `;
 
@@ -53,9 +48,9 @@ const ItemHeader = styled.div`
     font-size: 12px;
 `;
 
-const Divider = styled.div`
-    border-right: 1px solid ${(props) => props.theme.colors.border};
-    height: 12px;
+// ItemHeader's gap already spaces the divider, so drop the divider's own side margins.
+const PlatformDivider = styled(Divider)`
+    margin: 0;
 `;
 
 interface Props {
@@ -111,7 +106,7 @@ export default function AutoCompleteEntity({ query, entity, siblings, hasParentT
                                 ))}
                             </IconsContainer>
                             {showPlatforms && <AutoCompletePlatformNames platforms={platforms} />}
-                            {showPlatformDivider && <Divider />}
+                            {showPlatformDivider && <PlatformDivider type="vertical" />}
                             {showParentEntities && <ParentEntities parentEntities={parentEntities} />}
                         </ItemHeader>
                     )}
@@ -123,7 +118,11 @@ export default function AutoCompleteEntity({ query, entity, siblings, hasParentT
                     </EntityName>
                 </SuggestionText>
             </ContentWrapper>
-            {subtype && <Subtype>{subtype.toLocaleLowerCase()}</Subtype>}
+            {subtype && (
+                <SubtypeWrapper>
+                    <Pill label={subtype.toLocaleLowerCase()} size="sm" variant="outline" color="gray" />
+                </SubtypeWrapper>
+            )}
         </AutoCompleteEntityWrapper>
     );
 }

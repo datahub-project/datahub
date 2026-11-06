@@ -107,8 +107,6 @@ const ColumnLinkWrapper = styled(Link)`
 
 const ColumnText = styled(OverflowText)`
     min-width: 0;
-    white-space: nowrap;
-    color: inherit;
 `;
 
 // Sized and colored like the antd Spin wrapper it used to sit in, without the extra element in this hot path.
