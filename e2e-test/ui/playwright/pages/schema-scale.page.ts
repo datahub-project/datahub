@@ -23,7 +23,7 @@ export class SchemaScalePage extends BasePage {
   readonly tableContainer: Locator;
   /** The antd table body: the element that actually scrolls and that the virtualiser watches. */
   readonly scrollBody: Locator;
-  /** antd pagination controls; the schema table is virtualised and must never show them. */
+  /** Pagination controls; the schema table is virtualised and must never show them. */
   readonly paginationControls: Locator;
   readonly fieldDrawer: Locator;
   readonly metadataErrorBanner: Locator;
@@ -32,8 +32,8 @@ export class SchemaScalePage extends BasePage {
     super(page, logger, logDir);
     this.tabHeader = page.getByTestId('Columns-entity-tab-header');
     this.tableContainer = page.getByTestId('schema-table-container');
-    // eslint-disable-next-line playwright/no-raw-locators -- antd renders the scrollable body without a testid
-    this.scrollBody = this.tableContainer.locator('.ant-table-body');
+    // eslint-disable-next-line playwright/no-raw-locators -- the virtualized table scrolls in the <table>'s parent, which has no testid
+    this.scrollBody = this.tableContainer.getByTestId('schema-table').locator('xpath=..');
     // eslint-disable-next-line playwright/no-raw-locators -- antd pagination has no testid
     this.paginationControls = this.tableContainer.locator('.ant-pagination');
     this.fieldDrawer = page.getByTestId('schema-field-drawer-content');
