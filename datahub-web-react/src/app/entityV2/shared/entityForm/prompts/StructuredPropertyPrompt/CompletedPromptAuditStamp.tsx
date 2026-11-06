@@ -1,5 +1,5 @@
+import { OverflowText } from '@components';
 import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
-import { Typography } from 'antd';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -64,7 +64,7 @@ export default function CompletedPromptAuditStamp({ completedByName, completedBy
                         t={t}
                         i18nKey="completedBy"
                         values={{ completedByName }}
-                        components={{ name: <Typography.Text ellipsis={{ tooltip: completedByName }} /> }}
+                        components={{ name: <OverflowText tooltip={completedByName} /> }}
                     />
                 </AuditStamp>
                 <AuditStampSubTitle>{completedByTime}</AuditStampSubTitle>

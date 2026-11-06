@@ -1,5 +1,5 @@
-import { Form } from 'antd';
-import React, { useMemo } from 'react';
+import { Form } from '@components';
+import React, { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { usePageTemplateContext } from '@app/homeV3/context/PageTemplateContext';
@@ -19,7 +19,7 @@ export default function HierarchyViewModal() {
         moduleModalState: { position, close, isEditing, initialState },
     } = usePageTemplateContext();
 
-    const [form] = Form.useForm<HierarchyForm>();
+    const [form] = Form.useForm();
 
     const initialFormState: HierarchyForm = useMemo(() => {
         const originalAssetUrns = initialState?.properties?.params?.hierarchyViewParams?.assetUrns;
@@ -75,6 +75,9 @@ export default function HierarchyViewModal() {
     const assetsTypeValue = Form.useWatch('assetsType', form);
     const domainAssetsValue = Form.useWatch('domainAssets', form);
     const glossaryAssetsValue = Form.useWatch('glossaryAssets', form);
+    // The alchemy Form seeds initial values (Form initialValues, Form.Item initialValue) without notifying
+    // watchers that already rendered, like the ones above. Notify once after mount so they pick them up.
+    useEffect(() => form.setFieldsValue({}), [form]);
 
     const isSubmitButtonDisabled = useMemo(() => {
         if (!nameValue?.trim()) return true;

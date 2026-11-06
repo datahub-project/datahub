@@ -1,4 +1,3 @@
-import { Form, Input } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -14,7 +13,7 @@ import {
 } from '@app/settingsV2/posts/constants';
 import handleGraphQLError from '@app/sharedV2/handleGraphQLError';
 import { useEnterKeyListener } from '@app/sharedV2/useEnterKeyListener';
-import { Modal, Text, toast } from '@src/alchemy-components';
+import { Form, Input, Modal, Text, toast } from '@src/alchemy-components';
 
 import { useCreatePostMutation, useUpdatePostMutation } from '@graphql/mutations.generated';
 import { MediaType, PostContentType, PostType, SubResourceType } from '@types';
@@ -26,7 +25,9 @@ const FieldLabel = styled(Text)`
 `;
 
 const SubFormItem = styled(Form.Item)`
-    margin-bottom: 24px;
+    && {
+        margin-bottom: 24px;
+    }
 `;
 
 type Props = {
@@ -167,13 +168,20 @@ export default function CreateEntityAnnouncementModal({
     // note-- edit announcement functionality is not implemented
     const titleText = editData ? t('noteModal.editTitle') : t('noteModal.createTitle');
 
+    const updateCreateButtonEnabled = () => {
+        setCreateButtonEnabled(!form.getFieldsError().some((field) => field.errors.length > 0));
+    };
+
     /**
      * Handles the change in the description field.
      * @param {string} value - The new value of the description field.
      */
     const handleDescriptionChange = (value) => {
         form.setFieldsValue({ [noteContent]: value });
-        form.validateFields();
+        // Validation errors are reported through onFieldsChange only when they change, so re-check here too.
+        form.validateFields()
+            .catch(() => undefined)
+            .finally(updateCreateButtonEnabled);
     };
 
     return (
@@ -199,13 +207,8 @@ export default function CreateEntityAnnouncementModal({
                 },
             ]}
         >
-            <Form
-                form={form}
-                initialValues={editData}
-                layout="vertical"
-                onFieldsChange={() => {
-                    setCreateButtonEnabled(!form.getFieldsError().some((field) => field.errors.length > 0));
-                }}
+            <div
+                role="presentation"
                 onKeyDown={(e) => {
                     // Preventing the modal from closing when the Enter key is pressed
                     if (e.key === 'Enter') {
@@ -214,21 +217,23 @@ export default function CreateEntityAnnouncementModal({
                     }
                 }}
             >
-                <FieldLabel>{tcl('title')}</FieldLabel>
-                <SubFormItem name={noteTitle} rules={[{ min: 1, max: 500, required: true }]} hasFeedback>
-                    <Input placeholder={t('noteModal.titlePlaceholder')} />
-                </SubFormItem>
-                <FieldLabel>{t('noteModal.contentLabel')}</FieldLabel>
-                <SubFormItem name={noteContent} rules={[{ min: 1, max: 5000 }]} hasFeedback>
-                    <EditorContainer>
-                        <Editor
-                            content={editData?.description || ''}
-                            onChange={handleDescriptionChange}
-                            placeholder={t('noteModal.contentPlaceholder')}
-                        />
-                    </EditorContainer>
-                </SubFormItem>
-            </Form>
+                <Form form={form} initialValues={editData} layout="vertical" onFieldsChange={updateCreateButtonEnabled}>
+                    <FieldLabel>{tcl('title')}</FieldLabel>
+                    <SubFormItem name={noteTitle} rules={[{ min: 1, max: 500, required: true }]} trigger="setValue">
+                        <Input placeholder={t('noteModal.titlePlaceholder')} />
+                    </SubFormItem>
+                    <FieldLabel>{t('noteModal.contentLabel')}</FieldLabel>
+                    <SubFormItem name={noteContent} rules={[{ min: 1, max: 5000 }]}>
+                        <EditorContainer>
+                            <Editor
+                                content={editData?.description || ''}
+                                onChange={handleDescriptionChange}
+                                placeholder={t('noteModal.contentPlaceholder')}
+                            />
+                        </EditorContainer>
+                    </SubFormItem>
+                </Form>
+            </div>
         </Modal>
     );
 }

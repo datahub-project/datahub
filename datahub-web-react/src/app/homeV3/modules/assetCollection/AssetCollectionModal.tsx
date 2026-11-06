@@ -1,5 +1,5 @@
-import { Form } from 'antd';
-import React, { useMemo, useState } from 'react';
+import { Form } from '@components';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
@@ -61,6 +61,9 @@ const AssetCollectionModal = () => {
     const [selectedAssetUrns, setSelectedAssetUrns] = useState<string[]>(currentAssets);
 
     const nameValue = Form.useWatch('name', form);
+    // The alchemy Form seeds initial values (Form initialValues, Form.Item initialValue) without notifying
+    // watchers that already rendered, like the ones above. Notify once after mount so they pick them up.
+    useEffect(() => form.setFieldsValue({}), [form]);
 
     const isDisabled = useMemo(() => {
         if (!nameValue?.trim()) return true;

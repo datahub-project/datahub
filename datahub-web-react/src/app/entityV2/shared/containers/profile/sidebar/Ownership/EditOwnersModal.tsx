@@ -1,4 +1,3 @@
-import { Form } from 'antd';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -14,7 +13,7 @@ import { useReloadableContext } from '@app/sharedV2/reloadableContext/hooks/useR
 import { ReloadableKeyTypeNamespace } from '@app/sharedV2/reloadableContext/types';
 import { getReloadableKeyType } from '@app/sharedV2/reloadableContext/utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Modal, Text, toast } from '@src/alchemy-components';
+import { Form, Modal, Text, toast } from '@src/alchemy-components';
 import { getModalDomContainer } from '@utils/focus';
 
 import { useBatchAddOwnersMutation, useBatchRemoveOwnersMutation } from '@graphql/mutations.generated';
@@ -243,7 +242,7 @@ export const EditOwnersModal = ({
             ]}
             getContainer={getModalDomContainer}
         >
-            <Form layout="vertical" colon={false}>
+            <Form layout="vertical">
                 <Form.Item
                     key="owners"
                     name="owners"

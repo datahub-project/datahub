@@ -1,4 +1,3 @@
-import { Form } from 'antd';
 import React, { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -11,14 +10,10 @@ import { useReloadableContext } from '@app/sharedV2/reloadableContext/hooks/useR
 import { ReloadableKeyTypeNamespace } from '@app/sharedV2/reloadableContext/types';
 import { getReloadableKeyType } from '@app/sharedV2/reloadableContext/utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Modal, Text, toast } from '@src/alchemy-components';
+import { Form, Modal, Text, toast } from '@src/alchemy-components';
 
 import { useMoveDomainMutation } from '@graphql/domain.generated';
 import { DataHubPageModuleType, EntityType } from '@types';
-
-const StyledItem = styled(Form.Item)`
-    margin-bottom: 0;
-`;
 
 const OptionalWrapper = styled.span`
     font-weight: normal;
@@ -110,13 +105,13 @@ function MoveDomainModal(props: Props) {
                         </Text>
                     }
                 >
-                    <StyledItem name="parent">
+                    <Form.Item name="parent" noStyle>
                         <DomainParentSelect
                             selectedParentUrn={selectedParentUrn}
                             setSelectedParentUrn={setSelectedParentUrn}
                             isMoving
                         />
-                    </StyledItem>
+                    </Form.Item>
                 </Form.Item>
             </Form>
         </Modal>

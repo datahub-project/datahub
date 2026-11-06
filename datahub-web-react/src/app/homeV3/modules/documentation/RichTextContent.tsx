@@ -1,4 +1,4 @@
-import { Form, FormInstance } from 'antd';
+import { Form, FormInstance } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';

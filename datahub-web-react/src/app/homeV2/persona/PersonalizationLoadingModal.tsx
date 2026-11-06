@@ -1,33 +1,42 @@
-import { Modal, Progress } from 'antd';
+import { Modal } from '@components';
 import React, { useCallback, useContext, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import OnboardingContext from '@app/onboarding/OnboardingContext';
 
+// This modal has no title or footer, so hide the alchemy Modal's header bar.
 const ModalStyle = styled(Modal)`
-    .ant-modal-content {
+    &&&& .ant-modal-content {
         border-radius: 8px;
         border: 1px solid ${(props) => props.theme.colors.border};
         border-bottom: unset;
     }
 
-    .ant-modal-body {
+    &&&& .ant-modal-header {
+        display: none;
+    }
+
+    &&&& .ant-modal-body {
         padding: 0;
     }
 `;
 
-const ProgressStyle = styled(Progress)`
-    .ant-progress-inner {
-        border-radius: 12px;
-        vertical-align: bottom;
-    }
+const ProgressTrack = styled.div`
+    width: 100%;
+    height: 4px;
+    margin-top: 8px;
+    border-radius: 12px;
+    background-color: ${(props) => props.theme.colors.bg};
+    overflow: hidden;
+`;
 
-    .ant-progress-bg {
-        border-radius: 12px;
-        background-color: ${(props) => props.theme.colors.buttonFillBrand};
-        height: 4px !important;
-    }
+const ProgressFill = styled.div<{ $percent: number }>`
+    width: ${(props) => props.$percent}%;
+    height: 100%;
+    border-radius: 12px;
+    background-color: ${(props) => props.theme.colors.buttonFillBrand};
+    transition: width 0.3s ease;
 `;
 
 const ModalContent = styled.span`
@@ -70,13 +79,15 @@ export default function PersonalizationLoadingModal() {
             open={isUserInitializing}
             footer={null}
             title={null}
+            closable={false}
             wrapClassName="popup-modal"
             centered
-            closable={false}
             maskStyle={modalMaskStyle}
         >
             <ModalContent>{t('personalizationModal.loadingText')}</ModalContent>
-            <ProgressStyle percent={percent} showInfo={false} />
+            <ProgressTrack role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+                <ProgressFill $percent={percent} />
+            </ProgressTrack>
         </ModalStyle>
     );
 }

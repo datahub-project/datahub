@@ -1,5 +1,4 @@
-import { Modal, Text } from '@components';
-import { Form } from 'antd';
+import { Form, Modal, Text } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -23,7 +22,9 @@ const StyledViewer = styled(Editor)`
 `;
 
 const OriginalDocumentation = styled(Form.Item)`
-    margin-bottom: 12px;
+    && {
+        margin-bottom: 12px;
+    }
 `;
 
 const EditorContainer = styled.div`

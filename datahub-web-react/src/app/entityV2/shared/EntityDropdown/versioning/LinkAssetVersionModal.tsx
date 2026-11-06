@@ -1,5 +1,4 @@
-import { Input, Modal, toast } from '@components';
-import { Form } from 'antd';
+import { Form, Input, Modal, toast } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { v4 as uuidv4 } from 'uuid';
@@ -38,8 +37,8 @@ export default function LinkAssetVersionModal({ urn, entityType, closeModal, ref
     const entityRegistry = useEntityRegistry();
     const [link] = useLinkAssetVersionMutation();
 
-    const [form] = Form.useForm<FormType>();
-    const formValues = Form.useWatch([], form);
+    const [form] = Form.useForm();
+    const formValues: FormType = Form.useWatch(undefined, form);
     const [selectedEntity, setSelectedEntity] = useState<Entity | undefined>();
 
     function close() {
@@ -109,9 +108,8 @@ export default function LinkAssetVersionModal({ urn, entityType, closeModal, ref
                 { text: tc('create'), variant: 'filled', onClick: handleLink, key: 'Create' },
             ]}
         >
-            <Form
-                form={form}
-                layout="vertical"
+            <div
+                role="presentation"
                 onKeyDown={(e) => {
                     // Preventing the modal from closing when the Enter key is pressed
                     if (e.key === 'Enter') {
@@ -120,31 +118,33 @@ export default function LinkAssetVersionModal({ urn, entityType, closeModal, ref
                     }
                 }}
             >
-                <Form.Item name={ENTITY_FIELD_NAME}>
-                    <Label>{t('linkVersion.previousVersionLabel')}</Label>
-                    <EntitySearchInputV2
-                        entityTypes={[entityType]}
-                        placeholder={t('linkVersion.selectPlaceholder', {
-                            entityName: entityRegistry.getEntityName(entityType)?.toLocaleLowerCase(),
-                        })}
-                        searchPlaceholder={t('linkVersion.searchPlaceholder', {
-                            collectionName: entityRegistry.getCollectionName(entityType).toLocaleLowerCase(),
-                        })}
-                        orFilters={LATEST_VERSION_FILTERS}
-                        onUpdate={setSelectedEntity}
-                    />
-                </Form.Item>
-                <Form.Item
-                    name={LABEL_FIELD_NAME}
-                    rules={[{ min: 1, max: 100, required: true, message: t('linkVersion.nameRequired') }]}
-                    hasFeedback
-                >
-                    <Input label={t('linkVersion.nameLabel')} placeholder={t('linkVersion.namePlaceholder')} />
-                </Form.Item>
-                <Form.Item name={COMMENT_FIELD_NAME} rules={[{ min: 1, max: 500 }]} hasFeedback>
-                    <Input label={t('linkVersion.noteLabel')} placeholder={t('linkVersion.notePlaceholder')} />
-                </Form.Item>
-            </Form>
+                <Form form={form} layout="vertical">
+                    <Form.Item name={ENTITY_FIELD_NAME}>
+                        <Label>{t('linkVersion.previousVersionLabel')}</Label>
+                        <EntitySearchInputV2
+                            entityTypes={[entityType]}
+                            placeholder={t('linkVersion.selectPlaceholder', {
+                                entityName: entityRegistry.getEntityName(entityType)?.toLocaleLowerCase(),
+                            })}
+                            searchPlaceholder={t('linkVersion.searchPlaceholder', {
+                                collectionName: entityRegistry.getCollectionName(entityType).toLocaleLowerCase(),
+                            })}
+                            orFilters={LATEST_VERSION_FILTERS}
+                            onUpdate={setSelectedEntity}
+                        />
+                    </Form.Item>
+                    <Form.Item
+                        name={LABEL_FIELD_NAME}
+                        rules={[{ min: 1, max: 100, required: true, message: t('linkVersion.nameRequired') }]}
+                        trigger="setValue"
+                    >
+                        <Input label={t('linkVersion.nameLabel')} placeholder={t('linkVersion.namePlaceholder')} />
+                    </Form.Item>
+                    <Form.Item name={COMMENT_FIELD_NAME} rules={[{ min: 1, max: 500 }]} trigger="setValue">
+                        <Input label={t('linkVersion.noteLabel')} placeholder={t('linkVersion.notePlaceholder')} />
+                    </Form.Item>
+                </Form>
+            </div>
         </Modal>
     );
 }

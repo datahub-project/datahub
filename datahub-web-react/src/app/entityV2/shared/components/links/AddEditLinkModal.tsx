@@ -1,5 +1,4 @@
-import { Button, Checkbox, Modal, Text } from '@components';
-import { Form, FormInstance } from 'antd';
+import { Button, Checkbox, Form, FormInstance, Modal, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -83,7 +82,7 @@ export default function AddEditLinkModal({
             }
             destroyOnClose
         >
-            <Form form={form} initialValues={initialValues} autoComplete="off">
+            <Form form={form} initialValues={initialValues}>
                 <LinkFormWrapper initialValues={initialValues} />
             </Form>
         </Modal>

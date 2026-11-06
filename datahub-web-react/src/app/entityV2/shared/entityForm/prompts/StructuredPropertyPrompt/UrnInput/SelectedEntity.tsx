@@ -1,4 +1,4 @@
-import { Typography } from 'antd';
+import { OverflowText } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -19,7 +19,7 @@ const IconWrapper = styled.span`
     display: flex;
 `;
 
-const NameWrapper = styled(Typography.Text)`
+const NameWrapper = styled(OverflowText)`
     margin-right: 4px;
 `;
 
@@ -36,7 +36,7 @@ export default function SelectedEntity({ entity }: Props) {
             <IconWrapper>
                 <EntityIcon entity={entity} />
             </IconWrapper>
-            <NameWrapper ellipsis={{ tooltip: displayName }}>{displayName}</NameWrapper>
+            <NameWrapper text={displayName} />
         </SelectedEntityWrapper>
     );
 }

@@ -1,4 +1,3 @@
-import { Divider } from 'antd';
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -7,7 +6,7 @@ import translateFieldPath from '@app/entityV2/dataset/profile/schema/utils/trans
 import SchemaFieldDropdown from '@app/entityV2/shared/entityForm/schemaFieldPrompts/SchemaFieldDropdown';
 import { useGetEntityWithSchema } from '@app/entityV2/shared/tabs/Dataset/Schema/useGetEntitySchema';
 import VirtualScrollChild from '@app/sharedV2/VirtualScrollChild';
-import { SearchBar } from '@src/alchemy-components';
+import { Divider, SearchBar } from '@src/alchemy-components';
 
 import { FormPrompt, SchemaField } from '@types';
 

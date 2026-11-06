@@ -1,6 +1,5 @@
-import { Button, CollapsiblePanel, Modal, Text, toast } from '@components';
+import { Button, CollapsiblePanel, Form, Input, Modal, SimpleSelect, Text, toast } from '@components';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
-import { Form, Input, Select } from 'antd';
 import DOMPurify from 'dompurify';
 import React, { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
@@ -32,16 +31,16 @@ const DataTypeSelectContainer = styled.div`
     padding: 1px;
 `;
 
-const DataTypeSelect = styled(Select)`
-    && {
-        width: 100%;
-        margin-top: 1em;
-        margin-bottom: 1em;
-    }
+const DataTypeSelectWrapper = styled.div`
+    width: 100%;
+    margin-top: 1em;
+    margin-bottom: 1em;
 `;
 
 const StyledItem = styled(Form.Item)`
-    margin-bottom: 0;
+    && {
+        margin-bottom: 0;
+    }
 `;
 
 const OptionalWrapper = styled.span`
@@ -62,6 +61,30 @@ const HelpText = styled(Text)`
 
 // Ensures that any newly added datatype is automatically included in the user dropdown.
 const DATA_TYPES = Object.values(SchemaFieldDataType);
+const DATA_TYPE_OPTIONS = DATA_TYPES.map((dataType) => ({ value: dataType, label: dataType }));
+
+type DataTypeSelectProps = {
+    value?: SchemaFieldDataType;
+    onChange?: (value: SchemaFieldDataType | undefined) => void;
+    placeholder: string;
+};
+
+// Single-value adapter so Form.Item can hold the data type as a plain value.
+function DataTypeSelect({ value, onChange, placeholder }: DataTypeSelectProps) {
+    return (
+        <DataTypeSelectWrapper>
+            <SimpleSelect
+                values={value ? [value] : []}
+                onUpdate={(values) => onChange?.(values[0] as SchemaFieldDataType | undefined)}
+                options={DATA_TYPE_OPTIONS}
+                placeholder={placeholder}
+                showClear={false}
+                width="full"
+                dataTestId="select-data-type"
+            />
+        </DataTypeSelectWrapper>
+    );
+}
 
 export default function CreateBusinessAttributeModal({ open, onClose, onCreateBusinessAttribute }: Props) {
     const { t } = useTranslation('misc');
@@ -76,7 +99,7 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
 
     const [documentation, setDocumentation] = useState('');
 
-    const [form] = Form.useForm<FormProps>();
+    const [form] = Form.useForm();
 
     const entityRegistry = useEntityRegistry();
 
@@ -89,7 +112,7 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
     };
 
     const onCreateNewBusinessAttribute = () => {
-        const { name, dataType } = form.getFieldsValue();
+        const { name, dataType } = form.getFieldsValue() as FormProps;
         const sanitizedDescription = DOMPurify.sanitize(documentation);
         const input: CreateBusinessAttributeInput = {
             id: stagedId?.length ? stagedId : undefined,
@@ -172,7 +195,7 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                             </Text>
                         }
                     >
-                        <Form.Item
+                        <StyledItem
                             name="name"
                             rules={[
                                 {
@@ -182,13 +205,13 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                                 { whitespace: true },
                                 { min: 1, max: 100 },
                             ]}
-                            hasFeedback
+                            trigger="setValue"
                         >
                             <Input
                                 placeholder={t('businessAttribute.namePlaceholder')}
-                                data-testid="create-business-attribute-name"
+                                inputTestId="create-business-attribute-name"
                             />
-                        </Form.Item>
+                        </StyledItem>
                     </Form.Item>
                     <DataTypeSelectContainer>
                         <Form.Item
@@ -206,16 +229,9 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                                     },
                                 ]}
                                 name="dataType"
-                                data-testid="select-data-type"
                                 noStyle
                             >
-                                <DataTypeSelect placeholder={t('businessAttribute.dataTypePlaceholder')}>
-                                    {DATA_TYPES.map((dataType: SchemaFieldDataType) => (
-                                        <Select.Option key={dataType} value={dataType}>
-                                            {dataType}
-                                        </Select.Option>
-                                    ))}
-                                </DataTypeSelect>
+                                <DataTypeSelect placeholder={t('businessAttribute.dataTypePlaceholder')} />
                             </Form.Item>
                         </Form.Item>
                     </DataTypeSelectContainer>
@@ -262,24 +278,25 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                             }
                         >
                             <HelpText>{t('businessAttribute.customIdHelp')}</HelpText>
-                            <Form.Item
+                            <StyledItem
                                 name="id"
                                 rules={[
-                                    () => ({
+                                    {
                                         validator(_, value) {
                                             if (value && validateCustomUrnId(value)) {
                                                 return Promise.resolve();
                                             }
                                             return Promise.reject(new Error(t('businessAttribute.invalidIdError')));
                                         },
-                                    }),
+                                    },
                                 ]}
+                                trigger="setValue"
                             >
                                 <Input
                                     placeholder={t('businessAttribute.customIdPlaceholder')}
-                                    onChange={(event) => setStagedId(event.target.value)}
+                                    setValue={setStagedId}
                                 />
-                            </Form.Item>
+                            </StyledItem>
                         </Form.Item>
                     </CollapsiblePanel>
                 </Form>

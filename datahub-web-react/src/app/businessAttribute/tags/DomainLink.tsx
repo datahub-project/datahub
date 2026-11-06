@@ -1,4 +1,5 @@
-import { Tag } from 'antd';
+import { Pill } from '@components';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import styled, { useTheme } from 'styled-components';
@@ -20,10 +21,6 @@ const DomainWrapper = styled.span`
     margin-bottom: 8px;
 `;
 
-const StyledTag = styled(Tag)<{ fontSize?: number }>`
-    ${(props) => props.fontSize && `font-size: ${props.fontSize}px;`}
-`;
-
 interface DomainContentProps {
     domain: Domain;
     name?: string;
@@ -40,17 +37,22 @@ function DomainContent({ domain, name, closable, onClose, tagStyle, fontSize }: 
     const displayName = name || entityRegistry.getDisplayName(EntityType.Domain, domain);
 
     return (
-        <StyledTag style={tagStyle} closable={closable} onClose={onClose} fontSize={fontSize}>
-            <span style={{ paddingRight: '4px' }}>
-                <DomainIcon
-                    style={{
-                        fontSize: 10,
-                        color: theme.colors.text,
-                    }}
-                />
-            </span>
-            {displayName}
-        </StyledTag>
+        <Pill
+            label={displayName}
+            customStyle={{ ...tagStyle, ...(fontSize ? { fontSize } : {}) }}
+            customIconRenderer={() => (
+                <span style={{ paddingRight: '4px' }}>
+                    <DomainIcon
+                        style={{
+                            fontSize: 10,
+                            color: theme.colors.text,
+                        }}
+                    />
+                </span>
+            )}
+            rightIcon={closable ? X : undefined}
+            onClickRightIcon={onClose}
+        />
     );
 }
 
