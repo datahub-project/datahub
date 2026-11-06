@@ -1,4 +1,4 @@
-import { Table } from '@components';
+import { Table, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -7,14 +7,8 @@ import { DataContractSummaryFooter } from '@app/entityV2/shared/tabs/Dataset/Val
 
 import { SchemaContract, SchemaField } from '@types';
 
-const TitleText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
+const TitleText = styled(Text)`
     margin-bottom: 20px;
-    letter-spacing: 1px;
-`;
-
-const ColumnHeader = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const Container = styled.div`
@@ -29,8 +23,6 @@ const SummaryContainer = styled.div`
 
 const TableWrapper = styled.div`
     width: 100%;
-    border-radius: 8px;
-    box-shadow: ${(props) => props.theme.colors.shadowXs};
     height: 100%;
 `;
 
@@ -53,12 +45,20 @@ export const SchemaContractSummary = ({ contracts, showAction = false }: Props) 
     const columns = [
         {
             key: 'name',
-            title: <ColumnHeader>{tl('name')}</ColumnHeader>,
+            title: (
+                <Text type="span" color="textSecondary">
+                    {tl('name')}
+                </Text>
+            ),
             render: (field: SchemaField) => <>{field.fieldPath}</>,
         },
         {
             key: 'type',
-            title: <ColumnHeader>{t('schemaSummary.typeColumn')}</ColumnHeader>,
+            title: (
+                <Text type="span" color="textSecondary">
+                    {t('schemaSummary.typeColumn')}
+                </Text>
+            ),
             render: (field: SchemaField) => <>{field.type}</>,
         },
     ];
@@ -70,7 +70,9 @@ export const SchemaContractSummary = ({ contracts, showAction = false }: Props) 
 
     return (
         <Container>
-            <TitleText>{t('contractSection.schema')}</TitleText>
+            <TitleText type="div" color="textTertiary">
+                {t('contractSection.schema')}
+            </TitleText>
             <SummaryContainer>
                 <TableWrapper>
                     <Table

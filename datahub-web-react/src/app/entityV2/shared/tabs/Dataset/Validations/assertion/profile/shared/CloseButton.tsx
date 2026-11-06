@@ -7,9 +7,5 @@ type Props = {
 };
 
 export const CloseButton = ({ close }: Props) => {
-    return (
-        <Button variant="text" color="gray" onClick={close}>
-            <ArrowRight />
-        </Button>
-    );
+    return <Button variant="text" color="gray" icon={{ icon: ArrowRight }} onClick={close} />;
 };

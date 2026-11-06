@@ -1,4 +1,4 @@
-import { CollapsiblePanel, Icon } from '@components';
+import { CollapsiblePanel, Icon, Text } from '@components';
 import { Code } from '@phosphor-icons/react/dist/csr/Code';
 import { Info } from '@phosphor-icons/react/dist/csr/Info';
 import React from 'react';
@@ -13,8 +13,6 @@ const SectionTitle = styled.div`
     display: flex;
     align-items: center;
     gap: 8px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 type Props = {
@@ -78,7 +76,9 @@ export const AssertionDetailsSection = ({ assertion }: Props) => {
                     header={
                         <SectionTitle>
                             <Icon icon={Code} size="md" />
-                            <span>{t('assertionSummary.detailsLogicTitle')}</span>
+                            <Text type="span" weight="semiBold" color="text">
+                                {t('assertionSummary.detailsLogicTitle')}
+                            </Text>
                         </SectionTitle>
                     }
                 >
@@ -90,7 +90,9 @@ export const AssertionDetailsSection = ({ assertion }: Props) => {
                     header={
                         <SectionTitle>
                             <Icon icon={Info} size="md" />
-                            <span>{t('assertionSummary.detailsCustomPropertiesTitle')}</span>
+                            <Text type="span" weight="semiBold" color="text">
+                                {t('assertionSummary.detailsCustomPropertiesTitle')}
+                            </Text>
                         </SectionTitle>
                     }
                 >

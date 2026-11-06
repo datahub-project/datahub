@@ -1,4 +1,4 @@
-import { Form } from '@components';
+import { Divider as AlchemyDivider, Text as AlchemyText, Form } from '@components';
 import styled, { keyframes } from 'styled-components';
 
 import { Button } from '@src/alchemy-components';
@@ -46,12 +46,14 @@ export const DetailsSection = styled.div`
     align-items: center;
 `;
 
-export const DetailsLabel = styled.div`
+export const DetailsLabel = styled(AlchemyText).attrs({
+    type: 'div',
+    size: 'sm',
+    weight: 'semiBold',
+    color: 'textSecondary',
+})`
     margin-right: 60px;
     width: 20%;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
 `;
 
 export const ActivitySection = styled.div`
@@ -59,10 +61,12 @@ export const ActivitySection = styled.div`
     flex-direction: column;
 `;
 
-export const ActivityLabelSection = styled.div`
-    font-weight: 500;
-    font-size: 18px;
-    color: ${(props) => props.theme.colors.text};
+export const ActivityLabelSection = styled(AlchemyText).attrs({
+    type: 'div',
+    size: 'xl',
+    weight: 'medium',
+    color: 'text',
+})`
     padding: 8px 4px;
     margin-bottom: 8px;
 `;
@@ -104,8 +108,7 @@ export const Header = styled.div`
     margin-bottom: 1rem;
 `;
 
-export const Divider = styled.div`
-    border-top: 1px solid ${(props) => props.theme.colors.border};
+export const Divider = styled(AlchemyDivider)`
     margin: 16px 0;
 `;
 
@@ -114,22 +117,15 @@ export const Container = styled.div`
     width: 100%;
 `;
 
-export const Text = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.hyperlinks};
+export const Text = styled(AlchemyText).attrs({ type: 'div', size: 'sm', color: 'hyperlinks' })`
     text-decoration: underline;
-    &&:hover {
-        cursor: pointer;
-    }
+    cursor: pointer;
 `;
 
-export const CategoryText = styled.div`
-    font-size: 14px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const CategoryText = styled(AlchemyText).attrs({ type: 'div', color: 'text' })``;
 
-// Form.Item renders its label row as the first child and the control slot as the last.
+// Lays the label and control out side by side; Form.Item has no per-item layout prop, so this keeps
+// layout-only rules. Form.Item renders its label row as the first child and the control slot as the last.
 export const SelectFormItem = styled(Form.Item)<{ customStyle?: React.CSSProperties }>`
     && {
         width: auto;
@@ -141,7 +137,6 @@ export const SelectFormItem = styled(Form.Item)<{ customStyle?: React.CSSPropert
     }
     & > div:first-child {
         min-width: 25%;
-        color: ${({ customStyle, theme }) => customStyle?.color || theme.colors.text};
     }
     & > div:last-child {
         flex: 1;
@@ -154,26 +149,11 @@ export const StyledForm = styled(Form)`
 
 export const InputFormItem = styled(Form.Item)`
     margin-bottom: 16px;
-    font-size: large;
-    font-weight: 500;
-    line-height: 20.08px;
-    text-align: left;
-    & > div:first-child {
-        color: ${(props) => props.theme.colors.text};
-    }
 `;
 
 export const SaveButton = styled(Button)<{ disabled: boolean }>`
     width: 100%;
-    height: 36px;
-    border-radius: 4px;
-    border: 1px solid ${(props) => props.theme.colors.borderBrand};
-    background-color: ${({ disabled, theme }) => (disabled ? theme.colors.bgDisabled : theme.colors.buttonFillBrand)};
-    font-size: 16px;
-    font-weight: 600;
-    line-height: 22.59px;
     justify-content: center;
-    color: ${({ disabled, theme }) => (disabled ? theme.colors.textDisabled : theme.colors.bg)};
 `;
 
 export const IncidentFooter = styled.div`
@@ -192,10 +172,6 @@ export const StyledFormElements = styled.div`
     overflow-y: auto;
     overflow-x: hidden;
     height: 84vh;
-    font-size: large;
-    font-weight: 500;
-    line-height: 20.08px;
-    text-align: left;
     @media (max-width: 1024px) {
         height: 80vh;
     }
@@ -247,13 +223,7 @@ export const StyledHeaderActions = styled.div`
     cursor: pointer;
 `;
 
-export const StyledTitle = styled.span`
-    font-size: large;
-    font-weight: 700;
-    line-height: 20.08px;
-    text-align: left;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const StyledTitle = styled(AlchemyText).attrs({ type: 'span', size: 'xl', weight: 'bold', color: 'text' })``;
 
 const spin = keyframes`
   100% {

@@ -181,12 +181,13 @@ export const AcrylAssertionSummaryTab = () => {
             <EmptyContainer>
                 <EmptyState title={t('assertionSummary.noAssertionsCreated')} size="sm" />
                 <Button
+                    icon={{ icon: ArrowRight }}
+                    iconPosition="right"
                     onClick={() =>
                         history.replace(`${basePath}/List?${SEPARATE_SIBLINGS_URL_PARAM}=${isHideSiblingMode}`)
                     }
                 >
                     {t('assertionSummary.goToAssertions')}
-                    <ArrowRight />
                 </Button>
             </EmptyContainer>
         );

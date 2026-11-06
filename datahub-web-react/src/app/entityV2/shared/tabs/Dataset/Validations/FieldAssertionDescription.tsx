@@ -20,10 +20,7 @@ type Props = {
     ellipsis?: boolean;
 };
 
-const BoldText = styled(Text).attrs({ type: 'span', weight: 'bold' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: inherit;
-    line-height: inherit;
+const BoldText = styled(Text).attrs({ type: 'span', weight: 'bold', color: 'text', size: 'inherit' })`
     word-break: break-word;
 `;
 

@@ -1,4 +1,4 @@
-import { Table } from '@components';
+import { Icon, Table, Text } from '@components';
 import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -6,16 +6,8 @@ import styled from 'styled-components';
 
 import { SchemaField, SchemaMetadata } from '@types';
 
-const TitleText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
+const TitleText = styled(Text)`
     margin-bottom: 20px;
-    letter-spacing; 4px;
-
-`;
-
-const ColumnHeader = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    letter-spacing; 4px;
 `;
 
 const Container = styled.div`
@@ -31,8 +23,6 @@ const SummaryContainer = styled.div`
 
 const TableWrapper = styled.div`
     width: 100%;
-    border-radius: 8px;
-    box-shadow: ${(props) => props.theme.colors.shadowXs};
     height: 100%;
 `;
 
@@ -45,17 +35,25 @@ export const SchemaSummary = ({ schema }: Props) => {
     const columns = [
         {
             key: 'name',
-            title: <ColumnHeader>{t('schemaSummary.nameColumn')}</ColumnHeader>,
+            title: (
+                <Text type="span" color="textSecondary">
+                    {t('schemaSummary.nameColumn')}
+                </Text>
+            ),
             render: (field: SchemaField) => <>{field.fieldPath}</>,
         },
         {
             key: 'type',
-            title: <ColumnHeader>{t('schemaSummary.typeColumn')}</ColumnHeader>,
+            title: (
+                <Text type="span" color="textSecondary">
+                    {t('schemaSummary.typeColumn')}
+                </Text>
+            ),
             render: (field: SchemaField) => <>{field.nativeDataType}</>,
         },
         {
             key: 'actions',
-            title: <DotsThreeVertical />,
+            title: <Icon icon={DotsThreeVertical} size="md" />,
             render: () => undefined,
         },
     ];
@@ -67,7 +65,9 @@ export const SchemaSummary = ({ schema }: Props) => {
 
     return (
         <Container>
-            <TitleText>{t('schemaSummary.schemaTitle')}</TitleText>
+            <TitleText type="div" color="textTertiary">
+                {t('schemaSummary.schemaTitle')}
+            </TitleText>
             <SummaryContainer>
                 <TableWrapper>
                     <Table columns={columns} data={data} rowKey="key" />

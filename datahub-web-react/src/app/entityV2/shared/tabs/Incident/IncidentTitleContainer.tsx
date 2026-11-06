@@ -12,9 +12,6 @@ const TitleContainer = styled.div`
     justify-content: space-between;
     align-items: center;
     margin: 20px;
-    div {
-        border-bottom: 0px;
-    }
 `;
 
 export const IncidentTitleContainer = ({

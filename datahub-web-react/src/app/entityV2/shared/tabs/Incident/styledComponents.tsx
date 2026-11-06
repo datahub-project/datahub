@@ -1,4 +1,4 @@
-import { Form } from '@components';
+import { Form, Text } from '@components';
 import styled from 'styled-components';
 
 import { Button } from '@src/alchemy-components';
@@ -35,15 +35,7 @@ export const FiltersContainer = styled.div`
     gap: 16px;
 `;
 
-export const StyledFilterContainer = styled.div`
-    button {
-        box-shadow: none !important;
-        height: 36px !important;
-        font-size: 14px !important;
-        border-radius: 8px !important;
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
-`;
+export const StyledFilterContainer = styled.div``;
 export const SearchFilterContainer = styled.div`
     display: flex;
     justify-content: space-between;
@@ -59,23 +51,9 @@ export const ModalTitleContainer = styled.div`
     gap: 8px;
 `;
 
-export const ModalHeading = styled.span`
-    font-weight: 700;
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const ModalHeading = styled(Text).attrs({ type: 'span', size: 'lg', weight: 'bold', color: 'text' })``;
 
-// Form.Item renders its label row as the first child and the control slot as the last.
-export const FormItem = styled(Form.Item)`
-    & > div:first-child {
-        color: ${(props) => props.theme.colors.text};
-        font-size: 12px;
-    }
-    & textarea {
-        font-weight: 400;
-        font-size: 14px;
-    }
-`;
+export const FormItem = styled(Form.Item)``;
 
 export const ResolverNameContainer = styled.div`
     display: flex;
@@ -92,11 +70,7 @@ export const ResolverInfoContainer = styled.div`
     border: 1px solid ${(props) => props.theme.colors.border};
 `;
 
-export const ResolverTitleContainer = styled.div`
-    font-size: 14px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const ResolverTitleContainer = styled(Text).attrs({ type: 'div', weight: 'medium', color: 'text' })``;
 
 export const ResolverDetailsContainer = styled.div`
     display: flex;
@@ -109,11 +83,7 @@ export const ResolverSubTitleContainer = styled.div`
     flex-direction: column;
     gap: 4px;
 `;
-export const ResolverSubTitle = styled.div`
-    font-size: 12px;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const ResolverSubTitle = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold', color: 'text' })``;
 
 export const ResolverDetails = styled.div`
     font-size: 14px;

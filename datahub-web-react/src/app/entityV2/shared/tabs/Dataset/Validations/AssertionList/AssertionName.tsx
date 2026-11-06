@@ -43,12 +43,7 @@ const StyledAssertionBadgeContainer = styled.div`
     align-items: center;
 `;
 
-const StyledAssertionName = styled(Text).attrs({ type: 'div' })`
-    color: ${(props) => props.theme.colors.text};
-    margin-bottom: 0 !important;
-    font-size: 14px;
-    font-weight: 500;
-    line-height: inherit;
+const AssertionNameText = styled(Text)`
     word-break: break-word;
 `;
 
@@ -97,7 +92,9 @@ export const AssertionName = ({
 
             {/* ******** Assertion description ******** */}
             <AssertionDescriptionContainer>
-                <StyledAssertionName>{name}</StyledAssertionName>
+                <AssertionNameText type="div" color="text" weight="medium">
+                    {name}
+                </AssertionNameText>
                 {/* ****render external Icon if the assertion is external**** */}
                 {platform && platform.urn !== UNKNOWN_DATA_PLATFORM && (
                     <AssertionPlatformWrapper>

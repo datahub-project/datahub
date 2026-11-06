@@ -14,16 +14,8 @@ import { AssertionProfileDrawer } from '@app/entityV2/shared/tabs/Dataset/Valida
 
 import { Assertion, AssertionRunEvent, AssertionRunStatus, DataContract } from '@types';
 
-export const StyledTable = styled(Table)`
-    td {
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    tr {
-        cursor: pointer;
-    }
-` as typeof Table;
+// Kept for importers; rows get the pointer cursor from `onRowClick` and truncation from `ellipsis`.
+export const StyledTable = Table;
 
 type AssertionsTableRow = {
     urn: string;
@@ -106,6 +98,7 @@ export const AcrylAssertionsTable = ({
         {
             title: '',
             key: 'details',
+            ellipsis: true,
             render: (record) => {
                 const selected = selectedUrns?.some((selectedUrn) => selectedUrn === record.urn);
                 return (

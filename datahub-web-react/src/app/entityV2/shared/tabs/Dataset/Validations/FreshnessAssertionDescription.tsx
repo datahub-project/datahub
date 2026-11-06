@@ -7,11 +7,8 @@ import { cronToString, removeTimePrefix } from '@utils/cronstrue';
 
 import { CronSchedule, FreshnessAssertionInfo, FreshnessAssertionScheduleType, FreshnessAssertionType } from '@types';
 
-// alchemy Text sets its own font-size/line-height; antd Typography.Text inherited them
-const InlineText = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: inherit;
-    line-height: inherit;
+// size 'inherit' keeps the surrounding font-size, as antd Typography.Text did
+const InlineText = styled(Text).attrs({ type: 'span', color: 'text', size: 'inherit' })`
     word-break: break-word;
 `;
 

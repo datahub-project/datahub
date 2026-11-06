@@ -7,15 +7,6 @@ const AssertionTitleContainer = styled.div`
     display: flex;
     justify-content: space-between;
     align-items: center;
-    div {
-        border-bottom: 0px;
-    }
-`;
-const SubTitle = styled(Text).attrs({ type: 'span' })`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    line-height: inherit;
-    word-break: break-word;
 `;
 
 export const AssertionListTitleContainer = () => {
@@ -26,7 +17,9 @@ export const AssertionListTitleContainer = () => {
                 <Heading type="h4" size="2xl" weight="semiBold">
                     {t('assertionList.assertionsTitle')}
                 </Heading>
-                <SubTitle>{t('assertionList.subtitle')}</SubTitle>
+                <Text type="span" color="textSecondary">
+                    {t('assertionList.subtitle')}
+                </Text>
             </div>
         </AssertionTitleContainer>
     );

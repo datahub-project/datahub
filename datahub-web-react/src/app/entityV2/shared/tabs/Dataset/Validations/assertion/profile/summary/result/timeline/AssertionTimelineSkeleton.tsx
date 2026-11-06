@@ -64,10 +64,7 @@ const LoadingTextContainer = styled.div`
     justify-content: center;
     align-items: center;
 `;
-const LoadingText = styled(Text).attrs({ type: 'span' })`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textDisabled};
-    line-height: inherit;
+const LoadingText = styled(Text).attrs({ type: 'span', color: 'textDisabled' })`
     word-break: break-word;
 `;
 

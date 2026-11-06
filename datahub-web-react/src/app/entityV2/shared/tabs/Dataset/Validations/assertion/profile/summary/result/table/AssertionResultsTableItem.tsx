@@ -42,17 +42,11 @@ const ResultColumn = styled.div`
     flex: 1;
 `;
 
-const PreHeaderText = styled(Text).attrs({ type: 'div', size: 'sm' })`
-    color: ${(props) => props.theme.colors.textTertiary};
-`;
-
 const ResultStatusRow = styled.div`
     display: flex;
     align-items: center;
     gap: 8px;
 `;
-
-const HeaderText = styled(Text).attrs({ type: 'div', size: 'md' })``;
 
 type Props = {
     assertion: Assertion;
@@ -72,8 +66,10 @@ export const AssertionResultsTableItem = ({ assertion, run }: Props) => {
         >
             <Tooltip showArrow={false} placement="left" title={toLocalDateTimeString(assertionRunTime)}>
                 <TimeColumn>
-                    <PreHeaderText>{toRelativeTimeString(assertionRunTime)}</PreHeaderText>
-                    <HeaderText>{absoluteRunTime}</HeaderText>
+                    <Text type="div" size="sm" color="textTertiary">
+                        {toRelativeTimeString(assertionRunTime)}
+                    </Text>
+                    <Text type="div">{absoluteRunTime}</Text>
                 </TimeColumn>
             </Tooltip>
             <AssertionResultPopover
@@ -87,7 +83,7 @@ export const AssertionResultsTableItem = ({ assertion, run }: Props) => {
                     <ResultStatusRow>
                         <AssertionResultPill result={run.result || undefined} type={ResultStatusType.HISTORICAL} />
                     </ResultStatusRow>
-                    <HeaderText>{reasonText}</HeaderText>
+                    <Text type="div">{reasonText}</Text>
                 </ResultColumn>
             </AssertionResultPopover>
         </Container>

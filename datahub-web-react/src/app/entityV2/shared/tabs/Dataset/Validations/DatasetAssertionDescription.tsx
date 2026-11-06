@@ -22,14 +22,10 @@ import {
 // inline-flex keeps the click target to the label, as antd's inline-block Button did
 const ViewLogicButton = styled(Button)`
     display: inline-flex;
-    padding: 0px;
     margin: 0px;
 `;
 
-const BoldText = styled(Text).attrs({ type: 'span', weight: 'semiBold' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: inherit;
-    line-height: inherit;
+const BoldText = styled(Text).attrs({ type: 'span', weight: 'semiBold', color: 'text', size: 'inherit' })`
     word-break: break-word;
 `;
 
@@ -52,10 +48,7 @@ const EllipsisText = styled(OverflowText)`
     white-space: nowrap;
 `;
 
-const StyledLastRunText = styled(Text).attrs({ type: 'span' })`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 10px;
-    line-height: inherit;
+const StyledLastRunText = styled(Text).attrs({ type: 'span', color: 'text', size: 'xs' })`
     display: flex;
     align-items: center;
     word-break: break-word;

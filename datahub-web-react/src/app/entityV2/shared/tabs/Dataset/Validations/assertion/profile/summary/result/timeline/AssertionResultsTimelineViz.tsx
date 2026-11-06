@@ -30,13 +30,9 @@ const VizHeader = styled.div`
     justify-content: left;
 `;
 
-const VizHeaderTitle = styled(Text).attrs({ type: 'span' })`
+const VizHeaderTitle = styled(Text).attrs({ type: 'span', color: 'text', size: 'lg', weight: 'semiBold' })`
     margin-bottom: 20px;
     margin-top: 4px;
-    color: ${(props) => props.theme.colors.text};
-    font-size: 16px;
-    font-weight: 600;
-    line-height: inherit;
     word-break: break-word;
 `;
 

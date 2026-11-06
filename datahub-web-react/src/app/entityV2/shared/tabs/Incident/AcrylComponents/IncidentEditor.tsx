@@ -1,7 +1,7 @@
 import { Form } from '@components';
 import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import { IncidentAssigneeSelector } from '@app/entityV2/shared/tabs/Incident/AcrylComponents/IncidentAssigneeSelector';
 import { IncidentLinkedAssetsList } from '@app/entityV2/shared/tabs/Incident/AcrylComponents/IncidentLinkedAssetsList';
@@ -14,7 +14,6 @@ import {
     SelectFormItem,
     StyledForm,
     StyledFormElements,
-    StyledSpinner,
 } from '@app/entityV2/shared/tabs/Incident/AcrylComponents/styledComponents';
 import {
     INCIDENT_CATEGORIES,
@@ -53,7 +52,6 @@ export const IncidentEditor = ({
             data?.type &&
             (data?.type !== IncidentType?.Custom || data?.customType),
     );
-    const themeConfig = useTheme();
     const { user } = useUserContext();
     const userHasChangedState = useRef(false);
     const isFirstRender = useRef(true);
@@ -136,14 +134,8 @@ export const IncidentEditor = ({
 
     const isCreateMode = mode === IncidentAction.CREATE;
     const actionButtonLabel = isCreateMode ? tc('create') : tc('update');
-    const actionButton = isLoading ? (
-        <>
-            <StyledSpinner />
-            {isCreateMode ? tf('creating') : tf('updating')}
-        </>
-    ) : (
-        actionButtonLabel
-    );
+    const loadingLabel = isCreateMode ? tf('creating') : tf('updating');
+    const actionButton = isLoading ? loadingLabel : actionButtonLabel;
 
     const resolutionInput = form.getFieldValue('state') === IncidentState.Resolved && (
         <SelectFormItem
@@ -151,9 +143,6 @@ export const IncidentEditor = ({
             name="message"
             trigger="setValue"
             rules={[{ required: false }]}
-            customStyle={{
-                color: themeConfig.colors.text,
-            }}
         >
             <HalfWidthInput label="" placeholder={t('editor.resolutionNotePlaceholder')} id="incident-message" />
         </SelectFormItem>
@@ -178,12 +167,7 @@ export const IncidentEditor = ({
         >
             <StyledFormElements data-testid="incident-editor-form-container">
                 <InputFormItem label={tl('name')} name="title" trigger="setValue">
-                    <Input
-                        label=""
-                        placeholder={t('editor.namePlaceholder')}
-                        inputTestId="incident-name-input"
-                        color={themeConfig.colors.text}
-                    />
+                    <Input label="" placeholder={t('editor.namePlaceholder')} inputTestId="incident-name-input" />
                 </InputFormItem>
                 <InputFormItem label={tl('description')} name="description">
                     <Editor
@@ -261,7 +245,12 @@ export const IncidentEditor = ({
                 {resolutionInput}
             </StyledFormElements>
             <IncidentFooter>
-                <SaveButton data-testid="incident-create-button" type="submit" disabled={isSubmitButtonDisabled}>
+                <SaveButton
+                    data-testid="incident-create-button"
+                    type="submit"
+                    disabled={isSubmitButtonDisabled}
+                    isLoading={isLoading}
+                >
                     {actionButton}
                 </SaveButton>
             </IncidentFooter>

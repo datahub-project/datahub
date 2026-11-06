@@ -1,4 +1,4 @@
-import { Divider, Tooltip } from '@components';
+import { Divider, Text, Tooltip } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -18,14 +18,10 @@ const RightColumn = styled.div`
     padding: 12px;
 `;
 
-const Title = styled.div`
-    padding: 0;
-    margin: 0;
+const Title = styled(Text)`
     margin-bottom: 8px;
     display: flex;
     align-items: center;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-weight: 700;
 `;
 
 const StyledTruncatedText = styled(TruncatedTextWithTooltip)`
@@ -54,7 +50,7 @@ export const AssertionScheduleSummarySection = ({ icon, title, subtitle, tooltip
             <Container>
                 <LeftColumn>
                     <Tooltip placement="topLeft" title={tooltip} showArrow={false}>
-                        <Title>
+                        <Title type="div" color="textSecondary" weight="bold">
                             {icon}
                             {title}
                         </Title>

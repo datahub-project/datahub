@@ -16,14 +16,8 @@ import { DataContractSummaryFooter } from '@app/entityV2/shared/tabs/Dataset/Val
 
 import { Assertion, AssertionType, DataQualityContract } from '@types';
 
-const TitleText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
+const TitleText = styled(Text)`
     margin-bottom: 20px;
-    letter-spacing: 1px;
-`;
-
-const ColumnHeader = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const Container = styled.div`
@@ -38,8 +32,6 @@ const SummaryContainer = styled.div`
 
 const TableWrapper = styled.div`
     width: 100%;
-    border-radius: 8px;
-    box-shadow: ${(props) => props.theme.colors.shadowXs};
 `;
 
 const FooterCell = styled.td`
@@ -60,7 +52,11 @@ export const DataQualityContractSummary = ({ contracts, showAction = false }: Pr
     const columns = [
         {
             key: 'assertion',
-            title: <ColumnHeader>{t('contractColumn.assertion')}</ColumnHeader>,
+            title: (
+                <Text type="span" color="textSecondary">
+                    {t('contractColumn.assertion')}
+                </Text>
+            ),
             render: (assertion: Assertion) => (
                 <>
                     {assertion.info?.type === AssertionType.Dataset && assertion.info?.datasetAssertion && (
@@ -118,7 +114,12 @@ export const DataQualityContractSummary = ({ contracts, showAction = false }: Pr
         },
         {
             key: 'status',
-            title: <ColumnHeader style={{ display: 'flex', justifyContent: 'center' }}>{tl('status')}</ColumnHeader>,
+            title: (
+                <Text type="span" color="textSecondary">
+                    {tl('status')}
+                </Text>
+            ),
+            alignment: 'center' as const,
             render: (assertion: Assertion) => <DataContractAssertionStatus assertion={assertion} />,
         },
     ];
@@ -130,7 +131,9 @@ export const DataQualityContractSummary = ({ contracts, showAction = false }: Pr
 
     return (
         <Container>
-            <TitleText>{t('contractSection.dataQuality')}</TitleText>
+            <TitleText type="div" color="textTertiary">
+                {t('contractSection.dataQuality')}
+            </TitleText>
             <SummaryContainer>
                 <TableWrapper>
                     <Table
