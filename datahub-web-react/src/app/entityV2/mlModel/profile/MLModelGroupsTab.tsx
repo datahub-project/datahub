@@ -1,10 +1,10 @@
-import { Link as AlchemyLink, Heading } from '@components';
-import { Table } from 'antd';
-import { ColumnsType } from 'antd/es/table';
+import { Link as AlchemyLink, EmptyState, Heading, Table } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
+
+import type { Column } from '@components/components/Table/types';
 
 import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -23,6 +23,12 @@ const VerticalStack = styled.div`
     width: 100%;
 `;
 
+// alchemy table cells don't wrap by default; descriptions should.
+const DescriptionCell = styled.div`
+    white-space: normal;
+    word-break: break-word;
+`;
+
 const TruncatedDescription = styled.div<{ isExpanded: boolean }>`
     display: -webkit-box;
     -webkit-line-clamp: ${({ isExpanded }) => (isExpanded ? 'unset' : '3')};
@@ -38,12 +44,14 @@ export default function MLModelGroupsTab() {
     const { t } = useTranslation('entity.types');
     const { t: tl } = useTranslation('common.labels');
     const { t: tc } = useTranslation('common.actions');
+    const { t: ta } = useTranslation('alchemy');
 
-    const propertyTableColumns: ColumnsType<MlModelGroup> = [
+    const propertyTableColumns: Column<MlModelGroup>[] = [
         {
             title: t('group.name'),
-            dataIndex: 'name',
-            render: (name, record) => {
+            key: 'name',
+            render: (record) => {
+                const { name } = record;
                 return (
                     <div data-testid={`model-group-name-${record.properties?.name || name}`}>
                         <Link to={entityRegistry.getEntityUrl(EntityType.MlmodelGroup, record.urn)}>
@@ -55,8 +63,8 @@ export default function MLModelGroupsTab() {
         },
         {
             title: tl('description'),
-            dataIndex: 'description',
-            render: (_, record) => {
+            key: 'description',
+            render: (record) => {
                 const editableDesc = record.editableProperties?.description;
                 const originalDesc = record.description;
                 const description = editableDesc || originalDesc;
@@ -66,10 +74,10 @@ export default function MLModelGroupsTab() {
                 const isExpanded = expandedRows.has(record.urn);
                 const isLong = description.length > 150;
 
-                if (!isLong) return description;
+                if (!isLong) return <DescriptionCell>{description}</DescriptionCell>;
 
                 return (
-                    <>
+                    <DescriptionCell>
                         <TruncatedDescription isExpanded={isExpanded}>{description}</TruncatedDescription>
                         <AlchemyLink
                             onClick={() => {
@@ -84,7 +92,7 @@ export default function MLModelGroupsTab() {
                         >
                             {isExpanded ? tc('showLess') : tc('readMore')}
                         </AlchemyLink>
-                    </>
+                    </DescriptionCell>
                 );
             },
         },
@@ -96,11 +104,13 @@ export default function MLModelGroupsTab() {
                 <Heading type="h3" size="4xl" weight="semiBold">
                     {t('group.namePlural')}
                 </Heading>
-                <Table
+                <Table<MlModelGroup>
                     data-testid="mlmodel-groups-table"
-                    pagination={false}
                     columns={propertyTableColumns}
-                    dataSource={model?.properties?.groups as MlModelGroup[]}
+                    data={(model?.properties?.groups as MlModelGroup[] | undefined) ?? []}
+                    rowKey="urn"
+                    emptyState={<EmptyState title={ta('noData')} size="sm" />}
+                    isScrollable
                 />
             </VerticalStack>
         </TabContent>

@@ -1,9 +1,10 @@
-import { Link as AlchemyLink, Heading, Text } from '@components';
-import { Table } from 'antd';
+import { Link as AlchemyLink, Heading, Table, Text } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
+
+import type { Column } from '@components/components/Table/types';
 
 import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
 import { EmptyTab } from '@app/entityV2/shared/components/styled/EmptyTab';
@@ -53,11 +54,11 @@ const TagContainer = styled.div`
     gap: 5px;
 `;
 
-const StyledTable = styled(Table)`
-    &&& .ant-table-cell {
-        padding: 16px;
-    }
-` as typeof Table;
+// alchemy table cells don't wrap by default; descriptions should.
+const DescriptionCell = styled.div`
+    white-space: normal;
+    word-break: break-word;
+`;
 
 const ModelsContainer = styled.div`
     width: 100%;
@@ -92,13 +93,12 @@ export default function MLGroupModels() {
             // eslint-disable-next-line @typescript-eslint/dot-notation
             ?.sort((a, b) => b?.['properties']?.createdTS?.time - a?.['properties']?.createdTS?.time) || [];
 
-    const columns = [
+    const columns: Column<any>[] = [
         {
             title: tl('name'),
-            dataIndex: 'name',
             key: 'name',
-            width: 300,
-            render: (_: any, record) => (
+            width: '300px',
+            render: (record) => (
                 <NameContainer>
                     <NameLink to={entityRegistry.getEntityUrl(EntityType.Mlmodel, record.urn)}>
                         {record?.properties?.propertiesName || record?.name}
@@ -109,24 +109,24 @@ export default function MLGroupModels() {
         {
             title: t('shared.versionLabel'),
             key: 'version',
-            width: 70,
-            render: (_: any, record: any) => (
+            width: '70px',
+            render: (record) => (
                 <VersionContainer>{record.versionProperties?.version?.versionTag || '-'}</VersionContainer>
             ),
         },
         {
             title: tl('createdAt'),
             key: 'createdAt',
-            width: 150,
-            render: (_: any, record: any) => (
+            width: '150px',
+            render: (record) => (
                 <TimestampPopover timestamp={record.properties?.createdTS?.time} title={tl('createdAt')} showPopover />
             ),
         },
         {
             title: t('mlModel.aliases'),
             key: 'aliases',
-            width: 200,
-            render: (_: any, record: any) => {
+            width: '200px',
+            render: (record) => {
                 const aliases = record.versionProperties?.aliases || [];
 
                 return (
@@ -141,8 +141,8 @@ export default function MLGroupModels() {
         {
             title: t('tab.properties'),
             key: 'properties',
-            width: 200,
-            render: (_: any, record: any) => {
+            width: '200px',
+            render: (record) => {
                 const tags = record.properties?.tags || [];
 
                 return (
@@ -156,10 +156,9 @@ export default function MLGroupModels() {
         },
         {
             title: tl('description'),
-            dataIndex: 'description',
             key: 'description',
-            width: 300,
-            render: (_: any, record: any) => {
+            width: '300px',
+            render: (record) => {
                 const editableDesc = record.editableProperties?.description;
                 const originalDesc = record.description;
                 const description = editableDesc || originalDesc;
@@ -169,10 +168,15 @@ export default function MLGroupModels() {
                 const isExpanded = expandedRows.has(record.urn);
                 const isLong = description.length > 150;
 
-                if (!isLong) return <Text type="span">{description}</Text>;
+                if (!isLong)
+                    return (
+                        <DescriptionCell>
+                            <Text type="span">{description}</Text>
+                        </DescriptionCell>
+                    );
 
                 return (
-                    <>
+                    <DescriptionCell>
                         <TruncatedDescription isExpanded={isExpanded}>{description}</TruncatedDescription>
                         <AlchemyLink
                             onClick={() => {
@@ -187,7 +191,7 @@ export default function MLGroupModels() {
                         >
                             {isExpanded ? tc('showLess') : tc('readMore')}
                         </AlchemyLink>
-                    </>
+                    </DescriptionCell>
                 );
             },
         },
@@ -217,19 +221,7 @@ export default function MLGroupModels() {
             <Heading type="h3" size="4xl" weight="semiBold">
                 {t('mlModelGroup.modelsTab')}
             </Heading>
-            <StyledTable
-                columns={columns}
-                dataSource={models}
-                pagination={false}
-                rowKey="urn"
-                expandable={{
-                    defaultExpandAllRows: true,
-                    expandRowByClick: true,
-                }}
-                locale={{
-                    emptyText: <EmptyTab tab="mlModel" />,
-                }}
-            />
+            <Table columns={columns} data={models} rowKey="urn" emptyState={<EmptyTab tab="mlModel" />} isScrollable />
         </ModelsContainer>
     );
 }

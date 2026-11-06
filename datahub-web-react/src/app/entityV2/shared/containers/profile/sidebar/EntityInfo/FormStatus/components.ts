@@ -1,7 +1,7 @@
+import { Divider } from '@components';
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
 import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
-import { Divider } from 'antd';
 import styled from 'styled-components';
 
 export const FlexWrapper = styled.div`
@@ -36,7 +36,9 @@ export const Title = styled.div`
 `;
 
 export const StyledDivider = styled(Divider)`
-    margin: 12px 0 0 0;
+    && {
+        margin: 12px 0 0 0;
+    }
 `;
 
 export const StyledReadOutlined = styled(BookOpen)<{ addLineHeight?: boolean }>`

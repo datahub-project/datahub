@@ -1,10 +1,10 @@
-import { Link as AlchemyLink, Heading, Pill, Tabs } from '@components';
-import { Table } from 'antd';
+import { Link as AlchemyLink, EmptyState, Heading, Pill, Table, Tabs } from '@components';
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 
+import type { Column } from '@components/components/Table/types';
 import { ColorValues } from '@components/theme/config';
 
 import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
@@ -25,6 +25,12 @@ const VerticalStack = styled.div`
     flex-direction: column;
     gap: 24px;
     width: 100%;
+`;
+
+// alchemy table cells don't wrap by default; metric and param values can be long.
+const WrappingCell = styled.div`
+    white-space: normal;
+    word-break: break-word;
 `;
 
 const InfoItemContainer = styled.div<{ justifyContent }>`
@@ -78,6 +84,8 @@ const ReadMoreLink = styled.div`
     margin-top: 4px;
 `;
 
+type SignatureRow = Record<string, unknown>;
+
 const renderTypePill = (type: string | object) => {
     if (!type) return '-';
     const typeLabel = typeof type === 'object' && type !== null ? JSON.stringify(type) : String(type);
@@ -119,16 +127,19 @@ export default function MLModelSummary() {
     const { t } = useTranslation('entity.types');
     const { t: tl } = useTranslation('common.labels');
     const { t: tc } = useTranslation('common.actions');
+    const { t: ta } = useTranslation('alchemy');
 
-    const propertyTableColumns = [
+    const propertyTableColumns: Column<MlMetric | MlHyperParam>[] = [
         {
             title: tl('name'),
+            key: 'name',
             dataIndex: 'name',
-            width: 450,
+            width: '450px',
         },
         {
             title: t('mlModel.valueColumn'),
-            dataIndex: 'value',
+            key: 'value',
+            render: (record) => <WrappingCell>{record.value}</WrappingCell>,
         },
     ];
 
@@ -277,23 +288,48 @@ export default function MLModelSummary() {
 
     const hasSignatureData = Object.values(signatureData).some((data) => data && data.length > 0);
 
-    const signatureTableColumns = [
-        { title: tl('name'), dataIndex: 'name', width: 200 },
-        { title: tl('type'), dataIndex: 'type', width: 200, render: renderTypePill },
-        { title: t('mlModel.requiredColumn'), dataIndex: 'required', width: 100, render: renderRequiredPill },
+    const signatureTableColumns: Column<SignatureRow>[] = [
+        { title: tl('name'), key: 'name', dataIndex: 'name', width: '200px' },
+        {
+            title: tl('type'),
+            key: 'type',
+            width: '200px',
+            render: (record) => renderTypePill(record.type as string | object),
+        },
+        {
+            title: t('mlModel.requiredColumn'),
+            key: 'required',
+            width: '100px',
+            render: (record) => renderRequiredPill(record.required as boolean | undefined),
+        },
         {
             title: t('mlModel.itemsColumn'),
-            dataIndex: 'items',
-            width: 300,
-            render: (items, record, index) => renderItems(items, record, index),
+            key: 'items',
+            width: '300px',
+            render: (record, index) => renderItems(record.items as object | null, record, index),
         },
     ];
 
-    const parametersTableColumns = [
-        { title: tl('name'), dataIndex: 'name', width: 200 },
-        { title: tl('type'), dataIndex: 'type', width: 200, render: renderTypePill },
-        { title: t('mlModel.defaultColumn'), dataIndex: 'default', width: 150, render: renderDefault },
-        { title: t('mlModel.shapeColumn'), dataIndex: 'shape', width: 150, render: renderShape },
+    const parametersTableColumns: Column<SignatureRow>[] = [
+        { title: tl('name'), key: 'name', dataIndex: 'name', width: '200px' },
+        {
+            title: tl('type'),
+            key: 'type',
+            width: '200px',
+            render: (record) => renderTypePill(record.type as string | object),
+        },
+        {
+            title: t('mlModel.defaultColumn'),
+            key: 'default',
+            width: '150px',
+            render: (record) => renderDefault(record.default as object),
+        },
+        {
+            title: t('mlModel.shapeColumn'),
+            key: 'shape',
+            width: '150px',
+            render: (record) => renderShape(record.shape as object),
+        },
     ];
 
     const signatureTabs: Array<{ key: string; name: string; component: JSX.Element }> = [];
@@ -303,11 +339,10 @@ export default function MLModelSummary() {
             key: 'inputs',
             name: t('shared.inputs'),
             component: (
-                <Table
-                    pagination={false}
+                <Table<SignatureRow>
                     columns={signatureTableColumns}
-                    dataSource={signatureData.inputs as Array<Record<string, unknown>>}
-                    rowKey={(record, index) => `input-${index}`}
+                    data={signatureData.inputs as SignatureRow[]}
+                    isScrollable
                 />
             ),
         });
@@ -318,11 +353,10 @@ export default function MLModelSummary() {
             key: 'outputs',
             name: t('shared.outputs'),
             component: (
-                <Table
-                    pagination={false}
+                <Table<SignatureRow>
                     columns={signatureTableColumns}
-                    dataSource={signatureData.outputs as Array<Record<string, unknown>>}
-                    rowKey={(record, index) => `output-${index}`}
+                    data={signatureData.outputs as SignatureRow[]}
+                    isScrollable
                 />
             ),
         });
@@ -333,11 +367,10 @@ export default function MLModelSummary() {
             key: 'parameters',
             name: t('mlModel.parametersTab'),
             component: (
-                <Table
-                    pagination={false}
+                <Table<SignatureRow>
                     columns={parametersTableColumns}
-                    dataSource={signatureData.parameters as Array<Record<string, unknown>>}
-                    rowKey={(record, index) => `parameter-${index}`}
+                    data={signatureData.parameters as SignatureRow[]}
+                    isScrollable
                 />
             ),
         });
@@ -413,30 +446,24 @@ export default function MLModelSummary() {
                 <Heading type="h3" size="4xl" weight="semiBold">
                     {t('mlModel.trainingMetrics')}
                 </Heading>
-                <Table
+                <Table<MlMetric | MlHyperParam>
                     data-testid="mlmodel-training-metrics-table"
-                    pagination={false}
                     columns={propertyTableColumns}
-                    dataSource={model?.properties?.trainingMetrics as MlMetric[]}
-                    onRow={(record) =>
-                        ({
-                            'data-testid': `mlmodel-metric-row-${(record as MlMetric).name}`,
-                        }) as React.HTMLAttributes<HTMLElement>
-                    }
+                    data={(model?.properties?.trainingMetrics as MlMetric[] | undefined) ?? []}
+                    rowDataTestId={(record) => `mlmodel-metric-row-${record.name}`}
+                    emptyState={<EmptyState title={ta('noData')} size="sm" />}
+                    isScrollable
                 />
                 <Heading type="h3" size="4xl" weight="semiBold">
                     {t('mlModel.hyperParameters')}
                 </Heading>
-                <Table
+                <Table<MlMetric | MlHyperParam>
                     data-testid="mlmodel-hyperparams-table"
-                    pagination={false}
                     columns={propertyTableColumns}
-                    dataSource={model?.properties?.hyperParams as MlHyperParam[]}
-                    onRow={(record) =>
-                        ({
-                            'data-testid': `mlmodel-hyperparam-row-${(record as MlHyperParam).name}`,
-                        }) as React.HTMLAttributes<HTMLElement>
-                    }
+                    data={(model?.properties?.hyperParams as MlHyperParam[] | undefined) ?? []}
+                    rowDataTestId={(record) => `mlmodel-hyperparam-row-${record.name}`}
+                    emptyState={<EmptyState title={ta('noData')} size="sm" />}
+                    isScrollable
                 />
                 {hasSignatureData && (
                     <>

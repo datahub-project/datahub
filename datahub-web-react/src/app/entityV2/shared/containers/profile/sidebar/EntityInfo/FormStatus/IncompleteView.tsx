@@ -1,4 +1,4 @@
-import { Button } from 'antd';
+import { Button } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -62,7 +62,7 @@ export default function IncompleteView({
                 </div>
             </FlexWrapper>
             {!!openFormModal && isUserAssigned && (
-                <StyledButton type="primary" onClick={openFormModal}>
+                <StyledButton variant="filled" onClick={openFormModal}>
                     {showVerificationStyles
                         ? t('sidebar.formInfo.completeVerificationButton')
                         : t('sidebar.formInfo.completeDocumentationButton')}
