@@ -1,7 +1,9 @@
+from typing import List, Optional
 from unittest import mock
 
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.sql.sql_common import PipelineContext, SQLAlchemySource
 from datahub.ingestion.source.sql.trino import (
     ConnectorDetail,
@@ -20,7 +22,10 @@ from datahub.metadata.schema_classes import (
 )
 
 
-def get_test_trino_source(include_column_lineage: bool = True) -> TrinoSource:
+def get_test_trino_source(
+    include_column_lineage: bool = True,
+    graph: Optional[DataHubGraph] = None,
+) -> TrinoSource:
     config = TrinoConfig(
         host_port="localhost:8080",
         database="iceberg_catalog",
@@ -29,7 +34,28 @@ def get_test_trino_source(include_column_lineage: bool = True) -> TrinoSource:
         ingest_lineage_to_connectors=True,
     )
     return TrinoSource(
-        config=config, ctx=PipelineContext(run_id="test"), platform="trino"
+        config=config,
+        ctx=PipelineContext(run_id="test", graph=graph),
+        platform="trino",
+    )
+
+
+def make_source_schema(field_paths: List[str]) -> SchemaMetadataClass:
+    """Schema as the *connector source* (e.g. Iceberg) ingested it — real casing."""
+    return SchemaMetadataClass(
+        schemaName="my_schema.my_table",
+        platform="urn:li:dataPlatform:iceberg",
+        version=0,
+        hash="",
+        platformSchema=SchemalessClass(),
+        fields=[
+            SchemaFieldClass(
+                fieldPath=path,
+                nativeDataType="varchar",
+                type=SchemaFieldDataTypeClass(type=StringTypeClass()),
+            )
+            for path in field_paths
+        ],
     )
 
 
@@ -85,6 +111,205 @@ def test_trino_gen_lineage_workunit_includes_fine_grained_lineage_when_schema_pr
     assert make_schema_field_urn(dataset_urn, "accountid") in [
         fg.downstreams[0] for fg in fgl if fg.downstreams
     ]
+
+
+def test_trino_gen_lineage_workunit_resolves_upstream_column_case_from_source_schema():
+    """Upstream column URNs must use the source's real (mixed-case) column names,
+    looked up from the source dataset's schema in the graph, not Trino's lowercase
+    names. The downstream (Trino) side stays lowercase."""
+    source_schema = make_source_schema(["ColA", "ColB", "ColC", "ColD"])
+    graph = mock.Mock(spec=DataHubGraph)
+    graph.get_aspect.return_value = source_schema
+    source = get_test_trino_source(include_column_lineage=True, graph=graph)
+
+    dataset_urn = "urn:li:dataset:(urn:li:dataPlatform:trino,iceberg_catalog.my_schema.my_table,PROD)"
+    source_dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:iceberg,my_schema.my_table,PROD)"
+    )
+    # Trino reports columns lowercase.
+    trino_schema = get_test_trino_schema_metadata(["cola", "colb", "colc", "cold"])
+
+    workunits = list(
+        source.gen_lineage_workunit(dataset_urn, source_dataset_urn, trino_schema)
+    )
+    assert len(workunits) == 1
+    upstream_lineage = workunits[0].get_aspect_of_type(UpstreamLineageClass)
+    assert isinstance(upstream_lineage, UpstreamLineageClass)
+    fgl = upstream_lineage.fineGrainedLineages
+    assert fgl is not None
+    assert len(fgl) == 4
+
+    upstreams = [fg.upstreams[0] for fg in fgl if fg.upstreams]
+    downstreams = [fg.downstreams[0] for fg in fgl if fg.downstreams]
+
+    # Upstream uses the source's mixed-case column name.
+    assert make_schema_field_urn(source_dataset_urn, "ColA") in upstreams
+    assert make_schema_field_urn(source_dataset_urn, "ColD") in upstreams
+    # The lowercase upstream URN must NOT be emitted.
+    assert make_schema_field_urn(source_dataset_urn, "cola") not in upstreams
+    # Downstream (Trino) stays lowercase.
+    assert make_schema_field_urn(dataset_urn, "cola") in downstreams
+
+
+def test_trino_gen_lineage_workunit_falls_back_to_trino_path_when_source_schema_missing():
+    """With a graph but no source schema (e.g. source not ingested yet), fall back to
+    Trino's own column path so behaviour is unchanged for already-matching sources."""
+    graph = mock.Mock(spec=DataHubGraph)
+    graph.get_aspect.return_value = None  # source schema not available
+    source = get_test_trino_source(include_column_lineage=True, graph=graph)
+
+    dataset_urn = "urn:li:dataset:(urn:li:dataPlatform:trino,iceberg_catalog.my_schema.my_table,PROD)"
+    source_dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:iceberg,my_schema.my_table,PROD)"
+    )
+    trino_schema = get_test_trino_schema_metadata(["cola", "cold"])
+
+    workunits = list(
+        source.gen_lineage_workunit(dataset_urn, source_dataset_urn, trino_schema)
+    )
+    upstream_lineage = workunits[0].get_aspect_of_type(UpstreamLineageClass)
+    assert isinstance(upstream_lineage, UpstreamLineageClass)
+    fgl = upstream_lineage.fineGrainedLineages
+    assert fgl is not None
+    assert len(fgl) == 2
+    upstreams = [fg.upstreams[0] for fg in fgl if fg.upstreams]
+    # Falls back to the Trino (lowercase) path on the source urn.
+    assert make_schema_field_urn(source_dataset_urn, "cola") in upstreams
+
+
+def test_trino_gen_lineage_workunit_falls_back_when_graph_lookup_raises():
+    """A graph failure degrades to the Trino path instead of aborting the lineage.
+
+    ``get_aspect`` raises on any non-404 response, and the call happens mid-iteration
+    after the sibling workunits were already emitted, so an unguarded failure would
+    leave the dataset half-linked.
+    """
+    graph = mock.Mock(spec=DataHubGraph)
+    graph.get_aspect.side_effect = Exception("GMS unavailable")
+    source = get_test_trino_source(include_column_lineage=True, graph=graph)
+
+    dataset_urn = "urn:li:dataset:(urn:li:dataPlatform:trino,iceberg_catalog.my_schema.my_table,PROD)"
+    source_dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:iceberg,my_schema.my_table,PROD)"
+    )
+    trino_schema = get_test_trino_schema_metadata(["cola", "cold"])
+
+    workunits = list(
+        source.gen_lineage_workunit(dataset_urn, source_dataset_urn, trino_schema)
+    )
+    upstream_lineage = workunits[0].get_aspect_of_type(UpstreamLineageClass)
+    assert isinstance(upstream_lineage, UpstreamLineageClass)
+    fgl = upstream_lineage.fineGrainedLineages
+    assert fgl is not None
+    assert len(fgl) == 2
+    upstreams = [fg.upstreams[0] for fg in fgl if fg.upstreams]
+    assert make_schema_field_urn(source_dataset_urn, "cola") in upstreams
+    assert source.report.warnings
+
+    # The failure is cached, so a second table on the same source does not re-query GMS.
+    list(source.gen_lineage_workunit(dataset_urn, source_dataset_urn, trino_schema))
+    assert graph.get_aspect.call_count == 1
+
+
+def test_trino_gen_lineage_workunit_skips_case_ambiguous_source_columns():
+    """A source that distinguishes two columns only by case cannot be matched.
+
+    Trino reports one lowercased name for both, so binding it to either would be a
+    coin flip. The ambiguous column is skipped; unambiguous ones still resolve.
+    """
+    source_schema = make_source_schema(["ColA", "cola", "ColE"])
+    graph = mock.Mock(spec=DataHubGraph)
+    graph.get_aspect.return_value = source_schema
+    source = get_test_trino_source(include_column_lineage=True, graph=graph)
+
+    dataset_urn = "urn:li:dataset:(urn:li:dataPlatform:trino,iceberg_catalog.my_schema.my_table,PROD)"
+    source_dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:iceberg,my_schema.my_table,PROD)"
+    )
+    trino_schema = get_test_trino_schema_metadata(["cola", "cole"])
+
+    workunits = list(
+        source.gen_lineage_workunit(dataset_urn, source_dataset_urn, trino_schema)
+    )
+    upstream_lineage = workunits[0].get_aspect_of_type(UpstreamLineageClass)
+    assert isinstance(upstream_lineage, UpstreamLineageClass)
+    fgl = upstream_lineage.fineGrainedLineages
+    assert fgl is not None
+
+    upstreams = [fg.upstreams[0] for fg in fgl if fg.upstreams]
+    # Only the unambiguous column resolves; neither casing of cola is guessed at.
+    assert upstreams == [make_schema_field_urn(source_dataset_urn, "ColE")]
+    assert make_schema_field_urn(source_dataset_urn, "ColA") not in upstreams
+    assert make_schema_field_urn(source_dataset_urn, "cola") not in upstreams
+    assert source.report.warnings
+    # The dataset-level upstream is unaffected.
+    assert len(upstream_lineage.upstreams) == 1
+
+
+def test_trino_gen_lineage_workunit_skips_columns_without_source_match():
+    """When the source schema is known but a Trino column has no case-insensitive
+    match, that column's lineage is skipped (no invalid upstream URN emitted)."""
+    source_schema = make_source_schema(["ColA"])  # source only has ColA
+    graph = mock.Mock(spec=DataHubGraph)
+    graph.get_aspect.return_value = source_schema
+    source = get_test_trino_source(include_column_lineage=True, graph=graph)
+
+    dataset_urn = "urn:li:dataset:(urn:li:dataPlatform:trino,iceberg_catalog.my_schema.my_table,PROD)"
+    source_dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:iceberg,my_schema.my_table,PROD)"
+    )
+    # "trinoonly" has no counterpart in the source schema.
+    trino_schema = get_test_trino_schema_metadata(["cola", "trinoonly"])
+
+    workunits = list(
+        source.gen_lineage_workunit(dataset_urn, source_dataset_urn, trino_schema)
+    )
+    upstream_lineage = workunits[0].get_aspect_of_type(UpstreamLineageClass)
+    assert isinstance(upstream_lineage, UpstreamLineageClass)
+    fgl = upstream_lineage.fineGrainedLineages
+    assert fgl is not None
+    assert len(fgl) == 1  # only the matched column
+    assert make_schema_field_urn(source_dataset_urn, "ColA") in [
+        fg.upstreams[0] for fg in fgl if fg.upstreams
+    ]
+    # The dataset-level upstream is still present regardless.
+    assert len(upstream_lineage.upstreams) == 1
+    assert upstream_lineage.upstreams[0].dataset == source_dataset_urn
+
+
+def test_trino_gen_lineage_workunit_keeps_lineage_for_fields_nested_in_a_row():
+    # A ROW column yields one field per subfield, so its simple path is dotted.
+    # The resolved source schema holds top-level columns only, so the subfield is
+    # matched on its column and must not be dropped as having no source match.
+    row = "[version=2.0].[type=struct].[type=struct]."
+    source_schema = make_source_schema(
+        [f"{row}ColA", f"{row}ColA.[type=string].SubField"]
+    )
+    graph = mock.Mock(spec=DataHubGraph)
+    graph.get_aspect.return_value = source_schema
+    source = get_test_trino_source(include_column_lineage=True, graph=graph)
+
+    dataset_urn = "urn:li:dataset:(urn:li:dataPlatform:trino,iceberg_catalog.my_schema.my_table,PROD)"
+    source_dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:iceberg,my_schema.my_table,PROD)"
+    )
+    trino_schema = get_test_trino_schema_metadata(
+        [f"{row}cola", f"{row}cola.[type=string].subfield"]
+    )
+
+    workunits = list(
+        source.gen_lineage_workunit(dataset_urn, source_dataset_urn, trino_schema)
+    )
+    upstream_lineage = workunits[0].get_aspect_of_type(UpstreamLineageClass)
+    assert isinstance(upstream_lineage, UpstreamLineageClass)
+    fgl = upstream_lineage.fineGrainedLineages
+    assert fgl is not None
+    # The column takes the source's casing; the nested part stays as Trino has it.
+    assert [fg.upstreams for fg in fgl] == [
+        [make_schema_field_urn(source_dataset_urn, "ColA")],
+        [make_schema_field_urn(source_dataset_urn, "ColA.subfield")],
+    ]
+    assert list(source.report.warnings) == []
 
 
 def test_trino_gen_lineage_workunit_no_fine_grained_lineage_when_disabled():
