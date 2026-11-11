@@ -22,6 +22,7 @@ interface CreateFilterOptionProps {
     setSelectedFilterOptions: (values: FilterOptionType[]) => void;
     nestedOptions?: FilterOptionType[];
     includeCount?: boolean;
+    containerParents?: Entity[];
 }
 
 export function mapFilterOption({
@@ -31,6 +32,7 @@ export function mapFilterOption({
     setSelectedFilterOptions,
     nestedOptions,
     includeCount = true,
+    containerParents,
 }: CreateFilterOptionProps): DisplayedFilterOption {
     const { label: displayName } = getFilterIconAndLabel(
         filterOption.field,
@@ -50,6 +52,7 @@ export function mapFilterOption({
                 setSelectedFilterOptions={setSelectedFilterOptions}
                 nestedOptions={nestedOptions}
                 includeCount={includeCount}
+                containerParents={containerParents}
             />
         ),
         entity: filterOption.entity,

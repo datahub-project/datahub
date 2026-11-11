@@ -1,10 +1,11 @@
-import { Checkbox, Pill } from '@components';
+import { Checkbox, Pill, Tooltip } from '@components';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import React, { useState } from 'react';
 import styled from 'styled-components';
 
 import { generateColor } from '@app/entityV2/shared/components/styled/StyledTag';
 import ParentEntities from '@app/searchV2/filters/ParentEntities';
+import { getContainerPathSegments, getFullContainerPath } from '@app/searchV2/filters/containerDisambiguation';
 import { Label } from '@app/searchV2/filters/styledComponents';
 import { FilterOptionType } from '@app/searchV2/filters/types';
 import {
@@ -20,6 +21,7 @@ import {
     TYPE_NAMES_FILTER_NAME,
 } from '@app/searchV2/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
+import { SingleEntityIcon } from '@app/searchV2/autoCompleteV2/components/icon/SingleEntityIcon';
 import { EntitySelectOption } from '@app/sharedV2/select/EntitySelectOption';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -89,6 +91,26 @@ const LabelWrapper = styled.div`
     line-height: normal;
 `;
 
+// getContainerPathSegments keeps paths short; the overflow rules are only a backstop for wide glyphs.
+const ContainerPath = styled.span`
+    display: block;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+`;
+
+const ContainerOption = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+`;
+
+const ElidedSegment = styled.span`
+    cursor: help;
+`;
+
 interface Props {
     filterOption: FilterOptionType;
     selectedFilterOptions: FilterOptionType[];
@@ -96,6 +118,8 @@ interface Props {
     nestedOptions?: FilterOptionType[];
     addPadding?: boolean;
     includeCount?: boolean;
+    // Parent containers (nearest first) to prefix to the label so it differs from same-named options.
+    containerParents?: Entity[];
 }
 
 export default function FilterOption({
@@ -105,10 +129,12 @@ export default function FilterOption({
     nestedOptions,
     addPadding,
     includeCount = true,
+    containerParents,
 }: Props) {
     const [areChildrenVisible, setAreChildrenVisible] = useState(true);
     const { field, value, count, entity } = filterOption;
     const entityRegistry = useEntityRegistry();
+    const getEntityLabel = (e: Entity) => entityRegistry.getDisplayName(e.type, e);
     const { label } = getFilterIconAndLabel(field, value, entityRegistry, entity || null, 14, filterOption.displayName);
     const showParentEntityPath = field === DOMAINS_FILTER_NAME && entity?.type === EntityType.Domain;
     const isSubTypeFilter = field === TYPE_NAMES_FILTER_NAME;
@@ -145,7 +171,34 @@ export default function FilterOption({
                             </ParentWrapper>
                         )}
                         <LabelCountWrapper>
-                            {filterOption.entity ? (
+                            {entity && containerParents?.length ? (
+                                <ContainerOption>
+                                    <SingleEntityIcon entity={entity} size={16} />
+                                    <ContainerPath data-testid="filter-option-container-path">
+                                        {getContainerPathSegments(
+                                            getEntityLabel(entity),
+                                            containerParents,
+                                            getEntityLabel,
+                                        ).map((segment, index) => {
+                                            const text = index ? `.${segment.text}` : segment.text;
+                                            return (
+                                                <Tooltip
+                                                    key={segment.key}
+                                                    title={segment.hidden ?? getFullContainerPath(entity, getEntityLabel)}
+                                                >
+                                                    {segment.hidden ? (
+                                                        <ElidedSegment data-testid="filter-option-container-path-elided">
+                                                            {text}
+                                                        </ElidedSegment>
+                                                    ) : (
+                                                        <span>{text}</span>
+                                                    )}
+                                                </Tooltip>
+                                            );
+                                        })}
+                                    </ContainerPath>
+                                </ContainerOption>
+                            ) : filterOption.entity ? (
                                 <EntitySelectOption entity={filterOption.entity} />
                             ) : (
                                 <Label style={{ maxWidth: 150 }}>
