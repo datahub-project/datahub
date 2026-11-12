@@ -5,7 +5,11 @@ import styled from 'styled-components';
 
 import { generateColor } from '@app/entityV2/shared/components/styled/StyledTag';
 import ParentEntities from '@app/searchV2/filters/ParentEntities';
-import { getContainerPathSegments, getFullContainerPath } from '@app/searchV2/filters/containerDisambiguation';
+import {
+    DisambiguatingParent,
+    getContainerPathSegments,
+    getFullContainerPath,
+} from '@app/searchV2/filters/containerDisambiguation';
 import { Label } from '@app/searchV2/filters/styledComponents';
 import { FilterOptionType } from '@app/searchV2/filters/types';
 import {
@@ -119,7 +123,7 @@ interface Props {
     addPadding?: boolean;
     includeCount?: boolean;
     // Parent containers (nearest first) to prefix to the label so it differs from same-named options.
-    containerParents?: Entity[];
+    containerParents?: DisambiguatingParent[];
 }
 
 export default function FilterOption({
