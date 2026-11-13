@@ -102,8 +102,8 @@ call; sends GMS refuses or that can't reach it are counted in
 ## Metrics
 
 `/metrics` serves Prometheus metrics without authentication, like `/health`; the frontend
-proxies only `/mcp`, so it is reachable only where the service's own port is. Besides the
-process metrics:
+doesn't proxy it (only `/mcp` and the tool catalog), so it is reachable only where the service's
+own port is. Besides the process metrics:
 
 | Metric                                      | Labels             | Meaning                                                                                               |
 | ------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------- |
