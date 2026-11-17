@@ -214,6 +214,9 @@ def test_a_bound_backend_replaces_graphql_reads() -> None:
         def dataset_assertions(self, variables: dict) -> dict | None:
             return None
 
+        def lifecycle_stages(self, entity_type: str) -> list | None:
+            return None
+
         def description_sources(self, urn: str) -> dict | None:
             return None
 

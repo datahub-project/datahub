@@ -65,6 +65,7 @@ from .tools.ingestion_sources import (
     list_ingestion_sources,
     update_ingestion_source,
 )
+from .tools.lifecycle import list_lifecycle_stages, set_lifecycle_stage
 from .tools.lineage import get_lineage, get_lineage_paths_between
 from .tools.owners import add_owners, remove_owners
 from .tools.save_document import is_save_document_enabled, save_document
@@ -301,6 +302,7 @@ def register_tools(
     add("grep_documents", grep_documents, ToolType.SEARCH, slow=True)
     if get_boolean_env_variable("GREP_ENTITIES_ENABLED", default=True):
         add("grep_entities", grep_entities, ToolType.SEARCH, slow=True)
+    add("list_lifecycle_stages", list_lifecycle_stages, ToolType.SEARCH)
     # Opt-in, as in mcp-server-datahub; DataHub Cloud only (@min_version).
     if get_boolean_env_variable("DATA_QUALITY_TOOLS_ENABLED", default=False):
         add("get_dataset_assertions", get_dataset_assertions, ToolType.SEARCH)
@@ -333,6 +335,7 @@ def register_tools(
         remove_structured_properties,
         ToolType.MUTATION,
     )
+    add("set_lifecycle_stage", set_lifecycle_stage, ToolType.MUTATION)
     if is_save_document_enabled():
         # They ship together: an agent that can create a document but not edit
         # it is not a configuration anyone needs.
