@@ -100,6 +100,13 @@ class ReadBackend(Protocol):
         assertions with their definitions and latest completed runs."""
         ...
 
+    def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
+        """The lifecycle stages defined in DataHub, each with whether it can be
+        assigned to ``entity_type`` (a GraphQL EntityType), as
+        ``listLifecycleStages`` in ``lifecycle.gql`` selects them; None when this
+        GMS has no such query."""
+        ...
+
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:
         """One stored version of each (urn, aspect) pair as its raw envelope
         (``value``, ``systemMetadata``, ``auditStamp``); version 0 is the current
@@ -392,6 +399,17 @@ class GraphQLReadBackend:
                 variables=variables,
                 operation_name="SearchDatasetAssertions",
             ).get("searchAcrossEntities"),
+        )
+
+    def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
+        return cast(
+            list[JsonObject] | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("lifecycle.gql"),
+                variables={"entityType": entity_type},
+                operation_name="listLifecycleStages",
+            ).get("listLifecycleStages"),
         )
 
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:

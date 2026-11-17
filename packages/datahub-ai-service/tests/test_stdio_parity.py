@@ -15,7 +15,8 @@ def _no_ping(name: str, properties: dict[str, Any]) -> None:
     pass
 
 
-# 1.3.0 predates the write tools; 1.10.0 adds glossary term versioning.
+# 1.3.0 predates the write tools; 1.10.0 adds glossary term versioning and has
+# the lifecycle stage tools (1.9.0).
 @pytest.mark.parametrize("version", ["v1.3.0", "v1.10.0"])
 @pytest.mark.parametrize("mutations", ["true", "false"])
 async def test_stdio_serves_the_same_tools_as_the_service(
@@ -52,3 +53,7 @@ async def test_stdio_serves_the_same_tools_as_the_service(
     assert stdio_tools == service_tools
     assert ("add_tags" in stdio_tools) == (mutations == "true" and version != "v1.3.0")
     assert ("get_glossary_term_versions" in stdio_tools) == (version == "v1.10.0")
+    assert ("list_lifecycle_stages" in stdio_tools) == (version == "v1.10.0")
+    assert ("set_lifecycle_stage" in stdio_tools) == (
+        mutations == "true" and version == "v1.10.0"
+    )

@@ -133,6 +133,7 @@ READ_TOOLS = {
     "search_documents",
     "grep_documents",
     "grep_entities",
+    "list_lifecycle_stages",
 }
 WRITE_TOOLS = {
     "create_tag",
@@ -150,6 +151,7 @@ WRITE_TOOLS = {
     "update_description",
     "add_structured_properties",
     "remove_structured_properties",
+    "set_lifecycle_stage",
     "save_document",
     "update_document",
 }
