@@ -94,6 +94,12 @@ class ReadBackend(Protocol):
         returns no dataset."""
         ...
 
+    def dataset_assertions(self, variables: JsonObject) -> JsonObject | None:
+        """``searchAcrossEntities`` over assertions for the variables of
+        ``SearchDatasetAssertions`` (``dataset_assertions.gql``): a page of
+        assertions with their definitions and latest completed runs."""
+        ...
+
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:
         """One stored version of each (urn, aspect) pair as its raw envelope
         (``value``, ``systemMetadata``, ``auditStamp``); version 0 is the current
@@ -376,6 +382,17 @@ class GraphQLReadBackend:
                 variables={"urn": urn, "timeRange": time_range},
                 operation_name="getDatasetUsageHistory",
             )["dataset"],
+        )
+
+    def dataset_assertions(self, variables: JsonObject) -> JsonObject | None:
+        return cast(
+            JsonObject | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("dataset_assertions.gql"),
+                variables=variables,
+                operation_name="SearchDatasetAssertions",
+            ).get("searchAcrossEntities"),
         )
 
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:

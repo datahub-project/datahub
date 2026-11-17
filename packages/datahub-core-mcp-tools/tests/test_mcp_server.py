@@ -185,6 +185,7 @@ async def test_writes_switch_off_registers_no_write_tool(
     monkeypatch.setenv("TOOLS_IS_MUTATION_ENABLED", "false")
     # Every gated tool on, so the switch is shown to cover them too.
     monkeypatch.setenv("ENTITY_VERSIONING_ENABLED", "true")
+    monkeypatch.setenv("DATA_QUALITY_TOOLS_ENABLED", "true")
     mcp = FastMCP("t")
 
     registered = register_tools(mcp, is_oss=True)
@@ -193,7 +194,12 @@ async def test_writes_switch_off_registers_no_write_tool(
     assert set(registered) == set(tools)
     assert not [n for n, t in tools.items() if "mutation" in t.meta["fastmcp"]["tags"]]
     assert all(t.annotations.read_only_hint for t in tools.values())
-    assert {"search", "get_entities", "get_glossary_term_versions"} <= set(tools)
+    assert {
+        "search",
+        "get_entities",
+        "get_glossary_term_versions",
+        "get_dataset_assertions",
+    } <= set(tools)
 
 
 def _multi_type_unions(node: Any, path: str) -> Iterator[str]:
@@ -227,6 +233,7 @@ async def test_no_tool_parameter_is_a_multi_type_union(
     # when one parameter is e.g. anyOf [array, string], and Gemini also rejects
     # {"type": ["string", "number"]}. A nullable anyOf [T, null] is accepted.
     monkeypatch.setenv("ENTITY_VERSIONING_ENABLED", "true")
+    monkeypatch.setenv("DATA_QUALITY_TOOLS_ENABLED", "true")
     mcp = FastMCP("t")
     register_tools(mcp, is_oss=True)
 
