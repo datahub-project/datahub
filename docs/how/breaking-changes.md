@@ -28,6 +28,10 @@ resolved in the owning workspace. Entity URNs do not change.
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
 
+### Home page Platforms module counts only default search types
+
+The home page Platforms module now counts only entity types that default search returns ([PR #21385](https://github.com/datahub-project/datahub/pull/21385)), so each platform tile's count matches what clicking it finds. It also counts Repository, Service, API, Agent Skill and AI Agent assets when those types are in default search. If you removed types with `SEARCH_DEFAULT_ENTITY_TYPES_REMOVE` (for example `container` or `tag`), assets of those types no longer count toward Platforms tiles, and a platform with only those assets no longer appears. To keep counting them, keep them in default search.
+
 ### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
 
 **(Python SDK / OAuth)** A client built with an explicit GMS host and no token now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This covers the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))`. It is the same origin rule as for the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials.
