@@ -19,19 +19,25 @@ from urllib3.util.retry import Retry
 from datahub.cli.datapack.loader import (
     EMIT_MODE_ENV,
     IndexFileEntry,
-    _apply_schema_filter,
+    _attribute_certification_records,
     _build_datapack_sink_config,
     _build_fetch_session,
     _cache_key,
     _cached_path,
+    _check_referential_integrity,
     _datapack_emit_mode,
     _DatapackSinkConfig,
     _fetch_url_to_path,
+    _FilePreparation,
+    _prepare_file,
+    _resolve_reference_timestamp,
     _run_pipeline_for_file,
+    _ServerProbe,
+    _ServerRefCheck,
     _sha256_file,
+    _strip_stale_system_metadata,
     actor_urn_from_client,
     actor_urn_from_token,
-    attribute_certifications,
     check_trust,
     download_pack,
     get_load_record,
@@ -40,8 +46,9 @@ from datahub.cli.datapack.loader import (
     load_pack_into_datahub,
     remove_load_record,
     save_load_record,
+    unload_pack,
 )
-from datahub.cli.datapack.models import DataPackInfo, TrustTier
+from datahub.cli.datapack.models import DataPackInfo, LoadStatus, TrustTier
 from datahub.ingestion.graph.config import DatahubClientConfig
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
 
@@ -172,7 +179,7 @@ class TestDatapackSinkConfig:
         finally:
             os.environ.pop(EMIT_MODE_ENV, None)
 
-    @patch("datahub.ingestion.run.pipeline.Pipeline")
+    @patch("datahub.cli.datapack.loader.Pipeline")
     def test_run_pipeline_for_file_passes_wait_flag(
         self, mock_pipeline_cls: MagicMock, tmp_path: pathlib.Path
     ) -> None:
@@ -198,7 +205,7 @@ class TestDatapackSinkConfig:
         mock_pipeline.run.assert_called_once()
         mock_pipeline.raise_from_status.assert_called_once()
 
-    @patch("datahub.ingestion.run.pipeline.Pipeline")
+    @patch("datahub.cli.datapack.loader.Pipeline")
     def test_run_pipeline_for_file_disables_cli_reporting(
         self, mock_pipeline_cls: MagicMock, tmp_path: pathlib.Path
     ) -> None:
@@ -222,7 +229,7 @@ class TestDatapackSinkConfig:
         assert "report_to" in kwargs
         assert kwargs["report_to"] is None
 
-    @patch("datahub.ingestion.run.pipeline.Pipeline")
+    @patch("datahub.cli.datapack.loader.Pipeline")
     def test_run_pipeline_for_file_logs_emit_mode_when_waiting(
         self,
         mock_pipeline_cls: MagicMock,
@@ -247,7 +254,7 @@ class TestDatapackSinkConfig:
 class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity")
-    @patch("datahub.cli.datapack.loader._apply_schema_filter")
+    @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_runs_pipeline_per_entry(
         self,
         mock_filter: MagicMock,
@@ -255,7 +262,6 @@ class TestIngestDatapackFileEntries:
         mock_run: MagicMock,
         tmp_path: pathlib.Path,
     ) -> None:
-        mock_filter.side_effect = lambda path, **_: path
         first = tmp_path / "defs.json"
         second = tmp_path / "data.json"
         first.write_text("[]")
@@ -292,26 +298,23 @@ class TestIngestDatapackFileEntries:
             },
             wait_for_completion=True,
         )
-        mock_ref.assert_called_once_with(second, client_config=client_config)
+        # References are checked once, across every file of the pack.
+        mock_ref.assert_called_once_with(entries, client_config=client_config)
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity")
-    @patch("datahub.cli.datapack.loader._apply_schema_filter")
-    @patch("datahub.cli.datapack.loader.time_shift_file")
+    @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_time_shifts_with_as_of(
         self,
-        mock_shift: MagicMock,
         mock_filter: MagicMock,
         mock_ref: MagicMock,
         mock_run: MagicMock,
         tmp_path: pathlib.Path,
     ) -> None:
-        data_file = tmp_path / "data.json"
-        data_file.write_text("[]")
-        shifted = tmp_path / "shifted.json"
-        shifted.write_text("[]")
-        mock_filter.side_effect = lambda path, **_: path
-        mock_shift.return_value = shifted
+        record = _mcp("urn:li:tag:pii", "tagKey", {"name": "pii"})
+        record["systemMetadata"] = {"lastObserved": 1700000000000}
+        data_file = _write_json(tmp_path / "data.json", [record])
+        sent = _capture_sent(mock_run)
 
         pack = DataPackInfo(
             name="test-pack",
@@ -321,37 +324,28 @@ class TestIngestDatapackFileEntries:
             reference_timestamp=1700000000000,
         )
         as_of = datetime(2024, 6, 1, 12, 0, tzinfo=timezone.utc)
-        client_config = DatahubClientConfig(server="http://localhost:8080")
 
         ingest_datapack_file_entries(
             pack,
             [IndexFileEntry(data_file)],
             "run-abc",
-            client_config=client_config,
+            client_config=DatahubClientConfig(server="http://localhost:8080"),
             no_time_shift=False,
             as_of=as_of,
             log_progress=False,
         )
 
-        mock_shift.assert_called_once_with(
-            input_path=data_file,
-            reference_timestamp=1700000000000,
-            target_timestamp=int(as_of.timestamp() * 1000),
+        assert sent[0][0]["systemMetadata"]["lastObserved"] == int(
+            as_of.timestamp() * 1000
         )
-        mock_run.assert_called_once_with(
-            shifted,
-            "run-abc",
-            {
-                "server": "http://localhost:8080",
-                "endpoint": "openapi",
-                "mode": "async_batch",
-            },
-            wait_for_completion=False,
-        )
+        # The rewritten copy is removed once its pipeline has run.
+        sent_path = mock_run.call_args.args[0]
+        assert sent_path != data_file
+        assert not sent_path.exists()
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity")
-    @patch("datahub.cli.datapack.loader._apply_schema_filter")
+    @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_logs_progress_when_enabled(
         self,
         mock_filter: MagicMock,
@@ -360,7 +354,6 @@ class TestIngestDatapackFileEntries:
         tmp_path: pathlib.Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        mock_filter.side_effect = lambda path, **_: path
         data_file = tmp_path / "data.json"
         data_file.write_text("[]")
         client_config = DatahubClientConfig(server="http://localhost:8080")
@@ -385,7 +378,7 @@ class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity")
-    @patch("datahub.cli.datapack.loader._apply_schema_filter")
+    @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_loads_client_config_when_omitted(
         self,
         mock_filter: MagicMock,
@@ -394,7 +387,6 @@ class TestIngestDatapackFileEntries:
         mock_load_config: MagicMock,
         tmp_path: pathlib.Path,
     ) -> None:
-        mock_filter.side_effect = lambda path, **_: path
         data_file = tmp_path / "data.json"
         data_file.write_text("[]")
         mock_load_config.return_value = DatahubClientConfig(
@@ -422,7 +414,7 @@ class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity")
-    @patch("datahub.cli.datapack.loader._apply_schema_filter")
+    @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_defaults_localhost_when_client_config_missing(
         self,
         mock_filter: MagicMock,
@@ -435,7 +427,6 @@ class TestIngestDatapackFileEntries:
     ) -> None:
         from datahub.cli.config_utils import MissingConfigError
 
-        mock_filter.side_effect = lambda path, **_: path
         data_file = tmp_path / "data.json"
         data_file.write_text("[]")
         mock_load_config.side_effect = MissingConfigError("No ~/.datahubenv file found")
@@ -464,7 +455,7 @@ class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity")
-    @patch("datahub.cli.datapack.loader._apply_schema_filter")
+    @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_does_not_fallback_when_oauth_env_is_set(
         self,
         mock_filter: MagicMock,
@@ -476,7 +467,6 @@ class TestIngestDatapackFileEntries:
     ) -> None:
         from datahub.cli.config_utils import MissingConfigError
 
-        mock_filter.side_effect = lambda path, **_: path
         data_file = tmp_path / "data.json"
         data_file.write_text("[]")
         mock_load_config.side_effect = MissingConfigError(
@@ -501,7 +491,7 @@ class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity")
-    @patch("datahub.cli.datapack.loader._apply_schema_filter")
+    @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_does_not_fallback_when_skip_config_is_set(
         self,
         mock_filter: MagicMock,
@@ -513,7 +503,6 @@ class TestIngestDatapackFileEntries:
     ) -> None:
         from datahub.cli.config_utils import MissingConfigError
 
-        mock_filter.side_effect = lambda path, **_: path
         data_file = tmp_path / "data.json"
         data_file.write_text("[]")
         mock_load_config.side_effect = MissingConfigError(
@@ -539,7 +528,7 @@ class TestIngestDatapackFileEntries:
     @patch("datahub.cli.datapack.loader.load_client_config")
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
     @patch("datahub.cli.datapack.loader._check_referential_integrity")
-    @patch("datahub.cli.datapack.loader._apply_schema_filter")
+    @patch("datahub.cli.datapack.loader._fetch_entity_aspect_specs", return_value=None)
     def test_ingest_applies_token_without_server_on_localhost_fallback(
         self,
         mock_filter: MagicMock,
@@ -552,7 +541,6 @@ class TestIngestDatapackFileEntries:
     ) -> None:
         from datahub.cli.config_utils import MissingConfigError
 
-        mock_filter.side_effect = lambda path, **_: path
         data_file = tmp_path / "data.json"
         data_file.write_text("[]")
         mock_load_config.side_effect = MissingConfigError("No ~/.datahubenv file found")
@@ -576,6 +564,18 @@ class TestIngestDatapackFileEntries:
 
 
 class TestLoadPackIntoDatahub:
+    @pytest.fixture(autouse=True)
+    def _isolate(self, tmp_path: pathlib.Path) -> Iterator[None]:
+        with (
+            patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path / "loads")),
+            patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")),
+            patch(
+                "datahub.cli.datapack.loader._probe_server",
+                return_value=_ServerProbe(reachable=False),
+            ),
+        ):
+            yield
+
     @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
     @patch("datahub.cli.datapack.loader._generate_run_id", return_value="generated-run")
     @patch("datahub.cli.datapack.loader.load_client_config")
@@ -642,7 +642,6 @@ class TestLoadPackIntoDatahub:
         output = capsys.readouterr().out
         assert "Would ingest to http://localhost:8080." in output
 
-    @patch("datahub.cli.datapack.loader.save_load_record")
     @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
     @patch("datahub.cli.datapack.loader._generate_run_id", return_value="generated-run")
     @patch("datahub.cli.datapack.loader.load_client_config")
@@ -651,7 +650,6 @@ class TestLoadPackIntoDatahub:
         mock_load_config: MagicMock,
         mock_run_id: MagicMock,
         mock_ingest: MagicMock,
-        mock_save: MagicMock,
         tmp_path: pathlib.Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
@@ -677,8 +675,12 @@ class TestLoadPackIntoDatahub:
             client_config=client_config,
             no_time_shift=False,
             as_of=None,
+            reference_timestamp=None,
         )
-        mock_save.assert_called_once_with(pack, "generated-run")
+        record = get_load_record("bootstrap")
+        assert record is not None
+        assert record.run_id == "generated-run"
+        assert record.status == LoadStatus.COMPLETE
         assert "loaded successfully" in capsys.readouterr().out
 
     @patch("datahub.cli.datapack.loader.build_auth_config_from_env", return_value=None)
@@ -847,6 +849,60 @@ class TestLoadRecord:
         assert record is not None
         assert record.run_id == "run-2"
 
+    def test_unreadable_record_is_set_aside_not_overwritten(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        # E.g. a record a newer CLI wrote: its runs may still be in DataHub.
+        unreadable = '{"pack_name": "test-pack", "runs": "from a newer CLI"}'
+        (tmp_path / "test-pack.json").write_text(unreadable)
+        pack = DataPackInfo(
+            name="test-pack", description="Test", url="https://example.com/d.json"
+        )
+        with patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path)):
+            assert get_load_record("test-pack") is None
+            save_load_record(pack, run_id="run-1")
+            record = get_load_record("test-pack")
+
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-1"]
+        (set_aside,) = tmp_path.glob("test-pack.json.corrupt-*")
+        assert set_aside.read_text() == unreadable
+
+    def test_record_that_cannot_be_opened_is_not_set_aside(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        pack = DataPackInfo(
+            name="test-pack", description="Test", url="https://example.com/d.json"
+        )
+        with patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path)):
+            save_load_record(pack, run_id="run-1")
+            with (
+                patch("builtins.open", side_effect=PermissionError),
+                pytest.raises(PermissionError),
+            ):
+                save_load_record(pack, run_id="run-2")
+            record = get_load_record("test-pack")
+
+        assert record is not None and record.run_id == "run-1"
+        assert not list(tmp_path.glob("test-pack.json.corrupt-*"))
+
+    @pytest.mark.parametrize(
+        "file_name, message",
+        [
+            ("test-pack.json", "could not be read"),
+            ("test-pack.json.corrupt-20260101T000000000000Z", "moved to"),
+        ],
+    )
+    def test_unload_explains_an_unreadable_record(
+        self, tmp_path: pathlib.Path, file_name: str, message: str
+    ) -> None:
+        (tmp_path / file_name).write_text("{")
+        with (
+            patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path)),
+            pytest.raises(click.ClickException, match=message),
+        ):
+            unload_pack("test-pack")
+
 
 class TestDownloadPack:
     def test_file_url_copies_local_file(self, tmp_path: pathlib.Path) -> None:
@@ -941,87 +997,75 @@ class TestDownloadPack:
             assert json.loads(cached.read_text()) == []
 
 
-class TestApplySchemaFilter:
+class TestPrepareFile:
+    @staticmethod
+    def _prepare(
+        tmp_path: pathlib.Path,
+        records: List[object],
+        specs: Optional[EntityAspectSpecs] = None,
+        delta_ms: Optional[int] = None,
+        writer: Optional[str] = None,
+    ) -> pathlib.Path:
+        pack_path = _write_json(tmp_path / "data.json", records)
+        work_dir = tmp_path / "work"
+        work_dir.mkdir(exist_ok=True)
+        return _prepare_file(
+            IndexFileEntry(pack_path),
+            _FilePreparation(specs=specs, delta_ms=delta_ms, writer=writer),
+            work_dir,
+        )
+
     def test_filters_incompatible_mcps(self, tmp_path: pathlib.Path) -> None:
-        mcps = [
+        mcps: List[object] = [
             {"entityType": "dataset", "aspectName": "ownership"},
             {"entityType": "dataset", "aspectName": "cloudOnlyAspect"},
             {"entityType": "dataset", "aspectName": "status"},
-        ]
-        pack_path = tmp_path / "data.json"
-        pack_path.write_text(json.dumps(mcps))
-
-        schema = {"dataset": {"ownership", "status"}}
-        mock_config = MagicMock()
-        mock_config.server = "http://localhost:8080"
-        mock_config.token = "test"
-
-        with patch("datahub.ingestion.graph.client.DataHubGraph") as mock_graph:
-            mock_graph.return_value.get_entity_aspect_specs.return_value = (
-                EntityAspectSpecs(entity_aspects=schema)
-            )
-            result = _apply_schema_filter(pack_path, client_config=mock_config)
-
-        filtered = json.loads(result.read_text())
-        assert len(filtered) == 2
-        assert all(m["aspectName"] in ("ownership", "status") for m in filtered)
-
-    def test_returns_original_when_all_compatible(self, tmp_path: pathlib.Path) -> None:
-        mcps = [
-            {"entityType": "dataset", "aspectName": "ownership"},
-            {"entityType": "dataset", "aspectName": "status"},
-        ]
-        pack_path = tmp_path / "data.json"
-        pack_path.write_text(json.dumps(mcps))
-
-        schema = {"dataset": {"ownership", "status"}}
-        mock_config = MagicMock()
-        mock_config.server = "http://localhost:8080"
-        mock_config.token = "test"
-
-        with patch("datahub.ingestion.graph.client.DataHubGraph") as mock_graph:
-            mock_graph.return_value.get_entity_aspect_specs.return_value = (
-                EntityAspectSpecs(entity_aspects=schema)
-            )
-            result = _apply_schema_filter(pack_path, client_config=mock_config)
-
-        assert result == pack_path  # No new file created
-
-    def test_returns_original_when_specs_unavailable(
-        self, tmp_path: pathlib.Path
-    ) -> None:
-        pack_path = tmp_path / "data.json"
-        pack_path.write_text("[]")
-
-        mock_config = MagicMock()
-        mock_config.server = "http://localhost:8080"
-        mock_config.token = None
-
-        with patch("datahub.ingestion.graph.client.DataHubGraph") as mock_graph:
-            mock_graph.return_value.get_entity_aspect_specs.return_value = None
-            result = _apply_schema_filter(pack_path, client_config=mock_config)
-
-        assert result == pack_path
-
-    def test_unknown_entity_passes_through(self, tmp_path: pathlib.Path) -> None:
-        mcps = [
             {"entityType": "newEntity", "aspectName": "someAspect"},
         ]
-        pack_path = tmp_path / "data.json"
-        pack_path.write_text(json.dumps(mcps))
+        specs = EntityAspectSpecs(entity_aspects={"dataset": {"ownership", "status"}})
 
-        schema = {"dataset": {"ownership"}}
-        mock_config = MagicMock()
-        mock_config.server = "http://localhost:8080"
-        mock_config.token = "test"
+        result = self._prepare(tmp_path, mcps, specs=specs)
 
-        with patch("datahub.ingestion.graph.client.DataHubGraph") as mock_graph:
-            mock_graph.return_value.get_entity_aspect_specs.return_value = (
-                EntityAspectSpecs(entity_aspects=schema)
-            )
-            result = _apply_schema_filter(pack_path, client_config=mock_config)
+        filtered = json.loads(result.read_text())
+        # Unknown entity types are left for the server to decide.
+        assert [m["aspectName"] for m in filtered] == [
+            "ownership",
+            "status",
+            "someAspect",
+        ]
+        assert result.parent == tmp_path / "work"
 
-        assert result == pack_path  # Unknown entity, no filtering
+    def test_returns_original_when_nothing_changes(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        record = _mcp("urn:li:dataset:a", "status", {"removed": False})
+        record["systemMetadata"] = {"properties": {"sampleData": "true"}}
+        specs = EntityAspectSpecs(entity_aspects={"dataset": {"status"}})
+
+        result = self._prepare(tmp_path, [record], specs=specs)
+
+        assert result == tmp_path / "data.json"
+        assert list((tmp_path / "work").iterdir()) == []
+
+    def test_applies_every_step_in_one_copy(self, tmp_path: pathlib.Path) -> None:
+        certification = _mcp(
+            "urn:li:dataset:a",
+            "certification",
+            {"lastModified": {"time": 1_000, "actor": "urn:li:corpuser:datahub"}},
+        )
+        certification["systemMetadata"] = {"runId": "old", "lastObserved": 1_000}
+
+        result = self._prepare(
+            tmp_path, [certification], delta_ms=500, writer="urn:li:corpuser:admin"
+        )
+
+        (sent,) = json.loads(result.read_text())
+        assert sent["systemMetadata"] == {"lastObserved": 1_500}
+        assert sent["aspect"]["json"]["lastModified"] == {
+            "time": 1_500,
+            "actor": "urn:li:corpuser:admin",
+        }
+        assert len(list((tmp_path / "work").iterdir())) == 1
 
 
 class TestIndexFileResolution:
@@ -1390,7 +1434,7 @@ class TestCheckVersionCompatibility:
                 side_effect=MissingConfigError("No ~/.datahubenv file found"),
             ),
             patch(
-                "datahub.ingestion.graph.client.DataHubGraph", return_value=mock_graph
+                "datahub.cli.datapack.loader.DataHubGraph", return_value=mock_graph
             ) as mock_graph_cls,
         ):
             check_version_compatibility(pack)
@@ -1428,7 +1472,7 @@ class TestReferentialIntegrity:
         pack_path = tmp_path / "data.json"
         pack_path.write_text(json.dumps(mcps))
 
-        _check_referential_integrity(pack_path)
+        _check_referential_integrity([IndexFileEntry(pack_path)])
         captured = capsys.readouterr()
         assert "dangling URN references" in captured.out
         assert "urn:li:domain:missing-parent" in captured.out
@@ -1460,7 +1504,7 @@ class TestReferentialIntegrity:
         pack_path = tmp_path / "data.json"
         pack_path.write_text(json.dumps(mcps))
 
-        _check_referential_integrity(pack_path)
+        _check_referential_integrity([IndexFileEntry(pack_path)])
         captured = capsys.readouterr()
         assert "dangling" not in captured.out
 
@@ -1480,7 +1524,7 @@ class TestReferentialIntegrity:
         pack_path = tmp_path / "data.json"
         pack_path.write_text(json.dumps(mcps))
 
-        _check_referential_integrity(pack_path)
+        _check_referential_integrity([IndexFileEntry(pack_path)])
         captured = capsys.readouterr()
         assert "dangling" not in captured.out
 
@@ -1552,49 +1596,792 @@ class TestCertificationAttribution:
         )
         assert actor_urn_from_client(config) == "urn:li:corpuser:admin"
 
-    def test_attribute_certifications_rewrites_only_certification_stamps(
-        self, tmp_path: pathlib.Path
+    def test_rewrites_only_certification_stamps(self) -> None:
+        data: List[object] = [
+            _mcp(
+                "urn:li:dataset:a",
+                "certification",
+                {
+                    "current": {
+                        "certified": {"time": 0, "actor": "urn:li:corpuser:datahub"}
+                    },
+                    "lastModified": {"time": 0, "actor": "urn:li:corpuser:datahub"},
+                },
+            ),
+            _mcp(
+                "urn:li:dataset:a",
+                "datasetProperties",
+                {"name": "kept", "actor": "urn:li:corpuser:datahub"},
+            ),
+        ]
+
+        assert _attribute_certification_records(data, "urn:li:corpuser:admin")
+
+        certification, properties = data
+        assert isinstance(certification, dict) and isinstance(properties, dict)
+        body = certification["aspect"]["json"]
+        assert body["lastModified"]["actor"] == "urn:li:corpuser:admin"
+        assert body["current"]["certified"]["actor"] == "urn:li:corpuser:admin"
+        assert properties["aspect"]["json"]["actor"] == "urn:li:corpuser:datahub"
+        assert not _attribute_certification_records(data, "urn:li:corpuser:admin")
+
+
+def _mcp(urn: str, aspect_name: str, body: Dict[str, object]) -> Dict[str, object]:
+    return {
+        "entityType": urn.split(":")[2],
+        "entityUrn": urn,
+        "changeType": "UPSERT",
+        "aspectName": aspect_name,
+        "aspect": {"json": body},
+    }
+
+
+def _write_json(path: pathlib.Path, content: object) -> pathlib.Path:
+    path.write_text(json.dumps(content))
+    return path
+
+
+def _capture_sent(mock_run: MagicMock) -> List[List[Dict[str, Dict[str, object]]]]:
+    """Record what each pipeline run reads; rewritten copies are deleted after."""
+    sent: List[List[Dict[str, Dict[str, object]]]] = []
+
+    def _run(path: pathlib.Path, *args: object, **kwargs: object) -> None:
+        sent.append(json.loads(path.read_text()))
+
+    mock_run.side_effect = _run
+    return sent
+
+
+@pytest.fixture
+def offline_graph() -> Iterator[MagicMock]:
+    """A DataHubGraph that never touches the network and has no schema."""
+    with patch("datahub.cli.datapack.loader.DataHubGraph") as graph_cls:
+        graph_cls.return_value.get_entity_aspect_specs.return_value = None
+        graph_cls.return_value.exists.return_value = False
+        yield graph_cls
+
+
+class TestPackWideReferentialIntegrity:
+    def test_reference_defined_in_another_file_is_not_dangling(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        source = tmp_path / "pack.json"
-        source.write_text(
-            json.dumps(
-                [
-                    {
-                        "aspectName": "certification",
-                        "aspect": {
-                            "json": {
-                                "current": {
-                                    "certified": {
-                                        "time": 0,
-                                        "actor": "urn:li:corpuser:datahub",
-                                    }
-                                },
-                                "lastModified": {
-                                    "time": 0,
-                                    "actor": "urn:li:corpuser:datahub",
-                                },
-                            }
-                        },
-                    },
-                    {
-                        "aspectName": "datasetProperties",
-                        "aspect": {
-                            "json": {
-                                "name": "kept",
-                                "actor": "urn:li:corpuser:datahub",
-                            }
-                        },
-                    },
-                ]
-            )
+        parent = _write_json(
+            tmp_path / "domains.json",
+            [_mcp("urn:li:domain:parent", "domainKey", {"id": "parent"})],
+        )
+        child = _write_json(
+            tmp_path / "children.json",
+            [
+                _mcp(
+                    "urn:li:domain:child",
+                    "domainProperties",
+                    {"name": "Child", "parentDomain": "urn:li:domain:parent"},
+                )
+            ],
         )
 
-        rewritten = attribute_certifications(source, "urn:li:corpuser:admin")
+        _check_referential_integrity([IndexFileEntry(parent), IndexFileEntry(child)])
 
-        assert rewritten != source
-        data = json.loads(rewritten.read_text())
-        certification = data[0]["aspect"]["json"]
-        assert certification["lastModified"]["actor"] == "urn:li:corpuser:admin"
-        assert certification["current"]["certified"]["actor"] == "urn:li:corpuser:admin"
-        assert data[1]["aspect"]["json"]["actor"] == "urn:li:corpuser:datahub"
-        assert attribute_certifications(rewritten, "urn:li:corpuser:admin") == rewritten
+        assert "dangling" not in capsys.readouterr().out
+
+    def test_missing_reference_in_earlier_file_is_reported(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        first = _write_json(
+            tmp_path / "first.json",
+            [
+                _mcp(
+                    "urn:li:domain:child",
+                    "domainProperties",
+                    {"name": "Child", "parentDomain": "urn:li:domain:missing"},
+                )
+            ],
+        )
+        last = _write_json(
+            tmp_path / "last.json",
+            [_mcp("urn:li:domain:other", "domainKey", {"id": "other"})],
+        )
+
+        _check_referential_integrity([IndexFileEntry(first), IndexFileEntry(last)])
+
+        assert "urn:li:domain:missing" in capsys.readouterr().out
+
+    def test_reference_inside_serialized_aspect_is_checked(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        record = {
+            "entityType": "dataProduct",
+            "entityUrn": "urn:li:dataProduct:orders",
+            "aspectName": "ownership",
+            "aspect": {
+                "value": json.dumps(
+                    {"owners": [{"owner": "urn:li:corpuser:nobody", "type": "NONE"}]}
+                ),
+                "contentType": "application/json",
+            },
+        }
+        path = _write_json(tmp_path / "data.json", [record])
+
+        _check_referential_integrity([IndexFileEntry(path)])
+
+        assert "urn:li:corpuser:nobody" in capsys.readouterr().out
+
+    def test_invalid_json_names_the_file(self, tmp_path: pathlib.Path) -> None:
+        bad = tmp_path / "abc123.json"
+        bad.write_text("[{not json")
+
+        with pytest.raises(click.ClickException) as exc_info:
+            _check_referential_integrity(
+                [IndexFileEntry(bad, source_name="02-datasets.json")]
+            )
+
+        assert "02-datasets.json" in exc_info.value.message
+
+
+def _mce(
+    urn: str, aspects: List[object], system_metadata: Optional[Dict[str, object]] = None
+) -> Dict[str, object]:
+    record: Dict[str, object] = {
+        "proposedSnapshot": {
+            "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
+                "urn": urn,
+                "aspects": aspects,
+            }
+        }
+    }
+    if system_metadata is not None:
+        record["systemMetadata"] = system_metadata
+    return record
+
+
+DATASET_A = "urn:li:dataset:(urn:li:dataPlatform:hive,a,PROD)"
+DATASET_B = "urn:li:dataset:(urn:li:dataPlatform:hive,b,PROD)"
+
+
+class TestMceRecords:
+    def _ownership(self, owner: str) -> Dict[str, object]:
+        return {
+            "com.linkedin.pegasus2avro.common.Ownership": {
+                "owners": [{"owner": owner, "type": "DATAOWNER"}]
+            }
+        }
+
+    def test_reference_check_reads_snapshots(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        mces = _write_json(
+            tmp_path / "mce.json",
+            [
+                _mce(DATASET_A, [self._ownership("urn:li:corpuser:nobody")]),
+                _mce("urn:li:corpuser:jdoe", []),
+            ],
+        )
+        # An MCP file that references an entity only the MCE file defines.
+        mcps = _write_json(
+            tmp_path / "mcp.json",
+            [
+                _mcp(
+                    DATASET_B,
+                    "upstreamLineage",
+                    {"upstreams": [{"dataset": DATASET_A}]},
+                )
+            ],
+        )
+
+        _check_referential_integrity([IndexFileEntry(mces), IndexFileEntry(mcps)])
+
+        output = capsys.readouterr().out
+        assert "urn:li:corpuser:nobody" in output
+        assert DATASET_A not in output
+
+    def test_stale_system_metadata_is_removed(self, tmp_path: pathlib.Path) -> None:
+        path = _write_json(
+            tmp_path / "mce.json",
+            [_mce(DATASET_A, [], {"runId": "old", "lastObserved": 5})],
+        )
+        work_dir = tmp_path / "work"
+        work_dir.mkdir()
+
+        result = _prepare_file(
+            IndexFileEntry(path),
+            _FilePreparation(specs=None, delta_ms=None, writer=None),
+            work_dir,
+        )
+
+        assert json.loads(result.read_text())[0]["systemMetadata"] == {
+            "lastObserved": 5
+        }
+
+    @patch(
+        "datahub.cli.datapack.loader._probe_server",
+        return_value=_ServerProbe(reachable=False),
+    )
+    def test_dry_run_counts_snapshot_entities(
+        self,
+        mock_probe: MagicMock,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = _write_json(
+            tmp_path / "mce.json",
+            [
+                _mce(DATASET_A, [], {"runId": "old"}),
+                _mce(DATASET_B, []),
+                _mce("urn:li:corpuser:jdoe", []),
+            ],
+        )
+        with (
+            # The dry run looks up the pack's load record.
+            patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path / "loads")),
+            patch(
+                "datahub.cli.datapack.loader.load_client_config",
+                return_value=DatahubClientConfig(server="http://localhost:8080"),
+            ),
+        ):
+            load_pack_into_datahub(
+                DataPackInfo(name="mce", description="t", url="https://x/mce.json"),
+                [IndexFileEntry(path)],
+                dry_run=True,
+            )
+
+        output = capsys.readouterr().out
+        assert "dataset: 2 entities" in output
+        assert "corpuser: 1 entities" in output
+        assert "1 records carry stale systemMetadata" in output
+
+
+@pytest.mark.usefixtures("offline_graph")
+class TestSanitizeSystemMetadata:
+    def test_strips_server_bookkeeping_and_keeps_pack_fields(self) -> None:
+        record = _mcp("urn:li:tag:pii", "tagKey", {"name": "pii"})
+        record["systemMetadata"] = {
+            "lastObserved": 1700000000000,
+            "runId": "old-run",
+            "lastRunId": "older-run",
+            "version": "7",
+            "properties": {
+                "sampleData": "true",
+                "telemetryTraceId": "00000000000000000000000000000001",
+                "telemetryQueueSpanId": "0000000000000001",
+                "isNoOp": "false",
+                "clientId": "example-client",
+            },
+        }
+
+        assert _strip_stale_system_metadata(record)
+        assert record["systemMetadata"] == {
+            "lastObserved": 1700000000000,
+            "properties": {"sampleData": "true"},
+        }
+
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_ingest_sends_sanitized_records(
+        self, mock_run: MagicMock, tmp_path: pathlib.Path
+    ) -> None:
+        record = _mcp("urn:li:tag:pii", "tagKey", {"name": "pii"})
+        record["systemMetadata"] = {
+            "properties": {"telemetryTraceId": "abc", "sampleData": "true"}
+        }
+        path = _write_json(tmp_path / "data.json", [record])
+        sent = _capture_sent(mock_run)
+
+        ingest_datapack_file_entries(
+            DataPackInfo(name="p", description="t", url="https://example.com/x.json"),
+            [IndexFileEntry(path, wait_for_completion=True)],
+            "run-1",
+            client_config=DatahubClientConfig(server="http://localhost:8080"),
+            log_progress=False,
+        )
+
+        assert sent[0][0]["systemMetadata"] == {"properties": {"sampleData": "true"}}
+
+
+class TestReferenceTimestampResolution:
+    def _index_pack(
+        self,
+        tmp_path: pathlib.Path,
+        index_reference: object,
+        registry_reference: Optional[int] = None,
+    ) -> tuple[DataPackInfo, List[IndexFileEntry]]:
+        _write_json(
+            tmp_path / "data.json",
+            [_mcp("urn:li:tag:pii", "tagKey", {"name": "pii"})],
+        )
+        index: Dict[str, object] = {"version": "1", "files": ["data.json"]}
+        if index_reference is not None:
+            index["reference_timestamp"] = index_reference
+        index_file = _write_json(tmp_path / "index.json", index)
+        pack = DataPackInfo(
+            name="adhoc",
+            description="t",
+            url=f"file://{index_file}",
+            reference_timestamp=registry_reference,
+        )
+        return pack, download_pack(pack)
+
+    @pytest.mark.parametrize(
+        "registry_reference, override, expected",
+        [
+            pytest.param(None, None, 1_000, id="index"),
+            pytest.param(2_000, None, 2_000, id="registry-wins-over-index"),
+            pytest.param(2_000, 3_000, 3_000, id="flag-wins"),
+            # 0 is not a capture time; shifting from it would move data decades.
+            pytest.param(0, None, 1_000, id="registry-zero-is-unset"),
+        ],
+    )
+    def test_reference_precedence(
+        self,
+        registry_reference: Optional[int],
+        override: Optional[int],
+        expected: int,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        with patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")):
+            pack, entries = self._index_pack(tmp_path, 1_000, registry_reference)
+            assert _resolve_reference_timestamp(pack, entries, override) == expected
+
+    def test_non_integer_index_value_warns(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")):
+            pack, entries = self._index_pack(tmp_path, "2025-01-01")
+            assert _resolve_reference_timestamp(pack, entries) is None
+
+        assert "ignoring reference_timestamp='2025-01-01'" in capsys.readouterr().out
+
+    @pytest.mark.usefixtures("offline_graph")
+    @patch("datahub.cli.datapack.loader._run_pipeline_for_file")
+    def test_as_of_without_reference_warns(
+        self,
+        mock_run: MagicMock,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        with patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")):
+            pack, entries = self._index_pack(tmp_path, index_reference=None)
+            ingest_datapack_file_entries(
+                pack,
+                entries,
+                "run-1",
+                client_config=DatahubClientConfig(server="http://localhost:8080"),
+                as_of=datetime(2024, 6, 1, tzinfo=timezone.utc),
+                log_progress=False,
+            )
+
+        assert "Warning: the as-of time is ignored" in capsys.readouterr().out
+        # Nothing to rewrite, so the cached file itself is ingested.
+        mock_run.assert_called_once()
+        assert mock_run.call_args.args[0] == entries[0].path
+
+
+class TestNumericIndexVersion:
+    def test_numeric_version_is_cached_and_matched(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _write_json(tmp_path / "data.json", [{"entityType": "dataset"}])
+        index_file = _write_json(
+            tmp_path / "index.json", {"version": 3, "files": ["data.json"]}
+        )
+        pack = DataPackInfo(name="numeric", description="t", url=f"file://{index_file}")
+
+        with patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")):
+            download_pack(pack)
+            capsys.readouterr()
+            download_pack(pack)
+
+        assert "Using cached pack (version 3)" in capsys.readouterr().out
+
+
+SERVER_A = "http://gms-a:8080"
+SERVER_B = "http://gms-b:8080"
+
+
+def _rollback_response(status_code: int, body: Dict[str, object]) -> MagicMock:
+    response = MagicMock()
+    response.status_code = status_code
+    response.json.return_value = body
+    return response
+
+
+class TestFailedLoadRecord:
+    @pytest.fixture(autouse=True)
+    def _isolate(self, tmp_path: pathlib.Path) -> Iterator[None]:
+        with (
+            patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path / "loads")),
+            patch(
+                "datahub.cli.datapack.loader.load_client_config",
+                return_value=DatahubClientConfig(server=SERVER_A),
+            ),
+        ):
+            yield
+
+    def _pack(self) -> DataPackInfo:
+        return DataPackInfo(
+            name="demo", description="t", url="https://example.com/data.json"
+        )
+
+    def _graph(self, server: str) -> MagicMock:
+        graph = MagicMock()
+        graph.config.server = server
+        return graph
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(RuntimeError("trace verification failed"), id="error"),
+            pytest.param(KeyboardInterrupt(), id="interrupted"),
+        ],
+    )
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.loader._generate_run_id")
+    def test_failed_reload_stays_unloadable(
+        self,
+        mock_run_id: MagicMock,
+        mock_ingest: MagicMock,
+        error: BaseException,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        entries = [IndexFileEntry(_write_json(tmp_path / "data.json", []))]
+        mock_run_id.return_value = "run-1"
+        load_pack_into_datahub(self._pack(), entries)
+
+        mock_run_id.return_value = "run-2"
+        mock_ingest.side_effect = error
+        with pytest.raises(type(error)):
+            load_pack_into_datahub(self._pack(), entries)
+
+        record = get_load_record("demo")
+        assert record is not None
+        assert record.status == LoadStatus.FAILED
+        assert [run.run_id for run in record.all_runs] == ["run-1"]
+        assert record.server == SERVER_A
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.loader._generate_run_id")
+    def test_reload_reuses_the_run_of_its_server(
+        self,
+        mock_run_id: MagicMock,
+        mock_ingest: MagicMock,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        # GMS restamps unchanged rows with a new run ID without updating the
+        # index rollback reads, so a second run ID would make both loads
+        # impossible to roll back.
+        entries = [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
+        for run_id, server in (
+            ("run-a", SERVER_A),
+            ("run-b", SERVER_B),
+            ("run-a2", SERVER_A),
+        ):
+            mock_run_id.return_value = run_id
+            with patch(
+                "datahub.cli.datapack.loader.load_client_config",
+                return_value=DatahubClientConfig(server=server),
+            ):
+                load_pack_into_datahub(self._pack(), entries)
+
+        assert [c.args[2] for c in mock_ingest.call_args_list] == [
+            "run-a",
+            "run-b",
+            "run-a",
+        ]
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-a", "run-b"]
+        assert record.server == SERVER_A
+        assert record.status == LoadStatus.COMPLETE
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    def test_soft_unload_keeps_the_run_for_hard_unload_and_reload(
+        self, mock_ingest: MagicMock, tmp_path: pathlib.Path
+    ) -> None:
+        save_load_record(self._pack(), "run-1", server=SERVER_A)
+        with (
+            patch(
+                "datahub.cli.datapack.loader.DataHubGraph",
+                return_value=self._graph(SERVER_A),
+            ),
+            patch(
+                "datahub.cli.cli_utils.post_rollback_endpoint",
+                return_value=([], 1, 1, 1, 0, []),
+            ) as mock_rollback,
+        ):
+            unload_pack("demo")
+            record = get_load_record("demo")
+            assert record is not None
+            assert record.status == LoadStatus.SOFT_UNLOADED
+
+            # Keys of soft-deleted entities still carry run-1.
+            load_pack_into_datahub(
+                self._pack(), [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
+            )
+            assert mock_ingest.call_args.args[2] == "run-1"
+
+            unload_pack("demo", hard=True)
+
+        assert [c.args[2] for c in mock_rollback.call_args_list] == [
+            {"runId": "run-1", "dryRun": False, "safe": True},
+            {"runId": "run-1", "dryRun": False, "safe": False},
+        ]
+        assert get_load_record("demo") is None
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.loader._generate_run_id", return_value="run-1")
+    def test_record_exists_while_ingest_runs(
+        self,
+        mock_run_id: MagicMock,
+        mock_ingest: MagicMock,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        seen: List[Optional[LoadStatus]] = []
+
+        def _ingest(*args: object, **kwargs: object) -> None:
+            record = get_load_record("demo")
+            seen.append(record.status if record else None)
+
+        mock_ingest.side_effect = _ingest
+        load_pack_into_datahub(
+            self._pack(), [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
+        )
+
+        assert seen == [LoadStatus.IN_PROGRESS]
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.loader._generate_run_id", return_value="run-1")
+    def test_concurrent_load_keeps_the_other_run(
+        self,
+        mock_run_id: MagicMock,
+        mock_ingest: MagicMock,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        def _ingest(*args: object, **kwargs: object) -> None:
+            # Another load of the same pack records its run meanwhile.
+            save_load_record(self._pack(), "run-other", server=SERVER_A)
+
+        mock_ingest.side_effect = _ingest
+        load_pack_into_datahub(
+            self._pack(), [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
+        )
+
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-1", "run-other"]
+
+    def test_unload_rolls_back_every_recorded_run(self) -> None:
+        save_load_record(self._pack(), "run-1", server=SERVER_A)
+        save_load_record(
+            self._pack(), "run-2", status=LoadStatus.FAILED, server=SERVER_A
+        )
+        with (
+            patch(
+                "datahub.cli.datapack.loader.DataHubGraph",
+                return_value=self._graph(SERVER_A),
+            ),
+            patch(
+                "datahub.cli.cli_utils.post_rollback_endpoint",
+                return_value=([], 1, 1, 1, 0, []),
+            ) as mock_rollback,
+        ):
+            unload_pack("demo", hard=True)
+
+        rolled_back = [c.args[2]["runId"] for c in mock_rollback.call_args_list]
+        assert rolled_back == ["run-2", "run-1"]
+        assert get_load_record("demo") is None
+
+    @patch("datahub.cli.datapack.loader.ingest_datapack_file_entries")
+    @patch("datahub.cli.datapack.loader._generate_run_id")
+    def test_unload_only_rolls_back_runs_of_its_server(
+        self,
+        mock_run_id: MagicMock,
+        mock_ingest: MagicMock,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        entries = [IndexFileEntry(_write_json(tmp_path / "d.json", []))]
+        for run_id, server in (("run-a", SERVER_A), ("run-b", SERVER_B)):
+            mock_run_id.return_value = run_id
+            with patch(
+                "datahub.cli.datapack.loader.load_client_config",
+                return_value=DatahubClientConfig(server=server),
+            ):
+                load_pack_into_datahub(self._pack(), entries)
+
+        with (
+            patch(
+                "datahub.cli.datapack.loader.load_client_config",
+                return_value=DatahubClientConfig(server=SERVER_B),
+            ),
+            patch(
+                "datahub.cli.datapack.loader.DataHubGraph",
+                return_value=self._graph(SERVER_B),
+            ),
+            patch(
+                "datahub.cli.cli_utils.post_rollback_endpoint",
+                return_value=([], 1, 1, 1, 0, []),
+            ) as mock_rollback,
+        ):
+            unload_pack("demo", hard=True)
+
+        assert [c.args[2]["runId"] for c in mock_rollback.call_args_list] == ["run-b"]
+        assert "Skipping 1 run(s) loaded into another server: run-a" in (
+            capsys.readouterr().out
+        )
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-a"]
+        assert record.server == SERVER_A
+
+    def test_unload_warns_about_a_load_in_progress(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        save_load_record(
+            self._pack(), "run-1", status=LoadStatus.IN_PROGRESS, server=SERVER_A
+        )
+
+        unload_pack("demo", dry_run=True)
+
+        output = capsys.readouterr().out
+        assert "recorded as in progress" in output
+        assert "would rollback run_id=run-1" in output
+
+    def test_failed_rollback_fails_the_command_and_keeps_remaining_runs(
+        self,
+    ) -> None:
+        save_load_record(self._pack(), "run-1", server=SERVER_A)
+        save_load_record(self._pack(), "run-2", server=SERVER_A)
+        graph = self._graph(SERVER_A)
+        # The real failure path: parse_run_restli_response calls exit().
+        graph._session.post.side_effect = [
+            _rollback_response(200, {"value": {"aspectRowSummaries": []}}),
+            _rollback_response(500, {"message": "gms down"}),
+        ]
+        with (
+            patch("datahub.cli.datapack.loader.DataHubGraph", return_value=graph),
+            pytest.raises(click.ClickException, match="run-1"),
+        ):
+            unload_pack("demo", hard=True)
+
+        record = get_load_record("demo")
+        assert record is not None
+        assert [run.run_id for run in record.all_runs] == ["run-1"]
+
+
+class TestDryRun:
+    @pytest.fixture(autouse=True)
+    def _isolate(self, tmp_path: pathlib.Path) -> Iterator[None]:
+        with (
+            patch("datahub.cli.datapack.loader.LOADS_DIR", str(tmp_path / "loads")),
+            patch("datahub.cli.datapack.loader.CACHE_DIR", str(tmp_path / "cache")),
+            patch(
+                "datahub.cli.datapack.loader.load_client_config",
+                return_value=DatahubClientConfig(server="http://localhost:8080"),
+            ),
+        ):
+            yield
+
+    def _pack(self, reference_timestamp: Optional[int] = None) -> DataPackInfo:
+        return DataPackInfo(
+            name="demo",
+            description="t",
+            url="https://example.com/data.json",
+            reference_timestamp=reference_timestamp,
+        )
+
+    @patch("datahub.cli.datapack.loader._probe_server")
+    def test_reports_counts_drops_and_shift_without_writing(
+        self,
+        mock_probe: MagicMock,
+        offline_graph: MagicMock,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        mock_probe.return_value = _ServerProbe(
+            reachable=True,
+            specs=EntityAspectSpecs(entity_aspects={"dataset": {"status"}}),
+        )
+        path = _write_json(
+            tmp_path / "data.json",
+            [
+                _mcp("urn:li:dataset:a", "status", {"removed": False}),
+                _mcp("urn:li:dataset:b", "status", {"removed": False}),
+                _mcp("urn:li:dataset:b", "cloudOnly", {}),
+            ],
+        )
+        before = path.read_text()
+
+        with (
+            patch("datahub.cli.datapack.loader._resolve_refs_on_server") as refs,
+            patch("datahub.cli.datapack.loader._run_pipeline_for_file") as mock_run,
+            patch("datahub.ingestion.run.pipeline.Pipeline.create") as mock_pipeline,
+            patch("datahub.cli.datapack.loader._write_load_record") as mock_record,
+        ):
+            refs.return_value = _ServerRefCheck(dangling={}, resolved=0)
+            load_pack_into_datahub(
+                self._pack(reference_timestamp=1_000),
+                [IndexFileEntry(path)],
+                dry_run=True,
+                as_of=datetime(1970, 1, 2, tzinfo=timezone.utc),
+            )
+
+        output = capsys.readouterr().out
+        assert "3 records" in output
+        assert "dataset: 2 entities" in output
+        assert "dataset/cloudOnly: 1" in output
+        assert f"delta={86_400_000 - 1_000} ms" in output
+        # No write of any kind: no pipeline, no direct emit, no load record,
+        # and the pack file is untouched.
+        mock_run.assert_not_called()
+        mock_pipeline.assert_not_called()
+        mock_record.assert_not_called()
+        graph = offline_graph.return_value
+        for write in ("emit", "emit_mcp", "emit_mcps", "emit_mce"):
+            getattr(graph, write).assert_not_called()
+        assert path.read_text() == before
+        assert get_load_record("demo") is None
+
+    @patch("datahub.cli.datapack.loader._resolve_refs_on_server")
+    @patch(
+        "datahub.cli.datapack.loader._probe_server",
+        return_value=_ServerProbe(reachable=False),
+    )
+    def test_unreachable_server_still_runs_local_checks(
+        self,
+        mock_probe: MagicMock,
+        mock_server_refs: MagicMock,
+        tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = _write_json(
+            tmp_path / "data.json",
+            [
+                _mcp(
+                    "urn:li:domain:child",
+                    "domainProperties",
+                    {"name": "c", "parentDomain": "urn:li:domain:missing"},
+                )
+            ],
+        )
+
+        load_pack_into_datahub(self._pack(), [IndexFileEntry(path)], dry_run=True)
+
+        output = capsys.readouterr().out
+        assert "unreachable" in output
+        assert "urn:li:domain:missing" in output
+        mock_server_refs.assert_not_called()
+
+    @patch(
+        "datahub.cli.datapack.loader._probe_server",
+        return_value=_ServerProbe(reachable=False),
+    )
+    def test_invalid_json_fails_dry_run(
+        self, mock_probe: MagicMock, tmp_path: pathlib.Path
+    ) -> None:
+        bad = tmp_path / "bad.json"
+        bad.write_text("{oops")
+
+        with pytest.raises(click.ClickException):
+            load_pack_into_datahub(
+                self._pack(),
+                [IndexFileEntry(bad, source_name="02-bad.json")],
+                dry_run=True,
+            )
