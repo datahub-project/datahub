@@ -86,6 +86,16 @@ class DemoDataConfig(ConfigModel):
             "on top of env/~/.datahubenv or the localhost quickstart default."
         ),
     )
+    rename_colliding_properties: bool = Field(
+        default=True,
+        description=(
+            "If true, a structured property of the pack whose search field is "
+            "still in the index after an earlier delete (for example by an "
+            "unload) is created under a new URN, `<id>_reload<N>`, and the pack's "
+            "references are rewritten to it. If false, the load fails instead "
+            "until the indices are rebuilt."
+        ),
+    )
 
 
 @platform_name("Demo Data")
@@ -149,6 +159,7 @@ class DemoDataSource(Source):
             no_time_shift=config.no_time_shift,
             as_of=as_of_dt,
             log_progress=False,
+            rename_colliding_properties=config.rename_colliding_properties,
         )
 
         # Outer pipeline sink is unused; datapack ingest already completed above.
