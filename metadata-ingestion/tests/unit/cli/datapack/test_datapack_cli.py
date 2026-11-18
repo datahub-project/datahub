@@ -55,8 +55,10 @@ class TestInfoCommand:
     def test_info_known_pack(self) -> None:
         runner = CliRunner()
         with (
-            patch("datahub.cli.datapack.loader.is_cached", return_value=False),
-            patch("datahub.cli.datapack.loader.get_load_record", return_value=None),
+            patch("datahub.cli.datapack.datapack_cli.is_cached", return_value=False),
+            patch(
+                "datahub.cli.datapack.datapack_cli.get_load_record", return_value=None
+            ),
         ):
             result = runner.invoke(datapack, ["info", "bootstrap"])
         assert result.exit_code == 0
@@ -74,8 +76,10 @@ class TestInfoCommand:
         )
         runner = CliRunner()
         with (
-            patch("datahub.cli.datapack.loader.is_cached", return_value=True),
-            patch("datahub.cli.datapack.loader.get_load_record", return_value=record),
+            patch("datahub.cli.datapack.datapack_cli.is_cached", return_value=True),
+            patch(
+                "datahub.cli.datapack.datapack_cli.get_load_record", return_value=record
+            ),
         ):
             result = runner.invoke(datapack, ["info", "bootstrap"])
         assert result.exit_code == 0
@@ -85,8 +89,10 @@ class TestInfoCommand:
     def test_info_shows_reference_time(self) -> None:
         runner = CliRunner()
         with (
-            patch("datahub.cli.datapack.loader.is_cached", return_value=False),
-            patch("datahub.cli.datapack.loader.get_load_record", return_value=None),
+            patch("datahub.cli.datapack.datapack_cli.is_cached", return_value=False),
+            patch(
+                "datahub.cli.datapack.datapack_cli.get_load_record", return_value=None
+            ),
         ):
             result = runner.invoke(datapack, ["info", "bootstrap"])
         assert result.exit_code == 0
@@ -100,10 +106,10 @@ class TestInfoCommand:
 
 
 class TestLoadCommand:
-    @patch("datahub.cli.datapack.loader.load_pack_into_datahub")
-    @patch("datahub.cli.datapack.loader.download_pack")
-    @patch("datahub.cli.datapack.loader.check_version_compatibility")
-    @patch("datahub.cli.datapack.loader.check_trust")
+    @patch("datahub.cli.datapack.datapack_cli.load_pack_into_datahub")
+    @patch("datahub.cli.datapack.datapack_cli.download_pack")
+    @patch("datahub.cli.datapack.datapack_cli.check_version_compatibility")
+    @patch("datahub.cli.datapack.datapack_cli.check_trust")
     def test_load_dry_run(
         self,
         mock_trust: MagicMock,
@@ -127,10 +133,10 @@ class TestLoadCommand:
         assert result.exit_code != 0
         assert "Unknown data pack" in result.output
 
-    @patch("datahub.cli.datapack.loader.load_pack_into_datahub")
-    @patch("datahub.cli.datapack.loader.download_pack")
-    @patch("datahub.cli.datapack.loader.check_version_compatibility")
-    @patch("datahub.cli.datapack.loader.check_trust")
+    @patch("datahub.cli.datapack.datapack_cli.load_pack_into_datahub")
+    @patch("datahub.cli.datapack.datapack_cli.download_pack")
+    @patch("datahub.cli.datapack.datapack_cli.check_version_compatibility")
+    @patch("datahub.cli.datapack.datapack_cli.check_trust")
     def test_load_custom_url_sets_custom_trust(
         self,
         mock_trust: MagicMock,
@@ -159,10 +165,10 @@ class TestLoadCommand:
         pack_arg = call_args[0][0]
         assert pack_arg.trust.value == "custom"
 
-    @patch("datahub.cli.datapack.loader.load_pack_into_datahub")
-    @patch("datahub.cli.datapack.loader.download_pack")
-    @patch("datahub.cli.datapack.loader.check_version_compatibility")
-    @patch("datahub.cli.datapack.loader.check_trust")
+    @patch("datahub.cli.datapack.datapack_cli.load_pack_into_datahub")
+    @patch("datahub.cli.datapack.datapack_cli.download_pack")
+    @patch("datahub.cli.datapack.datapack_cli.check_version_compatibility")
+    @patch("datahub.cli.datapack.datapack_cli.check_trust")
     def test_load_passes_time_shift_flags(
         self,
         mock_trust: MagicMock,
@@ -183,7 +189,7 @@ class TestLoadCommand:
 
 
 class TestUnloadCommand:
-    @patch("datahub.cli.datapack.loader.unload_pack")
+    @patch("datahub.cli.datapack.datapack_cli.unload_pack")
     def test_unload_calls_unload_pack(self, mock_unload: MagicMock) -> None:
         runner = CliRunner()
         result = runner.invoke(datapack, ["unload", "bootstrap"])
@@ -192,7 +198,7 @@ class TestUnloadCommand:
             pack_name="bootstrap", hard=False, dry_run=False
         )
 
-    @patch("datahub.cli.datapack.loader.unload_pack")
+    @patch("datahub.cli.datapack.datapack_cli.unload_pack")
     def test_unload_hard_flag(self, mock_unload: MagicMock) -> None:
         runner = CliRunner()
         result = runner.invoke(datapack, ["unload", "bootstrap", "--hard"])
@@ -201,7 +207,7 @@ class TestUnloadCommand:
             pack_name="bootstrap", hard=True, dry_run=False
         )
 
-    @patch("datahub.cli.datapack.loader.unload_pack")
+    @patch("datahub.cli.datapack.datapack_cli.unload_pack")
     def test_unload_dry_run(self, mock_unload: MagicMock) -> None:
         runner = CliRunner()
         result = runner.invoke(datapack, ["unload", "bootstrap", "--dry-run"])
@@ -212,7 +218,9 @@ class TestUnloadCommand:
 
     def test_unload_no_record_shows_error(self) -> None:
         runner = CliRunner()
-        with patch("datahub.cli.datapack.loader.get_load_record", return_value=None):
+        with patch(
+            "datahub.cli.datapack.datapack_cli.get_load_record", return_value=None
+        ):
             result = runner.invoke(datapack, ["unload", "nonexistent"])
         assert result.exit_code != 0
         assert "No load record" in result.output
