@@ -46,6 +46,7 @@ def test_graphql_entity_types() -> None:
         "dataProduct": "DATA_PRODUCT",
         "dataHubExecutionRequest": "EXECUTION_REQUEST",
         "document": "DOCUMENT",
+        "ownershipType": "CUSTOM_OWNERSHIP_TYPE",
     }
 
     for entity_type, graphql_type in known_mappings.items():
