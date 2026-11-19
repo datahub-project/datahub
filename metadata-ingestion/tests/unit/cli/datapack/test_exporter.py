@@ -464,6 +464,14 @@ def test_reference_timestamp_uses_the_loaders_shift_rules() -> None:
     assert derive_reference_timestamp(records) == 9
     assert derive_reference_timestamp([{"aspect": {"json": {"name": "x"}}}]) is None
 
+    # A newest timestamp held only by an aspect-scoped field still counts, or
+    # the loader would shift that field past the target time.
+    summary: Dict[str, object] = {
+        "aspectName": "assertionRunSummary",
+        "aspect": {"json": {"lastPassedAtMillis": 11}},
+    }
+    assert derive_reference_timestamp([*records, summary]) == 11
+
 
 def _write(
     result: ExportResult, out: pathlib.Path, version: Optional[str] = None

@@ -1,8 +1,12 @@
 """Tests for the time-shift utility."""
 
 import json
+from typing import Dict
 
-from datahub.cli.datapack.time_shift import _walk_and_shift
+from datahub.cli.datapack.time_shift import (
+    _walk_and_shift,
+    iter_shifted_timestamps,
+)
 
 ONE_DAY_MS = 86400 * 1000
 
@@ -108,3 +112,123 @@ class TestSerializedAspectShift:
         }
         result = _walk_and_shift(record, delta_ms=500)
         assert result["aspect"]["value"] == '{"lastObserved": 1000}'
+
+
+def _mcp(aspect_name: str, payload: Dict[str, object]) -> Dict[str, object]:
+    return {
+        "entityUrn": "urn:li:assertion:a1",
+        "aspectName": aspect_name,
+        "aspect": {"json": payload},
+    }
+
+
+class TestAspectTimestampPaths:
+    def test_assertion_summary_moves_with_its_run_events(self) -> None:
+        runs = [(1000, "SUCCESS"), (2000, "FAILURE"), (3000, "SUCCESS")]
+        records = [
+            _mcp(
+                "assertionRunEvent",
+                {"timestampMillis": ts, "result": {"type": outcome}},
+            )
+            for ts, outcome in runs
+        ]
+        records.append(
+            _mcp(
+                "assertionRunSummary",
+                {"lastPassedAtMillis": 3000, "lastFailedAtMillis": 2000},
+            )
+        )
+
+        shifted = _walk_and_shift(records, delta_ms=ONE_DAY_MS)
+
+        def newest(outcome: str) -> int:
+            return max(
+                r["aspect"]["json"]["timestampMillis"]
+                for r in shifted[:-1]
+                if r["aspect"]["json"]["result"]["type"] == outcome
+            )
+
+        summary = shifted[-1]["aspect"]["json"]
+        assert summary["lastPassedAtMillis"] == newest("SUCCESS")
+        assert summary["lastFailedAtMillis"] == newest("FAILURE")
+
+    def test_durations_and_offsets_stay_put(self) -> None:
+        run = _mcp(
+            "dataProcessInstanceRunEvent",
+            {"timestampMillis": 5000, "durationMillis": 4000},
+        )
+        freshness = _mcp(
+            "assertionInfo",
+            {"freshnessAssertion": {"schedule": {"cron": {"windowStartOffsetMs": 60}}}},
+        )
+
+        shifted = _walk_and_shift([run, freshness], delta_ms=ONE_DAY_MS)
+
+        assert shifted[0]["aspect"]["json"] == {
+            "timestampMillis": 5000 + ONE_DAY_MS,
+            "durationMillis": 4000,
+        }
+        assert shifted[1] == freshness
+
+    def test_field_name_is_matched_per_aspect(self) -> None:
+        incidents = _mcp(
+            "incidentsSummary",
+            {"activeIncidentDetails": [{"createdAt": 1000, "type": "OPERATIONAL"}]},
+        )
+        # createdAt is an instant here too, but the internal token aspect is
+        # not in the table, so the same name does not move.
+        token = _mcp("dataHubAccessTokenInfo", {"createdAt": 1000})
+
+        shifted = _walk_and_shift([incidents, token], delta_ms=500)
+
+        details = shifted[0]["aspect"]["json"]["activeIncidentDetails"]
+        assert details[0]["createdAt"] == 1500
+        assert shifted[1]["aspect"]["json"]["createdAt"] == 1000
+
+    def test_serialized_aspect_value_and_mce_snapshot(self) -> None:
+        serialized = {
+            "aspectName": "assertionRunSummary",
+            "aspect": {
+                "contentType": "application/json",
+                "value": json.dumps({"lastErroredAtMillis": 1000}),
+            },
+        }
+        mce = {
+            "proposedSnapshot": {
+                "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
+                    "urn": "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)",
+                    "aspects": [
+                        {
+                            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
+                                "created": {"time": 1000},
+                                "customProperties": {"created": "1000"},
+                            }
+                        },
+                        {
+                            "com.linkedin.pegasus2avro.common.Deprecation": {
+                                "deprecated": True,
+                                "decommissionTime": 1000,
+                                "note": "",
+                                "actor": "urn:li:corpuser:a",
+                            }
+                        },
+                    ],
+                }
+            }
+        }
+
+        shifted = _walk_and_shift([serialized, mce], delta_ms=500)
+
+        assert json.loads(shifted[0]["aspect"]["value"]) == {
+            "lastErroredAtMillis": 1500
+        }
+        snapshot = shifted[1]["proposedSnapshot"][
+            "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot"
+        ]
+        properties, deprecation = (
+            next(iter(aspect.values())) for aspect in snapshot["aspects"]
+        )
+        assert properties["created"] == {"time": 1500}
+        assert properties["customProperties"] == {"created": "1000"}
+        assert deprecation["decommissionTime"] == 1500
+        assert list(iter_shifted_timestamps([serialized, mce])) == [1000, 1000, 1000]
