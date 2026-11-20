@@ -394,6 +394,37 @@ def test_emit_batch_wrapper_uses_resolved_emit_mode():
     )
 
 
+def test_failed_batch_reports_each_record_under_its_own_urn():
+    """Every record of a failed async batch receives the same exception object."""
+    from concurrent.futures import Future
+
+    from datahub.configuration.common import OperationalError
+    from datahub.ingestion.api.common import RecordEnvelope
+    from datahub.ingestion.sink.datahub_rest import DataHubRestSinkReport
+
+    sink = DatahubRestSink.__new__(DatahubRestSink)
+    sink.report = DataHubRestSinkReport()
+    sink.treat_errors_as_warnings = False
+    error = OperationalError("rejected", {"message": "Invalid format", "status": 400})
+    callback = MagicMock()
+
+    urns = ["urn:li:dataset:(urn:li:dataPlatform:foo,a,PROD)", "urn:li:tag:b"]
+    for urn in urns:
+        future: Future = Future()
+        future.set_exception(error)
+        sink.report.pending_requests += 1
+        envelope = RecordEnvelope(
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=models.StatusClass(removed=False)
+            ),
+            metadata={},
+        )
+        sink._write_done_callback(envelope, callback, future)
+
+    assert [f["info"]["urn"] for f in sink.report.failures] == urns
+    assert "urn" not in error.info
+
+
 class TestDataHubRestSinkBatchEmission:
     """Tests for DatahubRestSink._emit_batch_wrapper behavior."""
 
