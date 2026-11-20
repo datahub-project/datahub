@@ -342,6 +342,14 @@ def unload(name: str, hard: bool, dry_run: bool) -> None:
     help="Max values exported per entity and timeseries aspect.",
 )
 @click.option(
+    "--cloud-entity-type",
+    "cloud_entity_types",
+    multiple=True,
+    help="Entity type that only DataHub Cloud registers (repeatable). Its "
+    "records, and every record referencing one, go to a file the index lists "
+    "under cloud_files, which loads only on DataHub Cloud (see the docs).",
+)
+@click.option(
     "--pack-version",
     default=None,
     help="Version written to index.json (default: a hash of the data files).",
@@ -381,6 +389,7 @@ def publish(
     urn_pattern: Optional[str],
     include_timeseries: bool,
     timeseries_limit: int,
+    cloud_entity_types: Tuple[str, ...],
     pack_version: Optional[str],
     description: Optional[str],
     tags: Optional[str],
@@ -486,6 +495,7 @@ def publish(
         urn_pattern=pattern,
         include_timeseries=include_timeseries,
         timeseries_limit=timeseries_limit,
+        cloud_entity_types=frozenset(cloud_entity_types),
     )
     report = ExportReport()
     if explicit_urns:
@@ -520,6 +530,7 @@ def publish(
     if not result.files:
         _echo_nothing_exported(len(found_urns), report)
         return
+    _require_base_files(result)
 
     if min_server_version or min_cloud_version:
         versions = VersionRequirement(
@@ -573,6 +584,15 @@ def _echo_nothing_exported(found: int, report: "ExportReport") -> None:
         click.echo(f"  Skipped {count} entities: {reason}.")
 
 
+def _require_base_files(result: "ExportResult") -> None:
+    if all(f.requires_cloud for f in result.files):
+        raise click.ClickException(
+            "Every exported record is for DataHub Cloud only, so the pack would "
+            "load nothing on open-source DataHub. Export at least one entity "
+            "that is not of a --cloud-entity-type type."
+        )
+
+
 def _print_export_summary(
     result: "ExportResult", out_path: pathlib.Path, written: "WrittenPack"
 ) -> None:
@@ -583,8 +603,10 @@ def _print_export_summary(
         click.echo(f"  {type_name:<24} {count}")
     click.echo("Files:")
     for pack_file in result.files:
-        wait = "  [wait_for_completion]" if pack_file.wait_for_completion else ""
-        click.echo(f"  {pack_file.path:<24} {len(pack_file.records)} records{wait}")
+        flags = ("  [wait_for_completion]" if pack_file.wait_for_completion else "") + (
+            "  [DataHub Cloud only]" if pack_file.requires_cloud else ""
+        )
+        click.echo(f"  {pack_file.path:<24} {len(pack_file.records)} records{flags}")
     if result.reference_timestamp is None:
         click.echo("No timestamps in the exported data; reference time = export time.")
     elif result.reference_timestamp > time.time() * 1000:

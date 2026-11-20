@@ -25,7 +25,11 @@ from typing import (
     TypeVar,
 )
 
-from datahub.cli.datapack.loader import aspect_payload
+from datahub.cli.datapack.loader import (
+    CLOUD_FILES_FIELD,
+    aspect_payload,
+    collect_urn_refs,
+)
 from datahub.cli.datapack.time_shift import iter_shifted_timestamps
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
@@ -56,6 +60,11 @@ PREREQUISITES_FILE = "01-prerequisites.json"
 DEFINITIONS_FILE = "02-definitions.json"
 DATA_FILE = "03-data.json"
 TIMESERIES_FILE = "04-timeseries.json"
+# Listed under cloud_files in the index: loaded only on DataHub Cloud.
+CLOUD_FILE = "05-cloud.json"
+# Cloud-only records of the prerequisite and definition tiers, loaded first.
+CLOUD_PREREQUISITES_FILE = "05-cloud-prerequisites.json"
+CLOUD_DEFINITIONS_FILE = "05-cloud-definitions.json"
 REGISTRY_ENTRY_FILE = "registry-entry.json"
 # Every file name this command writes; --force removes stale copies of these.
 PACK_FILE_NAMES: FrozenSet[str] = frozenset(
@@ -65,6 +74,9 @@ PACK_FILE_NAMES: FrozenSet[str] = frozenset(
         DEFINITIONS_FILE,
         DATA_FILE,
         TIMESERIES_FILE,
+        CLOUD_FILE,
+        CLOUD_PREREQUISITES_FILE,
+        CLOUD_DEFINITIONS_FILE,
         REGISTRY_ENTRY_FILE,
     }
 )
@@ -243,6 +255,9 @@ class ExportOptions:
     urn_pattern: Optional[re.Pattern[str]] = None
     include_timeseries: bool = False
     timeseries_limit: int = 10
+    # Entity types to load only on DataHub Cloud. Their records, and every
+    # record that references one of them, go to CLOUD_FILE.
+    cloud_entity_types: FrozenSet[str] = frozenset()
 
 
 @dataclass
@@ -265,6 +280,7 @@ class PackFile:
     path: str
     records: List[JsonDict]
     wait_for_completion: bool = False
+    requires_cloud: bool = False
 
 
 @dataclass
@@ -882,6 +898,9 @@ def export_entities(
             )
         )
 
+    if options.cloud_entity_types:
+        files = _split_cloud_records(files, options.cloud_entity_types)
+
     all_records = [r for f in files for r in f.records]
     return ExportResult(
         files=files,
@@ -890,6 +909,97 @@ def export_entities(
         missing_refs=find_missing_refs(all_records, prerequisites.present),
         report=report,
     )
+
+
+def needs_cloud(record: JsonDict, cloud_entity_types: FrozenSet[str]) -> bool:
+    """Whether a record is of, or references, an entity type marked Cloud-only.
+
+    A reference counts because GMS rejects an aspect whose URN field names an
+    entity type it does not register, together with the request it came in.
+    """
+    if record.get("entityType") in cloud_entity_types:
+        return True
+    # Every URN string counts, as in the loader's pre-flight check.
+    return any(
+        _safe_entity_type(ref) in cloud_entity_types
+        for ref in collect_urn_refs(aspect_payload(record))
+    )
+
+
+def _split_cloud_records(
+    files: Sequence[PackFile], cloud_entity_types: FrozenSet[str]
+) -> List[PackFile]:
+    """Move Cloud-only records out of the base files into waited Cloud files.
+
+    The Cloud files load after every base file, so what they reference from
+    the base pack exists by then.
+    """
+    base: List[PackFile] = []
+    cloud: List[JsonDict] = []
+    cloud_timeseries: List[JsonDict] = []
+    for pack_file in files:
+        kept = [r for r in pack_file.records if not needs_cloud(r, cloud_entity_types)]
+        moved = [r for r in pack_file.records if needs_cloud(r, cloud_entity_types)]
+        if pack_file.path == TIMESERIES_FILE:
+            cloud_timeseries.extend(moved)
+        else:
+            cloud.extend(moved)
+        if kept:
+            base.append(
+                PackFile(
+                    path=pack_file.path,
+                    records=kept,
+                    wait_for_completion=pack_file.wait_for_completion,
+                )
+            )
+    return base + _cloud_files(cloud, cloud_timeseries, cloud_entity_types)
+
+
+def _cloud_files(
+    records: Sequence[JsonDict],
+    timeseries: Sequence[JsonDict],
+    cloud_entity_types: FrozenSet[str],
+) -> List[PackFile]:
+    """Cloud-only records as waited files, in the base pack's load tiers.
+
+    One async file does not order its writes, so a definition and an
+    assignment of it in the same file can reach the server in either order;
+    each tier gets its own waited file, listed in load order. The Cloud-only
+    entity types come first in the last file.
+    """
+    by_file: Dict[str, List[JsonDict]] = {
+        CLOUD_PREREQUISITES_FILE: [],
+        CLOUD_DEFINITIONS_FILE: [],
+        CLOUD_FILE: [],
+    }
+    for record in records:
+        entity_type = _text(record, "entityType")
+        if entity_type in PREREQUISITE_ENTITY_TYPES:
+            by_file[CLOUD_PREREQUISITES_FILE].append(record)
+        elif entity_type in DEFINITION_ENTITY_TYPES:
+            by_file[CLOUD_DEFINITIONS_FILE].append(record)
+        else:
+            by_file[CLOUD_FILE].append(record)
+    type_orders: Dict[str, Sequence[str]] = {
+        CLOUD_PREREQUISITES_FILE: PREREQUISITE_ENTITY_TYPES,
+        CLOUD_DEFINITIONS_FILE: DEFINITION_ENTITY_TYPES,
+        CLOUD_FILE: (*sorted(cloud_entity_types), *REFERENCE_ENTITY_TYPES),
+    }
+    files: List[PackFile] = []
+    for path, tier in by_file.items():
+        ordered = order_records(tier, type_orders[path])
+        if path == CLOUD_FILE:
+            ordered += order_records(timeseries, timeseries=True)
+        if ordered:
+            files.append(
+                PackFile(
+                    path=path,
+                    records=ordered,
+                    wait_for_completion=True,
+                    requires_cloud=True,
+                )
+            )
+    return files
 
 
 def build_pack(graph: ExportGraph, options: ExportOptions) -> ExportResult:
@@ -904,17 +1014,20 @@ def build_index(
     reference_timestamp: int,
     partial: bool = False,
 ) -> JsonDict:
-    entries: List[Dict[str, object]] = [
-        {"path": f.path, "wait_for_completion": True}
-        if f.wait_for_completion
-        else {"path": f.path}
-        for f in files
-    ]
+    def entry(f: PackFile) -> Dict[str, object]:
+        if f.wait_for_completion:
+            return {"path": f.path, "wait_for_completion": True}
+        return {"path": f.path}
+
     index: JsonDict = {
         "version": version,
         "reference_timestamp": reference_timestamp,
-        "files": entries,
+        "files": [entry(f) for f in files if not f.requires_cloud],
     }
+    # A separate list, so CLIs that predate it load only the base files.
+    cloud = [entry(f) for f in files if f.requires_cloud]
+    if cloud:
+        index[CLOUD_FILES_FIELD] = cloud
     if partial:
         index["partial"] = True
     return index
