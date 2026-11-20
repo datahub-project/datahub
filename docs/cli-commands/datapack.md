@@ -105,7 +105,7 @@ datahub datapack load NAME [OPTIONS]
    - **Structured property renames** - Points the file's references at renamed structured properties
    - **Time-shifting** - Rebases timestamps so the data appears fresh
    - **Certification attribution** - When the CLI's token names its user, sets the actor of certification stamps to that user, because the server rejects certifications attributed to anyone else
-   - **Ingestion** - Runs the file through the standard ingestion pipeline. If the server rejects records, the loader lists each distinct server error once, with the number of records the sink reported for it (see [Server rejections](#server-rejections)).
+   - **Ingestion** - Runs the file through the standard ingestion pipeline. MCP records are sent as written, not parsed into this CLI's model classes, so fields and aspects the CLI does not define reach the server (see [Records are sent as written](#records-are-sent-as-written)). If the server rejects records, the loader lists each distinct server error once, with the number of records the sink reported for it (see [Server rejections](#server-rejections)).
 
    The rewritten copy of a file is written to a temporary directory and deleted after its ingestion.
 
@@ -119,6 +119,7 @@ datahub datapack load NAME [OPTIONS]
 - Parses each file and reports record and entity counts per file, for MCP and MCE (`proposedSnapshot`) records. A file that is not valid JSON fails the dry run.
 - Reports how many records the schema downshift would drop, per aspect and per entity type the server does not register.
 - Runs the pre-flight check of a load and lists, per file, the records that reference an entity type the server does not register and the records this CLI cannot parse, with record index, entity URN, aspect and reason. If there are any, the dry run exits with an error, because the load would stop before writing anything.
+- Counts the records that carry fields this CLI does not model, with the first field path; they are sent as written.
 - Reports how many records carry system metadata that would be removed.
 - Checks URN references across the whole pack, and against the server when it is reachable.
 - Reports which structured properties would be loaded under a new URN, using reads only: a copy left by an earlier load, or a property removed from the server earlier. Whether a property's search field survives a hard delete can only be learned by writing, so such a property is not reported.
@@ -205,6 +206,7 @@ datahub datapack load mypack --url "file://$PWD/mypack/index.json" --trust-custo
 | `--include-timeseries`                        | Also export timeseries aspects (profiles, operations, usage, assertion runs).                                                                                                                                                                                        |
 | `--timeseries-limit`                          | Latest values kept per entity and timeseries aspect (default 10).                                                                                                                                                                                                    |
 | `--cloud-entity-type`                         | Entity type only DataHub Cloud registers (repeatable). Its records, and every record that references one, go to `05-cloud.json`, which the index lists under `cloud_files`. See [Packs for DataHub Cloud and open source](#packs-for-datahub-cloud-and-open-source). |
+| `--include-unmodeled-aspects`                 | Also export aspects this CLI's model does not define, as the server returns them. Off by default, because the sensitive-aspect list only names aspects the CLI knows. Fields the model lacks inside known aspects are always kept.                                   |
 | `--pack-version`                              | `version` written to `index.json`. Default: a hash of the data files, so `load` re-downloads a changed export.                                                                                                                                                       |
 | `--output-dir`                                | Output directory (default `./<name>/`). Must be empty or not exist.                                                                                                                                                                                                  |
 | `--force`                                     | Write into a non-empty output directory: this command's file names there are removed first, other files are kept (and listed, because they would be uploaded with the pack).                                                                                         |
@@ -233,6 +235,8 @@ These are skipped, and counted in the summary:
 - `schemaField` entities that hold only what the server derives from their dataset (`status`, `schemaFieldAliases`). Field entities with their own metadata, such as documentation or structured properties, are exported.
 
 These aspects are never exported, whatever the flags, because they carry credentials, per-user settings or privilege grants: `corpUserCredentials`, `corpUserSettings`, `roleMembership`, `slackUserInfo` and `icebergWarehouseInfo`. Users and groups themselves are exported. A user's `groupMembership` and `nativeGroupMembership` keep only groups that are in the pack; membership in any other group would join a same-named group on the target, along with its policies. The summary reports the dropped aspects and memberships.
+
+Aspects are read as the server returns them (the raw `entitiesV2` and timeseries responses), not only as this CLI's model can represent them. An aspect the CLI models is written as its model serializes it, which is what packs have always contained, and any field the model does not define is added back from the server's value, so a pack exported from a server with a richer model keeps those fields. An aspect the CLI does not model at all is left out and listed in the summary, because the sensitive-aspect list can only name aspects the CLI knows; pass `--include-unmodeled-aspects` to export such aspects as returned, after checking they hold nothing sensitive. Timeseries values keep unmodeled fields too; timeseries aspects the CLI does not model are not read.
 
 Records omit `systemMetadata` and the server-generated key aspect (kept only when it is an entity's sole aspect). Server-maintained aspects such as `browsePathsV2` are exported as read, because the server does not regenerate them identically (ingestion-provided paths include containers).
 
@@ -335,15 +339,15 @@ The Cloud files are a separate list, not a flag on a `files` entry, because CLIs
 
 What goes where:
 
-| Content                                                               | On open source                                                                                                                | Put it in              |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
-| An aspect only Cloud registers, on an entity type both register       | Dropped by the schema downshift, with a count                                                                                 | Any file               |
-| A field only Cloud defines, inside an aspect both register            | Dropped silently: the CLI parses records into its own model classes, which ignore unknown fields                              | Any file               |
-| An entity type only Cloud registers                                   | Dropped by the schema downshift, with a count; with an older CLI, rejected by the server and the load fails                   | `cloud_files`          |
-| A record that references a URN of an entity type only Cloud registers | Stops this CLI's load before anything is written; with an older CLI, rejected with the other records sent in the same request | `cloud_files`          |
-| An enum value this CLI does not know                                  | Cannot be parsed: stops the load before anything is written, on any server                                                    | Nowhere, with this CLI |
+| Content                                                               | On open source                                                                                                                                            | Put it in     |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| An aspect only Cloud registers, on an entity type both register       | Dropped by the schema downshift, with a count                                                                                                             | Any file      |
+| A field only Cloud defines, inside an aspect both register            | Sent as written; open-source GMS ignores fields its model does not define                                                                                 | Any file      |
+| An entity type only Cloud registers                                   | Dropped by the schema downshift, with a count; with an older CLI, rejected by the server and the load fails                                               | `cloud_files` |
+| A record that references a URN of an entity type only Cloud registers | Stops this CLI's load before anything is written; with an older CLI, rejected with the other records sent in the same request                             | `cloud_files` |
+| An enum value this CLI does not know                                  | In a base file: stops the load before anything is written, on any server. In a Cloud-only file: sent as written with a warning, and DataHub Cloud decides | `cloud_files` |
 
-`datahub datapack publish --cloud-entity-type TYPE` produces this layout from a DataHub Cloud instance. The command cannot tell which entity types open-source DataHub lacks, so name each one. Records of an aspect only Cloud registers stay in the base files, where the schema downshift handles them. An enum value or field that only Cloud defines is not detected.
+`datahub datapack publish --cloud-entity-type TYPE` produces this layout from a DataHub Cloud instance. The command cannot tell which entity types open-source DataHub lacks, so name each one. Records of an aspect only Cloud registers stay in the base files, where the schema downshift handles them. An enum value that only Cloud defines is not detected; fields only Cloud defines are exported as read.
 
 ### Pre-flight check
 
@@ -351,9 +355,14 @@ Before the first write, the loader checks every file that will load:
 
 - **Entity types**: a record whose entity type the server does not register is dropped with a count per type, like an aspect the server does not register. GMS would reject it, and with it the other records of the same request.
 - **References to entity types the server lacks**: a kept record that contains a URN of an entity type the server does not register stops the load. GMS rejects an aspect whose URN field names an unregistered entity type, together with the other records sent in the same request, so such a load would end half-written. Every standalone URN string in the aspect counts, including free-text fields, because the CLI cannot tell typed URN fields from text without the server's full schema. Records dropped by the schema downshift are not checked. Move such a record to a file in `cloud_files`.
-- **Records the CLI cannot parse**: the file source would skip such a record and fail the load after writing the rest of the file. The usual cause is an enum value this CLI does not define; the message names the field and value. Using a newer CLI, or fixing the record, resolves it.
+- **Records the CLI cannot parse**: the pre-flight parses a copy of each MCP record into this CLI's model, as a validation only. If that fails in a base file, the load stops: the server might reject the record partway through the load, and the base files must load on every server. The usual cause is an enum value this CLI does not define; the message names the field and value. Using a newer CLI, or fixing the record, resolves it. In a file listed under `cloud_files`, such a record is sent as written with a warning naming it: those files target DataHub Cloud's richer model and load after the whole base pack, so a rejection there leaves the base pack complete and the load recorded as `failed`.
+- **Fields this CLI does not model**: a record whose copy parses but loses fields in the process is fine. It is sent as written, and the pre-flight prints how many such records each file has.
 
 The check reads only the server's entity registry, which does not describe every field, so it cannot catch an enum value that this CLI knows but an older server does not. The server rejects such a record at load time.
+
+### Records are sent as written
+
+The loader passes each MCP record's aspect to the server as the JSON the pack holds, with the file source's `parse_aspects: false`, instead of parsing it into this CLI's model classes and serializing it again. A field or aspect this CLI version does not define is therefore not lost on the way. The server decides: open-source GMS ignores fields its model does not define, and rejects unknown enum values. The rewrites the loader makes (schema downshift, system metadata cleanup, structured property renames, time shift, certification attribution) work on the JSON and keep every other field; the pipeline still stamps each record with the load's run ID. MCE (`proposedSnapshot`) records, such as the `bootstrap` pack, are still parsed into the model, because the file source has no raw form for them, and converted to MCPs; the load reports the file source's deprecation warning for them.
 
 ### Server rejections
 

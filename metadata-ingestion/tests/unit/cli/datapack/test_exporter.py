@@ -3,7 +3,7 @@ import pathlib
 import random
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple, Type, TypeVar
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar
 from unittest.mock import patch
 
 import pytest
@@ -36,6 +36,7 @@ from datahub.cli.datapack.exporter import (
 )
 from datahub.cli.datapack.models import DataPackInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
 from datahub.ingestion.graph.filters import RawSearchFilter
 from datahub.ingestion.graph.openapi import ScrollResult
@@ -248,6 +249,10 @@ class FakeGraph:
         self.repeat_scroll_id = repeat_scroll_id
         self.scrolled_types: List[str] = []
         self.server_config = _ServerConfig()
+        # Aspect name -> fields the server returns beyond this SDK's model;
+        # an aspect not in the entity yet is returned as given.
+        self.raw_extras: Dict[str, Dict[str, JsonDict]] = {}
+        self.raw_timeseries_extra: JsonDict = {}
         self.profiles = [
             DatasetProfileClass(timestampMillis=PROFILE_TIME, rowCount=2),
             DatasetProfileClass(timestampMillis=PROFILE_TIME - 1000, rowCount=1),
@@ -315,17 +320,39 @@ class FakeGraph:
             )
         ]
 
-    def get_timeseries_values(
+    def get_entity_raw(
+        self, entity_urn: str, aspects: Optional[List[str]] = None
+    ) -> JsonDict:
+        """The entitiesV2 response: Rest.li JSON per aspect, plus raw extras."""
+        body: Dict[str, JsonDict] = {}
+        for mcp in self.get_entity_as_mcps(entity_urn):
+            assert mcp.aspect is not None and mcp.aspectName is not None
+            body[mcp.aspectName] = {
+                "name": mcp.aspectName,
+                "value": pre_json_transform(mcp.aspect.to_obj()),
+                "systemMetadata": mcp.systemMetadata.to_obj()
+                if mcp.systemMetadata
+                else None,
+            }
+        for aspect_name, extra in self.raw_extras.get(entity_urn, {}).items():
+            entry = body.setdefault(aspect_name, {"name": aspect_name, "value": {}})
+            value = entry["value"]
+            assert isinstance(value, dict)
+            value.update(extra)
+        return {"urn": entity_urn, "aspects": body}
+
+    def get_timeseries_values_raw(
         self,
         entity_urn: str,
-        aspect_type: Type[AspectT],
-        filter: Dict[str, object],
+        aspect_name: str,
+        filter: Mapping[str, object],
         limit: int = 10,
-    ) -> List[AspectT]:
-        if entity_urn != DS or aspect_type is not DatasetProfileClass:
+    ) -> List[JsonDict]:
+        if entity_urn != DS or aspect_name != DatasetProfileClass.ASPECT_NAME:
             return []
         return [
-            aspect_type.from_obj(p.to_obj()) for p in self._shuffled(self.profiles)
+            {**p.to_obj(), **self.raw_timeseries_extra}
+            for p in self._shuffled(self.profiles)
         ][:limit]
 
     def exists(self, entity_urn: str) -> bool:
@@ -518,6 +545,46 @@ def test_written_pack_is_deterministic_and_versioned_by_content(
     changed.entities[TAG][1] = _mcp(TAG, TagPropertiesClass(name="PII v2"))
     assert _write(build_pack(changed, options), tmp_path / "c") != version_a
     assert _write(first, tmp_path / "d", version="7") == "7"
+
+
+@pytest.mark.parametrize("include_unmodeled", [False, True])
+def test_fields_and_aspects_the_sdk_does_not_model_are_kept(
+    include_unmodeled: bool,
+) -> None:
+    graph = FakeGraph()
+    graph.raw_extras[DS] = {
+        "datasetProperties": {"exampleNewField": {"nested": [1, 2]}},
+        "exampleNewAspect": {"score": 3},
+    }
+    graph.raw_timeseries_extra = {"exampleNewMetric": 0.5}
+    result = build_pack(
+        graph,
+        ExportOptions(
+            explicit_urns=[DS],
+            include_timeseries=True,
+            include_unmodeled_aspects=include_unmodeled,
+        ),
+    )
+
+    by_key = {f"{r['entityUrn']}#{r['aspectName']}": r for r in _records(result)}
+    properties = by_key[f"{DS}#datasetProperties"]
+    assert json_at(properties, "aspect", "json", "name") == "events"
+    assert json_at(properties, "aspect", "json", "exampleNewField") == {
+        "nested": [1, 2]
+    }
+    ts_records = next(f for f in result.files if f.path == TIMESERIES_FILE).records
+    assert all(
+        json_at(r, "aspect", "json", "exampleNewMetric") == 0.5 for r in ts_records
+    )
+    assert result.report.unmodeled_aspects == {"exampleNewAspect": 1}
+    assert result.report.unmodeled_fields["datasetProperties"] == 1
+    unknown = by_key.get(f"{DS}#exampleNewAspect")
+    if include_unmodeled:
+        assert unknown is not None
+        assert json_at(unknown, "aspect", "json") == {"score": 3}
+        assert unknown["entityType"] == "dataset"
+    else:
+        assert unknown is None
 
 
 def test_cloud_entity_types_go_to_a_cloud_only_file(tmp_path: pathlib.Path) -> None:

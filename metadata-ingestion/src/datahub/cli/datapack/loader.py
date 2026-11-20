@@ -63,13 +63,15 @@ from datahub.cli.datapack.time_shift import (
     shift_timestamps,
 )
 from datahub.configuration.env_vars import get_skip_config
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.auth.env import build_auth_config_from_env
 from datahub.ingestion.auth.registry import AuthConfig, build_token_provider
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.config import ClientMode, DatahubClientConfig
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
 from datahub.ingestion.run.pipeline import Pipeline
-from datahub.ingestion.source.file import _from_obj_for_file
+from datahub.ingestion.source.file import from_obj_for_file
 from datahub.metadata.schema_classes import ASPECT_NAME_MAP
 from datahub.utilities.str_enum import StrEnum
 
@@ -1145,6 +1147,11 @@ class _RecordCheck:
     unregistered_references: List[_RecordProblem]
     # Records the CLI cannot parse into its metadata model.
     parse_failures: List[_RecordProblem]
+    # Records sent as written although the CLI cannot validate them (only in
+    # Cloud-only files).
+    unvalidated: List[_RecordProblem] = field(default_factory=list)
+    # Records with a field the CLI's model lacks; detail is the field path.
+    unmodeled_fields: List[_RecordProblem] = field(default_factory=list)
 
 
 def _record_location(record: object, index: int, file: str) -> _RecordLocation:
@@ -1243,34 +1250,81 @@ def _enum_mismatches(schema: avro.schema.Schema, value: object, path: str) -> Li
     return []
 
 
-def _parse_failure(record: object) -> Optional[str]:
-    """Why the file source would fail to deserialize this record, if it would."""
+@dataclass
+class _ParseResult:
+    # Why the CLI's model cannot represent the record, if it cannot.
+    failure: Optional[str] = None
+    # The first field the CLI's model does not define. The record still loads:
+    # records are sent as written, so the field reaches the server.
+    unmodeled_field: Optional[str] = None
+
+
+def _first_unmodeled_field(raw: object, typed: object, path: str) -> Optional[str]:
+    """The path of the first field in raw that the typed serialization lacks."""
+    if isinstance(raw, dict) and isinstance(typed, dict):
+        for key, value in raw.items():
+            # The typed serialization leaves out optional fields that are None.
+            if value is None:
+                continue
+            if key not in typed:
+                return f"{path}/{key}"
+            found = _first_unmodeled_field(value, typed[key], f"{path}/{key}")
+            if found:
+                return found
+    elif isinstance(raw, list) and isinstance(typed, list) and len(raw) == len(typed):
+        for i, (r, t) in enumerate(zip(raw, typed, strict=True)):
+            found = _first_unmodeled_field(r, t, f"{path}/{i}")
+            if found:
+                return found
+    return None
+
+
+def _parse_record(record: object) -> _ParseResult:
+    """Parse a copy of the record into the CLI's model, as a validation only.
+
+    The load sends MCP records as written (see _run_pipeline_for_file), so a
+    field the model lacks is reported, not removed.
+    """
     if not isinstance(record, dict):
-        return "not a JSON object"
+        return _ParseResult(failure="not a JSON object")
     try:
         # The file source replaces the record's aspect while parsing.
-        _from_obj_for_file(dict(record))
+        item = from_obj_for_file(dict(record))
     except Exception as e:
         aspect_class = ASPECT_NAME_MAP.get(str(record.get("aspectName")))
         payload = aspect_payload(record)
         if aspect_class is not None and payload is not None:
             mismatches = _enum_mismatches(aspect_class.RECORD_SCHEMA, payload, "")
             if mismatches:
-                return "; ".join(mismatches[:3])
+                return _ParseResult(failure="; ".join(mismatches[:3]))
         message = str(e)
         if message.startswith("Failed to parse:"):
-            return "does not match this CLI's metadata model"
-        return message.splitlines()[0][:300] if message else type(e).__name__
-    return None
+            return _ParseResult(failure="does not match this CLI's metadata model")
+        return _ParseResult(
+            failure=message.splitlines()[0][:300] if message else type(e).__name__
+        )
+    raw = aspect_payload(record)
+    if isinstance(item, MetadataChangeProposalWrapper) and raw is not None:
+        typed = item.to_obj(simplified_structure=True).get("aspect", {}).get("json")
+        return _ParseResult(
+            unmodeled_field=_first_unmodeled_field(pre_json_transform(raw), typed, "")
+        )
+    return _ParseResult()
 
 
 def _check_records(
-    records: List[object], file: str, specs: Optional[EntityAspectSpecs]
+    records: List[object],
+    file: str,
+    specs: Optional[EntityAspectSpecs],
+    requires_cloud: bool = False,
 ) -> _RecordCheck:
     """Apply the schema downshift and check what remains, without writing.
 
     The checks run on the records the load would send: one dropped for an
-    unregistered entity type or aspect cannot fail the load.
+    unregistered entity type or aspect cannot fail the load. A record the CLI
+    cannot parse stops the load, except in a Cloud-only file: those files
+    target a richer model than this CLI may know, load after the whole base
+    pack, and their records are sent as written for the server to validate.
     """
     split = _split_by_schema(records, specs) if specs is not None else None
     kept_ids = {id(r) for r in split.kept} if split is not None else None
@@ -1283,10 +1337,20 @@ def _check_records(
     for index, record in enumerate(records):
         if kept_ids is not None and id(record) not in kept_ids:
             continue
-        failure = _parse_failure(record)
-        if failure is not None:
-            check.parse_failures.append(
-                _RecordProblem(_record_location(record, index, file), failure)
+        parsed = _parse_record(record)
+        if parsed.failure is not None:
+            problem = _RecordProblem(
+                _record_location(record, index, file), parsed.failure
+            )
+            if requires_cloud:
+                check.unvalidated.append(problem)
+            else:
+                check.parse_failures.append(problem)
+        elif parsed.unmodeled_field is not None:
+            check.unmodeled_fields.append(
+                _RecordProblem(
+                    _record_location(record, index, file), parsed.unmodeled_field
+                )
             )
         if specs is not None and isinstance(record, dict):
             ref = _unregistered_reference(record, specs)
@@ -1349,6 +1413,26 @@ class _PreflightProblems:
         )
 
 
+def _echo_sent_as_written(check: _RecordCheck, file: str) -> None:
+    """Report records the CLI passes through without fully modelling them."""
+    if check.unmodeled_fields:
+        first = check.unmodeled_fields[0]
+        click.echo(
+            f"{file}: {len(check.unmodeled_fields)} records carry fields this CLI "
+            "does not model; they are sent as written (e.g. record "
+            f"{first.location.index}, {first.location.aspect}{first.detail})."
+        )
+    if check.unvalidated:
+        click.echo(
+            f"Warning: {file}: this CLI cannot validate {len(check.unvalidated)} "
+            "records of this Cloud-only file; they are sent as written and the "
+            "server decides:",
+            err=True,
+        )
+        for problem in check.unvalidated[:_MAX_PROBLEMS_SHOWN]:
+            click.echo(f"  {problem.location.describe()}: {problem.detail}", err=True)
+
+
 def _check_referential_integrity(
     file_entries: Sequence[IndexFileEntry],
     client_config: Optional[DatahubClientConfig] = None,
@@ -1373,8 +1457,11 @@ def _check_referential_integrity(
         records = _read_pack_records(entry.path, entry.display_name)
         if records is None:
             continue
-        check = _check_records(records, entry.display_name, specs)
+        check = _check_records(
+            records, entry.display_name, specs, requires_cloud=entry.requires_cloud
+        )
         problems.add(check)
+        _echo_sent_as_written(check, entry.display_name)
         index.add(check.kept)
     if problems:
         problems.echo()
@@ -1562,7 +1649,10 @@ def _run_pipeline_for_file(
         "run_id": run_id,
         "source": {
             "type": "file",
-            "config": {"path": str(file_path)},
+            # Send MCP records exactly as written: parsing them into the SDK's
+            # classes would drop fields this CLI's model does not define. The
+            # pre-flight check has already parsed a copy of each record.
+            "config": {"path": str(file_path), "parse_aspects": False},
         },
         "sink": {
             "type": "datahub-rest",
@@ -2161,7 +2251,9 @@ def _report_dry_run_file(
         if urn is not None:
             entity_type = _record_entity_type(record, urn)
             entities_by_type.setdefault(entity_type, set()).add(urn)
-    check = _check_records(records, entry.display_name, specs)
+    check = _check_records(
+        records, entry.display_name, specs, requires_cloud=entry.requires_cloud
+    )
     # Records are a throwaway parse, so they can be cleaned in place.
     stale_system_metadata = _strip_stale_system_metadata_records(records)
 
@@ -2173,6 +2265,8 @@ def _report_dry_run_file(
             f"  {stale_system_metadata} records carry stale systemMetadata "
             "that would be removed before ingest."
         )
+    if check.unmodeled_fields or check.unvalidated:
+        _echo_sent_as_written(check, f"  {entry.display_name}")
     if check.split is not None and check.split.dropped:
         click.echo(f"  {check.split.dropped} records would be dropped (unsupported):")
         _echo_dropped(check.split, indent="    ")
