@@ -5,9 +5,10 @@ import json
 import logging
 import pathlib
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import (
+    AbstractSet,
     Any,
     Callable,
     Dict,
@@ -21,6 +22,7 @@ from typing import (
     Protocol,
     Sequence,
     Set,
+    Tuple,
     Type,
 )
 
@@ -28,8 +30,13 @@ from datahub.cli.datapack.loader import (
     CLOUD_FILES_FIELD,
     aspect_payload,
     collect_urn_refs,
+    reference_entity_types,
 )
-from datahub.cli.datapack.time_shift import iter_shifted_timestamps
+from datahub.cli.datapack.time_shift import (
+    TIME_SHIFT_PATHS_FIELD,
+    AspectPaths,
+    iter_shifted_timestamps,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.serialization_helper import (
     post_json_transform,
@@ -99,6 +106,10 @@ URL_PLACEHOLDER = "<REPLACE_WITH_BASE_URL>/" + INDEX_FILE
 # forms exist, so those load with the data, first in the file.
 PREREQUISITE_ENTITY_TYPES: Sequence[str] = ("dataPlatform", "lifecycleStageType")
 DEFINITION_ENTITY_TYPES: Sequence[str] = ("structuredProperty", "ownershipType")
+# Entities other records are validated against; see _cloud_only_records.
+_MOVES_WHOLE_ENTITY_TYPES = frozenset(
+    {*PREREQUISITE_ENTITY_TYPES, *DEFINITION_ENTITY_TYPES}
+)
 REFERENCE_ENTITY_TYPES: Sequence[str] = (
     "tag",
     "glossaryNode",
@@ -264,6 +275,12 @@ class ExportOptions:
     # Entity types to load only on DataHub Cloud. Their records, and every
     # record that references one of them, go to CLOUD_FILE.
     cloud_entity_types: FrozenSet[str] = frozenset()
+    # Aspects never exported (regular and timeseries), whatever other options say.
+    exclude_aspects: FrozenSet[str] = frozenset()
+    # Audit-stamp actor URN -> replacement, applied to every exported record.
+    replace_actors: Mapping[str, str] = field(default_factory=dict)
+    # Extra timestamp paths per aspect, written to the index as time_shift_paths.
+    time_shift_paths: AspectPaths = field(default_factory=dict)
 
 
 @dataclass
@@ -284,6 +301,16 @@ class ExportReport:
     unmodeled_aspects: Counter[str] = field(default_factory=Counter)
     # Known aspects that carried fields the CLI does not model, kept as read.
     unmodeled_fields: Counter[str] = field(default_factory=Counter)
+    # Aspects left out by --exclude-aspect: name -> records.
+    excluded_aspects: Counter[str] = field(default_factory=Counter)
+    # Timeseries aspects left out by --exclude-aspect: name -> entities.
+    excluded_timeseries: Counter[str] = field(default_factory=Counter)
+    # Records of known aspects this CLI's model cannot interpret (e.g. an enum
+    # value only a newer server defines), exported as read: (urn, aspect).
+    # They go to the Cloud-only file.
+    uninterpretable: List[Tuple[str, str]] = field(default_factory=list)
+    # Audit stamps whose actor was replaced, per replaced actor.
+    replaced_actors: Counter[str] = field(default_factory=Counter)
 
 
 @dataclass
@@ -301,6 +328,7 @@ class ExportResult:
     reference_timestamp: Optional[int]
     missing_refs: Dict[str, Set[str]]
     report: ExportReport
+    time_shift_paths: AspectPaths = field(default_factory=dict)
 
 
 @dataclass
@@ -572,11 +600,26 @@ def serialize_raw_aspect(
             "aspectName": aspect_name,
             "aspect": {"json": pre_json_transform(value)},
         }
-    # Timeseries values come back without the Rest.li union rewrite.
-    typed = aspect_class.from_obj(
-        value if timeseries else post_json_transform(value), tuples=False
-    )
-    record = _serialize(MetadataChangeProposalWrapper(entityUrn=urn, aspect=typed))
+    try:
+        # Timeseries values come back without the Rest.li union rewrite.
+        typed = aspect_class.from_obj(
+            value if timeseries else post_json_transform(value), tuples=False
+        )
+        record = _serialize(MetadataChangeProposalWrapper(entityUrn=urn, aspect=typed))
+    except Exception:
+        # A value this CLI's model cannot hold, such as an enum value only a
+        # newer server defines. The record is exported as read and placed in
+        # the Cloud-only file: the loader's pre-flight stops a base file that
+        # holds a record it cannot parse, but sends one in a Cloud-only file.
+        logger.debug("Exporting %s %s as read", urn, aspect_name, exc_info=True)
+        report.uninterpretable.append((urn, aspect_name))
+        return {
+            "entityType": guess_entity_type(urn),
+            "entityUrn": urn,
+            "changeType": ChangeTypeClass.UPSERT,
+            "aspectName": aspect_name,
+            "aspect": {"json": pre_json_transform(value)},
+        }
     modeled = _aspect_json(record)
     merged = _with_unmodeled_fields(modeled, pre_json_transform(value))
     if merged != modeled:
@@ -603,6 +646,7 @@ def read_entity(
     *,
     explicit: bool,
     include_unmodeled_aspects: bool = False,
+    exclude_aspects: FrozenSet[str] = frozenset(),
 ) -> _EntityRead:
     """Read one entity and serialize the aspects a pack may carry.
 
@@ -635,7 +679,9 @@ def read_entity(
 
     kept: List[_RawAspect] = []
     for aspect in non_key:
-        if aspect.name in SENSITIVE_ASPECTS:
+        if aspect.name in exclude_aspects:
+            report.excluded_aspects[aspect.name] += 1
+        elif aspect.name in SENSITIVE_ASPECTS:
             report.dropped_aspects[aspect.name] += 1
         elif aspect.name not in ASPECT_NAME_MAP:
             report.unmodeled_aspects[aspect.name] += 1
@@ -690,6 +736,7 @@ def fetch_timeseries(
     specs: EntityAspectSpecs,
     limit: int,
     report: ExportReport,
+    exclude_aspects: FrozenSet[str] = frozenset(),
 ) -> List[JsonDict]:
     """The latest ``limit`` values of each timeseries aspect the entity type has.
 
@@ -699,6 +746,10 @@ def fetch_timeseries(
     """
     records: List[JsonDict] = []
     for aspect_class in _timeseries_aspects_for(guess_entity_type(urn), specs):
+        if aspect_class.ASPECT_NAME in exclude_aspects:
+            # Not read at all, so counted per entity rather than per value.
+            report.excluded_timeseries[aspect_class.ASPECT_NAME] += 1
+            continue
         try:
             values = graph.get_timeseries_values_raw(
                 entity_urn=urn,
@@ -781,10 +832,16 @@ def order_records(
     return sorted(records, key=key)
 
 
-def derive_reference_timestamp(records: Iterable[JsonDict]) -> Optional[int]:
+def derive_reference_timestamp(
+    records: Iterable[JsonDict], aspect_paths: Optional[AspectPaths] = None
+) -> Optional[int]:
     """Newest timestamp the loader's time shifter would move, if any."""
     newest = max(
-        (ts for r in records for ts in iter_shifted_timestamps(r)),
+        (
+            ts
+            for r in records
+            for ts in iter_shifted_timestamps(r, aspect_paths=aspect_paths)
+        ),
         default=0,
     )
     return newest or None
@@ -855,11 +912,15 @@ def _resolve_referenced(
     graph: ExportGraph,
     records: Sequence[JsonDict],
     report: ExportReport,
+    *,
+    include_unmodeled_aspects: bool,
+    exclude_aspects: FrozenSet[str],
 ) -> _Prerequisites:
     """Add custom platforms / lifecycle stages the export references.
 
     The server bootstraps the standard ones; a custom one must exist on the
-    target before anything that references it is validated.
+    target before anything that references it is validated. They are read
+    with the export's aspect options, like the entities that reference them.
     """
     exported = {_text(r, "entityUrn") for r in records}
     candidates = sorted(
@@ -888,7 +949,14 @@ def _resolve_referenced(
                 continue
             if entity_type not in PREREQUISITE_ENTITY_TYPES:
                 continue
-            entity = read_entity(graph, urn, report, explicit=True)
+            entity = read_entity(
+                graph,
+                urn,
+                report,
+                explicit=True,
+                include_unmodeled_aspects=include_unmodeled_aspects,
+                exclude_aspects=exclude_aspects,
+            )
         except Exception as e:
             logger.debug("Could not resolve %s", urn, exc_info=True)
             report.errors.append(f"Could not read referenced {urn}: {e}")
@@ -936,6 +1004,7 @@ def export_entities(
                 report,
                 explicit=is_explicit,
                 include_unmodeled_aspects=options.include_unmodeled_aspects,
+                exclude_aspects=options.exclude_aspects,
             )
         except Exception as e:
             logger.debug("Export failed for %s", urn, exc_info=True)
@@ -949,11 +1018,27 @@ def export_entities(
         entity_records.extend(entity.records)
         if specs is not None:
             timeseries.extend(
-                fetch_timeseries(graph, urn, specs, options.timeseries_limit, report)
+                fetch_timeseries(
+                    graph,
+                    urn,
+                    specs,
+                    options.timeseries_limit,
+                    report,
+                    exclude_aspects=options.exclude_aspects,
+                )
             )
 
-    prerequisites = _resolve_referenced(graph, entity_records, report)
+    prerequisites = _resolve_referenced(
+        graph,
+        entity_records,
+        report,
+        include_unmodeled_aspects=options.include_unmodeled_aspects,
+        exclude_aspects=options.exclude_aspects,
+    )
     entity_records.extend(prerequisites.records)
+    if options.replace_actors:
+        for record in entity_records + timeseries:
+            _replace_actors(aspect_payload(record), options.replace_actors, report)
     exported = {_text(r, "entityUrn") for r in entity_records}
     entity_records = _prune_group_membership(entity_records, exported, report)
 
@@ -1013,17 +1098,42 @@ def export_entities(
             )
         )
 
-    if options.cloud_entity_types:
-        files = _split_cloud_records(files, options.cloud_entity_types)
+    if options.cloud_entity_types or report.uninterpretable:
+        files = _split_cloud_records(
+            files,
+            options.cloud_entity_types,
+            uninterpretable=frozenset(report.uninterpretable),
+        )
 
     all_records = [r for f in files for r in f.records]
     return ExportResult(
         files=files,
         entity_counts=dict(sorted(entity_counts.items())),
-        reference_timestamp=derive_reference_timestamp(all_records),
+        reference_timestamp=derive_reference_timestamp(
+            all_records, options.time_shift_paths
+        ),
         missing_refs=find_missing_refs(all_records, prerequisites.present),
         report=report,
+        time_shift_paths=options.time_shift_paths,
     )
+
+
+def _replace_actors(
+    obj: object, replacements: Mapping[str, str], report: ExportReport
+) -> None:
+    """Replace audit-stamp actors ({time, actor}) in place, recursively."""
+    if isinstance(obj, list):
+        for item in obj:
+            _replace_actors(item, replacements, report)
+        return
+    if not isinstance(obj, dict):
+        return
+    actor = obj.get("actor")
+    if "time" in obj and isinstance(actor, str) and actor in replacements:
+        obj["actor"] = replacements[actor]
+        report.replaced_actors[actor] += 1
+    for value in obj.values():
+        _replace_actors(value, replacements, report)
 
 
 def needs_cloud(record: JsonDict, cloud_entity_types: FrozenSet[str]) -> bool:
@@ -1031,34 +1141,93 @@ def needs_cloud(record: JsonDict, cloud_entity_types: FrozenSet[str]) -> bool:
 
     A reference counts because GMS rejects an aspect whose URN field names an
     entity type it does not register, together with the request it came in.
+    That includes an entity type's own entity, such as the
+    urn:li:entityType:datahub.<type> a structured property lists.
     """
     if record.get("entityType") in cloud_entity_types:
         return True
     # Every URN string counts, as in the loader's pre-flight check.
     return any(
-        _safe_entity_type(ref) in cloud_entity_types
+        entity_type in cloud_entity_types
         for ref in collect_urn_refs(aspect_payload(record))
+        for entity_type in reference_entity_types(ref)
     )
 
 
+def _cloud_only_records(
+    records: Sequence[JsonDict],
+    cloud_entity_types: FrozenSet[str],
+    uninterpretable: AbstractSet[Tuple[str, str]],
+) -> Set[int]:
+    """ids of the records that must load only on DataHub Cloud.
+
+    Besides the records needs_cloud picks and those the CLI cannot interpret,
+    a record that references an entity all of whose records are Cloud-only is
+    Cloud-only too: on open source that entity would not exist. This repeats
+    until nothing more moves.
+
+    A prerequisite or definition entity moves whole once any of its records
+    moves. Left behind, its other records (a property's settings or status)
+    would keep it in the base pack, and with it the assignments that open
+    source rejects without the definition.
+    """
+    refs = {id(r): frozenset(collect_urn_refs(aspect_payload(r))) for r in records}
+    ids_by_urn: Dict[str, List[int]] = defaultdict(list)
+    for r in records:
+        ids_by_urn[_text(r, "entityUrn")].append(id(r))
+    whole_entities = {
+        _text(r, "entityUrn")
+        for r in records
+        if _text(r, "entityType") in _MOVES_WHOLE_ENTITY_TYPES
+    }
+    moved = {
+        id(r)
+        for r in records
+        if needs_cloud(r, cloud_entity_types)
+        or (_text(r, "entityUrn"), _text(r, "aspectName")) in uninterpretable
+    }
+    while True:
+        for urn in whole_entities:
+            if not moved.isdisjoint(ids_by_urn[urn]):
+                moved.update(ids_by_urn[urn])
+        base_urns = {_text(r, "entityUrn") for r in records if id(r) not in moved}
+        cloud_urns = {
+            _text(r, "entityUrn") for r in records if id(r) in moved
+        } - base_urns
+        newly_moved = {
+            id(r)
+            for r in records
+            if id(r) not in moved and not refs[id(r)].isdisjoint(cloud_urns)
+        }
+        if not newly_moved:
+            return moved
+        moved |= newly_moved
+
+
 def _split_cloud_records(
-    files: Sequence[PackFile], cloud_entity_types: FrozenSet[str]
+    files: Sequence[PackFile],
+    cloud_entity_types: FrozenSet[str],
+    *,
+    uninterpretable: AbstractSet[Tuple[str, str]],
 ) -> List[PackFile]:
     """Move Cloud-only records out of the base files into waited Cloud files.
 
     The Cloud files load after every base file, so what they reference from
     the base pack exists by then.
     """
+    moved = _cloud_only_records(
+        [r for f in files for r in f.records], cloud_entity_types, uninterpretable
+    )
     base: List[PackFile] = []
     cloud: List[JsonDict] = []
     cloud_timeseries: List[JsonDict] = []
     for pack_file in files:
-        kept = [r for r in pack_file.records if not needs_cloud(r, cloud_entity_types)]
-        moved = [r for r in pack_file.records if needs_cloud(r, cloud_entity_types)]
+        kept = [r for r in pack_file.records if id(r) not in moved]
+        moved_here = [r for r in pack_file.records if id(r) in moved]
         if pack_file.path == TIMESERIES_FILE:
-            cloud_timeseries.extend(moved)
+            cloud_timeseries.extend(moved_here)
         else:
-            cloud.extend(moved)
+            cloud.extend(moved_here)
         if kept:
             base.append(
                 PackFile(
@@ -1128,6 +1297,7 @@ def build_index(
     version: str,
     reference_timestamp: int,
     partial: bool = False,
+    time_shift_paths: Optional[AspectPaths] = None,
 ) -> JsonDict:
     def entry(f: PackFile) -> Dict[str, object]:
         if f.wait_for_completion:
@@ -1143,6 +1313,11 @@ def build_index(
     cloud = [entry(f) for f in files if f.requires_cloud]
     if cloud:
         index[CLOUD_FILES_FIELD] = cloud
+    if time_shift_paths:
+        # Read by CLIs that know it; older CLIs ignore unknown index keys.
+        index[TIME_SHIFT_PATHS_FIELD] = {
+            aspect: sorted(paths) for aspect, paths in sorted(time_shift_paths.items())
+        }
     if partial:
         index["partial"] = True
     return index
@@ -1205,7 +1380,9 @@ def write_pack(
         total_bytes += len(data)
 
     version = pack_version or content_hash.hexdigest()[:_VERSION_HASH_LENGTH]
-    index = build_index(result.files, version, reference_timestamp, partial)
+    index = build_index(
+        result.files, version, reference_timestamp, partial, result.time_shift_paths
+    )
     (out_dir / INDEX_FILE).write_text(json.dumps(index, indent=2) + "\n")
 
     # An index pack carries no sha256: the registry checksum would cover only
