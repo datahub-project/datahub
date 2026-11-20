@@ -59,7 +59,11 @@ from datahub.cli.datapack.time_shift import (
     JSON_CONTENT_TYPE,
     SERIALIZED_CONTENT_TYPE_FIELD,
     SERIALIZED_VALUE_FIELD,
+    TIME_SHIFT_PATHS_FIELD,
+    AspectPaths,
+    ParsedTimeShiftPaths,
     compute_delta_ms,
+    parse_time_shift_paths,
     shift_timestamps,
 )
 from datahub.configuration.env_vars import get_skip_config
@@ -2056,10 +2060,10 @@ def _strip_stale_system_metadata_records(data: List[object]) -> int:
     )
 
 
-def _index_reference_timestamp(
+def _cached_index(
     pack: DataPackInfo, file_entries: Sequence[IndexFileEntry]
-) -> Optional[int]:
-    """Top-level reference_timestamp (epoch ms) of a cached index file, if any."""
+) -> Optional[Dict[str, object]]:
+    """The pack's cached index file as JSON, if the pack has one."""
     cache_path = _cached_path(pack)
     # A pack that is a single data file has no index to read; parsing the data
     # file here would only cost a full extra read.
@@ -2070,7 +2074,36 @@ def _index_reference_timestamp(
             content = json.load(f)
     except (json.JSONDecodeError, OSError):
         return None
-    if not isinstance(content, dict) or _REFERENCE_TIMESTAMP_FIELD not in content:
+    return content if isinstance(content, dict) else None
+
+
+def index_time_shift_paths(
+    pack: DataPackInfo, file_entries: Sequence[IndexFileEntry]
+) -> ParsedTimeShiftPaths:
+    """The extra timestamp paths the pack's index declares (time_shift_paths)."""
+    content = _cached_index(pack, file_entries)
+    return parse_time_shift_paths(
+        content.get(TIME_SHIFT_PATHS_FIELD) if content is not None else None
+    )
+
+
+def _report_time_shift_paths(parsed: ParsedTimeShiftPaths) -> None:
+    for problem in parsed.problems:
+        click.echo(f"Warning: ignoring an entry of {TIME_SHIFT_PATHS_FIELD}: {problem}")
+    if parsed.paths:
+        count = sum(len(p) for p in parsed.paths.values())
+        click.echo(
+            f"The pack declares {count} extra timestamp paths to time-shift, in "
+            f"{len(parsed.paths)} aspects."
+        )
+
+
+def _index_reference_timestamp(
+    pack: DataPackInfo, file_entries: Sequence[IndexFileEntry]
+) -> Optional[int]:
+    """Top-level reference_timestamp (epoch ms) of a cached index file, if any."""
+    content = _cached_index(pack, file_entries)
+    if content is None or _REFERENCE_TIMESTAMP_FIELD not in content:
         return None
     value = content[_REFERENCE_TIMESTAMP_FIELD]
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -2144,6 +2177,8 @@ class _FilePreparation:
     writer: Optional[str]
     # Renamed structured properties to point the pack's references at.
     remapper: Optional[UrnRemapper] = None
+    # Extra timestamp paths the pack's index declares, per aspect.
+    aspect_paths: Optional[AspectPaths] = None
 
 
 @dataclass
@@ -2176,7 +2211,9 @@ def _prepare_data(
             changed = preparation.remapper.remap_records(data) or changed
 
     if preparation.delta_ms:
-        data = shift_timestamps(data, preparation.delta_ms)
+        data = shift_timestamps(
+            data, preparation.delta_ms, aspect_paths=preparation.aspect_paths
+        )
         changed = True
 
     if isinstance(data, list) and preparation.writer is not None:
@@ -2289,10 +2326,13 @@ def ingest_datapack_file_entries(
     if before_first_write is not None:
         before_first_write()
 
+    time_shift_paths = index_time_shift_paths(pack, file_entries)
+    _report_time_shift_paths(time_shift_paths)
     preparation = _FilePreparation(
         specs=specs,
         delta_ms=delta_ms,
         writer=actor_urn_from_client(client_config),
+        aspect_paths=time_shift_paths.paths,
     )
     if property_definitions:
         renames = _create_property_definitions(
@@ -2598,6 +2638,7 @@ def _report_dry_run(
         rename_colliding_properties,
     )
     _report_time_shift(shift.disabled, _time_shift_delta(pack, file_entries, shift))
+    _report_time_shift_paths(index_time_shift_paths(pack, file_entries))
 
     skipped = (
         f" ({len(selection.skipped)} Cloud-only files skipped)"
