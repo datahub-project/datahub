@@ -78,7 +78,7 @@ datahub datapack load NAME [OPTIONS]
 **Options:**
 
 - `--url URL` - Load from an arbitrary URL instead of the registry. Supports `http://`, `https://`, and `file://` schemes.
-- `--dry-run` - Validate the pack without writing. See [Dry run](#dry-run).
+- `--dry-run` - Validate the pack without writing. Exits with an error if the load would stop at its pre-flight check. See [Dry run](#dry-run).
 - `--no-cache` - Force re-download even if the pack is cached.
 - `--force` - Override server version compatibility checks.
 - `--as-of DATETIME` - Set the target time for time-shifting (default: current time). Useful for making historical data appear fresh.
@@ -93,29 +93,32 @@ datahub datapack load NAME [OPTIONS]
 1. **Registry lookup** - Resolves the pack name to a URL
 2. **Trust and version checks** - Checks the pack's trust tier and the server's minimum version
 3. **Download & cache** - Downloads the pack files (cached in `~/.datahub/datapack-cache/`)
-4. **Load tracking** - Records the run ID and server as `in_progress` before ingestion starts, so a load that fails partway can still be unloaded
-5. **Referential integrity check** - Warns about URN references that are neither defined anywhere in the pack nor present on the server. Each file is read once and only its URNs and structured property definitions are kept; each URN missing from the pack is then looked up on the server, one request per URN.
-6. **Schema fetch** - Queries the server's entity registry once for the schema downshift
-7. **Structured properties** - Creates the pack's structured property definitions that are not on the server yet, renaming any whose search field survives an earlier delete (see [Reloading Structured Properties](#reloading-structured-properties)). Skipped for a pack without structured properties.
-8. Then, for each file in order:
+4. **Cloud-only files** - When the index lists `cloud_files`, reads the server kind from its `/config` endpoint and skips those files with one line each unless the server is DataHub Cloud. See [Packs for DataHub Cloud and open source](#packs-for-datahub-cloud-and-open-source).
+5. **Schema fetch** - Queries the server's entity registry once for the schema downshift
+6. **Pre-flight check** - Reads each file once, before anything is written. Leaving out the records the schema downshift drops, it stops the load when a record references an entity type the server does not register, or when the CLI cannot parse a record (for example an enum value this CLI does not know). The error names the file, record index, entity URN and aspect of each such record. It also keeps the structured property definitions, and warns about URN references that are neither defined anywhere in the pack nor present on the server; each URN missing from the pack is looked up on the server, one request per URN.
+7. **Load tracking** - Records the run ID and server as `in_progress` once the pre-flight passes and before the first write, so a load that fails partway can still be unloaded. A load stopped by the pre-flight writes nothing and leaves any earlier record of the pack unchanged.
+8. **Structured properties** - Creates the pack's structured property definitions that are not on the server yet, renaming any whose search field survives an earlier delete (see [Reloading Structured Properties](#reloading-structured-properties)). Skipped for a pack without structured properties.
+9. Then, for each file in order:
 
-   - **Schema downshift** - Filters out aspects the server does not support (prevents errors from Cloud-only features on OSS)
+   - **Schema downshift** - Filters out records whose entity type or aspect the server does not register, with a count per type and aspect (see [Schema Downshift](#schema-downshift))
    - **System metadata cleanup** - Removes server bookkeeping left over from an export (see [System Metadata](#system-metadata))
    - **Structured property renames** - Points the file's references at renamed structured properties
    - **Time-shifting** - Rebases timestamps so the data appears fresh
    - **Certification attribution** - When the CLI's token names its user, sets the actor of certification stamps to that user, because the server rejects certifications attributed to anyone else
-   - **Ingestion** - Runs the file through the standard ingestion pipeline
+   - **Ingestion** - Runs the file through the standard ingestion pipeline. If the server rejects records, the loader lists each distinct server error once, with the number of records the sink reported for it (see [Server rejections](#server-rejections)).
 
    The rewritten copy of a file is written to a temporary directory and deleted after its ingestion.
 
-9. **Load tracking** - Marks the run `complete`, or `failed` if any step raised, with any structured property renames
+10. **Load tracking** - Marks the run `complete`, or `failed` if any step raised, with any structured property renames
 
 #### Dry run
 
 `datahub datapack load NAME --dry-run` checks the pack without writing to DataHub. It still downloads the pack into the local cache.
 
+- Lists the Cloud-only files that would be skipped on this server. When the server is unreachable, its kind is unknown and they are reported as skipped.
 - Parses each file and reports record and entity counts per file, for MCP and MCE (`proposedSnapshot`) records. A file that is not valid JSON fails the dry run.
-- Reports how many records the schema downshift would drop, per entity type and aspect.
+- Reports how many records the schema downshift would drop, per aspect and per entity type the server does not register.
+- Runs the pre-flight check of a load and lists, per file, the records that reference an entity type the server does not register and the records this CLI cannot parse, with record index, entity URN, aspect and reason. If there are any, the dry run exits with an error, because the load would stop before writing anything.
 - Reports how many records carry system metadata that would be removed.
 - Checks URN references across the whole pack, and against the server when it is reachable.
 - Reports which structured properties would be loaded under a new URN, using reads only: a copy left by an earlier load, or a property removed from the server earlier. Whether a property's search field survives a hard delete can only be learned by writing, so such a property is not reported.
@@ -192,22 +195,23 @@ datahub datapack publish mypack --entity-type dataset --platform snowflake --env
 datahub datapack load mypack --url "file://$PWD/mypack/index.json" --trust-custom --no-cache
 ```
 
-| Option                                        | Description                                                                                                                                                                                      |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--urn` / `--urn-file`                        | Export these URNs only (repeatable / one per line). Cannot be combined with the search filters.                                                                                                  |
-| `--urn-pattern`                               | Regex; keep only URNs it matches. Applied while enumerating.                                                                                                                                     |
-| `--entity-type`                               | Entity types to enumerate (repeatable). Default: every type the server registers, except the excluded types below.                                                                               |
-| `--platform`, `--env`                         | Search filters applied to each entity type.                                                                                                                                                      |
-| `--query`                                     | Search query; matches indexed text, so it can miss entities. Prefer `--urn-pattern` to scope a pack.                                                                                             |
-| `--include-timeseries`                        | Also export timeseries aspects (profiles, operations, usage, assertion runs).                                                                                                                    |
-| `--timeseries-limit`                          | Latest values kept per entity and timeseries aspect (default 10).                                                                                                                                |
-| `--pack-version`                              | `version` written to `index.json`. Default: a hash of the data files, so `load` re-downloads a changed export.                                                                                   |
-| `--output-dir`                                | Output directory (default `./<name>/`). Must be empty or not exist.                                                                                                                              |
-| `--force`                                     | Write into a non-empty output directory: this command's file names there are removed first, other files are kept (and listed, because they would be uploaded with the pack).                     |
-| `--allow-partial`                             | Write the pack even when some entities could not be enumerated or exported. Without it the command exits with an error and writes nothing. A partial pack has `"partial": true` in `index.json`. |
-| `--yes`                                       | Skip the confirmation for an unfiltered export. The prompt lists the types that will be exported and the excluded ones.                                                                          |
-| `--description`, `--tags`                     | Description and comma-separated tags for `registry-entry.json`.                                                                                                                                  |
-| `--min-server-version`, `--min-cloud-version` | Minimum versions for `registry-entry.json`, as `MAJOR.MINOR.PATCH`. If neither is given, the source server's version is written to `min_server_version` (OSS) or `min_cloud_version` (Cloud).    |
+| Option                                        | Description                                                                                                                                                                                                                                                          |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--urn` / `--urn-file`                        | Export these URNs only (repeatable / one per line). Cannot be combined with the search filters.                                                                                                                                                                      |
+| `--urn-pattern`                               | Regex; keep only URNs it matches. Applied while enumerating.                                                                                                                                                                                                         |
+| `--entity-type`                               | Entity types to enumerate (repeatable). Default: every type the server registers, except the excluded types below.                                                                                                                                                   |
+| `--platform`, `--env`                         | Search filters applied to each entity type.                                                                                                                                                                                                                          |
+| `--query`                                     | Search query; matches indexed text, so it can miss entities. Prefer `--urn-pattern` to scope a pack.                                                                                                                                                                 |
+| `--include-timeseries`                        | Also export timeseries aspects (profiles, operations, usage, assertion runs).                                                                                                                                                                                        |
+| `--timeseries-limit`                          | Latest values kept per entity and timeseries aspect (default 10).                                                                                                                                                                                                    |
+| `--cloud-entity-type`                         | Entity type only DataHub Cloud registers (repeatable). Its records, and every record that references one, go to `05-cloud.json`, which the index lists under `cloud_files`. See [Packs for DataHub Cloud and open source](#packs-for-datahub-cloud-and-open-source). |
+| `--pack-version`                              | `version` written to `index.json`. Default: a hash of the data files, so `load` re-downloads a changed export.                                                                                                                                                       |
+| `--output-dir`                                | Output directory (default `./<name>/`). Must be empty or not exist.                                                                                                                                                                                                  |
+| `--force`                                     | Write into a non-empty output directory: this command's file names there are removed first, other files are kept (and listed, because they would be uploaded with the pack).                                                                                         |
+| `--allow-partial`                             | Write the pack even when some entities could not be enumerated or exported. Without it the command exits with an error and writes nothing. A partial pack has `"partial": true` in `index.json`.                                                                     |
+| `--yes`                                       | Skip the confirmation for an unfiltered export. The prompt lists the types that will be exported and the excluded ones.                                                                                                                                              |
+| `--description`, `--tags`                     | Description and comma-separated tags for `registry-entry.json`.                                                                                                                                                                                                      |
+| `--min-server-version`, `--min-cloud-version` | Minimum versions for `registry-entry.json`, as `MAJOR.MINOR.PATCH`. If neither is given, the source server's version is written to `min_server_version` (OSS) or `min_cloud_version` (Cloud).                                                                        |
 
 The pack name must start with a letter or digit and contain only letters, digits, `.`, `_` and `-`.
 
@@ -241,6 +245,7 @@ Records omit `systemMetadata` and the server-generated key aspect (kept only whe
 | `02-definitions.json`   | Waited. Structured property definitions and ownership types. The server rejects a structured property value whose definition does not exist yet.          |
 | `03-data.json`          | Every other entity: tags, glossary, domains, users, groups, business attributes and forms first (parents before children), then the rest by type and URN. |
 | `04-timeseries.json`    | Only with `--include-timeseries`, oldest values first.                                                                                                    |
+| `05-cloud.json`         | Only with `--cloud-entity-type`. Waited, listed under `cloud_files`, loaded last and only on DataHub Cloud.                                               |
 | `registry-entry.json`   | An entry for `metadata-ingestion/src/datahub/cli/datapack/resources/registry.json`; replace the `url` placeholder after uploading the files.              |
 
 Files with no records are left out; the others keep their names. "Waited" files have `wait_for_completion`, so the loader finishes writing them before it starts the next file. Within a file the order is deterministic: exporting the same metadata again writes the same records in the same order. The files are byte-identical only when the exported data carries its own timestamps (otherwise `reference_timestamp` is the export time) and, with `--include-timeseries`, no new timeseries values arrived in between.
@@ -303,11 +308,60 @@ Data packs can consist of multiple files, referenced by an `index.json`:
 
 Files are loaded sequentially via OpenAPI **`async_batch`** ingestion. When `wait_for_completion` is set, that file is emitted with **`async_wait`** so the loader blocks on OpenAPI trace completion before starting the next file. Other files use **`async`** (same batch sink, no trace wait). This ensures ordering dependencies are respected (e.g., structured property definitions must be persisted before assignments in a later file can reference them).
 
-Each entry in `files` can be a plain string (filename) or an object with `path` and optional `wait_for_completion`.
+Each entry in `files` can be a plain string (filename) or an object with `path` and optional `wait_for_completion`. An optional `cloud_files` list, in the same format, names files that load only on DataHub Cloud; see the next section. A file may be listed only once.
+
+### Packs for DataHub Cloud and open source
+
+One pack can carry content that only DataHub Cloud accepts and still load cleanly on open-source DataHub:
+
+```json
+{
+  "files": [
+    { "path": "02-definitions.json", "wait_for_completion": true },
+    { "path": "03-data.json" }
+  ],
+  "cloud_files": [{ "path": "05-cloud.json", "wait_for_completion": true }]
+}
+```
+
+The files in `cloud_files` load after every file in `files`, in their listed order, and only when the server is DataHub Cloud (its `/config` endpoint reports a server environment other than open source). On open-source DataHub, or when the CLI cannot read the server config, each is skipped with one line, and the base pack loads alone. The CLI reads the server kind only for packs that list `cloud_files`. A pack with only Cloud files fails on open source without writing anything.
+
+The Cloud files are a separate list, not a flag on a `files` entry, because CLIs released before this list existed read only `files` and ignore keys they do not know inside an entry: such a CLI would load a flagged file on open source and fail. With a separate list, every combination either loads the right files or loads the base pack cleanly:
+
+| CLI          | Open-source server                 | DataHub Cloud                                   |
+| ------------ | ---------------------------------- | ----------------------------------------------- |
+| This version | Base pack; Cloud files skipped     | Base pack, then the Cloud files                 |
+| Older        | Base pack (`cloud_files` not read) | Base pack only; the Cloud content is not loaded |
+
+What goes where:
+
+| Content                                                               | On open source                                                                                                                | Put it in              |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| An aspect only Cloud registers, on an entity type both register       | Dropped by the schema downshift, with a count                                                                                 | Any file               |
+| A field only Cloud defines, inside an aspect both register            | Dropped silently: the CLI parses records into its own model classes, which ignore unknown fields                              | Any file               |
+| An entity type only Cloud registers                                   | Dropped by the schema downshift, with a count; with an older CLI, rejected by the server and the load fails                   | `cloud_files`          |
+| A record that references a URN of an entity type only Cloud registers | Stops this CLI's load before anything is written; with an older CLI, rejected with the other records sent in the same request | `cloud_files`          |
+| An enum value this CLI does not know                                  | Cannot be parsed: stops the load before anything is written, on any server                                                    | Nowhere, with this CLI |
+
+`datahub datapack publish --cloud-entity-type TYPE` produces this layout from a DataHub Cloud instance. The command cannot tell which entity types open-source DataHub lacks, so name each one. Records of an aspect only Cloud registers stay in the base files, where the schema downshift handles them. An enum value or field that only Cloud defines is not detected.
+
+### Pre-flight check
+
+Before the first write, the loader checks every file that will load:
+
+- **Entity types**: a record whose entity type the server does not register is dropped with a count per type, like an aspect the server does not register. GMS would reject it, and with it the other records of the same request.
+- **References to entity types the server lacks**: a kept record that contains a URN of an entity type the server does not register stops the load. GMS rejects an aspect whose URN field names an unregistered entity type, together with the other records sent in the same request, so such a load would end half-written. Every standalone URN string in the aspect counts, including free-text fields, because the CLI cannot tell typed URN fields from text without the server's full schema. Records dropped by the schema downshift are not checked. Move such a record to a file in `cloud_files`.
+- **Records the CLI cannot parse**: the file source would skip such a record and fail the load after writing the rest of the file. The usual cause is an enum value this CLI does not define; the message names the field and value. Using a newer CLI, or fixing the record, resolves it.
+
+The check reads only the server's entity registry, which does not describe every field, so it cannot catch an enum value that this CLI knows but an older server does not. The server rejects such a record at load time.
+
+### Server rejections
+
+The REST sink sends records in batches of up to 100, split into one request per entity type and sent in turn. When the server rejects a request, the batch stops: requests sent before it were written, the rejected request and the rest of the batch were not. The sink then reports every record of the batch as failed, so the pipeline summary names many records that have nothing to do with the error. After the summary, the loader prints each distinct server error once, with the number of records reported for it and, when the message names it, the rejected URN or the unregistered entity type. The load stops at that file, is recorded as `failed`, and `datahub datapack unload` removes what was written.
 
 ### Schema Downshift
 
-When loading a pack, the CLI queries the server's entity registry (`/openapi/v1/registry/models/entity/specifications`) to discover which `(entityType, aspectName)` pairs are supported. MCPs with unsupported aspects are automatically filtered out. This allows a single data pack to work across both DataHub Core and DataHub Cloud, with Cloud-only aspects gracefully skipped on Core.
+When loading a pack, the CLI queries the server's entity registry (`/openapi/v1/registry/models/entity/specifications`) to discover which `(entityType, aspectName)` pairs are supported. MCPs whose entity type or aspect the server does not register are filtered out, with a count per entity type and per aspect. This lets aspects that only DataHub Cloud registers stay in the base files of a pack. MCE (`proposedSnapshot`) records are not filtered. If the registry cannot be read, nothing is filtered and the reference check against entity types is skipped.
 
 ### Time-Shifting
 
