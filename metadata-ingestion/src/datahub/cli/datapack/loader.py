@@ -233,6 +233,11 @@ def _report_skipped_files(skipped: Sequence[IndexFileEntry], kind: ServerKind) -
         )
 
 
+def server_kind_line(kind: ServerKind, server: str) -> str:
+    """The one line that names the target server's kind."""
+    return f"Target server: {kind.value} ({server})."
+
+
 def detect_server_kind(client_config: DatahubClientConfig) -> ServerKind:
     """Whether the server is DataHub Cloud, from its /config endpoint."""
     try:
@@ -1439,6 +1444,7 @@ def _check_referential_integrity(
     file_entries: Sequence[IndexFileEntry],
     client_config: Optional[DatahubClientConfig] = None,
     specs: Optional[EntityAspectSpecs] = None,
+    on_records_dropped: Optional[Callable[[], None]] = None,
 ) -> List[PackPropertyDefinition]:
     """Check the pack before anything is written: one read of each file.
 
@@ -1455,6 +1461,7 @@ def _check_referential_integrity(
     """
     index = _ReferenceIndex()
     problems = _PreflightProblems()
+    dropped = 0
     for entry in file_entries:
         records = _read_pack_records(entry.path, entry.display_name)
         if records is None:
@@ -1465,6 +1472,10 @@ def _check_referential_integrity(
         problems.add(check)
         _echo_sent_as_written(check, entry.display_name)
         index.add(check.kept)
+        if check.split is not None:
+            dropped += check.split.dropped
+    if dropped and on_records_dropped is not None:
+        on_records_dropped()
     if problems:
         problems.echo()
         raise click.ClickException(
@@ -2243,6 +2254,7 @@ def ingest_datapack_file_entries(
     client_config = _resolve_datapack_client_config(
         client_config, server=server, token=token
     )
+    has_cloud_files = any(e.requires_cloud for e in file_entries)
     file_entries = _files_for_server(file_entries, client_config)
 
     sink_config = _build_datapack_sink_config(client_config)
@@ -2262,7 +2274,17 @@ def ingest_datapack_file_entries(
 
     specs = _fetch_entity_aspect_specs(client_config)
     property_definitions = _check_referential_integrity(
-        file_entries, client_config=client_config, specs=specs
+        file_entries,
+        client_config=client_config,
+        specs=specs,
+        # _files_for_server already named the server kind when there are Cloud-only files.
+        on_records_dropped=None
+        if has_cloud_files
+        else lambda: click.echo(
+            server_kind_line(
+                detect_server_kind(client_config), str(client_config.server)
+            )
+        ),
     )
     if before_first_write is not None:
         before_first_write()
@@ -2324,6 +2346,7 @@ def _files_for_server(
     if not any(e.requires_cloud for e in entries):
         return list(entries)
     kind = detect_server_kind(client_config)
+    click.echo(server_kind_line(kind, str(client_config.server)))
     if kind == ServerKind.UNKNOWN:
         click.echo(
             f"Warning: could not read the server config of {client_config.server} "
@@ -2560,6 +2583,8 @@ def _report_dry_run(
             total_dropped += check.split.dropped
 
     click.echo("")
+    if total_dropped or any(e.requires_cloud for e in file_entries):
+        click.echo(server_kind_line(probe.kind, str(client_config.server)))
     _report_references(references.missing(), client_config if probe.reachable else None)
     _report_property_plan(
         probe,
