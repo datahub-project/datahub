@@ -11,6 +11,9 @@ from click.testing import CliRunner, Result
 
 from datahub.cli.datapack.datapack_cli import datapack
 from datahub.cli.datapack.exporter import (
+    CLOUD_DEFINITIONS_FILE,
+    CLOUD_FILE,
+    CLOUD_PREREQUISITES_FILE,
     DATA_FILE,
     DEFINITIONS_FILE,
     INDEX_FILE,
@@ -25,6 +28,7 @@ from datahub.cli.datapack.exporter import (
     JsonDict,
     SearchFilters,
     VersionRequirement,
+    _cloud_files,
     build_pack,
     derive_reference_timestamp,
     source_version_requirement,
@@ -514,6 +518,63 @@ def test_written_pack_is_deterministic_and_versioned_by_content(
     changed.entities[TAG][1] = _mcp(TAG, TagPropertiesClass(name="PII v2"))
     assert _write(build_pack(changed, options), tmp_path / "c") != version_a
     assert _write(first, tmp_path / "d", version="7") == "7"
+
+
+def test_cloud_entity_types_go_to_a_cloud_only_file(tmp_path: pathlib.Path) -> None:
+    # "tag" stands in for an entity type only DataHub Cloud registers.
+    result = build_pack(
+        FakeGraph(), ExportOptions(cloud_entity_types=frozenset({"tag"}))
+    )
+
+    cloud = next(f for f in result.files if f.path == CLOUD_FILE)
+    assert result.files[-1] is cloud
+    assert cloud.requires_cloud and cloud.wait_for_completion
+    cloud_keys = _keys(result, CLOUD_FILE)
+    # The type's own records first, then the records that reference it.
+    assert cloud_keys[:2] == [f"{TAG_KEY_ONLY}#tagKey", f"{TAG}#tagProperties"]
+    assert f"{DS}#globalTags" in cloud_keys
+    base = [
+        k for f in result.files if not f.requires_cloud for k in _keys(result, f.path)
+    ]
+    assert f"{DS}#datasetProperties" in base
+    assert not any(
+        k.startswith("urn:li:tag:") or k.endswith("#globalTags") for k in base
+    )
+
+    _write(result, tmp_path / "pk")
+    index = json.loads((tmp_path / "pk" / INDEX_FILE).read_text())
+    assert CLOUD_FILE not in [e["path"] for e in index["files"]]
+    assert index["cloud_files"] == [{"path": CLOUD_FILE, "wait_for_completion": True}]
+
+
+def test_cloud_records_keep_the_load_tiers() -> None:
+    def record(urn: str, aspect: str) -> Dict[str, object]:
+        return {
+            "entityType": guess_entity_type(urn),
+            "entityUrn": urn,
+            "changeType": "UPSERT",
+            "aspectName": aspect,
+            "aspect": {"json": {}},
+        }
+
+    files = _cloud_files(
+        [
+            record(DS, "structuredProperties"),
+            record(PROP, "propertyDefinition"),
+            record(CUSTOM_PLATFORM, "dataPlatformInfo"),
+            record(TAG, "tagProperties"),
+        ],
+        [],
+        frozenset({"tag"}),
+    )
+
+    # A definition and its assignments must not share an async file.
+    assert [(f.path, [r["entityUrn"] for r in f.records]) for f in files] == [
+        (CLOUD_PREREQUISITES_FILE, [CUSTOM_PLATFORM]),
+        (CLOUD_DEFINITIONS_FILE, [PROP]),
+        (CLOUD_FILE, [TAG, DS]),
+    ]
+    assert all(f.wait_for_completion and f.requires_cloud for f in files)
 
 
 @pytest.mark.parametrize(
