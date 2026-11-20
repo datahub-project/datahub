@@ -114,7 +114,11 @@ def list_cmd(tag: Optional[str], output_format: str) -> None:
 @telemetry.with_telemetry()
 def info(name: str) -> None:
     """Show detailed information about a data pack."""
-    from datahub.cli.datapack.loader import get_load_record, is_cached
+    from datahub.cli.datapack.loader import (
+        cached_index_items,
+        get_load_record,
+        is_cached,
+    )
     from datahub.cli.datapack.registry import get_pack
 
     pack = get_pack(name)
@@ -139,6 +143,12 @@ def info(name: str) -> None:
         click.echo(f"Reference time:  {ref_dt.isoformat()}")
 
     click.echo(f"Cached:          {'yes' if is_cached(pack) else 'no'}")
+    cloud_files = [i.path for i in cached_index_items(pack) or [] if i.requires_cloud]
+    if cloud_files:
+        click.echo(
+            f"Cloud-only files: {', '.join(cloud_files)} (loaded only on DataHub "
+            "Cloud; skipped on open-source DataHub)"
+        )
 
     record = get_load_record(name)
     if record:
