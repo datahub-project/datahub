@@ -8,7 +8,7 @@ import shlex
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Dict, Optional, Tuple
+from typing import Dict, FrozenSet, Optional, Set, Tuple
 
 import click
 
@@ -46,6 +46,7 @@ from datahub.cli.datapack.loader import (
 )
 from datahub.cli.datapack.models import DataPackInfo, TrustTier
 from datahub.cli.datapack.registry import get_pack, list_packs
+from datahub.cli.datapack.time_shift import parse_time_shift_path
 from datahub.ingestion.graph.client import get_default_graph
 from datahub.telemetry import telemetry
 
@@ -363,9 +364,34 @@ def unload(name: str, hard: bool, dry_run: bool) -> None:
 @click.option(
     "--include-unmodeled-aspects",
     is_flag=True,
-    help="Also export aspects this CLI's metadata model does not define. Off by "
-    "default: they are not checked against the sensitive-aspect list. Fields "
-    "the model lacks inside known aspects are always kept.",
+    help="Also export every aspect this CLI's metadata model does not define, as "
+    "the server returns it, including aspects the server computes itself and "
+    "per-user or per-group settings. Off by default: they are not checked against "
+    "the sensitive-aspect list. Combine with --exclude-aspect for anything that "
+    "should not ship. Fields the model lacks inside known aspects are always kept.",
+)
+@click.option(
+    "--exclude-aspect",
+    "exclude_aspects",
+    multiple=True,
+    help="Aspect never to export (repeatable); applies to regular and timeseries "
+    "aspects and wins over every other option.",
+)
+@click.option(
+    "--replace-actor",
+    "replace_actors",
+    multiple=True,
+    help="FROM=TO: write actor URN TO wherever an exported audit stamp "
+    "({time, actor}) names FROM (repeatable). Keeps a pack's own people in "
+    "stamps the server fills with the writing user.",
+)
+@click.option(
+    "--time-shift-path",
+    "time_shift_paths",
+    multiple=True,
+    help="aspectName:dotted.path of an epoch-millisecond field the loader's "
+    "built-in rules do not move (repeatable; list levels are skipped). Written "
+    "to index.json as time_shift_paths and counted for reference_timestamp.",
 )
 @click.option(
     "--pack-version",
@@ -409,6 +435,9 @@ def publish(
     timeseries_limit: int,
     cloud_entity_types: Tuple[str, ...],
     include_unmodeled_aspects: bool,
+    exclude_aspects: Tuple[str, ...],
+    replace_actors: Tuple[str, ...],
+    time_shift_paths: Tuple[str, ...],
     pack_version: Optional[str],
     description: Optional[str],
     tags: Optional[str],
@@ -426,6 +455,9 @@ def publish(
 
     Credentials, per-user settings and role grants are never exported.
     """
+    actor_map = _parse_replace_actors(replace_actors)
+    shift_paths = _parse_time_shift_paths(time_shift_paths)
+
     try:
         validate_pack_name(name)
     except ValueError as e:
@@ -494,6 +526,9 @@ def publish(
         timeseries_limit=timeseries_limit,
         cloud_entity_types=frozenset(cloud_entity_types),
         include_unmodeled_aspects=include_unmodeled_aspects,
+        exclude_aspects=frozenset(exclude_aspects),
+        replace_actors=actor_map,
+        time_shift_paths=shift_paths,
     )
     report = ExportReport()
     if explicit_urns:
@@ -552,7 +587,12 @@ def publish(
         versions=versions,
         partial=bool(report.errors),
     )
-    _print_export_summary(result, out_path, written)
+    _print_export_summary(
+        result,
+        out_path,
+        written,
+        source_is_cloud=graph.server_config.is_datahub_cloud,
+    )
     if foreign_files:
         click.echo(
             f"Warning: {out_path} also holds files this command did not write "
@@ -582,6 +622,29 @@ def _echo_nothing_exported(found: int, report: ExportReport) -> None:
         click.echo(f"  Skipped {count} entities: {reason}.")
 
 
+def _parse_replace_actors(items: Tuple[str, ...]) -> Dict[str, str]:
+    actor_map: Dict[str, str] = {}
+    for item in items:
+        old, sep, new = item.partition("=")
+        if not sep or not old.startswith("urn:li:") or not new.startswith("urn:li:"):
+            raise click.BadParameter(
+                f"{item!r} is not FROM=TO with two URNs", param_hint="--replace-actor"
+            )
+        actor_map[old] = new
+    return actor_map
+
+
+def _parse_time_shift_paths(items: Tuple[str, ...]) -> Dict[str, FrozenSet[str]]:
+    paths: Dict[str, Set[str]] = {}
+    for item in items:
+        try:
+            aspect, path = parse_time_shift_path(item)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint="--time-shift-path") from e
+        paths.setdefault(aspect, set()).add(path)
+    return {a: frozenset(p) for a, p in paths.items()}
+
+
 def _require_base_files(result: ExportResult) -> None:
     if all(f.requires_cloud for f in result.files):
         raise click.ClickException(
@@ -589,6 +652,47 @@ def _require_base_files(result: ExportResult) -> None:
             "load nothing on open-source DataHub. Export at least one entity "
             "that is not of a --cloud-entity-type type."
         )
+
+
+def _print_export_controls(result: ExportResult, *, source_is_cloud: bool) -> None:
+    report = result.report
+    excluded = [f"{a} x{n}" for a, n in sorted(report.excluded_aspects.items())]
+    excluded += [
+        f"{a} (timeseries, {n} entities)"
+        for a, n in sorted(report.excluded_timeseries.items())
+    ]
+    if excluded:
+        click.echo(f"Left out by --exclude-aspect: {', '.join(excluded)}.")
+    for actor, count in sorted(report.replaced_actors.items()):
+        click.echo(f"Replaced actor {actor} in {count} audit stamps.")
+    if result.time_shift_paths:
+        listed = ", ".join(
+            f"{a}:{p}"
+            for a, paths in sorted(result.time_shift_paths.items())
+            for p in sorted(paths)
+        )
+        click.echo(f"Declared extra time-shift paths in the index: {listed}.")
+    if report.uninterpretable:
+        click.echo(
+            f"Exported {len(report.uninterpretable)} records as read that this "
+            "CLI's model cannot interpret (for example an enum value only a newer "
+            "server defines); they go to the file listed under cloud_files, which "
+            "open-source DataHub skips. E.g. "
+            + ", ".join(
+                f"{urn} {aspect}"
+                for urn, aspect in report.uninterpretable[:_MAX_MISSING_REFS_SHOWN]
+            ),
+            err=True,
+        )
+        if not source_is_cloud:
+            # Open source loads none of the Cloud file, so on an open-source
+            # source these records only round-trip with a newer CLI.
+            click.echo(
+                "Warning: the source is not DataHub Cloud, so open-source targets "
+                "will not load these records. Upgrade the CLI to the source "
+                "server's version and export again to keep them in the base pack.",
+                err=True,
+            )
 
 
 def _print_unmodeled(result: ExportResult) -> None:
@@ -614,7 +718,11 @@ def _print_unmodeled(result: ExportResult) -> None:
 
 
 def _print_export_summary(
-    result: ExportResult, out_path: pathlib.Path, written: WrittenPack
+    result: ExportResult,
+    out_path: pathlib.Path,
+    written: WrittenPack,
+    *,
+    source_is_cloud: bool,
 ) -> None:
     report = result.report
     click.echo(f"\nPack written to {out_path}/ (version {written.version})")
@@ -649,6 +757,7 @@ def _print_export_summary(
         )
         click.echo(f"Dropped sensitive aspects: {dropped}.")
     _print_unmodeled(result)
+    _print_export_controls(result, source_is_cloud=source_is_cloud)
     if report.pruned_memberships:
         click.echo(
             f"Dropped {report.pruned_memberships} group memberships pointing at "
