@@ -320,7 +320,7 @@ class TestIngestDatapackFileEntries:
         )
         # References are checked once, across every file of the pack.
         mock_ref.assert_called_once_with(
-            entries, client_config=client_config, specs=None
+            entries, client_config=client_config, specs=None, on_records_dropped=ANY
         )
 
     @patch("datahub.cli.datapack.loader._run_pipeline_for_file")

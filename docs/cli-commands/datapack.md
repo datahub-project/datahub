@@ -116,6 +116,7 @@ datahub datapack load NAME [OPTIONS]
 `datahub datapack load NAME --dry-run` checks the pack without writing to DataHub. It still downloads the pack into the local cache.
 
 - Lists the Cloud-only files that would be skipped on this server. When the server is unreachable, its kind is unknown and they are reported as skipped.
+- Names the target server's kind in one line (`Target server: DataHub Cloud (<url>).`, open source or unknown) when the pack has Cloud-only files or records the server would drop. A load prints the same line.
 - Parses each file and reports record and entity counts per file, for MCP and MCE (`proposedSnapshot`) records. A file that is not valid JSON fails the dry run.
 - Reports how many records the schema downshift would drop, per aspect and per entity type the server does not register.
 - Runs the pre-flight check of a load and lists, per file, the records that reference an entity type the server does not register and the records this CLI cannot parse, with record index, entity URN, aspect and reason. If there are any, the dry run exits with an error, because the load would stop before writing anything.
