@@ -368,6 +368,10 @@ The loader passes each MCP record's aspect to the server as the JSON the pack ho
 
 The REST sink sends records in batches of up to 100, split into one request per entity type and sent in turn. When the server rejects a request, the batch stops: requests sent before it were written, the rejected request and the rest of the batch were not. The sink then reports every record of the batch as failed, so the pipeline summary names many records that have nothing to do with the error. After the summary, the loader prints each distinct server error once, with the number of records reported for it and, when the message names it, the rejected URN or the unregistered entity type. The load stops at that file, is recorded as `failed`, and `datahub datapack unload` removes what was written.
 
+### Records stored but not yet searchable
+
+For a file with `wait_for_completion`, the loader waits until the server confirms each record in its primary store and its search index. Some servers report a search-index error for a record that is stored but whose search document is not visible yet; the CLI waits that out for up to 30 seconds. If the server still has not confirmed the search index, but the primary store holds every reported record, the loader reads each record of the file back and continues with a warning when all of them are stored with the values the pack sent (it retries for up to 60 seconds). Timeseries values and MCE snapshots cannot be read back one by one, so a file with such records still fails in that case, as does any record the server did not store.
+
 ### Schema Downshift
 
 When loading a pack, the CLI queries the server's entity registry (`/openapi/v1/registry/models/entity/specifications`) to discover which `(entityType, aspectName)` pairs are supported. MCPs whose entity type or aspect the server does not register are filtered out, with a count per entity type and per aspect. This lets aspects that only DataHub Cloud registers stay in the base files of a pack. MCE (`proposedSnapshot`) records are not filtered. If the registry cannot be read, nothing is filtered and the reference check against entity types is skipped.

@@ -1648,14 +1648,139 @@ def _report_sink_rejections(failures: Sequence[object], display_name: str) -> No
     )
 
 
+# Primary-store states of a trace status that mean the record is stored.
+_TRACE_WRITTEN_STATES = frozenset({"ACTIVE_STATE", "HISTORIC_STATE", "NO_OP"})
+# How long a load reads records back when the server stored them but could not
+# confirm the search index in time.
+CONFIRM_WRITTEN_TIMEOUT_S = 60.0
+_CONFIRM_POLL_S = 2.0
+
+
+def _stored_but_search_unconfirmed(failure: object) -> bool:
+    """A sink failure whose trace says the primary store holds the record and only
+    the search index reported an error."""
+    info = failure.get("info") if isinstance(failure, dict) else None
+    if not isinstance(info, dict):
+        return False
+    primary = info.get("primaryStorage")
+    search = info.get("searchStorage")
+    return (
+        isinstance(primary, dict)
+        and isinstance(search, dict)
+        and primary.get("writeStatus") in _TRACE_WRITTEN_STATES
+        and search.get("writeStatus") == "ERROR"
+    )
+
+
+def _payload_contains(sent: object, stored: object) -> bool:
+    """Whether everything the pack sent is in what the server returns.
+
+    The server may add fields (defaults, server-written values); it must not
+    lose or change any sent value. Lists are compared element by element, in
+    order first and then as a multiset.
+    """
+    if isinstance(sent, dict):
+        return isinstance(stored, dict) and all(
+            k in stored and _payload_contains(v, stored[k])
+            for k, v in sent.items()
+            if v is not None
+        )
+    if isinstance(sent, list):
+        if not isinstance(stored, list) or len(sent) != len(stored):
+            return False
+        if all(_payload_contains(a, b) for a, b in zip(sent, stored, strict=True)):
+            return True
+        remaining = list(stored)
+        for item in sent:
+            match = next((x for x in remaining if _payload_contains(item, x)), None)
+            if match is None:
+                return False
+            remaining.remove(match)
+        return True
+    if isinstance(sent, bool) or isinstance(stored, bool):
+        return type(sent) is type(stored) and sent == stored
+    if isinstance(sent, (int, float)) and isinstance(stored, (int, float)):
+        return float(sent) == float(stored)
+    return sent == stored
+
+
+def confirm_records_written(
+    file_path: pathlib.Path,
+    graph: "DataHubGraph",
+    timeout_s: float = CONFIRM_WRITTEN_TIMEOUT_S,
+) -> List[str]:
+    """Read every record of a file back from the server, retrying until timeout_s.
+
+    Returns the records that could not be confirmed, as "<urn> <aspect>". A
+    record counts as confirmed when its aspect is stored with every value the
+    pack sent. Timeseries values and MCE snapshots cannot be read back one by
+    one, so they are never confirmed this way. Each record is read at least
+    once, even with timeout_s=0.
+    """
+    from datahub.emitter.serialization_helper import pre_json_transform
+    from datahub.metadata.schema_classes import ASPECT_NAME_MAP
+
+    with open(file_path) as f:
+        records = json.load(f)
+    pending: List[Dict[str, object]] = []
+    unconfirmable: List[str] = []
+    for record in records if isinstance(records, list) else []:
+        if not isinstance(record, dict) or not isinstance(record.get("entityUrn"), str):
+            unconfirmable.append("a record without entityUrn (MCE snapshot)")
+            continue
+        aspect_name = record.get("aspectName")
+        aspect_class = ASPECT_NAME_MAP.get(str(aspect_name))
+        if aspect_class is not None and aspect_class.get_aspect_type() == "timeseries":
+            unconfirmable.append(f"{record['entityUrn']} {aspect_name} (timeseries)")
+            continue
+        pending.append(record)
+    deadline = time.monotonic() + timeout_s
+    first_round = True
+    while True:
+        still: List[Dict[str, object]] = []
+        for i, record in enumerate(pending):
+            # Every record is read at least once; after that, a round over a
+            # large file stops at the deadline instead of running past it.
+            if not first_round and time.monotonic() >= deadline:
+                still.extend(pending[i:])
+                break
+            urn, aspect_name = str(record["entityUrn"]), str(record["aspectName"])
+            try:
+                body = graph.get_entity_raw(urn, aspects=[aspect_name])
+            except Exception:
+                logger.debug(
+                    "Reading %s %s back failed", urn, aspect_name, exc_info=True
+                )
+                still.append(record)
+                continue
+            stored = ((body.get("aspects") or {}).get(aspect_name) or {}).get("value")
+            if stored is None or not _payload_contains(
+                aspect_payload(record), pre_json_transform(stored)
+            ):
+                still.append(record)
+        pending = still
+        first_round = False
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(_CONFIRM_POLL_S)
+    return unconfirmable + [f"{r['entityUrn']} {r['aspectName']}" for r in pending]
+
+
 def _run_pipeline_for_file(
     file_path: pathlib.Path,
     run_id: str,
     sink_config: _DatapackSinkConfig,
     wait_for_completion: bool = False,
     display_name: Optional[str] = None,
+    confirm_written: Optional[Callable[[pathlib.Path], List[str]]] = None,
 ) -> None:
-    """Run an ingestion pipeline for a single data file."""
+    """Run an ingestion pipeline for a single data file.
+
+    For a waited file, when every failure the sink reports is a record the
+    server stored but whose search index it could not confirm, the records of
+    the file are read back with ``confirm_written``. If all of them are on the
+    server, the load continues with a warning; otherwise it fails as before.
+    """
     from datahub.ingestion.run.pipeline import Pipeline
 
     pipeline_config = {
@@ -1682,9 +1807,32 @@ def _run_pipeline_for_file(
         pipeline = Pipeline.create(pipeline_config, report_to=None)
         pipeline.run()
         pipeline.pretty_print_summary()
-        _report_sink_rejections(
-            pipeline.sink.get_report().failures, display_name or file_path.name
-        )
+        name = display_name or file_path.name
+        failures = pipeline.sink.get_report().failures
+        if (
+            wait_for_completion
+            and confirm_written is not None
+            and failures
+            and not pipeline.source.get_report().failures
+            and all(_stored_but_search_unconfirmed(f) for f in failures)
+        ):
+            click.echo(
+                f"\nThe server stored the records of {name} but did not confirm "
+                "their search index in time. Reading them back to confirm..."
+            )
+            unconfirmed = confirm_written(file_path)
+            if not unconfirmed:
+                click.echo(
+                    f"Warning: every record of {name} is stored on the server; "
+                    "search and browse may show them a little later."
+                )
+                return
+            click.echo(
+                f"{len(unconfirmed)} records of {name} could not be confirmed on "
+                f"the server, e.g. {unconfirmed[0]}.",
+                err=True,
+            )
+        _report_sink_rejections(failures, name)
         pipeline.raise_from_status()
 
 
@@ -2156,10 +2304,19 @@ def ingest_datapack_file_entries(
                     sink_config,
                     wait_for_completion=entry.wait_for_completion,
                     display_name=entry.display_name,
+                    confirm_written=lambda path: confirm_records_written(
+                        path, _graph_for(client_config)
+                    ),
                 )
             finally:
                 if effective_path != entry.path:
                     effective_path.unlink(missing_ok=True)
+
+
+def _graph_for(client_config: DatahubClientConfig) -> "DataHubGraph":
+    from datahub.ingestion.graph.client import DataHubGraph
+
+    return DataHubGraph(client_config)
 
 
 def _files_for_server(

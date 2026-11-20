@@ -316,6 +316,7 @@ class TestIngestDatapackFileEntries:
             },
             wait_for_completion=True,
             display_name="defs.json",
+            confirm_written=ANY,
         )
         # References are checked once, across every file of the pack.
         mock_ref.assert_called_once_with(
