@@ -350,6 +350,13 @@ def unload(name: str, hard: bool, dry_run: bool) -> None:
     "under cloud_files, which loads only on DataHub Cloud (see the docs).",
 )
 @click.option(
+    "--include-unmodeled-aspects",
+    is_flag=True,
+    help="Also export aspects this CLI's metadata model does not define. Off by "
+    "default: they are not checked against the sensitive-aspect list. Fields "
+    "the model lacks inside known aspects are always kept.",
+)
+@click.option(
     "--pack-version",
     default=None,
     help="Version written to index.json (default: a hash of the data files).",
@@ -390,6 +397,7 @@ def publish(
     include_timeseries: bool,
     timeseries_limit: int,
     cloud_entity_types: Tuple[str, ...],
+    include_unmodeled_aspects: bool,
     pack_version: Optional[str],
     description: Optional[str],
     tags: Optional[str],
@@ -496,6 +504,7 @@ def publish(
         include_timeseries=include_timeseries,
         timeseries_limit=timeseries_limit,
         cloud_entity_types=frozenset(cloud_entity_types),
+        include_unmodeled_aspects=include_unmodeled_aspects,
     )
     report = ExportReport()
     if explicit_urns:
@@ -593,6 +602,28 @@ def _require_base_files(result: "ExportResult") -> None:
         )
 
 
+def _print_unmodeled(result: "ExportResult") -> None:
+    report = result.report
+    if report.unmodeled_fields:
+        kept = ", ".join(
+            f"{a} x{n}" for a, n in sorted(report.unmodeled_fields.items())
+        )
+        click.echo(f"Kept fields this CLI does not model, as read, in: {kept}.")
+    if not report.unmodeled_aspects:
+        return
+    listed = ", ".join(f"{a} x{n}" for a, n in sorted(report.unmodeled_aspects.items()))
+    exported = {r.get("aspectName") for f in result.files for r in f.records}
+    if exported.issuperset(report.unmodeled_aspects):
+        click.echo(f"Exported aspects this CLI does not model: {listed}.")
+    else:
+        click.echo(
+            f"Left out aspects this CLI does not model: {listed}. Pass "
+            "--include-unmodeled-aspects to export them, after checking they hold "
+            "nothing sensitive.",
+            err=True,
+        )
+
+
 def _print_export_summary(
     result: "ExportResult", out_path: pathlib.Path, written: "WrittenPack"
 ) -> None:
@@ -628,6 +659,7 @@ def _print_export_summary(
             f"{a} x{n}" for a, n in sorted(report.dropped_aspects.items())
         )
         click.echo(f"Dropped sensitive aspects: {dropped}.")
+    _print_unmodeled(result)
     if report.pruned_memberships:
         click.echo(
             f"Dropped {report.pruned_memberships} group memberships pointing at "

@@ -3,17 +3,23 @@ pre-flight checks that run before the first write, and failure reporting."""
 
 import json
 import pathlib
+import re
 from typing import Dict, Iterator, List, Optional, Tuple, Union
 from unittest.mock import MagicMock, patch
 
 import click
 import pytest
+from requests_mock import Mocker
 
 from datahub.cli.datapack.loader import (
     CLOUD_FILES_FIELD,
     IndexFileEntry,
     ServerKind,
+    _check_referential_integrity,
+    _FilePreparation,
+    _prepare_file,
     _resolve_index_file,
+    _run_pipeline_for_file,
     _ServerProbe,
     _ServerRefCheck,
     _split_by_schema,
@@ -23,6 +29,7 @@ from datahub.cli.datapack.loader import (
     summarize_sink_failures,
 )
 from datahub.cli.datapack.models import DataPackInfo
+from datahub.cli.datapack.property_renames import PropertyRename, UrnRemapper
 from datahub.ingestion.graph.config import DatahubClientConfig
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
 from datahub.utilities.lossy_collections import LossyList
@@ -433,3 +440,196 @@ class TestSinkFailureSummary:
         assert [r.reported_records for r in rejections] == [1, 1]
         assert rejections[0].hint == "the server does not register entity type 'x'"
         assert rejections[1].hint is None
+
+
+FAKE_GMS = "http://fake-gms:8080"
+PROP = "urn:li:structuredProperty:demo.retention"
+PROP_COPY = f"{PROP}_reload1"
+
+
+def _sent_aspects(requests_mock: Mocker) -> Dict[str, Dict[str, object]]:
+    """Aspect name -> {value, systemMetadata} of every OpenAPI write."""
+    sent: Dict[str, Dict[str, object]] = {}
+    for request in requests_mock.request_history:
+        if request.method == "POST" and "/openapi/v3/entity/" in request.url:
+            for item in request.json():
+                sent.update({k: v for k, v in item.items() if k != "urn"})
+    return sent
+
+
+class TestRecordsPassThroughUnchanged:
+    """Fields and aspects this CLI's model lacks reach the server."""
+
+    @pytest.fixture(autouse=True)
+    def _fake_gms(self, requests_mock: Mocker) -> None:
+        requests_mock.get(f"{FAKE_GMS}/config", json={"noCode": "true"})
+        requests_mock.post(re.compile(f"{FAKE_GMS}/openapi/v3/entity/.*"), json=[])
+        requests_mock.post(f"{FAKE_GMS}/entities?action=ingest", json={})
+
+    def _load(self, tmp_path: pathlib.Path, records: List[object]) -> None:
+        entry = IndexFileEntry(_write(tmp_path / "data.json", records))
+        work = tmp_path / "work"
+        work.mkdir()
+        preparation = _FilePreparation(
+            specs=EntityAspectSpecs(
+                entity_aspects={
+                    "dataset": {
+                        "datasetProperties",
+                        "structuredProperties",
+                        "certification",
+                        "exampleNewAspect",
+                    }
+                }
+            ),
+            delta_ms=500,
+            writer="urn:li:corpuser:loader",
+            remapper=UrnRemapper(
+                [
+                    PropertyRename(
+                        PROP, PROP_COPY, "demo.retention", "demo.retention_reload1"
+                    )
+                ]
+            ),
+        )
+        path = _prepare_file(entry, preparation, work)
+        _run_pipeline_for_file(
+            path,
+            "run-1",
+            {"server": FAKE_GMS, "endpoint": "openapi", "mode": "async_batch"},
+        )
+
+    def test_unknown_fields_and_aspects_survive_every_rewrite(
+        self, requests_mock: Mocker, tmp_path: pathlib.Path
+    ) -> None:
+        stale = {"runId": "old-run", "properties": {"telemetryTraceId": "t"}}
+        records: List[object] = [
+            {
+                **_mcp(
+                    DATASET,
+                    "datasetProperties",
+                    {
+                        "name": "events",
+                        "lastModified": {"time": 1_000},
+                        "exampleNewField": {"nested": [1, 2]},
+                    },
+                ),
+                "systemMetadata": stale,
+            },
+            _mcp(
+                DATASET,
+                "structuredProperties",
+                {
+                    "properties": [
+                        {
+                            "propertyUrn": PROP,
+                            "values": [{"string": "1y"}],
+                            "exampleNewField": True,
+                        }
+                    ]
+                },
+            ),
+            _mcp(
+                DATASET,
+                "certification",
+                {
+                    "lastModified": {"time": 1_000, "actor": "urn:li:corpuser:x"},
+                    "exampleNewField": "kept",
+                },
+            ),
+            _mcp(DATASET, "exampleNewAspect", {"score": 3}),
+        ]
+
+        self._load(tmp_path, records)
+
+        sent = _sent_aspects(requests_mock)
+        assert sent["datasetProperties"]["value"] == {
+            "name": "events",
+            "lastModified": {"time": 1_500},
+            "exampleNewField": {"nested": [1, 2]},
+        }
+        system_metadata = sent["datasetProperties"]["systemMetadata"]
+        assert isinstance(system_metadata, dict)
+        assert system_metadata["runId"] == "run-1"
+        assert "telemetryTraceId" not in system_metadata.get("properties", {})
+        assert sent["structuredProperties"]["value"] == {
+            "properties": [
+                {
+                    "propertyUrn": PROP_COPY,
+                    "values": [{"string": "1y"}],
+                    "exampleNewField": True,
+                }
+            ]
+        }
+        assert sent["certification"]["value"] == {
+            "lastModified": {"time": 1_500, "actor": "urn:li:corpuser:loader"},
+            "exampleNewField": "kept",
+        }
+        assert sent["exampleNewAspect"]["value"] == {"score": 3}
+
+    def test_mce_files_still_load(
+        self, requests_mock: Mocker, tmp_path: pathlib.Path
+    ) -> None:
+        mce = {
+            "proposedSnapshot": {
+                "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
+                    "urn": DATASET,
+                    "aspects": [
+                        {"com.linkedin.pegasus2avro.common.Status": {"removed": False}}
+                    ],
+                }
+            }
+        }
+
+        self._load(tmp_path, [mce])
+
+        assert _sent_aspects(requests_mock)["status"]["value"] == {"removed": False}
+
+
+class TestPreflightOnUnmodeledContent:
+    def test_unmodeled_fields_are_reported_not_fatal(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = _write(
+            tmp_path / "data.json",
+            [_mcp(DATASET, "status", {"removed": False, "exampleNewField": 1})],
+        )
+
+        _check_referential_integrity([IndexFileEntry(path)], specs=SPECS)
+
+        out = capsys.readouterr().out
+        assert "1 records carry fields this CLI does not model" in out
+        assert "status/exampleNewField" in out
+
+    def test_null_optional_fields_are_not_reported_as_unmodeled(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = _write(
+            tmp_path / "data.json",
+            [
+                _mcp(
+                    DATASET,
+                    "datasetProperties",
+                    {"name": "events", "description": None},
+                )
+            ],
+        )
+
+        _check_referential_integrity([IndexFileEntry(path)], specs=SPECS)
+
+        assert "does not model" not in capsys.readouterr().out
+
+    def test_unparseable_record_is_sent_as_is_only_in_cloud_files(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        bad = _write(
+            tmp_path / "cloud.json", [_incident(incident_type="EXAMPLE_CLOUD_VALUE")]
+        )
+
+        _check_referential_integrity(
+            [IndexFileEntry(bad, source_name="05-cloud.json", requires_cloud=True)],
+            specs=SPECS,
+        )
+        assert "cannot validate 1 records" in capsys.readouterr().err
+
+        with pytest.raises(click.ClickException, match="nothing was written"):
+            _check_referential_integrity([IndexFileEntry(bad)], specs=SPECS)

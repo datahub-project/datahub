@@ -22,7 +22,6 @@ from typing import (
     Sequence,
     Set,
     Type,
-    TypeVar,
 )
 
 from datahub.cli.datapack.loader import (
@@ -32,6 +31,10 @@ from datahub.cli.datapack.loader import (
 )
 from datahub.cli.datapack.time_shift import iter_shifted_timestamps
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.serialization_helper import (
+    post_json_transform,
+    pre_json_transform,
+)
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
 from datahub.ingestion.graph.filters import RawSearchFilter, generate_filter
 from datahub.ingestion.graph.openapi import ScrollResult
@@ -40,6 +43,7 @@ from datahub.metadata.schema_classes import (
     ASPECT_NAME_MAP,
     KEY_ASPECTS,
     BrowsePathsV2Class,
+    ChangeTypeClass,
     DomainPropertiesClass,
     GlossaryNodeInfoClass,
     GroupMembershipClass,
@@ -51,7 +55,6 @@ from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
-AspectT = TypeVar("AspectT", bound=_Aspect)
 # A pack record or other JSON object, as read from or written to a pack file.
 JsonDict = Dict[str, object]
 
@@ -218,17 +221,17 @@ class ExportGraph(Protocol):
         filter: Optional[RawSearchFilter] = None,
     ) -> ScrollResult: ...
 
-    def get_entity_as_mcps(
+    def get_entity_raw(
         self, entity_urn: str, aspects: Optional[List[str]] = None
-    ) -> List[MetadataChangeProposalWrapper]: ...
+    ) -> Dict[str, Any]: ...
 
-    def get_timeseries_values(
+    def get_timeseries_values_raw(
         self,
         entity_urn: str,
-        aspect_type: Type[AspectT],
-        filter: Dict[str, Any],  # mirrors DataHubGraph.get_timeseries_values
+        aspect_name: str,
+        filter: Dict[str, Any],  # mirrors DataHubGraph.get_timeseries_values_raw
         limit: int = 10,
-    ) -> List[AspectT]: ...
+    ) -> List[Dict[str, Any]]: ...
 
     def exists(self, entity_urn: str) -> bool: ...
 
@@ -255,6 +258,9 @@ class ExportOptions:
     urn_pattern: Optional[re.Pattern[str]] = None
     include_timeseries: bool = False
     timeseries_limit: int = 10
+    # Export aspects this CLI's metadata model does not define. Off by default:
+    # the sensitive-aspect denylist can only name aspects the CLI knows.
+    include_unmodeled_aspects: bool = False
     # Entity types to load only on DataHub Cloud. Their records, and every
     # record that references one of them, go to CLOUD_FILE.
     cloud_entity_types: FrozenSet[str] = frozenset()
@@ -273,6 +279,11 @@ class ExportReport:
     pruned_memberships: int = 0
     skipped: Counter[str] = field(default_factory=Counter)
     auto_included: List[str] = field(default_factory=list)
+    # Aspects the CLI does not model: name -> records left out (or exported,
+    # with include_unmodeled_aspects).
+    unmodeled_aspects: Counter[str] = field(default_factory=Counter)
+    # Known aspects that carried fields the CLI does not model, kept as read.
+    unmodeled_fields: Counter[str] = field(default_factory=Counter)
 
 
 @dataclass
@@ -472,12 +483,56 @@ def _key_aspect_name(entity_type: str) -> str:
     return key_class.ASPECT_NAME if key_class else f"{entity_type}Key"
 
 
-def _is_bootstrapped(mcps: Sequence[MetadataChangeProposalWrapper]) -> bool:
-    return bool(mcps) and all(
-        m.systemMetadata is not None
-        and (m.systemMetadata.runId or "").startswith(_BOOTSTRAP_RUN_ID_PREFIX)
-        for m in mcps
+@dataclass
+class _RawAspect:
+    """One aspect as the server returned it (Rest.li JSON), before any typing."""
+
+    name: str
+    value: Dict[str, Any]
+    run_id: Optional[str]
+
+
+def read_raw_aspects(graph: ExportGraph, urn: str) -> List[_RawAspect]:
+    """The entity's non-timeseries aspects, including ones this CLI cannot model."""
+    response = graph.get_entity_raw(urn)
+    aspects: List[_RawAspect] = []
+    for name, body in (response.get("aspects") or {}).items():
+        if not isinstance(body, dict) or not isinstance(body.get("value"), dict):
+            continue
+        system_metadata = body.get("systemMetadata")
+        run_id = (
+            system_metadata.get("runId") if isinstance(system_metadata, dict) else None
+        )
+        aspects.append(_RawAspect(name=name, value=body["value"], run_id=run_id))
+    return aspects
+
+
+def _is_bootstrapped(aspects: Sequence[_RawAspect]) -> bool:
+    return bool(aspects) and all(
+        (a.run_id or "").startswith(_BOOTSTRAP_RUN_ID_PREFIX) for a in aspects
     )
+
+
+def _with_unmodeled_fields(typed: object, raw: object) -> object:
+    """typed, plus every field of raw that typed lacks, recursively.
+
+    typed is what the CLI's model serializes, which is what packs have always
+    contained; raw is what the server returned. Fields the model does not
+    define exist only in raw and are copied over, so a richer server's
+    content survives the export.
+    """
+    if isinstance(typed, dict) and isinstance(raw, dict):
+        merged = {
+            key: _with_unmodeled_fields(value, raw[key]) if key in raw else value
+            for key, value in typed.items()
+        }
+        for key, value in raw.items():
+            if key not in typed and value is not None:
+                merged[key] = value
+        return merged
+    if isinstance(typed, list) and isinstance(raw, list) and len(typed) == len(raw):
+        return [_with_unmodeled_fields(t, r) for t, r in zip(typed, raw, strict=True)]
+    return typed
 
 
 def _serialize(mcp: MetadataChangeProposalWrapper) -> JsonDict:
@@ -491,6 +546,43 @@ def _text(record: Mapping[str, object], key: str) -> str:
     """A string field of a record, or "" when it is missing or not a string."""
     value = record.get(key)
     return value if isinstance(value, str) else ""
+
+
+def serialize_raw_aspect(
+    urn: str,
+    aspect_name: str,
+    value: Dict[str, Any],
+    report: ExportReport,
+    *,
+    timeseries: bool = False,
+) -> JsonDict:
+    """A pack record for one aspect as read.
+
+    Aspects the CLI models are written as its model serializes them (what
+    packs have always contained), with any field the model lacks added back
+    from the server's value. An aspect the CLI does not model is written as
+    the server returned it; whether to export one is the caller's decision.
+    """
+    aspect_class = ASPECT_NAME_MAP.get(aspect_name)
+    if aspect_class is None:
+        return {
+            "entityType": guess_entity_type(urn),
+            "entityUrn": urn,
+            "changeType": ChangeTypeClass.UPSERT,
+            "aspectName": aspect_name,
+            "aspect": {"json": pre_json_transform(value)},
+        }
+    # Timeseries values come back without the Rest.li union rewrite.
+    typed = aspect_class.from_obj(
+        value if timeseries else post_json_transform(value), tuples=False
+    )
+    record = _serialize(MetadataChangeProposalWrapper(entityUrn=urn, aspect=typed))
+    modeled = _aspect_json(record)
+    merged = _with_unmodeled_fields(modeled, pre_json_transform(value))
+    if merged != modeled:
+        report.unmodeled_fields[aspect_name] += 1
+        record["aspect"] = {"json": merged}
+    return record
 
 
 def _aspect_json(record: JsonDict) -> JsonDict:
@@ -510,42 +602,52 @@ def read_entity(
     report: ExportReport,
     *,
     explicit: bool,
+    include_unmodeled_aspects: bool = False,
 ) -> _EntityRead:
     """Read one entity and serialize the aspects a pack may carry.
 
-    Drops systemMetadata, sensitive aspects (always), and the server-derived
-    key aspect unless the key is all the entity has. Entities whose read
-    returns only a key are confirmed with ``exists``: for an unknown URN the
-    server synthesizes the key aspect instead of returning nothing.
+    Reads the server's raw JSON, so fields and aspects this CLI's model does
+    not define are not lost. Drops systemMetadata, sensitive aspects (always),
+    unmodeled aspects (unless include_unmodeled_aspects), and the
+    server-derived key aspect unless the key is all the entity has. Entities
+    whose read returns only a key are confirmed with ``exists``: for an
+    unknown URN the server synthesizes the key aspect instead of returning
+    nothing.
     """
-    mcps = graph.get_entity_as_mcps(urn)
-    for mcp in mcps:
-        if isinstance(mcp.aspect, StatusClass) and mcp.aspect.removed:
+    aspects = read_raw_aspects(graph, urn)
+    for aspect in aspects:
+        if aspect.name == StatusClass.ASPECT_NAME and aspect.value.get("removed"):
             return _EntityRead([], SKIP_SOFT_DELETED)
 
     entity_type = guess_entity_type(urn)
     key_name = _key_aspect_name(entity_type)
-    non_key = [m for m in mcps if m.aspectName != key_name]
+    non_key = [a for a in aspects if a.name != key_name]
     if not non_key and not graph.exists(urn):
         return _EntityRead([], SKIP_NOT_FOUND)
-    if not explicit and _is_bootstrapped(mcps):
+    if not explicit and _is_bootstrapped(aspects):
         return _EntityRead([], SKIP_BOOTSTRAPPED)
     if (
         not explicit
         and entity_type == "schemaField"
-        and {m.aspectName for m in non_key} <= _DERIVED_SCHEMA_FIELD_ASPECTS
+        and {a.name for a in non_key} <= _DERIVED_SCHEMA_FIELD_ASPECTS
     ):
         return _EntityRead([], SKIP_DERIVED_SCHEMA_FIELD)
 
-    kept: List[MetadataChangeProposalWrapper] = []
-    for mcp in non_key:
-        if mcp.aspectName in SENSITIVE_ASPECTS:
-            report.dropped_aspects[mcp.aspectName or ""] += 1
+    kept: List[_RawAspect] = []
+    for aspect in non_key:
+        if aspect.name in SENSITIVE_ASPECTS:
+            report.dropped_aspects[aspect.name] += 1
+        elif aspect.name not in ASPECT_NAME_MAP:
+            report.unmodeled_aspects[aspect.name] += 1
+            if include_unmodeled_aspects:
+                kept.append(aspect)
         else:
-            kept.append(mcp)
+            kept.append(aspect)
     if not kept:
-        kept = [m for m in mcps if m.aspectName == key_name]
-    return _EntityRead([_serialize(m) for m in kept])
+        kept = [a for a in aspects if a.name == key_name]
+    return _EntityRead(
+        [serialize_raw_aspect(urn, a.name, a.value, report) for a in kept]
+    )
 
 
 def _prune_group_membership(
@@ -589,24 +691,31 @@ def fetch_timeseries(
     limit: int,
     report: ExportReport,
 ) -> List[JsonDict]:
-    """The latest ``limit`` values of each timeseries aspect the entity type has."""
+    """The latest ``limit`` values of each timeseries aspect the entity type has.
+
+    Values are read raw, so fields this CLI does not model are kept. Only
+    timeseries aspects the CLI models are read: the registry does not mark
+    which unmodeled aspects are timeseries.
+    """
     records: List[JsonDict] = []
     for aspect_class in _timeseries_aspects_for(guess_entity_type(urn), specs):
         try:
-            values = graph.get_timeseries_values(
-                entity_urn=urn, aspect_type=aspect_class, filter={}, limit=limit
+            values = graph.get_timeseries_values_raw(
+                entity_urn=urn,
+                aspect_name=aspect_class.ASPECT_NAME,
+                filter={},
+                limit=limit,
             )
+            for value in values:
+                records.append(
+                    serialize_raw_aspect(
+                        urn, aspect_class.ASPECT_NAME, value, report, timeseries=True
+                    )
+                )
         except Exception as e:
             logger.debug("Timeseries read failed for %s", urn, exc_info=True)
             report.errors.append(
                 f"Could not read {aspect_class.ASPECT_NAME} for {urn}: {e}"
-            )
-            continue
-        for value in values:
-            records.append(
-                MetadataChangeProposalWrapper(entityUrn=urn, aspect=value).to_obj(
-                    simplified_structure=True
-                )
             )
     return records
 
@@ -766,15 +875,15 @@ def _resolve_referenced(
     for urn in candidates:
         entity_type = guess_entity_type(urn)
         try:
-            mcps = graph.get_entity_as_mcps(urn)
+            aspects = read_raw_aspects(graph, urn)
             key_name = _key_aspect_name(entity_type)
-            on_source = any(m.aspectName != key_name for m in mcps) or graph.exists(urn)
+            on_source = any(a.name != key_name for a in aspects) or graph.exists(urn)
             if not on_source:
                 # A dataset's platform needs no entity to load or display.
                 if entity_type == "dataPlatform":
                     present.add(urn)
                 continue
-            if _is_bootstrapped(mcps):
+            if _is_bootstrapped(aspects):
                 present.add(urn)
                 continue
             if entity_type not in PREREQUISITE_ENTITY_TYPES:
@@ -821,7 +930,13 @@ def export_entities(
             on_entity(urn)
         is_explicit = urn in explicit
         try:
-            entity = read_entity(graph, urn, report, explicit=is_explicit)
+            entity = read_entity(
+                graph,
+                urn,
+                report,
+                explicit=is_explicit,
+                include_unmodeled_aspects=options.include_unmodeled_aspects,
+            )
         except Exception as e:
             logger.debug("Export failed for %s", urn, exc_info=True)
             report.errors.append(f"Could not export {urn}: {e}")

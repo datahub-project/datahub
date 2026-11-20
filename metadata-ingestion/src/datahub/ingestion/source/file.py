@@ -14,6 +14,7 @@ from pydantic.fields import Field
 from datahub.configuration.common import ConfigEnum
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
+from datahub.emitter.aspect import JSON_CONTENT_TYPE
 from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
@@ -87,6 +88,16 @@ class FileSourceConfig(StatefulIngestionConfigBase):
     aspect: Optional[str] = Field(
         default=None,
         description="Set to an aspect to only read this aspect for ingestion. Also applies to the aspects of MetadataChangeEvents in the file.",
+    )
+    parse_aspects: bool = Field(
+        default=True,
+        description=(
+            "Parse each MCP's aspect into the SDK's aspect classes. When disabled, "
+            "aspects are sent exactly as written in the file, including fields "
+            "and aspects this SDK version does not define; the server validates "
+            "them. MCE (proposedSnapshot) records are always parsed and converted to "
+            "MCPs, with a deprecation warning."
+        ),
     )
     count_all_before_starting: bool = Field(
         default=True,
@@ -383,7 +394,7 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
         for i, obj in enumerate(self._iterate_file(file_status)):
             try:
                 deserialize_start_time = datetime.datetime.now()
-                item = _from_obj_for_file(obj)
+                item = from_obj_for_file(obj, parse_aspects=self.config.parse_aspects)
                 if item is not None:
                     deserialize_duration = (
                         datetime.datetime.now() - deserialize_start_time
@@ -435,8 +446,9 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
             stream.close()
 
 
-def _from_obj_for_file(
+def from_obj_for_file(
     obj: dict,
+    parse_aspects: bool = True,
 ) -> Union[
     MetadataChangeEvent,
     MetadataChangeProposal,
@@ -452,6 +464,8 @@ def _from_obj_for_file(
 
     if "proposedSnapshot" in obj:
         item = MetadataChangeEvent.from_obj(obj)
+    elif "aspect" in obj and not parse_aspects:
+        item = _raw_mcp_from_obj(obj)
     elif "aspect" in obj:
         item = MetadataChangeProposalWrapper.from_obj(obj)
     elif "bucket" in obj:
@@ -469,6 +483,20 @@ def _from_obj_for_file(
         return item
 
 
+def _raw_mcp_from_obj(obj: dict) -> MetadataChangeProposal:
+    """An MCP whose aspect stays the JSON the file holds, with no typed round trip."""
+    aspect = obj.get("aspect")
+    if isinstance(aspect, dict) and "json" in aspect:
+        obj = {
+            **obj,
+            "aspect": {
+                "contentType": JSON_CONTENT_TYPE,
+                "value": json.dumps(aspect["json"]),
+            },
+        }
+    return MetadataChangeProposal.from_obj(obj)
+
+
 def read_metadata_file(
     file: pathlib.Path,
 ) -> Iterable[
@@ -481,6 +509,6 @@ def read_metadata_file(
     # This simplified version of the FileSource can be used for testing purposes.
     with file.open("r") as f:
         for obj in json.load(f):
-            item = _from_obj_for_file(obj)
+            item = from_obj_for_file(obj)
             if item:
                 yield item
