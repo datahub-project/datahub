@@ -342,6 +342,15 @@ def _walk(
     return result
 
 
+def map_shifted_timestamps(
+    obj: object,
+    visit: _Visit,
+    aspect_paths: Optional[AspectPaths] = None,
+) -> object:
+    """A copy of obj with visit applied to every value shift_timestamps would move."""
+    return _walk(obj, visit, TIMESTAMP_FIELDS, None, aspect_paths)
+
+
 def iter_shifted_timestamps(
     obj: object,
     extra_fields: Optional[Set[str]] = None,
