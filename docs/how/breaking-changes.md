@@ -303,7 +303,7 @@ While the older version is running, results built from the graph (relationship c
 related entities) can therefore include references that entity reads and search leave out. They
 agree again after rolling forward and running restore indices as above.
 
-### Saves during a zero-downtime rollback with unknown-data tolerance on
+### Saves during a zero-downtime rollback with unknown-data tolerance on ([#21569](https://github.com/datahub-project/datahub/pull/21569))
 
 This only applies with unknown-data tolerance on (`UNKNOWN_DATA_TOLERANCE_ENABLED`, off by default;
 see [#20280](https://github.com/datahub-project/datahub/pull/20280)). With it off nothing changes.
