@@ -44,6 +44,10 @@ class GmsServerInfo:
     """``datahub.serverType`` (DATAHUB_SERVER_TYPE): "quickstart" on a quickstart,
     "dev" on a development build, "prod" by default (as in the Helm chart)."""
 
+    entity_versioning_enabled: Optional[bool] = None
+    """``entityVersioning.enabled`` (ENTITY_VERSIONING_ENABLED); None on a GMS that
+    doesn't report it."""
+
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "GmsServerInfo":
         versions = config.get("versions") or {}
@@ -52,6 +56,9 @@ class GmsServerInfo:
         authentication = config.get("authentication") or {}
         enabled = authentication.get("enabled")
         mcp_server_enabled = (config.get("mcpServer") or {}).get("enabled")
+        entity_versioning_enabled = (config.get("entityVersioning") or {}).get(
+            "enabled"
+        )
         return cls(
             version=datahub_version.get("version") or None,
             server_env=datahub.get("serverEnv") or None,
@@ -59,6 +66,9 @@ class GmsServerInfo:
             auth_enabled=enabled if isinstance(enabled, bool) else None,
             mcp_server_enabled=mcp_server_enabled
             if isinstance(mcp_server_enabled, bool)
+            else None,
+            entity_versioning_enabled=entity_versioning_enabled
+            if isinstance(entity_versioning_enabled, bool)
             else None,
         )
 

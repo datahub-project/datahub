@@ -46,7 +46,6 @@ from .tools.glossary_versioning import (
     compare_glossary_term_versions,
     create_glossary_term_version,
     get_glossary_term_versions,
-    is_entity_versioning_enabled,
 )
 from .tools.grep_entities import grep_entities
 from .tools.ingestion_recipes import (
@@ -77,7 +76,8 @@ from .tools.structured_properties import (
 from .tools.tags import add_tags, create_tag, remove_tags
 from .tools.terms import add_glossary_terms, remove_glossary_terms
 from .tools.update_document import update_document
-from .version_requirements import tool_annotations
+from .version_filter import feature_override
+from .version_requirements import GmsFeature, tool_annotations
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -345,7 +345,9 @@ def register_tools(
         logger.info(
             "Document tools not registered (SAVE_DOCUMENT_TOOL_ENABLED is false)"
         )
-    if is_entity_versioning_enabled():
+    # Shown only while GMS has entity versioning on (@requires_feature); an
+    # explicit ENTITY_VERSIONING_ENABLED=false keeps them out altogether.
+    if feature_override(GmsFeature.ENTITY_VERSIONING) is not False:
         add(
             "create_glossary_term_version",
             create_glossary_term_version,
@@ -360,7 +362,7 @@ def register_tools(
     else:
         logger.info(
             "Glossary term versioning tools not registered "
-            "(ENTITY_VERSIONING_ENABLED is not set or false)"
+            "(ENTITY_VERSIONING_ENABLED is false)"
         )
     # The ingestion group: by default on Core; on Cloud only when `groups`
     # names it.

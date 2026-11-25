@@ -23,10 +23,15 @@ async def test_stdio_serves_the_same_tools_as_the_service(
     gms: FakeGms, monkeypatch: pytest.MonkeyPatch, version: str, mutations: str
 ) -> None:
     monkeypatch.setenv("TOOLS_IS_MUTATION_ENABLED", mutations)
-    monkeypatch.setenv("ENTITY_VERSIONING_ENABLED", "true")
+    monkeypatch.delenv("ENTITY_VERSIONING_ENABLED", raising=False)
 
     def server_info() -> GmsServerInfo:
-        return GmsServerInfo(version=version, server_env="core", auth_enabled=True)
+        return GmsServerInfo(
+            version=version,
+            server_env="core",
+            auth_enabled=True,
+            entity_versioning_enabled=True,
+        )
 
     stdio = build_stdio_server(
         FakeClientFactory(gms).build("alice-token"),
