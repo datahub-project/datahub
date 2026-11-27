@@ -34,6 +34,14 @@ repositories:
 
 Sources created in the UI used to save `repository` and `branch: main`. Editing one in the ingestion form now saves its project to `repositories` and keeps `branch: main`, so it is read as before. If you then add more projects or a group, clear **Branch** so each project is read from its own default branch; otherwise every project must have a `main` branch.
 
+### Policies that aren't active no longer grant privileges in `getGrantedPrivileges`
+
+`getGrantedPrivileges`, which the UI uses to decide which actions to offer, counted every policy
+whose state wasn't `INACTIVE`. A policy in another state, such as `DRAFT`, or a state only a newer
+version defines after a rollback, made the UI offer actions that authorization then refused with a
+`403`, because authorization only applies `ACTIVE` policies. Such a policy now grants nothing there
+either. What authorization allows is unchanged.
+
 ### `tags_to_term` transformer matches full tag names and maps column tags to columns
 
 The `tags_to_term` ingestion transformer has changed in four ways ([PR #21479](https://github.com/datahub-project/datahub/pull/21479)):
