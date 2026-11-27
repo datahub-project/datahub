@@ -34,7 +34,7 @@ repositories:
 
 Sources created in the UI used to save `repository` and `branch: main`. Editing one in the ingestion form now saves its project to `repositories` and keeps `branch: main`, so it is read as before. If you then add more projects or a group, clear **Branch** so each project is read from its own default branch; otherwise every project must have a `main` branch.
 
-### Failed proposals without an entity urn reach the failure topic
+### Failed proposals without an entity urn reach the failure topic ([#21663](https://github.com/datahub-project/datahub/pull/21663))
 
 A proposal can name its entity with only an `entityKeyAspect`, with no `entityUrn`. When such a
 proposal failed before its urn was filled in, for example because its entity type is one this
