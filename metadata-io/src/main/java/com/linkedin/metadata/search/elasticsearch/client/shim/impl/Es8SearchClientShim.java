@@ -1862,7 +1862,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
           return builder.build();
         };
 
-    initBulkProcessors(threadCount, processorFactory);
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} async bulk processors for parallel execution", threadCount);
   }
