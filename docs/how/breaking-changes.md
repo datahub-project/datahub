@@ -428,7 +428,7 @@ repositories:
 
 Sources created in the UI used to save `repository` and `branch: main`. Editing one in the ingestion form now saves its project to `repositories` and keeps `branch: main`, so it is read as before. If you then add more projects or a group, clear **Branch** so each project is read from its own default branch; otherwise every project must have a `main` branch.
 
-### More GraphQL types show enum values from a newer version during a rollback
+### More GraphQL types show enum values from a newer version during a rollback ([#21671](https://github.com/datahub-project/datahub/pull/21671))
 
 This only applies with enum tolerance on (`UNKNOWN_DATA_TOLERANCE_ENABLED` or
 `UNKNOWN_ENUM_TOLERANCE_ENABLED`, off by default; see
