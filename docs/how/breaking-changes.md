@@ -34,7 +34,7 @@ repositories:
 
 Sources created in the UI used to save `repository` and `branch: main`. Editing one in the ingestion form now saves its project to `repositories` and keeps `branch: main`, so it is read as before. If you then add more projects or a group, clear **Branch** so each project is read from its own default branch; otherwise every project must have a `main` branch.
 
-### Lineage search leaves out hits GraphQL can't return
+### Lineage search leaves out hits GraphQL can't return ([#21668](https://github.com/datahub-project/datahub/pull/21668))
 
 `searchAcrossLineage` and `scrollAcrossLineage` now leave out a hit whose entity type GraphQL doesn't
 model, such as `dataProcess`, and log it, as regular search already does. Before, such a hit made
