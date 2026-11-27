@@ -16,4 +16,9 @@ describe('editor code languages', () => {
         expect(refractor.registered('scala')).toBe(true);
         expect(refractor.registered('go')).toBe(true);
     });
+
+    it('offers mermaid and highlights it', () => {
+        expect(listEditorCodeLanguages()).toContain('mermaid');
+        expect(refractor.highlight('graph TD; A-->B', 'mermaid').length).toBeGreaterThan(1);
+    });
 });
