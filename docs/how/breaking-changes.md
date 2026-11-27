@@ -34,6 +34,16 @@ repositories:
 
 Sources created in the UI used to save `repository` and `branch: main`. Editing one in the ingestion form now saves its project to `repositories` and keeps `branch: main`, so it is read as before. If you then add more projects or a group, clear **Branch** so each project is read from its own default branch; otherwise every project must have a `main` branch.
 
+### Failed proposals without an entity urn reach the failure topic
+
+A proposal can name its entity with only an `entityKeyAspect`, with no `entityUrn`. When such a
+proposal failed before its urn was filled in, for example because its entity type is one this
+version doesn't know, sending it to the failure topic (`FailedMetadataChangeProposal`) threw an
+error. In the batch MCP consumer that error also failed the dead-letter of the proposals sent with
+it, and the poll was retried. Such a proposal is now sent to the failure topic keyed by its entity
+type instead of its urn, by both the Kafka and the PostgreSQL queue producers. Failed proposals
+with an urn are keyed by it as before.
+
 ### `tags_to_term` transformer matches full tag names and maps column tags to columns
 
 The `tags_to_term` ingestion transformer has changed in four ways ([PR #21479](https://github.com/datahub-project/datahub/pull/21479)):
