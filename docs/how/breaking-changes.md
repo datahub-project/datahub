@@ -34,7 +34,7 @@ repositories:
 
 Sources created in the UI used to save `repository` and `branch: main`. Editing one in the ingestion form now saves its project to `repositories` and keeps `branch: main`, so it is read as before. If you then add more projects or a group, clear **Branch** so each project is read from its own default branch; otherwise every project must have a `main` branch.
 
-### Restore from backup during a zero-downtime rollback
+### Restore from backup during a zero-downtime rollback ([#21670](https://github.com/datahub-project/datahub/pull/21670))
 
 This only applies with unknown-data tolerance on (`UNKNOWN_DATA_TOLERANCE_ENABLED`,
 `UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED` or `UNKNOWN_ENUM_TOLERANCE_ENABLED`, off by default; see
