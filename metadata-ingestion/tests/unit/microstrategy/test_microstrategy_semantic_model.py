@@ -26,6 +26,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     ContainerClass,
     DataPlatformInstanceClass,
+    DerivedMetricInputClass,
     ERModelRelationshipCardinalityClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -1253,3 +1254,103 @@ def test_table_without_a_schema_gets_no_bare_warehouse_upstream() -> None:
     )
     assert aspects[dataset_urn].get("UpstreamLineageClass") is None
     assert mapper.report.semantic_model_tables_without_warehouse_name == 1
+
+
+def _emit_scoped(
+    mapper: MicroStrategySemanticModelMapper,
+    referenced_object_ids: Optional[Set[str]],
+) -> Dict[str, Dict[str, object]]:
+    return _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[
+                    _table("SALES", attributes=[], facts=[_fact("FACT1", "Revenue")])
+                ],
+                table_context_resolver=lambda _: None,
+                project_container_key=_project_container_key(),
+                referenced_object_ids=referenced_object_ids,
+            )
+        )
+    )
+
+
+def _metric_ids(aspects: Dict[str, Dict[str, object]]) -> Set[str]:
+    prefix = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,"
+    return {urn[len(prefix) : -1] for urn in aspects if urn.startswith(prefix)}
+
+
+def _built_from(metric_id: str) -> Dict[str, Any]:
+    return {"expression": {"tokens": [{"objectId": metric_id, "subType": "metric"}]}}
+
+
+def test_referenced_scope_emits_used_metrics_and_what_they_are_built_from() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[
+            _metric_object("UNUSED1", "Unused"),
+            _metric_object("USED1", "Used"),
+            _metric_object("BASE1", "Base"),
+            _metric_object("BASE2", "Base of base"),
+        ],
+        metric_models={
+            "USED1": _built_from("BASE1"),
+            "BASE1": _built_from("BASE2"),
+            "BASE2": {
+                "expression": {"tokens": [{"objectId": "FACT1", "subType": "fact"}]}
+            },
+        },
+    )
+    mapper = _mapper(client, max_workers=2)
+
+    aspects = _emit_scoped(mapper, {"USED1", "ATTRIBUTE1"})
+
+    assert client.metric_model_calls == ["USED1", "BASE1", "BASE2"]
+    assert _metric_ids(aspects) == {"USED1", "BASE1", "BASE2"}
+    assert mapper.report.semantic_model_metrics_emitted == 3
+    assert mapper.report.semantic_model_metrics_out_of_scope == 1
+
+
+def test_without_a_reference_scope_every_catalog_metric_is_emitted() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[_metric_object("UNUSED1", "Unused"), _metric_object("USED1", "Used")]
+    )
+    mapper = _mapper(client)
+
+    aspects = _emit_scoped(mapper, None)
+
+    assert _metric_ids(aspects) == {"UNUSED1", "USED1"}
+    assert mapper.report.semantic_model_metrics_out_of_scope == 0
+
+
+def test_referenced_scope_keeps_what_an_unreadable_kept_metric_was_built_from() -> None:
+    class OneBrokenClient(FakeSemanticModelClient):
+        def get_metric_model(
+            self, project_id: str, metric_id: str, stop: object = None
+        ) -> Dict[str, Any]:
+            if metric_id == "USED1":
+                self.metric_model_calls.append(metric_id)
+                raise MicroStrategyAPIError("metric model unavailable", status_code=500)
+            return super().get_metric_model(project_id, metric_id, stop)
+
+    client = OneBrokenClient(
+        metrics=[_metric_object("USED1", "Used"), _metric_object("BASE1", "Base")]
+    )
+    mapper = _mapper(client)
+    graph = _graph_with_exists(True)
+    graph.get_aspect.return_value = MetricRelationshipsClass(
+        derivedFrom=[
+            DerivedMetricInputClass(
+                destinationUrn="urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,BASE1)"
+            )
+        ]
+    )
+    mapper.graph = graph
+
+    aspects = _emit_scoped(mapper, {"USED1"})
+
+    assert client.metric_model_calls == ["USED1", "BASE1"]
+    assert _metric_ids(aspects) == {"USED1", "BASE1"}
+    assert list(aspects[_BROKEN_METRIC_URN.replace("BROKEN", "USED1")]) == [
+        "StatusClass"
+    ]

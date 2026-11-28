@@ -12,6 +12,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_MAX_WORKERS_LIMIT,
     MSTR_MODEL_API_MIN_TIMEOUT_SECONDS,
     MicroStrategyDatasetIdentity,
+    SemanticModelMetricScope,
 )
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -523,6 +524,16 @@ class MicroStrategyConfig(
             "MicroStrategy modeling APIs."
         ),
     )
+    semantic_model_metric_scope: SemanticModelMetricScope = Field(
+        default=SemanticModelMetricScope.ALL,
+        description=(
+            "Which catalog metrics the semantic model emits when "
+            "`emit_semantic_model_entities` is on. `all` emits every metric in "
+            "the project. `referenced` emits only the metrics used by the "
+            "datasets of the dashboards and reports in scope, plus the metrics "
+            "those are built from, and fetches no other metric definitions."
+        ),
+    )
     tag_measures_and_dimensions: bool = Field(
         default=True,
         description=(
@@ -646,6 +657,13 @@ class MicroStrategyConfig(
     @property
     def per_report(self) -> bool:
         return self.dataset_identity == MicroStrategyDatasetIdentity.PER_REPORT
+
+    @property
+    def scopes_semantic_model_metrics(self) -> bool:
+        return (
+            self.emit_semantic_model_entities
+            and self.semantic_model_metric_scope == SemanticModelMetricScope.REFERENCED
+        )
 
     def resolve_model_api_timeout_seconds(self) -> int:
         # Metric search and /api/model/tables are slow on large projects, so a

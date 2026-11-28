@@ -1,7 +1,7 @@
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, Generator, Iterable, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict
 from typing_extensions import LiteralString
@@ -51,6 +51,7 @@ from datahub.metadata.schema_classes import (
     ContainerClass,
     DialectClass,
     ERModelRelationshipCardinalityClass,
+    MetricRelationshipsClass,
     SemanticFieldTypeClass,
     StatusClass,
 )
@@ -62,6 +63,7 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.urns.urn import guess_entity_type
 
 # MicroStrategy's attribute-relationship API states cardinality parent-to-child
 # (e.g. "one_to_many" == one parent value maps to many child values). The
@@ -177,7 +179,10 @@ class MicroStrategySemanticModelMapper:
         model_tables: List[Dict[str, object]],
         table_context_resolver: TableContextResolver,
         project_container_key: ContainerKey,
+        referenced_object_ids: Optional[Set[str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
+        """`referenced_object_ids` limits the metrics to those ids and the
+        metrics they are built from; None emits every catalog metric."""
         model_urn = str(
             SemanticModelUrn(
                 platform=MICROSTRATEGY_PLATFORM,
@@ -225,6 +230,7 @@ class MicroStrategySemanticModelMapper:
             fact_table_aliases=fact_table_aliases,
             attribute_table_aliases=attribute_table_aliases,
             alias_to_dataset=alias_to_dataset,
+            referenced_object_ids=referenced_object_ids,
         )
 
         self.report.report_semantic_model_emitted()
@@ -653,11 +659,64 @@ class MicroStrategySemanticModelMapper:
         fact_table_aliases: Dict[str, Set[str]],
         attribute_table_aliases: Dict[str, Set[str]],
         alias_to_dataset: Dict[str, SemanticModelDataset],
+        referenced_object_ids: Optional[Set[str]],
     ) -> Iterable[MetadataWorkUnit]:
         metric_objects = self._search_metrics(project_id)
         if metric_objects is None:
             return
+        by_id = {
+            normalize_object_id(metric_object.id): metric_object
+            for metric_object in metric_objects
+        }
+        # A reference scope reads the metrics the datasets use, then in each
+        # further wave the catalog metrics the previous wave is built from:
+        # a pool cannot take new items once its input is exhausted.
+        wave = [
+            metric_object
+            for metric_object in metric_objects
+            if referenced_object_ids is None
+            or normalize_object_id(metric_object.id) in referenced_object_ids
+        ]
+        queued = {normalize_object_id(metric_object.id) for metric_object in wave}
         consolidation_cache: Dict[str, List[str]] = {}
+        while wave:
+            built_from = yield from self._read_metric_wave(
+                project_id=project_id,
+                metric_objects=wave,
+                model_urn=model_urn,
+                fact_table_aliases=fact_table_aliases,
+                attribute_table_aliases=attribute_table_aliases,
+                alias_to_dataset=alias_to_dataset,
+                consolidation_cache=consolidation_cache,
+                follow_built_from=referenced_object_ids is not None,
+            )
+            if built_from is None:
+                return
+            next_ids = [
+                metric_id
+                for metric_id in dict.fromkeys(built_from)
+                if metric_id in by_id and metric_id not in queued
+            ]
+            queued.update(next_ids)
+            wave = [by_id[metric_id] for metric_id in next_ids]
+        if referenced_object_ids is not None:
+            self.report.semantic_model_metrics_out_of_scope += len(by_id) - len(queued)
+
+    def _read_metric_wave(
+        self,
+        *,
+        project_id: str,
+        metric_objects: List[MicroStrategyObject],
+        model_urn: str,
+        fact_table_aliases: Dict[str, Set[str]],
+        attribute_table_aliases: Dict[str, Set[str]],
+        alias_to_dataset: Dict[str, SemanticModelDataset],
+        consolidation_cache: Dict[str, List[str]],
+        follow_built_from: bool,
+    ) -> Generator[MetadataWorkUnit, None, Optional[List[str]]]:
+        """Emits the metrics; returns the ids of the metrics they are built
+        from, or None once repeated failures stopped the reads."""
+        built_from: List[str] = []
         # Set when the breaker trips, so a worker mid-read stops at its next
         # request or retry wait instead of holding up the pool's shutdown.
         stopped = threading.Event()
@@ -732,8 +791,10 @@ class MicroStrategySemanticModelMapper:
                                 f"metrics_not_read={len(metric_objects) - read - 1}"
                             ),
                         )
-                        return
+                        return None
                     if presence != MetricPresence.ABSENT:
+                        if follow_built_from and presence == MetricPresence.PRESENT:
+                            built_from.extend(self._previous_built_from(metric_urn))
                         continue
                     model = {}
 
@@ -749,6 +810,11 @@ class MicroStrategySemanticModelMapper:
                 )
                 yield from metric.as_workunits()
                 self.report.report_semantic_model_metrics_emitted(1)
+                built_from.extend(
+                    normalize_object_id(metric_id)
+                    for metric_id in metric_metric_ids_from_model(model)
+                )
+        return built_from
 
     def _search_metrics(self, project_id: str) -> Optional[List[MicroStrategyObject]]:
         try:
@@ -905,6 +971,32 @@ class MicroStrategySemanticModelMapper:
             )
             return MetricPresence.UNKNOWN
         return MetricPresence.PRESENT if exists else MetricPresence.ABSENT
+
+    def _previous_built_from(self, metric_urn: str) -> List[str]:
+        """Ids a kept metric was built from when last emitted, so a scoped run
+        still emits them when its own model cannot be read."""
+        if self.graph is None:
+            return []
+        try:
+            relationships = self.graph.get_aspect(metric_urn, MetricRelationshipsClass)
+        except Exception as error:
+            self._report_presence_unavailable(
+                metric_urn,
+                message=(
+                    "DataHub could not be queried for the metrics a kept metric is "
+                    "built from, so they may be left out. Stale-entity removal is "
+                    "skipped for this run."
+                ),
+                error=error,
+            )
+            return []
+        if relationships is None:
+            return []
+        return [
+            normalize_object_id(MetricUrn.from_string(edge.destinationUrn).id)
+            for edge in relationships.derivedFrom or []
+            if guess_entity_type(edge.destinationUrn) == MetricUrn.ENTITY_TYPE
+        ]
 
     def _report_presence_unavailable(
         self,

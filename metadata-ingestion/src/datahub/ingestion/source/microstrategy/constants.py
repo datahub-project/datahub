@@ -642,6 +642,11 @@ class MicroStrategyDatasetIdentity(StrEnum):
     PER_REPORT = "per_report"
 
 
+class SemanticModelMetricScope(StrEnum):
+    ALL = "all"
+    REFERENCED = "referenced"
+
+
 class MetricPresence(StrEnum):
     PRESENT = "present"
     ABSENT = "absent"

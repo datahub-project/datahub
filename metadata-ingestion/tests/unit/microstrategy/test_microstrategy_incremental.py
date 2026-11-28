@@ -31,6 +31,9 @@ from datahub.ingestion.source.microstrategy.incremental import (
     ReportDatasetPlan,
     entities_present,
 )
+from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
+    MicroStrategySemanticModelMapper,
+)
 from datahub.ingestion.source.microstrategy.models import (
     Datasource,
     DatasourceConnection,
@@ -38,6 +41,7 @@ from datahub.ingestion.source.microstrategy.models import (
     ModelTablesResponse,
     Project,
     SqlView,
+    normalize_object_id,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import MicroStrategySource
@@ -927,6 +931,43 @@ def test_report_with_a_transient_metric_model_failure_is_read_again(
     _run(mock_datahub_graph, first.server, "run-3", extract_metric_expressions=True)
 
     assert first.server.report_definition_reads == (["report-1"] if read_again else [])
+
+
+@pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
+def test_skipped_objects_keep_their_metrics_in_the_semantic_model_scope(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    dataset_identity: str,
+) -> None:
+    overrides: Dict[str, object] = {
+        "emit_semantic_model_entities": True,
+        "semantic_model_metric_scope": "referenced",
+        "dataset_identity": dataset_identity,
+    }
+    scopes: List[Set[str]] = []
+
+    def record_scope(
+        _mapper: MicroStrategySemanticModelMapper,
+        referenced_object_ids: Optional[Set[str]] = None,
+        **_: object,
+    ) -> Iterator[MetadataWorkUnit]:
+        assert referenced_object_ids is not None
+        scopes.append(set(referenced_object_ids))
+        return iter(())
+
+    with patch.object(
+        MicroStrategySemanticModelMapper,
+        "emit",
+        autospec=True,
+        side_effect=record_scope,
+    ):
+        first = _first_run(mock_datahub_graph, **overrides)
+        second = _run(mock_datahub_graph, first.server, "run-2", **overrides)
+
+    assert first.server.definition_reads == []
+    assert second.source.report.dashboards_skipped_unchanged == 2
+    first_scope, second_scope = scopes
+    assert normalize_object_id("metric-2") in first_scope
+    assert second_scope == first_scope
 
 
 def test_per_report_shared_report_keeps_every_dashboard(

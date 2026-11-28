@@ -425,6 +425,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # Object GUID (upper) -> usage target for entities ingested this run;
         # usage buckets only attach to these.
         self._usage_targets: Dict[str, UsageTarget] = {}
+        # Catalog ids the current project's datasets use, for
+        # semantic_model_metric_scope=referenced.
+        self._referenced_object_ids: Set[str] = set()
         # (project id, normalized connection id) -> connection, or None once a
         # fetch failed. Keyed by project because the request is sent under one
         # project and a later project must report its own failure.
@@ -889,6 +892,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
         for target in previous.usage_targets:
             self._register_usage_target(target.object_id, target.kind, target.urn)
+        self._referenced_object_ids.update(previous.referenced_object_ids)
+
+    def _note_dataset_references(
+        self, dataset: DatasetObject, checkpoint: Optional[CheckpointDraft]
+    ) -> None:
+        if not self.config.scopes_semantic_model_metrics:
+            return
+        object_ids = dataset.normalized_object_ids()
+        self._referenced_object_ids.update(object_ids)
+        if checkpoint is not None:
+            checkpoint.referenced_object_ids.extend(object_ids)
 
     def _keep_dashboard(
         self,
@@ -928,6 +942,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         checkpoint.fingerprint = None
         if previous is not None:
             checkpoint.urns.extend(previous.urns)
+            checkpoint.referenced_object_ids.extend(previous.referenced_object_ids)
             self._keep_entities(previous)
 
     def _finish_read(
@@ -1125,6 +1140,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project: Project,
         lineage_context: "_LazyProjectLineage",
     ) -> Iterable[MetadataWorkUnit]:
+        self._referenced_object_ids = set()
         if not (self.config.extract_dashboards or self.config.extract_reports):
             return
         if not self._resolve_project_folders(project):
@@ -1209,6 +1225,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             model_tables=model_tables,
             table_context_resolver=lineage_context.table_context_resolver,
             project_container_key=self.mapper.project_key(project.id),
+            referenced_object_ids=(
+                self._referenced_object_ids
+                if self.config.scopes_semantic_model_metrics
+                else None
+            ),
         )
 
     def _get_project_source_warehouses(self, project_id: str) -> List[Datasource]:
@@ -2174,6 +2195,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     },
                     entry.from_report_pass,
                 )
+        self._note_dataset_references(dataset, checkpoint)
         yield from _recording_urns(
             self.mapper.gen_report_dataset_workunits(
                 project_id,
@@ -3152,6 +3174,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             dataset_parent_key = yield from self._dataset_folder_workunits(
                 project_id, dataset_object, parent_key, predefined_folders, checkpoint
             )
+            self._note_dataset_references(source_dataset, checkpoint)
             yield from self.mapper.gen_report_source_dataset_workunits(
                 project_id,
                 report_object,
@@ -4639,6 +4662,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         predefined_folders: Optional[PredefinedFolderResolution] = None,
         checkpoint: Optional[CheckpointDraft] = None,
     ) -> Iterable[MetadataWorkUnit]:
+        for dataset in dashboard.datasets:
+            self._note_dataset_references(dataset, checkpoint)
         if self.config.extract_cubes and not self.config.per_report:
             for dataset in dashboard.datasets:
                 # A dataset is its own catalog object (report or cube) with its

@@ -32,6 +32,7 @@ def _sorted_unique(values: List[str]) -> List[str]:
 
 
 SortedUrns = Annotated[List[str], AfterValidator(_sorted_unique)]
+SortedIds = Annotated[List[NormalizedId], AfterValidator(_sorted_unique)]
 
 
 class RecordedUsageTarget(BaseModel):
@@ -49,6 +50,8 @@ class CheckpointRecord(BaseModel):
     fingerprint: Optional[str] = None
     urns: SortedUrns = Field(default_factory=list)
     usage_targets: List[RecordedUsageTarget] = Field(default_factory=list)
+    # Catalog ids its datasets use; only kept for semantic_model_metric_scope=referenced.
+    referenced_object_ids: SortedIds = Field(default_factory=list)
 
 
 class ObjectCheckpoint(CheckpointRecord):
@@ -70,6 +73,7 @@ class CheckpointDraft(BaseModel):
     fingerprint: Optional[str] = None
     urns: List[str] = Field(default_factory=list)
     usage_targets: List[RecordedUsageTarget] = Field(default_factory=list)
+    referenced_object_ids: List[str] = Field(default_factory=list)
     dependency_ids: List[str] = Field(default_factory=list)
     linked_report_ids: List[str] = Field(default_factory=list)
     dashboard_ids: List[str] = Field(default_factory=list)
@@ -85,6 +89,7 @@ class CheckpointDraft(BaseModel):
             fingerprint=self.fingerprint,
             urns=self.urns,
             usage_targets=self.usage_targets,
+            referenced_object_ids=self.referenced_object_ids,
             dependency_ids=self.dependency_ids,
             linked_report_ids=self.linked_report_ids,
         )
@@ -94,6 +99,7 @@ class CheckpointDraft(BaseModel):
             fingerprint=self.fingerprint,
             urns=self.urns,
             usage_targets=self.usage_targets,
+            referenced_object_ids=self.referenced_object_ids,
             dashboard_ids=self.dashboard_ids,
             from_report_pass=self.from_report_pass,
         )
