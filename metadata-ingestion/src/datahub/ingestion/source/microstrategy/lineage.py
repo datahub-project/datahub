@@ -102,6 +102,13 @@ class WarehouseLineageContext:
     convert_urns_to_lowercase: bool = True
     # The connection lookup failed, so database and schema may be missing.
     connection_unavailable: bool = False
+    convert_column_urns_to_lowercase: Optional[bool] = None
+
+    @property
+    def lowercase_columns(self) -> bool:
+        if self.convert_column_urns_to_lowercase is None:
+            return self.convert_urns_to_lowercase
+        return self.convert_column_urns_to_lowercase
 
 
 TableContextResolver = Callable[[Dict[str, object]], Optional[WarehouseLineageContext]]
@@ -789,7 +796,7 @@ class MicroStrategyLineageExtractor:
                 field_urns = self._upstream_field_urns(
                     _model_expression_field_names(fact),
                     upstream_dataset_urn,
-                    table_context.convert_urns_to_lowercase,
+                    table_context.lowercase_columns,
                     graph,
                 )
                 if field_urns:
@@ -808,7 +815,7 @@ class MicroStrategyLineageExtractor:
                     field_urns = self._upstream_field_urns(
                         _model_expression_field_names(form),
                         upstream_dataset_urn,
-                        table_context.convert_urns_to_lowercase,
+                        table_context.lowercase_columns,
                         graph,
                     )
                     if not field_urns:
@@ -1072,6 +1079,9 @@ def warehouse_context_from_datasource(
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase if detail else True
         ),
+        convert_column_urns_to_lowercase=(
+            detail.convert_column_urns_to_lowercase if detail else None
+        ),
     )
 
 
@@ -1098,6 +1108,11 @@ def warehouse_context_with_connection(
             detail.convert_urns_to_lowercase
             if detail
             else context.convert_urns_to_lowercase
+        ),
+        convert_column_urns_to_lowercase=(
+            detail.convert_column_urns_to_lowercase
+            if detail
+            else context.convert_column_urns_to_lowercase
         ),
     )
 
