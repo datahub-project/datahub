@@ -194,6 +194,30 @@ def test_datasource_platform_mapping_unmapped_uses_defaults() -> None:
     assert context.convert_urns_to_lowercase is True
 
 
+def test_datasource_platform_mapping_column_lowercase_is_independent_of_table() -> None:
+    column_case_kept = warehouse_context_from_datasource(
+        _snowflake_datasource(),
+        "PROD",
+        {
+            "Sales Warehouse": ConnectionPlatformConfig(
+                convert_urns_to_lowercase=False,
+                convert_column_urns_to_lowercase=True,
+            )
+        },
+    )
+    unset = warehouse_context_from_datasource(
+        _snowflake_datasource(),
+        "PROD",
+        {"Sales Warehouse": ConnectionPlatformConfig(convert_urns_to_lowercase=False)},
+    )
+
+    assert column_case_kept is not None
+    assert column_case_kept.convert_urns_to_lowercase is False
+    assert column_case_kept.lowercase_columns is True
+    assert unset is not None
+    assert unset.lowercase_columns is False
+
+
 def test_project_warehouse_contexts_single_requires_one_supported_context() -> None:
     first = WarehouseLineageContext(platform="snowflake", env="PROD", database="A")
     second = WarehouseLineageContext(platform="snowflake", env="PROD", database="B")
@@ -916,6 +940,43 @@ def test_convert_urns_to_lowercase_false_preserves_warehouse_case() -> None:
     assert index.fact_field_urns(["fact-1"]) == [
         "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
         "MY_DB.MY_DM.SALES_ITEM_DAY_FACT,PROD),NET_SLS_QTY)"
+    ]
+
+
+def test_column_lowercase_false_keeps_column_case_while_table_is_lowercased() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="snowflake",
+        env="PROD",
+        database="MY_DB",
+        schema="MY_DM",
+        convert_urns_to_lowercase=True,
+        convert_column_urns_to_lowercase=False,
+    )
+
+    index = extractor.model_lineage_index_from_tables(
+        [
+            {
+                "physicalTable": {
+                    "namespace": "MY_DM_1",
+                    "tablePrefix": "MY_DM.",
+                    "tableName": "SALES_ITEM_DAY_FACT",
+                },
+                "facts": [
+                    {
+                        "information": {"objectId": "fact-1"},
+                        "expression": {"text": "NET_SLS_QTY"},
+                    }
+                ],
+                "attributes": [],
+            }
+        ],
+        lambda _: context,
+    )
+
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "my_db.my_dm.sales_item_day_fact,PROD),NET_SLS_QTY)"
     ]
 
 
