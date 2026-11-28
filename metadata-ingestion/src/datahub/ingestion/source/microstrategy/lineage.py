@@ -680,13 +680,14 @@ class MicroStrategyLineageExtractor:
         kept: List[str] = []
         unqualified: List[str] = []
         dropped: Set[str] = set()
+        # Lowercased: the SQL parser lowercases the instance with the table name.
         instance_prefix = (
-            f"{context.platform_instance}." if context.platform_instance else ""
+            f"{context.platform_instance}.".lower() if context.platform_instance else ""
         )
         min_parts = _min_name_parts(context.platform)
         for urn in in_tables:
             name = DatasetUrn.from_string(urn).name
-            if instance_prefix and name.startswith(instance_prefix):
+            if instance_prefix and name.lower().startswith(instance_prefix):
                 name = name[len(instance_prefix) :]
             if _leaf_identifier(name) in MSTR_DUMMY_TABLE_NAMES:
                 dropped.add(urn)

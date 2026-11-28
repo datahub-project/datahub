@@ -1170,6 +1170,20 @@ _ORDERS_JOIN_CUSTOMERS = (
         ),
         (
             _ORDERS_JOIN_CUSTOMERS,
+            WarehouseLineageContext(
+                platform="snowflake",
+                env="PROD",
+                database="sales_db",
+                platform_instance="Prod_Account",
+            ),
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+                "prod_account.sales_db.sales.orders,PROD)"
+            ],
+            1,
+        ),
+        (
+            _ORDERS_JOIN_CUSTOMERS,
             WarehouseLineageContext(platform="oracle", env="PROD"),
             ["urn:li:dataset:(urn:li:dataPlatform:oracle,sales.orders,PROD)"],
             1,
