@@ -1,4 +1,6 @@
 import logging
+import threading
+import time
 from typing import Any, Dict, Iterator, List, Optional, Set
 from unittest import mock
 
@@ -7,7 +9,10 @@ import pytest
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
-from datahub.ingestion.source.microstrategy.client import MicroStrategyAPIError
+from datahub.ingestion.source.microstrategy.client import (
+    MicroStrategyAPIError,
+    MicroStrategyAuthError,
+)
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
     MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT,
@@ -857,6 +862,33 @@ def test_consecutive_metric_model_failures_stop_the_loop_and_fail_the_run() -> N
     assert [failure.title for failure in mapper.report.failures] == [
         "MicroStrategy Metric Models Unavailable"
     ]
+
+
+def test_lost_auth_wakes_a_metric_read_waiting_to_retry() -> None:
+    waiting = threading.Event()
+
+    class LostAuthClient(FakeSemanticModelClient):
+        def get_metric_model(
+            self, project_id: str, metric_id: str, stop: object = None
+        ) -> Dict[str, Any]:
+            if metric_id == "M0":
+                waiting.wait(5)
+                raise MicroStrategyAuthError("re-login failed")
+            assert isinstance(stop, threading.Event)
+            waiting.set()
+            # Stands in for the client's wait before a retry.
+            stop.wait(30)
+            return {}
+
+    client = LostAuthClient(
+        metrics=[_metric_object("M0", "Metric 0"), _metric_object("M1", "Metric 1")]
+    )
+    started = time.monotonic()
+
+    with pytest.raises(MicroStrategyAuthError):
+        _emit_metrics(_mapper(client, max_workers=2))
+
+    assert time.monotonic() - started < 10
 
 
 class _FlakyMetricClient(FakeSemanticModelClient):
