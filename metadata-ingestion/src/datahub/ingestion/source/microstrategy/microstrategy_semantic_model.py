@@ -1,5 +1,6 @@
 import logging
 import threading
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Callable, Dict, Generator, Iterable, List, Optional, Set, Tuple
 
@@ -745,13 +746,19 @@ class MicroStrategySemanticModelMapper:
             )
 
         failed = 0
-        # One pending read per worker bounds the reads past a tripped breaker.
-        with ordered_parallel_map(
-            fetch_metric,
-            metric_objects,
-            max_workers=self.config.max_workers,
-            max_pending=self.config.max_workers,
-        ) as outcomes:
+        with ExitStack() as stack:
+            # One pending read per worker bounds the reads past a tripped breaker.
+            outcomes = stack.enter_context(
+                ordered_parallel_map(
+                    fetch_metric,
+                    metric_objects,
+                    max_workers=self.config.max_workers,
+                    max_pending=self.config.max_workers,
+                )
+            )
+            # Runs before the pool joins its workers, so a read that ends early,
+            # e.g. on lost auth, wakes a worker waiting to retry.
+            stack.callback(stopped.set)
             for read, outcome in enumerate(outcomes):
                 metric_object = outcome.item
                 if read and read % MSTR_PROGRESS_LOG_INTERVAL_METRICS == 0:

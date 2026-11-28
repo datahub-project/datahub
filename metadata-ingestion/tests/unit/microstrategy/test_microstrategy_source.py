@@ -6620,9 +6620,11 @@ class _PromptedReportClient:
         self,
         prompts: List[ReportPrompt],
         answer_error: Optional[MicroStrategyAPIError] = None,
+        list_error: Optional[MicroStrategyAPIError] = None,
     ) -> None:
         self.prompts = prompts
         self.answer_error = answer_error
+        self.list_error = list_error
         self.answered: List[List[ReportPrompt]] = []
         self.deleted: List[str] = []
 
@@ -6641,6 +6643,8 @@ class _PromptedReportClient:
     def get_report_instance_prompts(
         self, project_id: str, report_id: str, instance_id: str
     ) -> List[ReportPrompt]:
+        if self.list_error is not None:
+            raise self.list_error
         return self.prompts
 
     def answer_report_prompts_with_defaults(
@@ -6758,6 +6762,19 @@ def test_failed_prompt_answer_is_not_a_successful_execution(
     assert client.deleted == ["instance-1"]
     assert source.report.prompted_reports_without_defaults == without_defaults
     assert source.report.prompted_reports_answered == 0
+
+
+def test_failed_prompt_listing_records_no_execution() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], list_error=_timed_out())
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert outcome.execution is None
+    assert client.deleted == ["instance-1"]
+    assert source.report.report_sql_view_api_failures == 1
 
 
 def test_answering_defaults_sends_use_default_per_prompt() -> None:

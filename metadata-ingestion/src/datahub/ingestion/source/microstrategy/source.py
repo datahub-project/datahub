@@ -4333,9 +4333,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 exc=refused,
             )
             return _ReportSqlOutcome()
-        prompts = self.client.get_report_instance_prompts(
-            project_id, report_id, instance_id
-        )
+        try:
+            prompts = self.client.get_report_instance_prompts(
+                project_id, report_id, instance_id
+            )
+        except (MicroStrategyAPIError, ValidationError) as error:
+            self.report.report_report_sql_view_api_failure()
+            self.report.warning(
+                title="Failed to List Report Prompts",
+                message="Skipping source warehouse lineage for this report.",
+                context=context,
+                exc=error,
+            )
+            # The instance stops at its prompts, so nothing was executed.
+            return _ReportSqlOutcome()
         unanswerable = [
             prompt.label()
             for prompt in prompts
