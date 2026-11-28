@@ -66,6 +66,12 @@ class ConnectionPlatformConfig(ConfigModel):
         description="Lowercase the upstream warehouse dataset and column URNs. Set to "
         "false when this warehouse was ingested with case preserved so lineage URNs match.",
     )
+    convert_column_urns_to_lowercase: Optional[bool] = Field(
+        default=None,
+        description="Lowercase the upstream column URNs of model fields when DataHub has "
+        "no schema for the warehouse table; when it has one, its column casing is used. "
+        "Defaults to `convert_urns_to_lowercase`.",
+    )
 
 
 class MicroStrategyConfig(
