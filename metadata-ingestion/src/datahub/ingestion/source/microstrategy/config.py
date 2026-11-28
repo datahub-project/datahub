@@ -527,11 +527,9 @@ class MicroStrategyConfig(
     semantic_model_metric_scope: SemanticModelMetricScope = Field(
         default=SemanticModelMetricScope.ALL,
         description=(
-            "Which catalog metrics the semantic model emits when "
-            "`emit_semantic_model_entities` is on. `all` emits every metric in "
-            "the project. `referenced` emits only the metrics used by the "
-            "datasets of the dashboards and reports in scope, plus the metrics "
-            "those are built from, and fetches no other metric definitions."
+            "`all` emits every catalog metric in the semantic model. "
+            "`referenced` emits only the metrics the ingested dashboards and "
+            "reports use, plus the metrics those are built from."
         ),
     )
     tag_measures_and_dimensions: bool = Field(
@@ -651,6 +649,17 @@ class MicroStrategyConfig(
                 "dataset_identity: per_report requires extract_reports, or both "
                 "extract_dashboards and extract_cubes: without them no dataset "
                 "is emitted."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _referenced_metric_scope_requires_a_source(self) -> "MicroStrategyConfig":
+        if self.scopes_semantic_model_metrics and not (
+            self.extract_dashboards or self.extract_reports
+        ):
+            raise ValueError(
+                "semantic_model_metric_scope: referenced requires extract_dashboards "
+                "or extract_reports: without them no metric is in scope."
             )
         return self
 

@@ -50,8 +50,9 @@ class CheckpointRecord(BaseModel):
     fingerprint: Optional[str] = None
     urns: SortedUrns = Field(default_factory=list)
     usage_targets: List[RecordedUsageTarget] = Field(default_factory=list)
-    # Catalog ids its datasets use; only kept for semantic_model_metric_scope=referenced.
-    referenced_object_ids: SortedIds = Field(default_factory=list)
+    # Catalog ids its datasets use under semantic_model_metric_scope=referenced;
+    # None when the read did not track them.
+    referenced_object_ids: Optional[SortedIds] = None
 
 
 class ObjectCheckpoint(CheckpointRecord):
@@ -73,7 +74,7 @@ class CheckpointDraft(BaseModel):
     fingerprint: Optional[str] = None
     urns: List[str] = Field(default_factory=list)
     usage_targets: List[RecordedUsageTarget] = Field(default_factory=list)
-    referenced_object_ids: List[str] = Field(default_factory=list)
+    referenced_object_ids: Optional[List[str]] = None
     dependency_ids: List[str] = Field(default_factory=list)
     linked_report_ids: List[str] = Field(default_factory=list)
     dashboard_ids: List[str] = Field(default_factory=list)

@@ -871,8 +871,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
 
     def _new_draft(self) -> Optional[CheckpointDraft]:
-        return (
-            CheckpointDraft() if self._object_state.is_checkpointing_enabled() else None
+        if not self._object_state.is_checkpointing_enabled():
+            return None
+        return CheckpointDraft(
+            referenced_object_ids=[]
+            if self.config.scopes_semantic_model_metrics
+            else None
         )
 
     @staticmethod
@@ -892,7 +896,19 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
         for target in previous.usage_targets:
             self._register_usage_target(target.object_id, target.kind, target.urn)
-        self._referenced_object_ids.update(previous.referenced_object_ids)
+        if not self.config.scopes_semantic_model_metrics:
+            return
+        if previous.referenced_object_ids is not None:
+            self._referenced_object_ids.update(previous.referenced_object_ids)
+            return
+        self.report.failure(
+            title="Kept Object Without Metric References",
+            message=(
+                "An object that was not read in full was last read before "
+                "semantic_model_metric_scope was referenced, so the metrics it "
+                "uses are unknown. Stale-entity removal is skipped for this run."
+            ),
+        )
 
     def _note_dataset_references(
         self, dataset: DatasetObject, checkpoint: Optional[CheckpointDraft]
@@ -901,7 +917,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
         object_ids = dataset.normalized_object_ids()
         self._referenced_object_ids.update(object_ids)
-        if checkpoint is not None:
+        if checkpoint is not None and checkpoint.referenced_object_ids is not None:
             checkpoint.referenced_object_ids.extend(object_ids)
 
     def _keep_dashboard(
@@ -942,7 +958,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         checkpoint.fingerprint = None
         if previous is not None:
             checkpoint.urns.extend(previous.urns)
-            checkpoint.referenced_object_ids.extend(previous.referenced_object_ids)
+            if previous.referenced_object_ids is None:
+                # Stays untracked until a complete read records every reference.
+                checkpoint.referenced_object_ids = None
+            elif checkpoint.referenced_object_ids is not None:
+                checkpoint.referenced_object_ids.extend(previous.referenced_object_ids)
             self._keep_entities(previous)
 
     def _finish_read(
@@ -1140,6 +1160,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project: Project,
         lineage_context: "_LazyProjectLineage",
     ) -> Iterable[MetadataWorkUnit]:
+        # Each project's semantic model is scoped to that project's objects.
         self._referenced_object_ids = set()
         if not (self.config.extract_dashboards or self.config.extract_reports):
             return
@@ -2408,6 +2429,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if self.config.per_report:
             bound_datasets: List[DatasetObject] = []
             for dataset in dashboard.datasets:
+                # Before the swap: the shared instance keeps the first dashboard's fields.
+                self._note_dataset_references(dataset, checkpoint)
                 bound = self._shared_report_dataset(
                     project_id, dashboard_object, dataset
                 )

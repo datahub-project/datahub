@@ -110,6 +110,11 @@ class _MetricModelRead(BaseModel):
     live: bool
 
 
+class _MetricFailureStreak(BaseModel):
+    # Shared by every wave, so failures in a row trip the breaker across waves.
+    consecutive: int = 0
+
+
 class _AttributeRelationshipPair(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -181,8 +186,6 @@ class MicroStrategySemanticModelMapper:
         project_container_key: ContainerKey,
         referenced_object_ids: Optional[Set[str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
-        """`referenced_object_ids` limits the metrics to those ids and the
-        metrics they are built from; None emits every catalog metric."""
         model_urn = str(
             SemanticModelUrn(
                 platform=MICROSTRATEGY_PLATFORM,
@@ -668,17 +671,22 @@ class MicroStrategySemanticModelMapper:
             normalize_object_id(metric_object.id): metric_object
             for metric_object in metric_objects
         }
+        scoped = referenced_object_ids is not None
         # A reference scope reads the metrics the datasets use, then in each
         # further wave the catalog metrics the previous wave is built from:
         # a pool cannot take new items once its input is exhausted.
+        queued = (
+            set(by_id)
+            if referenced_object_ids is None
+            else set(by_id) & referenced_object_ids
+        )
         wave = [
             metric_object
             for metric_object in metric_objects
-            if referenced_object_ids is None
-            or normalize_object_id(metric_object.id) in referenced_object_ids
+            if normalize_object_id(metric_object.id) in queued
         ]
-        queued = {normalize_object_id(metric_object.id) for metric_object in wave}
         consolidation_cache: Dict[str, List[str]] = {}
+        streak = _MetricFailureStreak()
         while wave:
             built_from = yield from self._read_metric_wave(
                 project_id=project_id,
@@ -688,7 +696,8 @@ class MicroStrategySemanticModelMapper:
                 attribute_table_aliases=attribute_table_aliases,
                 alias_to_dataset=alias_to_dataset,
                 consolidation_cache=consolidation_cache,
-                follow_built_from=referenced_object_ids is not None,
+                streak=streak,
+                scoped=scoped,
             )
             if built_from is None:
                 return
@@ -699,8 +708,10 @@ class MicroStrategySemanticModelMapper:
             ]
             queued.update(next_ids)
             wave = [by_id[metric_id] for metric_id in next_ids]
-        if referenced_object_ids is not None:
-            self.report.semantic_model_metrics_out_of_scope += len(by_id) - len(queued)
+        if scoped:
+            self.report.report_semantic_model_metrics_out_of_scope(
+                len(by_id) - len(queued)
+            )
 
     def _read_metric_wave(
         self,
@@ -712,10 +723,11 @@ class MicroStrategySemanticModelMapper:
         attribute_table_aliases: Dict[str, Set[str]],
         alias_to_dataset: Dict[str, SemanticModelDataset],
         consolidation_cache: Dict[str, List[str]],
-        follow_built_from: bool,
+        streak: _MetricFailureStreak,
+        scoped: bool,
     ) -> Generator[MetadataWorkUnit, None, Optional[List[str]]]:
-        """Emits the metrics; returns the ids of the metrics they are built
-        from, or None once repeated failures stopped the reads."""
+        # Returns the ids the wave's metrics are built from; None once the
+        # breaker tripped, so the caller reads no further wave.
         built_from: List[str] = []
         # Set when the breaker trips, so a worker mid-read stops at its next
         # request or retry wait instead of holding up the pool's shutdown.
@@ -732,7 +744,6 @@ class MicroStrategySemanticModelMapper:
                 live=True,
             )
 
-        consecutive_failures = 0
         failed = 0
         # One pending read per worker bounds the reads past a tripped breaker.
         with ordered_parallel_map(
@@ -757,10 +768,10 @@ class MicroStrategySemanticModelMapper:
                     # Cache hits must not reset the streak, or live failures
                     # interleaved with them would never trip the stop.
                     if model_read.live:
-                        consecutive_failures = 0
+                        streak.consecutive = 0
                 except MicroStrategyAPIError as error:
                     failed += 1
-                    consecutive_failures += 1
+                    streak.consecutive += 1
                     metric_urn = self._metric_urn(
                         project_id, normalize_object_id(metric_object.id)
                     )
@@ -773,7 +784,7 @@ class MicroStrategySemanticModelMapper:
                         error=error,
                     )
                     if (
-                        consecutive_failures
+                        streak.consecutive
                         >= MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT
                     ):
                         stopped.set()
@@ -787,14 +798,15 @@ class MicroStrategySemanticModelMapper:
                             ),
                             context=(
                                 f"project_id={project_id}, "
-                                f"consecutive_failures={consecutive_failures}, "
+                                f"consecutive_failures={streak.consecutive}, "
                                 f"metrics_not_read={len(metric_objects) - read - 1}"
                             ),
                         )
                         return None
+                    if scoped and presence == MetricPresence.PRESENT:
+                        built_from.extend(self._previous_built_from(metric_urn))
+                    # UNKNOWN fails the run, so stale removal keeps what it misses.
                     if presence != MetricPresence.ABSENT:
-                        if follow_built_from and presence == MetricPresence.PRESENT:
-                            built_from.extend(self._previous_built_from(metric_urn))
                         continue
                     model = {}
 
@@ -973,12 +985,17 @@ class MicroStrategySemanticModelMapper:
         return MetricPresence.PRESENT if exists else MetricPresence.ABSENT
 
     def _previous_built_from(self, metric_urn: str) -> List[str]:
-        """Ids a kept metric was built from when last emitted, so a scoped run
-        still emits them when its own model cannot be read."""
+        # A kept metric whose model cannot be read keeps the metrics it was
+        # built from in scope, or they would be soft-deleted.
         if self.graph is None:
             return []
         try:
             relationships = self.graph.get_aspect(metric_urn, MetricRelationshipsClass)
+            return [
+                normalize_object_id(MetricUrn.from_string(edge.destinationUrn).id)
+                for edge in (relationships.derivedFrom or [] if relationships else [])
+                if guess_entity_type(edge.destinationUrn) == MetricUrn.ENTITY_TYPE
+            ]
         except Exception as error:
             self._report_presence_unavailable(
                 metric_urn,
@@ -990,13 +1007,6 @@ class MicroStrategySemanticModelMapper:
                 error=error,
             )
             return []
-        if relationships is None:
-            return []
-        return [
-            normalize_object_id(MetricUrn.from_string(edge.destinationUrn).id)
-            for edge in relationships.derivedFrom or []
-            if guess_entity_type(edge.destinationUrn) == MetricUrn.ENTITY_TYPE
-        ]
 
     def _report_presence_unavailable(
         self,
