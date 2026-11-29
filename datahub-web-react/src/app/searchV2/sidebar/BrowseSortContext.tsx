@@ -18,10 +18,7 @@ type Props = {
     initialSortOrder?: BrowseSortOrder;
 };
 
-export const BrowseSortProvider = ({
-    children,
-    initialSortOrder = BrowseSortOrder.ALPHABETICAL_ASC,
-}: Props) => {
+export const BrowseSortProvider = ({ children, initialSortOrder = BrowseSortOrder.ALPHABETICAL_ASC }: Props) => {
     const [sortOrder, setSortOrder] = useState(initialSortOrder);
     const value = useMemo(() => ({ sortOrder, setSortOrder }), [sortOrder]);
 

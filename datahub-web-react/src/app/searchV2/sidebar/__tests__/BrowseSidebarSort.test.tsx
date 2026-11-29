@@ -1,9 +1,10 @@
+import { MockedProvider } from '@apollo/client/testing';
 import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import BrowseSidebar from '@app/searchV2/sidebar/BrowseSidebar';
 import { BrowseProvider } from '@app/searchV2/sidebar/BrowseContext';
+import BrowseSidebar from '@app/searchV2/sidebar/BrowseSidebar';
 import { useBrowseSortOrder } from '@app/searchV2/sidebar/BrowseSortContext';
 import { sortBrowseResultGroups } from '@app/searchV2/sidebar/browseSortUtils';
 import TestPageContainer from '@utils/test-utils/TestPageContainer';
@@ -16,8 +17,8 @@ vi.mock('@app/searchV2/sidebar/PlatformBrowse', () => ({
     default: () => null,
 }));
 
-vi.mock('@app/searchV2/sidebar/EntityBrowse', () => ({
-    default: () => {
+vi.mock('@app/searchV2/sidebar/EntityBrowse', () => {
+    const MockEntityBrowse = () => {
         const sortOrder = useBrowseSortOrder();
         const groups = sortBrowseResultGroups(
             [
@@ -31,21 +32,21 @@ vi.mock('@app/searchV2/sidebar/EntityBrowse', () => ({
             } as any,
         );
 
-        return (
-            <div data-testid="browse-order">
-                {groups.map((group) => group.name).join(', ')}
-            </div>
-        );
-    },
-}));
+        return <div data-testid="browse-order">{groups.map((group) => group.name).join(', ')}</div>;
+    };
+
+    return { default: MockEntityBrowse };
+});
 
 function renderSidebar() {
     return render(
-        <TestPageContainer>
-            <BrowseProvider>
-                <BrowseSidebar visible />
-            </BrowseProvider>
-        </TestPageContainer>,
+        <MockedProvider>
+            <TestPageContainer>
+                <BrowseProvider>
+                    <BrowseSidebar visible />
+                </BrowseProvider>
+            </TestPageContainer>
+        </MockedProvider>,
     );
 }
 

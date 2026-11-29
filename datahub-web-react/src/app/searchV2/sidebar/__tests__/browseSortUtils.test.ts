@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BrowseSortOrder } from '@app/searchV2/sidebar/BrowseSortContext';
 import { getBrowseResultGroupLabel, sortBrowseResultGroups } from '@app/searchV2/sidebar/browseSortUtils';
 import type { EntityRegistry } from '@src/entityRegistryContext';
+
 import type { BrowseResultGroupV2 } from '@types';
 import { EntityType } from '@types';
 

@@ -57,7 +57,7 @@ const SortButton = styled.button<{ $isOpen: boolean }>`
     }
 
     &:focus-visible {
-        outline: 2px solid ${(props) => props.theme.colors.primary};
+        outline: 2px solid ${(props) => props.theme.colors.borderBrand};
         outline-offset: 2px;
     }
 `;
@@ -95,6 +95,7 @@ const SortIcon = () => (
 );
 
 const BrowseSortMenu = () => {
+    const { t } = useTranslation('misc');
     const sortOrder = useBrowseSortOrder();
     const setSortOrder = useSetBrowseSortOrder();
     const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
@@ -122,7 +123,7 @@ const BrowseSortMenu = () => {
             <SortTrigger>
                 <SortButton
                     type="button"
-                    aria-label="Change browse sort order"
+                    aria-label={t('sidebarSort.ariaLabel')}
                     aria-haspopup="menu"
                     aria-expanded={isSortMenuOpen}
                     data-testid="browse-sort-toggle"

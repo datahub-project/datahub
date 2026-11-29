@@ -3,6 +3,7 @@ import React, { ReactNode, createContext, useContext, useMemo } from 'react';
 import { createBrowseV2SearchFilter } from '@app/searchV2/filters/utils';
 import { useHasFilterValue, useOnChangeFilters, useSelectedFilters } from '@app/searchV2/sidebar/SidebarContext';
 import { getEntitySubtypeFiltersForEntity } from '@app/searchV2/sidebar/browseContextUtils';
+import { getBrowseResultGroupLabel } from '@app/searchV2/sidebar/browseSortUtils';
 import { BrowseMode } from '@app/searchV2/sidebar/types';
 import { useIsPlatformBrowseV2 } from '@app/searchV2/useSearchAndBrowseVersion';
 import { applyFacetFilterOverrides } from '@app/searchV2/utils/applyFilterOverrides';
@@ -13,7 +14,6 @@ import {
     PLATFORM_FILTER_NAME,
 } from '@app/searchV2/utils/constants';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { getBrowseResultGroupLabel } from '@app/searchV2/sidebar/browseSortUtils';
 
 import { AggregationMetadata, BrowseResultGroupV2, EntityType, FacetFilterInput, FilterOperator } from '@types';
 

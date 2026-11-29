@@ -1,7 +1,7 @@
-import type { EntityRegistry } from '@src/entityRegistryContext';
-import type { BrowseResultGroupV2 } from '@types';
-
 import { BrowseSortOrder } from '@app/searchV2/sidebar/BrowseSortContext';
+import type { EntityRegistry } from '@src/entityRegistryContext';
+
+import type { BrowseResultGroupV2 } from '@types';
 
 export function getBrowseResultGroupLabel(group: BrowseResultGroupV2, entityRegistry: EntityRegistry): string {
     return group.entity ? entityRegistry.getDisplayName(group.entity.type, group.entity) : group.name;
