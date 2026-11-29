@@ -2491,7 +2491,7 @@ def test_all_failed_warning_counts_reused_failed_sql_views(
             _warehouse_dashboard(),
             None,
             project_id="project-1",
-        entries={},
+            entries={},
         )
     assert source.report.sql_views_parsed == 2
     assert source.report.sql_parse_failure_count == 1
