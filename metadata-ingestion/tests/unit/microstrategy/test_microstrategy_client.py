@@ -11,6 +11,9 @@ from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyClient,
 )
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
+from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_MODEL_API_MIN_TIMEOUT_SECONDS,
+)
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 
 
@@ -675,9 +678,6 @@ def test_request_raises_after_exhausting_retries_on_network_errors(
     assert call_count == 3
     assert error.value.status_code is None
     assert report.api_errors == 1
-    assert report.api_calls == 3
-    assert report.api_responses_by_endpoint_status == {"GET /api/projects error": 3}
-    assert report.api_retries == 2
 
 
 def test_sql_view_and_instance_calls_use_a_single_attempt(
@@ -1162,10 +1162,8 @@ def test_close_without_login_does_not_log_out(monkeypatch: MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
-        ({"timeout_seconds": 30}, 120),
+        ({"timeout_seconds": 30}, MSTR_MODEL_API_MIN_TIMEOUT_SECONDS),
         ({"timeout_seconds": 300}, 300),
-        ({"timeout_seconds": 300, "model_api_timeout_seconds": 60}, 60),
-        ({"model_api_timeout_seconds": 300}, 300),
     ],
 )
 def test_model_tables_use_the_model_api_timeout(
@@ -1188,10 +1186,8 @@ def test_model_tables_use_the_model_api_timeout(
 @pytest.mark.parametrize(
     ("overrides", "expected"),
     [
-        ({"timeout_seconds": 30}, 120),
+        ({"timeout_seconds": 30}, MSTR_MODEL_API_MIN_TIMEOUT_SECONDS),
         ({"timeout_seconds": 300}, 300),
-        ({"timeout_seconds": 300, "model_api_timeout_seconds": 60}, 60),
-        ({"model_api_timeout_seconds": 300}, 300),
     ],
 )
 def test_metric_search_uses_the_model_api_timeout(
@@ -1250,3 +1246,43 @@ def test_get_dossier_visualization_requests_no_result_rows(
         "/api/v2/dossiers/dossier-1/instances/inst-1/chapters/K1/visualizations/K2"
     )
     assert captured["params"] == {"limit": 0}
+
+
+def test_get_dossier_visualization_retries_without_limit_on_http_400(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    calls: List[Optional[Dict[str, Any]]] = []
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        calls.append(params)
+        if params:
+            raise MicroStrategyAPIError("bad request", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    for _ in range(2):
+        assert client.get_dossier_visualization(
+            "project-1", "dossier-1", "inst-1", "K1", "K2"
+        ) == {"definition": {}}
+
+    assert calls == [{"limit": 0}, None, None]
+
+
+def test_get_dossier_visualization_does_not_retry_other_errors(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+
+    def fake_get_json(path: str, **kwargs: object) -> Dict[str, Any]:
+        raise MicroStrategyAPIError("forbidden", status_code=403)
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    with pytest.raises(MicroStrategyAPIError):
+        client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
