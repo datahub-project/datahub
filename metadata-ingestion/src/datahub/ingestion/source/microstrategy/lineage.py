@@ -1,32 +1,32 @@
+import contextlib
 import hashlib
 import logging
-import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     Callable,
     Dict,
     Iterable,
+    Iterator,
     List,
     MutableMapping,
     Optional,
     Set,
     Tuple,
     TypeVar,
-    cast,
 )
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigurationError
 from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.graph.openapi import EntityAspects
 from datahub.ingestion.source.microstrategy.config import (
     ConnectionPlatformConfig,
     MicroStrategyConfig,
 )
 from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_CACHE_MEMORY_ENTRIES,
     MSTR_CREATE_TABLE_NAME_RE,
     MSTR_DEFAULT_QUALIFIED_NAME_PARTS,
     MSTR_HEX_OBJECT_ID_RE,
@@ -36,6 +36,8 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_MODEL_TABLE_DATASOURCE_FIELD,
     MSTR_NAME_TOKEN_RE,
     MSTR_NON_ALNUM_RE,
+    MSTR_PARSE_LABEL_HASH_CHARS,
+    MSTR_PARSE_LABEL_PREFIX,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
@@ -43,8 +45,6 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_WHITESPACE_RE,
-    MicroStrategyCache,
-    MicroStrategyPhase,
 )
 from datahub.ingestion.source.microstrategy.models import (
     ColumnSet,
@@ -58,12 +58,17 @@ from datahub.ingestion.source.microstrategy.models import (
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.spill_cache import SpillCache
-from datahub.ingestion.source.microstrategy.telemetry import timed_phase
-from datahub.sql_parsing._models import _TableName
+from datahub.metadata.schema_classes import SchemaMetadataClass
 from datahub.sql_parsing.schema_resolver import (
     SchemaInfo,
     SchemaResolver,
     SchemaResolverReport,
+)
+from datahub.sql_parsing.split_statements import split_statements
+from datahub.sql_parsing.sql_parsing_common import get_dialect_str
+from datahub.sql_parsing.sqlglot_lineage import (
+    column_refs_to_schema_field_urns,
+    create_lineage_from_sql_statements,
 )
 from datahub.utilities.str_enum import StrEnum
 
@@ -71,9 +76,11 @@ logger = logging.getLogger(__name__)
 
 LineageKey = TypeVar("LineageKey")
 
-_PARSE_LABEL_PREFIX = "sql "
-_PARSE_LABEL_HASH_CHARS = 12
-_SCHEMA_LOOKUP_FAILURE_SAMPLE_SIZE = 3
+_MISSING_SQL_PARSING_DEPENDENCIES = (
+    "The SQL parsing dependencies are not installed, so MicroStrategy SQL views "
+    "cannot be parsed for warehouse lineage. Install them with "
+    "`pip install 'acryl-datahub[microstrategy]'`."
+)
 
 
 @dataclass(frozen=True)
@@ -96,11 +103,8 @@ class ModelFieldLineage:
 class SqlViewLineage:
     # Table-level upstream dataset urns and, keyed by dataset field path, the
     # upstream warehouse schemaField urns feeding that field.
-    upstream_urns: List[str]
-    field_upstreams: Dict[str, List[str]]
-
-
-_EMPTY_LINEAGE = SqlViewLineage([], {})
+    upstream_urns: List[str] = field(default_factory=list)
+    field_upstreams: Dict[str, List[str]] = field(default_factory=dict)
 
 
 class _SqlViewParseStatus(StrEnum):
@@ -110,53 +114,42 @@ class _SqlViewParseStatus(StrEnum):
 
 
 class _ParsedSqlView(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     status: _SqlViewParseStatus
     upstream_urns: List[str] = Field(default_factory=list)
     column_upstreams: Dict[str, List[str]] = Field(default_factory=dict)
-    schema_lookup_failed: bool = False
+    # Upstream tables whose schema lookup raised while parsing. A view with any
+    # is not cached, so the next parse retries the lookup.
+    failed_lookup_urns: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _upstreams_only_when_parsed(self) -> "_ParsedSqlView":
+        if self.status != _SqlViewParseStatus.PARSED and (
+            self.upstream_urns or self.column_upstreams
+        ):
+            raise ValueError("Upstreams are only valid for a parsed SQL view")
+        return self
 
 
 class _WarehouseKey(BaseModel):
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     platform: str
     platform_instance: Optional[str]
     env: str
 
 
+class _WarehouseSchema(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    lookup_failed: bool = False
+    # Lowercased field path -> real field path; None when DataHub has no schema.
+    field_by_name: Optional[Dict[str, str]] = None
+
+
 _NO_STATEMENTS = _ParsedSqlView(status=_SqlViewParseStatus.NO_STATEMENTS)
 _PARSE_FAILED = _ParsedSqlView(status=_SqlViewParseStatus.FAILED)
-
-
-class _FailureRecordingGraph:
-    # SchemaResolver caches a failed batch lookup as "no schema" for good;
-    # recording the URNs lets the caller evict them so a later parse retries.
-    def __init__(self, graph: DataHubGraph) -> None:
-        self._graph = graph
-        self.failed_urns: Set[str] = set()
-
-    def get_entities(
-        self,
-        entity_name: str,
-        urns: List[str],
-        aspects: Optional[List[str]] = None,
-        with_system_metadata: bool = False,
-    ) -> Dict[str, EntityAspects]:
-        try:
-            return self._graph.get_entities(
-                entity_name=entity_name,
-                urns=urns,
-                aspects=aspects,
-                with_system_metadata=with_system_metadata,
-            )
-        except Exception:
-            self.failed_urns.update(urns)
-            raise
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._graph, name)
 
 
 TableContextResolver = Callable[[Dict[str, object]], Optional[WarehouseLineageContext]]
@@ -170,41 +163,63 @@ def resolve_table_context(
     return table_context_resolver(table) if table_context_resolver else context
 
 
-class _TimedSchemaResolver(SchemaResolver):
+class _EvictingSchemaResolver(SchemaResolver):
+    # SchemaResolver caches a batch lookup that raised as "no schema" for good.
+    # Tracking those urns lets the caller evict them so a later parse retries.
     def __init__(
         self,
         *,
-        timing_report: MicroStrategyReport,
         platform: str,
         platform_instance: Optional[str],
         env: str,
         graph: Optional[DataHubGraph],
         report: SchemaResolverReport,
     ) -> None:
-        self._lookup_recorder = _FailureRecordingGraph(graph) if graph else None
         super().__init__(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=cast(Optional[DataHubGraph], self._lookup_recorder),
+            graph=graph,
             report=report,
         )
-        self._timing_report = timing_report
+        self._failed_lookup_urns: Set[str] = set()
+        self._in_definitive_lookup = False
 
-    def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
-        started = time.perf_counter()
+    @contextlib.contextmanager
+    def _definitive_lookup(self) -> Iterator[None]:
+        # Inside these lookups a None entry means DataHub answered "no schema".
+        self._in_definitive_lookup = True
         try:
-            return super().resolve_table(table)
+            yield
         finally:
-            self._timing_report.report_schema_resolution(time.perf_counter() - started)
+            self._in_definitive_lookup = False
+
+    def add_schema_metadata_from_fetch(
+        self, urn: str, schema_metadata: Optional[SchemaMetadataClass]
+    ) -> None:
+        with self._definitive_lookup():
+            super().add_schema_metadata_from_fetch(urn, schema_metadata)
+
+    def _resolve_schema_info(self, urn: str) -> Optional[SchemaInfo]:
+        with self._definitive_lookup():
+            return super()._resolve_schema_info(urn)
+
+    def _save_to_cache(
+        self,
+        urn: str,
+        schema_info: Optional[SchemaInfo],
+        original_field_paths: Optional[Dict[str, str]] = None,
+    ) -> None:
+        if schema_info is None and not self._in_definitive_lookup:
+            self._failed_lookup_urns.add(urn)
+        super()._save_to_cache(urn, schema_info, original_field_paths)
 
     def evict_failed_lookups(self) -> List[str]:
-        if self._lookup_recorder is None:
-            return []
-        failed = sorted(self._lookup_recorder.failed_urns)
-        self._lookup_recorder.failed_urns.clear()
+        failed = sorted(self._failed_lookup_urns)
+        self._failed_lookup_urns.clear()
         for urn in failed:
-            self._schema_cache.pop(urn, None)
+            with contextlib.suppress(KeyError):
+                del self._schema_cache[urn]
         return failed
 
 
@@ -272,15 +287,13 @@ class MicroStrategyLineageExtractor:
         self._warehouse_field_cache: Dict[str, Optional[Dict[str, str]]] = {}
         # Same report SQL is parsed once per project.
         self._parse_cache: SpillCache[_ParsedSqlView] = SpillCache(
-            config.cache_memory_entries
+            MSTR_CACHE_MEMORY_ENTRIES
         )
         # One resolver per warehouse, so each table schema is fetched once per project.
-        self._schema_resolvers: Dict[_WarehouseKey, _TimedSchemaResolver] = {}
+        self._schema_resolvers: Dict[_WarehouseKey, _EvictingSchemaResolver] = {}
 
     def reset_project_caches(self) -> None:
-        self.report.report_cache_entries(
-            MicroStrategyCache.SQL_PARSE, self._parse_cache.reset()
-        )
+        self._parse_cache.reset()
         self._close_schema_resolvers()
 
     def close(self) -> None:
@@ -294,7 +307,7 @@ class MicroStrategyLineageExtractor:
 
     def _schema_resolver(
         self, context: "WarehouseLineageContext", graph: DataHubGraph
-    ) -> _TimedSchemaResolver:
+    ) -> _EvictingSchemaResolver:
         key = _WarehouseKey(
             platform=context.platform,
             platform_instance=context.platform_instance,
@@ -302,8 +315,7 @@ class MicroStrategyLineageExtractor:
         )
         resolver = self._schema_resolvers.get(key)
         if resolver is None:
-            resolver = _TimedSchemaResolver(
-                timing_report=self.report,
+            resolver = _EvictingSchemaResolver(
                 platform=context.platform,
                 platform_instance=context.platform_instance,
                 env=context.env,
@@ -316,30 +328,39 @@ class MicroStrategyLineageExtractor:
     def dataset_urn(
         self,
         project_id: str,
-        parent_id: Optional[str],
+        parent_id: str,
         dataset: DatasetObject,
     ) -> str:
-        return make_dataset_urn_with_platform_instance(
-            platform=self.config.platform,
-            platform_instance=self.config.platform_instance,
-            env=self.config.env,
-            name=self.dataset_qualified_name(project_id, parent_id, dataset),
+        return self._make_dataset_urn(
+            self.dataset_qualified_name(project_id, parent_id, dataset)
+        )
+
+    def report_dataset_urn(self, project_id: str, dataset: DatasetObject) -> str:
+        return self._make_dataset_urn(
+            self.report_dataset_qualified_name(project_id, dataset)
         )
 
     def dataset_qualified_name(
         self,
         project_id: str,
-        parent_id: Optional[str],
+        parent_id: str,
         dataset: DatasetObject,
     ) -> str:
         if self.config.per_report:
-            return f"{project_id}.{dataset.id}".lower()
-        if parent_id is None:
-            # Would otherwise build `<project>.none.<dataset>`, a URN nothing links to.
-            raise ValueError(
-                f"A per_dashboard dataset URN needs a parent id: dataset {dataset.id}"
-            )
+            return self.report_dataset_qualified_name(project_id, dataset)
         return f"{project_id}.{parent_id}.{dataset.id}".lower()
+
+    @staticmethod
+    def report_dataset_qualified_name(project_id: str, dataset: DatasetObject) -> str:
+        return f"{project_id}.{dataset.id}".lower()
+
+    def _make_dataset_urn(self, name: str) -> str:
+        return make_dataset_urn_with_platform_instance(
+            platform=self.config.platform,
+            platform_instance=self.config.platform_instance,
+            env=self.config.env,
+            name=name,
+        )
 
     def visualization_inputs(
         self,
@@ -453,16 +474,16 @@ class MicroStrategyLineageExtractor:
         """
         field_path_by_name = {path.lower(): path for path in dataset_field_paths}
         if not sql.strip():
-            return _EMPTY_LINEAGE
+            return SqlViewLineage()
 
         parsed = self._parse_sql_view_cached(
             sql, context, bool(field_path_by_name), graph, label
         )
         if parsed.status == _SqlViewParseStatus.NO_STATEMENTS:
-            return _EMPTY_LINEAGE
+            return SqlViewLineage()
         self.report.report_sql_view_parsed()
         if parsed.status == _SqlViewParseStatus.FAILED:
-            return _EMPTY_LINEAGE
+            return SqlViewLineage()
 
         field_upstreams: Dict[str, List[str]] = {}
         for column, upstream_urns in parsed.column_upstreams.items():
@@ -492,26 +513,41 @@ class MicroStrategyLineageExtractor:
                 [repr(context), str(want_field_columns), str(graph is not None), sql]
             ).encode("utf-8")
         ).hexdigest()
-        label = label or _PARSE_LABEL_PREFIX + cache_key[:_PARSE_LABEL_HASH_CHARS]
+        label = (
+            label or MSTR_PARSE_LABEL_PREFIX + cache_key[:MSTR_PARSE_LABEL_HASH_CHARS]
+        )
         cached = self._parse_cache.get(cache_key)
         if cached is not None:
-            failed = cached.status == _SqlViewParseStatus.FAILED
-            if cached.status != _SqlViewParseStatus.NO_STATEMENTS:
-                self.report.report_sql_parse_cache_hit(failed=failed)
-            if failed:
-                self._warn_sql_parse_failure(
-                    label=f"{label} (cached failure)",
-                    sql=sql,
-                    context=context,
-                    log=False,
-                )
+            self._report_cache_hit(cached, label, sql, context)
             return cached
         parsed = self._parse_sql_view(sql, context, want_field_columns, graph, label)
-        if not parsed.schema_lookup_failed:
+        if not parsed.failed_lookup_urns:
             self._parse_cache.put(cache_key, parsed)
         return parsed
 
-    @timed_phase(MicroStrategyPhase.SQL_PARSE)
+    def _report_cache_hit(
+        self,
+        cached: _ParsedSqlView,
+        label: str,
+        sql: str,
+        context: WarehouseLineageContext,
+    ) -> None:
+        if cached.status == _SqlViewParseStatus.NO_STATEMENTS:
+            return
+        if cached.status == _SqlViewParseStatus.PARSED:
+            self.report.report_sql_parse_cache_hit()
+            return
+        self.report.report_sql_parse_failure_cache_hit()
+        self.report.warning(
+            title="Failed to parse MicroStrategy SQL view",
+            message=(
+                "A MicroStrategy SQL view could not be parsed; warehouse lineage "
+                "for this dataset was skipped."
+            ),
+            context=_sql_parse_context(f"{label} (cached failure)", sql, context),
+            log=False,
+        )
+
     def _parse_sql_view(
         self,
         sql: str,
@@ -520,18 +556,6 @@ class MicroStrategyLineageExtractor:
         graph: Optional[DataHubGraph],
         label: str,
     ) -> _ParsedSqlView:
-        # Deferred import: sqlglot_lineage pulls in the full sqlglot parser,
-        # which is expensive to import and only needed for opt-in SQL lineage.
-        # A missing module here is an installation problem, never a
-        # per-statement parse failure, so it must surface as one.
-        try:
-            from datahub.sql_parsing.sqlglot_lineage import (
-                create_lineage_from_sql_statements,
-            )
-        except ImportError as error:
-            raise _sql_lineage_dependency_error(error) from error
-
-        started = time.perf_counter()
         statements = _sql_statements(sql, context)
         if not statements:
             return _NO_STATEMENTS
@@ -548,7 +572,7 @@ class MicroStrategyLineageExtractor:
             )
 
         schema_resolver = self._schema_resolver(context, graph) if graph else None
-        failed_lookups: List[str] = []
+        self.report.report_sql_parse_executed(len(statements))
         try:
             result = create_lineage_from_sql_statements(
                 queries=queries,
@@ -562,33 +586,28 @@ class MicroStrategyLineageExtractor:
                 schema_resolver=schema_resolver,
             )
         except ImportError as error:
-            # A lazy import failure would hit every statement.
-            raise _sql_lineage_dependency_error(error) from error
+            raise ConfigurationError(_MISSING_SQL_PARSING_DEPENDENCIES) from error
         except Exception as error:
             self._report_sql_parse_failure(
                 sql=sql, context=context, error=error, label=label
             )
-            return _PARSE_FAILED
-        finally:
-            self.report.report_sql_parse_executed(
-                f"{label} ({len(statements)} statements, {len(sql)} chars)",
-                time.perf_counter() - started,
-                len(statements),
-            )
-            if schema_resolver is not None:
-                failed_lookups = schema_resolver.evict_failed_lookups()
-        if failed_lookups:
-            self._report_schema_lookup_failures(failed_lookups, label)
+            return _failed_parse(self._evict_failed_lookups(schema_resolver, label))
+
+        failed_lookups = self._evict_failed_lookups(schema_resolver, label)
         if result.debug_info.error is not None:
             self._report_sql_parse_failure(
                 sql=sql, context=context, error=result.debug_info.error, label=label
             )
-            return _PARSE_FAILED
+            return _failed_parse(failed_lookups)
 
         column_upstreams: Dict[str, List[str]] = {}
         if want_columns:
+            skipped = set(failed_lookups)
             for column_lineage in result.column_lineage or []:
-                upstream_urns = column_lineage.upstream_schema_field_urns()
+                # Without the upstream schema the column casing is a guess.
+                upstream_urns = column_refs_to_schema_field_urns(
+                    ref for ref in column_lineage.upstreams if ref.table not in skipped
+                )
                 if upstream_urns:
                     column_upstreams.setdefault(
                         column_lineage.downstream.column.lower(), []
@@ -598,24 +617,28 @@ class MicroStrategyLineageExtractor:
             status=_SqlViewParseStatus.PARSED,
             upstream_urns=_dedupe_sorted(result.in_tables),
             column_upstreams=column_upstreams,
-            schema_lookup_failed=bool(failed_lookups),
+            failed_lookup_urns=failed_lookups,
         )
 
-    def _report_schema_lookup_failures(
-        self, failed_urns: List[str], label: str
-    ) -> None:
-        self.report.warning(
-            title="Failed to fetch upstream schemas from DataHub",
-            message=(
-                "Column lineage for this SQL view was built without the upstream "
-                "table schemas and may not match their columns. The lookup is "
-                "retried for the next SQL view."
-            ),
-            context=(
-                f"{label}: {len(failed_urns)} upstream tables, e.g. "
-                f"{failed_urns[:_SCHEMA_LOOKUP_FAILURE_SAMPLE_SIZE]}"
-            ),
-        )
+    def _evict_failed_lookups(
+        self, schema_resolver: Optional[_EvictingSchemaResolver], label: str
+    ) -> List[str]:
+        if schema_resolver is None:
+            return []
+        failed = schema_resolver.evict_failed_lookups()
+        if failed:
+            self.report.report_warehouse_schema_lookup_failures(len(failed))
+            self.report.warning(
+                title="Failed to fetch upstream schemas from DataHub",
+                message=(
+                    "Column lineage from upstream tables whose schema could not be "
+                    "fetched was skipped for this SQL view. The lookup is retried "
+                    "the next time the view is parsed."
+                ),
+                context=f"{label}: {len(failed)} schema lookups, e.g. {failed[0]}",
+                log=False,
+            )
+        return failed
 
     def _report_sql_parse_failure(
         self,
@@ -624,31 +647,22 @@ class MicroStrategyLineageExtractor:
         error: BaseException,
         label: str,
     ) -> None:
+        detail = _sql_parse_context(label, sql, context)
         self.report.report_sql_parse_failure(
-            f"{label}, platform={context.platform}, "
-            f"error={type(error).__name__}: {str(error)[:160]}, "
-            f"sql_prefix={sql.strip()[:80]!r}"
+            f"{detail}, error={type(error).__name__}: {str(error)[:160]}"
         )
-        self._warn_sql_parse_failure(label=label, sql=sql, context=context, log=True)
-        logger.debug(
-            "Failed to parse MicroStrategy SQL view (%s): %s",
-            error,
-            sql.strip()[:200],
-        )
-
-    def _warn_sql_parse_failure(
-        self, label: str, sql: str, context: WarehouseLineageContext, log: bool
-    ) -> None:
         self.report.warning(
             title="Failed to parse MicroStrategy SQL view",
             message=(
                 "A MicroStrategy SQL view could not be parsed; warehouse lineage "
                 "for this dataset was skipped."
             ),
-            context=(
-                f"{label}, platform={context.platform}, sql_prefix={sql.strip()[:80]!r}"
-            ),
-            log=log,
+            context=detail,
+        )
+        logger.debug(
+            "Failed to parse MicroStrategy SQL view (%s): %s",
+            error,
+            sql.strip()[:200],
         )
 
     def model_lineage_index_from_tables(
@@ -763,44 +777,49 @@ class MicroStrategyLineageExtractor:
     ) -> List[str]:
         # Prefer the warehouse dataset's real column casing from the graph so
         # schemaField urns byte-match regardless of the case MicroStrategy reports;
-        # fall back to the casing heuristic when the schema is unavailable.
-        schema_fields = self._warehouse_field_map(upstream_dataset_urn, graph)
+        # fall back to the casing heuristic when DataHub has no schema for it.
+        schema = self._warehouse_schema(upstream_dataset_urn, graph)
+        if schema.lookup_failed:
+            return []
         urns: List[str] = []
         for field_name in field_names:
             resolved = None
-            if schema_fields is not None:
-                resolved = schema_fields.get(field_name.lower())
+            if schema.field_by_name is not None:
+                resolved = schema.field_by_name.get(field_name.lower())
             if resolved is None:
                 resolved = field_name.lower() if convert_to_lowercase else field_name
             urns.append(builder.make_schema_field_urn(upstream_dataset_urn, resolved))
         return urns
 
-    def _warehouse_field_map(
+    def _warehouse_schema(
         self,
         upstream_dataset_urn: str,
         graph: Optional[DataHubGraph],
-    ) -> Optional[Dict[str, str]]:
+    ) -> _WarehouseSchema:
         if graph is None:
-            return None
+            return _WarehouseSchema()
         if upstream_dataset_urn in self._warehouse_field_cache:
-            return self._warehouse_field_cache[upstream_dataset_urn]
+            return _WarehouseSchema(
+                field_by_name=self._warehouse_field_cache[upstream_dataset_urn]
+            )
 
         field_map: Optional[Dict[str, str]] = None
         try:
-            with self.report.phase(MicroStrategyPhase.WAREHOUSE_FIELD_LOOKUP):
-                schema = graph.get_schema_metadata(upstream_dataset_urn)
+            schema = graph.get_schema_metadata(upstream_dataset_urn)
         except Exception as error:
             # Not cached, so the next use of this table retries the lookup.
+            self.report.report_warehouse_schema_lookup_failures(1)
             self.report.warning(
                 title="Failed to fetch warehouse schema from DataHub",
                 message=(
-                    "Column lineage for this upstream table uses the casing heuristic."
+                    "Column lineage from this upstream table was skipped; the "
+                    "lookup is retried the next time the table is used."
                 ),
                 context=upstream_dataset_urn,
                 exc=error,
                 log=False,
             )
-            return None
+            return _WarehouseSchema(lookup_failed=True)
         if schema is not None:
             # Later fields win on case-insensitive collisions, which is rare and
             # harmless since either casing anchors to the same column.
@@ -808,7 +827,7 @@ class MicroStrategyLineageExtractor:
                 field.fieldPath.lower(): field.fieldPath for field in schema.fields
             }
         self._warehouse_field_cache[upstream_dataset_urn] = field_map
-        return field_map
+        return _WarehouseSchema(field_by_name=field_map)
 
     def _infer_visualization_dataset_inputs(
         self,
@@ -852,14 +871,19 @@ class MicroStrategyLineageExtractor:
         return unique_inputs
 
 
-def _sql_statements(sql: str, context: WarehouseLineageContext) -> List[str]:
-    # Deferred for the same reason as sqlglot_lineage in _parse_sql_view.
-    try:
-        from datahub.sql_parsing.split_statements import split_statements
-        from datahub.sql_parsing.sql_parsing_common import get_dialect_str
-    except ImportError as error:
-        raise _sql_lineage_dependency_error(error) from error
+def _sql_parse_context(label: str, sql: str, context: WarehouseLineageContext) -> str:
+    return f"{label}, platform={context.platform}, sql_prefix={sql.strip()[:80]!r}"
 
+
+def _failed_parse(failed_lookups: List[str]) -> _ParsedSqlView:
+    if not failed_lookups:
+        return _PARSE_FAILED
+    return _ParsedSqlView(
+        status=_SqlViewParseStatus.FAILED, failed_lookup_urns=failed_lookups
+    )
+
+
+def _sql_statements(sql: str, context: WarehouseLineageContext) -> List[str]:
     return [
         statement
         for statement in split_statements(
@@ -867,30 +891,6 @@ def _sql_statements(sql: str, context: WarehouseLineageContext) -> List[str]:
         )
         if statement.strip() and not _is_lineage_irrelevant_statement(statement)
     ]
-
-
-def ensure_sql_lineage_dependencies() -> None:
-    """Import the SQL-view lineage parser eagerly so a broken install fails the
-    run at startup with a clear message instead of silently emitting zero
-    lineage. create_lineage_from_sql_statements lazily imports the
-    SqlParsingAggregator module on first use, and that module transitively
-    needs sqlparse (usage_common -> sql_formatter), which the `microstrategy`
-    extra now declares; an environment built from an older extra, or from a
-    bare wheel, lacks it and used to fail one SQL view at a time."""
-    try:
-        import datahub.sql_parsing.sql_parsing_aggregator
-        import datahub.sql_parsing.sqlglot_lineage  # noqa: F401
-    except ImportError as error:
-        raise _sql_lineage_dependency_error(error) from error
-
-
-def _sql_lineage_dependency_error(error: ImportError) -> ConfigurationError:
-    return ConfigurationError(
-        "MicroStrategy SQL-view lineage (extract_warehouse_lineage / "
-        "extract_report_sql_lineage) needs DataHub's SQL parsing dependencies, "
-        f"which are not installed: {error}. Install the connector with its extra, "
-        "`pip install 'acryl-datahub[microstrategy]'`, or disable those flags."
-    )
 
 
 def datahub_platform_for_datasource(

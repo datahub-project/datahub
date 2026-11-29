@@ -1,9 +1,17 @@
-from typing import Any, Dict, List, Optional
+import logging
+from typing import Any, Dict, List, NoReturn, Optional
 from unittest import mock
 
+import pytest
+import sqlglot
+
+from datahub.configuration.common import ConfigurationError
 from datahub.ingestion.source.microstrategy.config import (
     ConnectionPlatformConfig,
     MicroStrategyConfig,
+)
+from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_SQLGLOT_SUPPRESSED_PREFIXES,
 )
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
@@ -32,6 +40,9 @@ from datahub.ingestion.source.microstrategy.models import (
     Visualization,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.sqlglot_warnings import (
+    suppress_sqlglot_warnings,
+)
 from datahub.metadata.schema_classes import (
     NumberTypeClass,
     OtherSchemaClass,
@@ -39,7 +50,22 @@ from datahub.metadata.schema_classes import (
     SchemaFieldDataTypeClass,
     SchemaMetadataClass,
 )
+from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sqlglot_lineage import SqlParsingDebugInfo, SqlParsingResult
+
+_CONTEXT = WarehouseLineageContext(
+    platform="snowflake", env="PROD", database="SALES_DB", schema="SALES"
+)
+_MULTIPASS_SQL = (
+    "CREATE VOLATILE TABLE T0SP000 AS\n"
+    "select region_number as region, net_sales_amt as revenue "
+    "from SALES.fact_sales\n"
+    "\n"
+    "select region, revenue from T0SP000\n"
+)
+_FACT_SALES = (
+    "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.sales.fact_sales,PROD)"
+)
 
 
 def _extractor() -> MicroStrategyLineageExtractor:
@@ -261,7 +287,7 @@ def test_warehouse_upstream_urns_from_sql_reports_parse_failures() -> None:
     )
 
     with mock.patch(
-        "datahub.sql_parsing.sqlglot_lineage.create_lineage_from_sql_statements",
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
         side_effect=RuntimeError("parser exploded"),
     ):
         upstreams = extractor.warehouse_lineage_from_sql(
@@ -295,7 +321,7 @@ def test_warehouse_lineage_reports_error_carried_in_parse_result() -> None:
     )
 
     with mock.patch(
-        "datahub.sql_parsing.sqlglot_lineage.create_lineage_from_sql_statements",
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
         return_value=parsed,
     ):
         upstreams = extractor.warehouse_lineage_from_sql(
@@ -919,8 +945,8 @@ def test_warehouse_schema_lookup_failure_is_reported_and_retried() -> None:
     graph = mock.Mock()
     graph.get_schema_metadata.side_effect = RuntimeError("gms unavailable")
 
-    assert extractor._warehouse_field_map(urn, graph) is None
-    assert extractor._warehouse_field_map(urn, graph) is None
+    assert extractor._warehouse_schema(urn, graph).lookup_failed
+    assert extractor._warehouse_schema(urn, graph).lookup_failed
 
     assert graph.get_schema_metadata.call_count == 2
     assert [w.title for w in extractor.report.warnings] == [
@@ -934,8 +960,9 @@ def test_warehouse_without_schema_is_looked_up_once() -> None:
     graph = mock.Mock()
     graph.get_schema_metadata.return_value = None
 
-    assert extractor._warehouse_field_map(urn, graph) is None
-    assert extractor._warehouse_field_map(urn, graph) is None
+    for _ in range(2):
+        schema = extractor._warehouse_schema(urn, graph)
+        assert schema.field_by_name is None and not schema.lookup_failed
 
     assert graph.get_schema_metadata.call_count == 1
     assert not extractor.report.warnings
@@ -1110,7 +1137,7 @@ def test_warehouse_field_upstreams_from_sql_through_temp_tables() -> None:
     }
 
 
-def _schema_lookup_graph(fail_first_lookup: bool) -> mock.Mock:
+def _schema_lookup_graph() -> mock.Mock:
     schema = SchemaMetadataClass(
         schemaName="fact_sales",
         platform="urn:li:dataPlatform:snowflake",
@@ -1126,7 +1153,6 @@ def _schema_lookup_graph(fail_first_lookup: bool) -> mock.Mock:
             for name in ("region_number", "net_sales_amt")
         ],
     )
-    calls: List[List[str]] = []
 
     def get_entities(
         entity_name: str,
@@ -1134,9 +1160,6 @@ def _schema_lookup_graph(fail_first_lookup: bool) -> mock.Mock:
         aspects: List[str],
         with_system_metadata: bool,
     ) -> Dict[str, Dict[str, Any]]:
-        calls.append(urns)
-        if fail_first_lookup and len(calls) == 1:
-            raise ConnectionError("gms unavailable")
         return {
             urn: {"schemaMetadata": (schema, None)}
             for urn in urns
@@ -1148,28 +1171,19 @@ def _schema_lookup_graph(fail_first_lookup: bool) -> mock.Mock:
     return graph
 
 
-def test_failed_schema_lookup_is_retried_and_reported() -> None:
-    context = WarehouseLineageContext(
-        platform="snowflake", env="PROD", database="SALES_DB", schema="SALES"
+def test_schema_resolver_with_a_graph_resolves_a_table() -> None:
+    lineage = _extractor().warehouse_lineage_from_sql(
+        "select * from SALES.fact_sales",
+        _CONTEXT,
+        ["region_number", "net_sales_amt"],
+        graph=_schema_lookup_graph(),
     )
-    sql = "select * from SALES.fact_sales"
-    fields = ["region_number", "net_sales_amt"]
 
-    baseline = _extractor().warehouse_lineage_from_sql(
-        sql, context, fields, graph=_schema_lookup_graph(fail_first_lookup=False)
-    )
-    extractor = _extractor()
-    graph = _schema_lookup_graph(fail_first_lookup=True)
-    failed = extractor.warehouse_lineage_from_sql(sql, context, fields, graph=graph)
-    extractor.reset_project_caches()
-    retried = extractor.warehouse_lineage_from_sql(sql, context, fields, graph=graph)
-
-    assert baseline.field_upstreams
-    assert failed.field_upstreams != baseline.field_upstreams
-    assert retried.field_upstreams == baseline.field_upstreams
-    assert "Failed to fetch upstream schemas from DataHub" in [
-        w.title for w in extractor.report.warnings
-    ]
+    assert lineage.upstream_urns == [_FACT_SALES]
+    assert lineage.field_upstreams == {
+        "region_number": [f"urn:li:schemaField:({_FACT_SALES},region_number)"],
+        "net_sales_amt": [f"urn:li:schemaField:({_FACT_SALES},net_sales_amt)"],
+    }
 
 
 def test_warehouse_field_upstreams_from_sql_requires_final_select() -> None:
@@ -1743,3 +1757,328 @@ def test_model_lineage_index_resolves_each_table_from_its_own_context() -> None:
         "snow_db.snow.snowflake_table,PROD),amount)"
     ]
     assert index.fact_field_urns(["fact-3"]) == []
+
+
+def _generate_volatile_ctas() -> str:
+    # sqlglot logs "Unsupported property volatileproperty" while generating this.
+    return sqlglot.parse_one(
+        "CREATE VOLATILE TABLE t0 AS SELECT a FROM b", dialect="teradata"
+    ).sql(dialect="snowflake")
+
+
+def test_sqlglot_warning_is_suppressed_and_counted_by_matched_prefix(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    report = MicroStrategyReport()
+
+    with caplog.at_level(logging.WARNING, logger="sqlglot"):
+        with suppress_sqlglot_warnings(report):
+            _generate_volatile_ctas()
+        assert not [r for r in caplog.records if r.name == "sqlglot"]
+
+        _generate_volatile_ctas()
+        assert [r for r in caplog.records if r.name == "sqlglot"]
+
+    assert set(report.sqlglot_warnings_suppressed) == set(
+        MSTR_SQLGLOT_SUPPRESSED_PREFIXES
+    )
+    assert sum(report.sqlglot_warnings_suppressed.values()) > 0
+
+
+def test_other_sqlglot_warnings_pass_through_the_filter(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    report = MicroStrategyReport()
+
+    with caplog.at_level(logging.WARNING, logger="sqlglot"):
+        with suppress_sqlglot_warnings(report):
+            logging.getLogger("sqlglot").warning("Something else")
+
+    assert [r.getMessage() for r in caplog.records] == ["Something else"]
+    assert not report.sqlglot_warnings_suppressed
+
+
+def test_identical_sql_is_parsed_once_and_matched_per_dataset() -> None:
+    extractor = _extractor()
+
+    first = extractor.warehouse_lineage_from_sql(
+        _MULTIPASS_SQL, _CONTEXT, ["Region", "Revenue"], label="rep-1"
+    )
+    # Same report SQL, different field casing, must reuse the parse.
+    second = extractor.warehouse_lineage_from_sql(
+        _MULTIPASS_SQL, _CONTEXT, ["REVENUE"], label="rep-1"
+    )
+
+    assert first.upstream_urns == second.upstream_urns == [_FACT_SALES]
+    assert first.field_upstreams == {
+        "Region": [f"urn:li:schemaField:({_FACT_SALES},region_number)"],
+        "Revenue": [f"urn:li:schemaField:({_FACT_SALES},net_sales_amt)"],
+    }
+    assert second.field_upstreams == {
+        "REVENUE": [f"urn:li:schemaField:({_FACT_SALES},net_sales_amt)"]
+    }
+    report = extractor.report
+    assert report.sql_parses_executed == 1
+    assert report.sql_parse_cache_hits == 1
+    assert report.sql_views_parsed == 2
+
+
+def test_column_lineage_request_is_part_of_the_cache_key() -> None:
+    extractor = _extractor()
+
+    table_only = extractor.warehouse_lineage_from_sql(_MULTIPASS_SQL, _CONTEXT, [])
+    with_fields = extractor.warehouse_lineage_from_sql(
+        _MULTIPASS_SQL, _CONTEXT, ["Region"]
+    )
+
+    assert table_only.field_upstreams == {}
+    assert with_fields.field_upstreams == {
+        "Region": [f"urn:li:schemaField:({_FACT_SALES},region_number)"]
+    }
+    assert extractor.report.sql_parses_executed == 2
+    assert extractor.report.sql_parse_cache_hits == 0
+
+
+def test_warehouse_context_is_part_of_the_cache_key() -> None:
+    extractor = _extractor()
+    other_context = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="OTHER_DB", schema="SALES"
+    )
+
+    sales = extractor.warehouse_lineage_from_sql(
+        "select region from fact_sales", _CONTEXT, []
+    )
+    other = extractor.warehouse_lineage_from_sql(
+        "select region from fact_sales", other_context, []
+    )
+
+    assert sales.upstream_urns == [_FACT_SALES]
+    assert other.upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,other_db.sales.fact_sales,PROD)"
+    ]
+    assert extractor.report.sql_parses_executed == 2
+    assert extractor.report.sql_parse_cache_hits == 0
+
+
+def test_failed_parse_is_reported_once_and_served_from_the_cache() -> None:
+    extractor = _extractor()
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
+        side_effect=RuntimeError("parser exploded"),
+    ) as parse:
+        for _ in range(3):
+            assert (
+                extractor.warehouse_lineage_from_sql(
+                    "select * from fact_sales", _CONTEXT, [], label="Sales Cube (ds-1)"
+                ).upstream_urns
+                == []
+            )
+
+    assert parse.call_count == 1
+    report = extractor.report
+    assert report.sql_parse_failure_count == 1
+    assert len(report.warnings) == 1
+    assert any(
+        context.startswith("Sales Cube (ds-1) (cached failure)")
+        for context in report.warnings[0].context or []
+    )
+    assert report.sql_parse_failure_cache_hits == 2
+    assert report.sql_views_parsed == 3
+
+
+def test_parse_cache_spills_past_its_memory_size_without_losing_entries() -> None:
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.MSTR_CACHE_MEMORY_ENTRIES", 2
+    ):
+        extractor = _extractor()
+    sqls = [f"select * from fact_{index}" for index in range(6)]
+
+    for sql in sqls:
+        extractor.warehouse_lineage_from_sql(sql, _CONTEXT, [])
+    for sql in sqls:
+        extractor.warehouse_lineage_from_sql(sql, _CONTEXT, [])
+
+    # Spilled entries are served from disk, not evicted.
+    assert extractor.report.sql_parses_executed == 6
+    assert extractor.report.sql_parse_cache_hits == 6
+    store = extractor._parse_cache._store
+    assert len(store._active_object_cache) <= 2
+    on_disk = store.sql_query(f"SELECT COUNT(*) FROM {store.tablename}")[0][0]
+    assert on_disk >= 4
+
+
+def test_project_reset_drops_the_parse_cache() -> None:
+    extractor = _extractor()
+    extractor.warehouse_lineage_from_sql(_MULTIPASS_SQL, _CONTEXT, [])
+
+    extractor.reset_project_caches()
+    extractor.warehouse_lineage_from_sql(_MULTIPASS_SQL, _CONTEXT, [])
+
+    assert extractor.report.sql_parses_executed == 2
+
+
+def test_one_schema_resolver_is_shared_across_parses() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+    resolvers: List[object] = []
+
+    def fake_parse(**kwargs: object) -> NoReturn:
+        resolvers.append(kwargs["schema_resolver"])
+        raise RuntimeError("stop after capturing the resolver")
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
+        side_effect=fake_parse,
+    ):
+        extractor.warehouse_lineage_from_sql(
+            "select * from a", _CONTEXT, [], graph=graph
+        )
+        extractor.warehouse_lineage_from_sql(
+            "select * from b", _CONTEXT, [], graph=graph
+        )
+
+    assert len(resolvers) == 2
+    assert resolvers[0] is resolvers[1]
+    extractor.close()
+
+
+def test_schema_resolver_is_closed_with_the_extractor() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+
+    with mock.patch.object(
+        SchemaResolver, "close", autospec=True, side_effect=SchemaResolver.close
+    ) as close:
+        extractor.warehouse_lineage_from_sql(
+            "select region from fact_sales", _CONTEXT, [], graph=graph
+        )
+        assert close.call_count == 0
+        extractor.close()
+
+    assert extractor.report.schema_resolver.num_schema_cache_misses == 1
+    assert close.call_count == 1
+
+
+def _flaky_schema_graph(failures: int) -> mock.Mock:
+    graph = _schema_lookup_graph()
+    healthy = graph.get_entities.side_effect
+    calls: List[int] = []
+
+    def get_entities(**kwargs: Any) -> Dict[str, Dict[str, Any]]:
+        calls.append(1)
+        if len(calls) <= failures:
+            raise ConnectionError("gms unavailable")
+        return healthy(**kwargs)
+
+    graph.get_entities.side_effect = get_entities
+    return graph
+
+
+_COLUMN_SQL = "select region_number, net_sales_amt from SALES.fact_sales"
+_COLUMNS = ["region_number", "net_sales_amt"]
+
+
+def test_transient_schema_fetch_failure_is_not_cached_and_skips_column_lineage() -> (
+    None
+):
+    extractor = _extractor()
+    graph = _flaky_schema_graph(failures=1)
+
+    first = extractor.warehouse_lineage_from_sql(
+        _COLUMN_SQL, _CONTEXT, _COLUMNS, graph=graph
+    )
+
+    assert first.upstream_urns == [_FACT_SALES]
+    assert first.field_upstreams == {}
+    assert extractor.report.warehouse_schema_lookup_failures > 0
+    assert [w.title for w in extractor.report.warnings] == [
+        "Failed to fetch upstream schemas from DataHub"
+    ]
+
+    retried = extractor.warehouse_lineage_from_sql(
+        _COLUMN_SQL, _CONTEXT, _COLUMNS, graph=graph
+    )
+
+    assert extractor.report.sql_parses_executed == 2
+    assert retried.field_upstreams == {
+        name: [f"urn:li:schemaField:({_FACT_SALES},{name})"] for name in _COLUMNS
+    }
+
+
+def test_table_without_a_datahub_schema_keeps_the_column_casing_heuristic() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+
+    lineage = extractor.warehouse_lineage_from_sql(
+        _COLUMN_SQL, _CONTEXT, _COLUMNS, graph=graph
+    )
+
+    assert lineage.field_upstreams
+    assert not extractor.report.warnings
+    assert extractor.report.warehouse_schema_lookup_failures == 0
+
+
+def test_missing_sql_parsing_dependency_is_a_configuration_error() -> None:
+    extractor = _extractor()
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
+        side_effect=ImportError("No module named 'sqlparse'"),
+    ) as parse:
+        for _ in range(2):
+            with pytest.raises(ConfigurationError, match="microstrategy"):
+                extractor.warehouse_lineage_from_sql(_COLUMN_SQL, _CONTEXT, [])
+
+    assert parse.call_count == 2
+    assert extractor.report.sql_parse_failure_count == 0
+    assert extractor.report.sql_views_parsed == 0
+
+
+def test_ddl_only_sql_has_no_statements_and_is_never_parsed() -> None:
+    extractor = _extractor()
+
+    for _ in range(2):
+        lineage = extractor.warehouse_lineage_from_sql("drop table t0", _CONTEXT, [])
+        assert lineage.upstream_urns == []
+
+    report = extractor.report
+    assert report.sql_parses_executed == 0
+    assert report.sql_views_parsed == 0
+    assert report.sql_parse_cache_hits == 0
+    assert not report.warnings
+
+
+def test_graph_presence_is_part_of_the_cache_key() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+
+    extractor.warehouse_lineage_from_sql(_COLUMN_SQL, _CONTEXT, [])
+    extractor.warehouse_lineage_from_sql(_COLUMN_SQL, _CONTEXT, [], graph=graph)
+
+    assert extractor.report.sql_parses_executed == 2
+    assert extractor.report.sql_parse_cache_hits == 0
+
+
+def test_each_warehouse_gets_its_own_schema_resolver_closed_on_reset() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+    postgres = WarehouseLineageContext(platform="postgres", env="PROD")
+
+    extractor.warehouse_lineage_from_sql(_COLUMN_SQL, _CONTEXT, [], graph=graph)
+    extractor.warehouse_lineage_from_sql("select a from t", postgres, [], graph=graph)
+    extractor.warehouse_lineage_from_sql("select b from u", _CONTEXT, [], graph=graph)
+
+    resolvers = list(extractor._schema_resolvers.values())
+    assert len(resolvers) == 2
+    assert {resolver.platform for resolver in resolvers} == {"snowflake", "postgres"}
+
+    extractor.reset_project_caches()
+
+    assert not extractor._schema_resolvers
+    assert all(resolver.closed for resolver in resolvers)
