@@ -1072,14 +1072,18 @@ def test_unread_object_without_a_record_stops_stale_removal_when_scoped(
     source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
     failures_before = len(source.report.failures)
 
+    recorded: List[CheckpointDraft] = []
+
     source._finish_read(
         CheckpointDraft(outcome=outcome, referenced_object_ids=[]),
         None,
         lambda _previous: None,
-        lambda _draft: None,
+        recorded.append,
     )
 
     assert (len(source.report.failures) > failures_before) == fails
+    # A partial reference list recorded as tracked would be trusted by the next run.
+    assert bool(recorded) != fails
 
 
 def test_unread_object_without_a_record_is_not_a_failure_when_not_scoped(
