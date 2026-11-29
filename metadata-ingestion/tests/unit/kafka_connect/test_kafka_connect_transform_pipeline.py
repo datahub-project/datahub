@@ -706,3 +706,23 @@ def test_import_does_not_start_jvm() -> None:
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True
     )
     assert result.stdout.strip().splitlines()[-1] == "False"
+
+
+def test_first_regex_transform_starts_the_jvm() -> None:
+    # The counterpart of the test above: in a fresh interpreter, with no JVM yet,
+    # the first RegexRouter evaluation must start one and route correctly.
+    probe = (
+        "import jpype\n"
+        "from datahub.ingestion.source.kafka_connect.transform_plugins import (\n"
+        "    RegexRouterPlugin, TransformConfig)\n"
+        "assert not jpype.isJVMStarted()\n"
+        "config = TransformConfig(name='Router',\n"
+        "    type='org.apache.kafka.connect.transforms.RegexRouter',\n"
+        "    config={'regex': 'user-(.*)', 'replacement': 'customer_$1'})\n"
+        "print(RegexRouterPlugin().apply_forward(['user-events'], config))\n"
+        "print(jpype.isJVMStarted())\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-2:] == ["['customer_events']", "True"]
