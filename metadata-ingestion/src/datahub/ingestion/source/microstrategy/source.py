@@ -985,7 +985,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             and self.config.scopes_semantic_model_metrics
             and checkpoint.outcome != MicroStrategyReadOutcome.COMPLETE
         ):
+            # Not recorded: a partial reference list saved as the last read would
+            # let a later partial read keep only those references. With no record
+            # the object is read again, and fails the same way until it is.
             self._report_unknown_metric_references()
+            return False
         if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
             if previous is not None:
                 keep(_without_fingerprint(previous))
