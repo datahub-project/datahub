@@ -1714,6 +1714,23 @@ def test_datasource_for_model_table_rejects_duplicate_names(
     assert datasource_for_model_table(table, [*mixed_datasources, twin]) is None
 
 
+def test_model_lineage_skips_tables_that_cannot_be_qualified() -> None:
+    extractor = _extractor()
+    unqualified = WarehouseLineageContext(platform="snowflake", env="PROD")
+    table: Dict[str, object] = {
+        "physicalTable": {"tableName": "orders"},
+        "facts": [
+            {"information": {"objectId": "fact-1"}, "expression": {"text": "AMOUNT"}}
+        ],
+        "attributes": [],
+    }
+
+    index = extractor.model_lineage_index_from_tables([table], unqualified)
+
+    assert index.fact_field_urns(["fact-1"]) == []
+    assert extractor.report.model_tables_without_schema_skipped == 1
+
+
 def test_model_lineage_index_resolves_each_table_from_its_own_context() -> None:
     contexts = {
         "oracle_table": WarehouseLineageContext(

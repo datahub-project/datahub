@@ -283,7 +283,7 @@ class MicroStrategySemanticModelMapper:
             )
             alias = self._dataset_alias(logical_information, physical_alias)
             warehouse_urn = (
-                self.lineage.warehouse_dataset_urn(table_context, physical_alias)
+                self.lineage.model_table_dataset_urn(table_context, physical_alias)
                 if table_context is not None
                 else None
             )

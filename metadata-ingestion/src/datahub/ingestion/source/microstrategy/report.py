@@ -138,6 +138,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     sql_views_parsed: int = 0
     sql_view_rows_unmatched: int = 0
     sql_view_rows_without_context: int = 0
+    model_tables_without_schema_skipped: int = 0
     sql_views_without_statement: int = 0
     # Report Services document datasets read through report instances
     # (extract_document_dataset_sql_lineage): datasets given a SQL view, those
@@ -413,6 +414,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
 
     def report_sql_view_row_without_context(self) -> None:
         self.sql_view_rows_without_context += 1
+
+    def report_model_table_without_schema_skipped(self) -> None:
+        self.model_tables_without_schema_skipped += 1
 
     def report_sql_view_without_statement(self) -> None:
         self.sql_views_without_statement += 1

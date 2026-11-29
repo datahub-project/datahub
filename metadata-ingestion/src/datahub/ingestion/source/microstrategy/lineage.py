@@ -690,10 +690,11 @@ class MicroStrategyLineageExtractor:
             physical_table_name = _physical_table_name(physical_table, table_context)
             if not physical_table_name:
                 continue
-            upstream_dataset_urn = self.warehouse_dataset_urn(
-                table_context,
-                physical_table_name,
+            upstream_dataset_urn = self.model_table_dataset_urn(
+                table_context, physical_table_name
             )
+            if upstream_dataset_urn is None:
+                continue
 
             for fact in _coerce_dicts(table.get("facts")):
                 fact_id = _object_id(fact.get("information"))
@@ -747,6 +748,22 @@ class MicroStrategyLineageExtractor:
             attribute_upstreams=attribute_upstreams,
             attribute_form_upstreams=attribute_form_upstreams,
         )
+
+    def model_table_dataset_urn(
+        self, context: WarehouseLineageContext, table_name: str
+    ) -> Optional[str]:
+        # A bare table name (no schema or database to qualify it with) would
+        # become a URN no ingested dataset has, so emit no lineage instead.
+        qualified = qualify_table_name(
+            table_name,
+            database=context.database,
+            schema=context.schema,
+            name_parts=_platform_name_parts(context.platform),
+        )
+        if "." not in qualified.strip("."):
+            self.report.report_model_table_without_schema_skipped()
+            return None
+        return self.warehouse_dataset_urn(context, table_name)
 
     def warehouse_dataset_urn(
         self,
