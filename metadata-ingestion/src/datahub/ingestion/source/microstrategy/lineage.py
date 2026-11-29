@@ -134,20 +134,30 @@ def project_warehouse_contexts(
 ) -> ProjectWarehouseContexts:
     contexts = list(datasource_contexts)
     # A failed connection lookup must not make an otherwise identical warehouse
-    # count twice; the merged context stays flagged if any lookup failed.
+    # count twice; the merged context stays flagged if any lookup failed. Unset
+    # column casing and the same explicit value are one warehouse.
+    first_by_warehouse: Dict[WarehouseLineageContext, WarehouseLineageContext] = {}
     unavailable_by_warehouse: Dict[WarehouseLineageContext, bool] = {}
     for context in contexts:
         if context is None:
             continue
-        warehouse = replace(context, connection_unavailable=False)
+        warehouse = replace(
+            context,
+            connection_unavailable=False,
+            convert_column_urns_to_lowercase=context.lowercase_columns,
+        )
+        first_by_warehouse.setdefault(warehouse, context)
         unavailable_by_warehouse[warehouse] = (
             unavailable_by_warehouse.get(warehouse, False)
             or context.connection_unavailable
         )
     return ProjectWarehouseContexts(
         supported=frozenset(
-            replace(warehouse, connection_unavailable=unavailable)
-            for warehouse, unavailable in unavailable_by_warehouse.items()
+            replace(
+                first_by_warehouse[warehouse],
+                connection_unavailable=unavailable_by_warehouse[warehouse],
+            )
+            for warehouse in first_by_warehouse
         ),
         has_unsupported=any(context is None for context in contexts),
     )
