@@ -1104,11 +1104,11 @@ def warehouse_context_with_connection(
             detail.platform_instance if detail else context.platform_instance
         ),
         database=connection.database_name
-        or (detail.default_database if detail else None)
-        or context.database,
+        or context.database
+        or (detail.default_database if detail else None),
         schema=connection.schema_name
-        or (detail.default_schema if detail else None)
-        or context.schema,
+        or context.schema
+        or (detail.default_schema if detail else None),
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase
             if detail

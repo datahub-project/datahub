@@ -256,6 +256,22 @@ def test_connection_platform_mapping_default_schema_fills_connection_gap() -> No
     assert result.database is None
 
 
+def test_connection_platform_mapping_default_yields_to_datasource_schema() -> None:
+    mapping = {"Sales Connection": ConnectionPlatformConfig(default_schema="OTHER")}
+    context = warehouse_context_from_datasource(
+        _snowflake_datasource(), "PROD", mapping
+    )
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Sales Connection", "driverType": "odbc"}
+    )
+
+    result = warehouse_context_with_connection(context, connection, mapping)
+
+    assert result.schema == "SALES"
+    assert result.database == "SALES_DB"
+
+
 def test_datasource_platform_mapping_column_lowercase_is_independent_of_table() -> None:
     column_case_kept = warehouse_context_from_datasource(
         _snowflake_datasource(),
