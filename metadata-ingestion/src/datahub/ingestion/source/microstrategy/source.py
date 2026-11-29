@@ -901,12 +901,18 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if previous.referenced_object_ids is not None:
             self._referenced_object_ids.update(previous.referenced_object_ids)
             return
+        self._report_unknown_metric_references()
+
+    def _report_unknown_metric_references(self) -> None:
+        # A failure, not a warning: it is what stops stale removal from
+        # soft-deleting metrics the unread object still uses.
         self.report.failure(
             title="Kept Object Without Metric References",
             message=(
-                "An object that was not read in full was last read before "
-                "semantic_model_metric_scope was referenced, so the metrics it "
-                "uses are unknown. Stale-entity removal is skipped for this run."
+                "An object that was not read in full has no earlier record of "
+                "the metrics it uses, because it was never read or was last read "
+                "before semantic_model_metric_scope was referenced. Stale-entity "
+                "removal is skipped for this run."
             ),
         )
 
@@ -974,6 +980,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> bool:
         """A failed read keeps the object's last record, a partial one keeps
         its last entities too. False when nothing new was recorded."""
+        if (
+            previous is None
+            and self.config.scopes_semantic_model_metrics
+            and checkpoint.outcome != MicroStrategyReadOutcome.COMPLETE
+        ):
+            self._report_unknown_metric_references()
         if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
             if previous is not None:
                 keep(_without_fingerprint(previous))
