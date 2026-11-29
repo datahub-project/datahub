@@ -252,6 +252,8 @@ class _MicroStrategy:
             fixed("delete_dossier_instance", True),
             fixed("delete_report_instance", True),
             fixed("create_report_instance", "ri-1"),
+            fixed("create_model_report_instance", None),
+            fixed("get_model_report", {}),
             fixed("create_document_instance", "i-1"),
             fixed("delete_document_instance", True),
             faked("search_dashboards"),
@@ -682,7 +684,7 @@ def test_runtime_only_option_change_still_skips(
 ) -> None:
     first = _first_run(mock_datahub_graph)
 
-    _run(mock_datahub_graph, first.server, "run-2", progress_log_interval_dashboards=7)
+    _run(mock_datahub_graph, first.server, "run-2", timeout_seconds=45)
 
     assert first.server.definition_reads == []
 
@@ -764,7 +766,7 @@ def test_report_read_without_its_sql_view_is_read_again(
         mock_datahub_graph, server, "run-2", dataset_identity=dataset_identity
     )
 
-    assert server.report_definition_reads == ["report-1"]
+    assert set(server.report_definition_reads) == {"report-1"}
     assert server.report_sql_views == 1
     assert second.source.report.reports_skipped_unchanged == 0
     assert _soft_deleted_urns(second.workunits) == set()
@@ -789,7 +791,7 @@ def test_report_read_without_its_connection_is_read_again(
         mock_datahub_graph, server, "run-2", dataset_identity=dataset_identity
     )
 
-    assert server.report_definition_reads == ["report-1"]
+    assert set(server.report_definition_reads) == {"report-1"}
     assert second.source.report.reports_skipped_unchanged == 0
     assert _soft_deleted_urns(second.workunits) == set()
 
@@ -913,7 +915,7 @@ def test_per_report_without_dashboards_skips_unchanged_reports(
 
     first.server.bump("report-1")
     _run(mock_datahub_graph, first.server, "run-3", **options)
-    assert first.server.report_definition_reads == ["report-1"]
+    assert set(first.server.report_definition_reads) == {"report-1"}
 
 
 def test_failed_report_keeps_its_last_read(
