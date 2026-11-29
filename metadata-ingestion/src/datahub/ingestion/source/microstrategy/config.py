@@ -73,6 +73,16 @@ class ConnectionPlatformConfig(ConfigModel):
         "no schema for the warehouse table; when it has one, its column casing is used. "
         "Defaults to `convert_urns_to_lowercase`.",
     )
+    default_database: Optional[str] = Field(
+        default=None,
+        description="Database to qualify table names with when the MicroStrategy datasource "
+        "or connection does not name one.",
+    )
+    default_schema: Optional[str] = Field(
+        default=None,
+        description="Schema to qualify table names with when the MicroStrategy datasource "
+        "or connection does not name one.",
+    )
 
 
 class MicroStrategyConfig(

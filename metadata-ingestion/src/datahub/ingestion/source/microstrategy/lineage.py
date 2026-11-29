@@ -1074,8 +1074,9 @@ def warehouse_context_from_datasource(
         platform=platform,
         env=(detail.env if detail and detail.env else env),
         platform_instance=detail.platform_instance if detail else None,
-        database=datasource.database_name,
-        schema=datasource.schema_name,
+        database=datasource.database_name
+        or (detail.default_database if detail else None),
+        schema=datasource.schema_name or (detail.default_schema if detail else None),
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase if detail else True
         ),
@@ -1102,8 +1103,12 @@ def warehouse_context_with_connection(
         platform_instance=(
             detail.platform_instance if detail else context.platform_instance
         ),
-        database=connection.database_name or context.database,
-        schema=connection.schema_name or context.schema,
+        database=connection.database_name
+        or (detail.default_database if detail else None)
+        or context.database,
+        schema=connection.schema_name
+        or (detail.default_schema if detail else None)
+        or context.schema,
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase
             if detail
