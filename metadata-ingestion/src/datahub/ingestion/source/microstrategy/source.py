@@ -2120,13 +2120,24 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             yield from workunits
             if checkpoint is not None:
                 checkpoint.usage_targets = [usage_target]
-                checkpoint.urns = self._tracked_urns(checkpoint.urns)
-                self._object_state.record_report_dataset(
-                    project_id,
-                    entry.dataset.id,
-                    checkpoint.to_report_dataset_checkpoint(),
+                self._finish_report_dataset_read(
+                    project_id, entry.dataset.id, checkpoint
                 )
         self._keep_unemitted_report_datasets(project_id, plan, settled)
+
+    def _finish_report_dataset_read(
+        self, project_id: str, dataset_id: str, checkpoint: CheckpointDraft
+    ) -> None:
+        self._finish_read(
+            checkpoint,
+            self._object_state.previous_report_dataset(project_id, dataset_id),
+            lambda previous: self._keep_report_dataset(
+                project_id, dataset_id, previous
+            ),
+            lambda draft: self._object_state.record_report_dataset(
+                project_id, dataset_id, draft.to_report_dataset_checkpoint()
+            ),
+        )
 
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
@@ -2220,7 +2231,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             fingerprinter = self._changes.fingerprinter
             if cached_only or self._report_dataset_incomplete(entry, previous):
-                self._keep_previous_urns(checkpoint, previous)
+                checkpoint.mark_incomplete()
             elif self._skips_unchanged() and fingerprinter is not None:
                 checkpoint.fingerprint = fingerprinter.report_dataset_fingerprint(
                     self._fingerprint_object_info(project_id, dataset.id),
@@ -3168,6 +3179,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._keep_report_dataset(
                 project_id, report_id, _without_fingerprint(previous)
             )
+        elif self.config.scopes_semantic_model_metrics:
+            self._report_unknown_metric_references()
 
     def _emit_prefetched_report_object(
         self,

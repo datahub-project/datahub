@@ -1086,6 +1086,42 @@ def test_unread_object_without_a_record_stops_stale_removal_when_scoped(
     assert bool(recorded) != fails
 
 
+def test_failed_per_report_report_without_a_record_stops_stale_removal_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    source = _first_run(
+        mock_datahub_graph, dataset_identity="per_report", **_SCOPED_METRICS
+    ).source
+    failures_before = len(source.report.failures)
+
+    source._keep_failed_report_dataset(PROJECT_ID, "never-seen-report")
+
+    assert len(source.report.failures) > failures_before
+
+
+def test_incomplete_first_read_of_a_report_dataset_is_not_recorded_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    with patch.object(
+        MicroStrategySource, "_report_dataset_incomplete", return_value=True
+    ):
+        source = _run(
+            mock_datahub_graph,
+            _MicroStrategy(),
+            "run-1",
+            dataset_identity="per_report",
+            **_SCOPED_METRICS,
+        ).source
+
+    current = source.state_provider.get_current_checkpoint(
+        JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
+    )
+    assert current is not None
+    assert isinstance(current.state, MicroStrategyCheckpointState)
+    assert not current.state.report_datasets.get(normalize_object_id(PROJECT_ID))
+    assert source.report.failures
+
+
 def test_unread_object_without_a_record_is_not_a_failure_when_not_scoped(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
