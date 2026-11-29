@@ -27,6 +27,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     FINGERPRINT_EXCLUDED_CONFIG_FIELDS,
     MSTR_PROP_FINGERPRINT,
     MSTR_UNCHANGED_OBJECTS_JOB_ID,
+    MicroStrategyReadOutcome,
 )
 from datahub.ingestion.source.microstrategy.incremental import (
     ReportDatasetPlan,
@@ -1052,6 +1053,49 @@ def test_partial_read_keeps_the_metric_references_of_its_last_read(
     assert draft.referenced_object_ids == kept_ids
     assert source._referenced_object_ids == scope
     assert (len(source.report.failures) > failures_before) == fails
+
+
+@pytest.mark.parametrize(
+    ("outcome", "fails"),
+    [
+        (MicroStrategyReadOutcome.FAILED, True),
+        (MicroStrategyReadOutcome.INCOMPLETE, True),
+        (MicroStrategyReadOutcome.COMPLETE, False),
+    ],
+)
+def test_unread_object_without_a_record_stops_stale_removal_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    outcome: MicroStrategyReadOutcome,
+    fails: bool,
+) -> None:
+    # Its metrics were never noted, so the scope cannot be trusted to soft-delete the rest.
+    source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
+    failures_before = len(source.report.failures)
+
+    source._finish_read(
+        CheckpointDraft(outcome=outcome, referenced_object_ids=[]),
+        None,
+        lambda _previous: None,
+        lambda _draft: None,
+    )
+
+    assert (len(source.report.failures) > failures_before) == fails
+
+
+def test_unread_object_without_a_record_is_not_a_failure_when_not_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    source = _first_run(mock_datahub_graph).source
+    failures_before = len(source.report.failures)
+
+    source._finish_read(
+        CheckpointDraft(outcome=MicroStrategyReadOutcome.FAILED),
+        None,
+        lambda _previous: None,
+        lambda _draft: None,
+    )
+
+    assert len(source.report.failures) == failures_before
 
 
 def test_checkpoints_track_metric_references_only_when_scoped(
