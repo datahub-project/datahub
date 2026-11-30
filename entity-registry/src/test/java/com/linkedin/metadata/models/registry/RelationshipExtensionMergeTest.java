@@ -9,9 +9,13 @@ import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 import static org.testng.Assert.fail;
 
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.schema.PathSpec;
 import com.linkedin.data.schema.StringDataSchema;
 import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
+import com.linkedin.dataproduct.DataProductAssociation;
+import com.linkedin.dataproduct.DataProductAssociationArray;
+import com.linkedin.dataproduct.DataProductProperties;
 import com.linkedin.metadata.aspect.patch.template.AspectTemplateEngine;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.ConfigEntitySpec;
@@ -21,6 +25,8 @@ import com.linkedin.metadata.models.EventSpec;
 import com.linkedin.metadata.models.RelationshipFieldSpec;
 import com.linkedin.metadata.models.annotation.AspectAnnotation;
 import com.linkedin.metadata.models.annotation.RelationshipAnnotation;
+import com.linkedin.metadata.utils.EntityRegistryUrnValidator;
+import com.linkedin.metadata.utils.RecordTemplateValidator;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -138,6 +144,33 @@ public class RelationshipExtensionMergeTest {
     assertTrue(both.contains("datasetMetadata"));
     assertTrue(both.contains("reportCollection"));
     assertTrue(both.containsAll(stockAssetTypes));
+  }
+
+  @Test
+  public void testWritePathWhitelistFollowsMergedDestinationTypes()
+      throws Exception, EntityRegistryException {
+    MergedEntityRegistry merged = newMerged();
+    String pluginUrn = "urn:li:datasetMetadata:example";
+    IllegalArgumentException beforeMerge =
+        expectThrows(IllegalArgumentException.class, () -> validateAssets(merged, pluginUrn));
+    assertTrue(beforeMerge.getMessage().contains("datasetMetadata"));
+
+    merged.apply(
+        patchRegistry(
+            pluginYaml(
+                "datasetMetadata",
+                "      - dataProducts\n",
+                "dataProduct",
+                "dataProductProperties",
+                ASSETS_PATH)));
+
+    validateAssets(merged, pluginUrn);
+    validateAssets(merged, "urn:li:dataset:(urn:li:dataPlatform:hive,example.table,PROD)");
+
+    IllegalArgumentException rejected =
+        expectThrows(
+            IllegalArgumentException.class, () -> validateAssets(merged, "urn:li:corpuser:alice"));
+    assertTrue(rejected.getMessage().contains("/assets/0/destinationUrn"));
   }
 
   @Test
@@ -290,6 +323,25 @@ public class RelationshipExtensionMergeTest {
         destinationTypes(merged, "dataProduct", "dataProductProperties", ASSETS_PATH),
         stockAssetTypes);
     assertTrue(merged.findEntitySpec("datasetMetadata").isEmpty());
+  }
+
+  private static void validateAssets(EntityRegistry registry, String urn) {
+    DataProductProperties properties = new DataProductProperties();
+    properties.setName("Example");
+    DataProductAssociation association = new DataProductAssociation();
+    association.setDestinationUrn(UrnUtils.getUrn(urn));
+    DataProductAssociationArray assets = new DataProductAssociationArray();
+    assets.add(association);
+    properties.setAssets(assets);
+
+    EntityRegistryUrnValidator validator = new EntityRegistryUrnValidator(registry);
+    validator.setCurrentEntitySpec(registry.getEntitySpec("dataProduct"));
+    RecordTemplateValidator.validateTrim(
+        properties,
+        result -> {
+          throw new IllegalArgumentException(result.getMessages().toString());
+        },
+        validator);
   }
 
   private static List<String> destinationTypes(
