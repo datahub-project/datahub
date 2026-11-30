@@ -1054,7 +1054,7 @@ def test_partial_read_keeps_the_metric_references_of_its_last_read(
 ) -> None:
     source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
     source._referenced_object_ids = set()
-    failures_before = len(source.report.failures)
+    source._metric_references_unknown = False
     draft = CheckpointDraft(referenced_object_ids=["METRIC-2"])
 
     source._keep_previous_urns(
@@ -1063,7 +1063,7 @@ def test_partial_read_keeps_the_metric_references_of_its_last_read(
 
     assert draft.referenced_object_ids == kept_ids
     assert source._referenced_object_ids == scope
-    assert (len(source.report.failures) > failures_before) == fails
+    assert source._metric_references_unknown == fails
 
 
 @pytest.mark.parametrize(
@@ -1074,14 +1074,14 @@ def test_partial_read_keeps_the_metric_references_of_its_last_read(
         (MicroStrategyReadOutcome.COMPLETE, False),
     ],
 )
-def test_unread_object_without_a_record_stops_stale_removal_when_scoped(
+def test_unread_object_without_a_record_keeps_metrics_when_scoped(
     mock_datahub_graph: MagicMock,  # noqa: F811
     outcome: MicroStrategyReadOutcome,
     fails: bool,
 ) -> None:
     # Its metrics were never noted, so the scope cannot be trusted to soft-delete the rest.
     source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
-    failures_before = len(source.report.failures)
+    source._metric_references_unknown = False
 
     recorded: List[CheckpointDraft] = []
 
@@ -1092,22 +1092,23 @@ def test_unread_object_without_a_record_stops_stale_removal_when_scoped(
         recorded.append,
     )
 
-    assert (len(source.report.failures) > failures_before) == fails
+    # The project's earlier metrics are kept rather than the run failed.
+    assert source._metric_references_unknown == fails
     # A partial reference list recorded as tracked would be trusted by the next run.
     assert bool(recorded) != fails
 
 
-def test_failed_per_report_report_without_a_record_stops_stale_removal_when_scoped(
+def test_failed_per_report_report_without_a_record_keeps_metrics_when_scoped(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
     source = _first_run(
         mock_datahub_graph, dataset_identity="per_report", **_SCOPED_METRICS
     ).source
-    failures_before = len(source.report.failures)
+    source._metric_references_unknown = False
 
     source._keep_failed_report_dataset(PROJECT_ID, "never-seen-report")
 
-    assert len(source.report.failures) > failures_before
+    assert source._metric_references_unknown
 
 
 def test_incomplete_first_read_of_a_report_dataset_is_not_recorded_when_scoped(
@@ -1130,7 +1131,9 @@ def test_incomplete_first_read_of_a_report_dataset_is_not_recorded_when_scoped(
     assert current is not None
     assert isinstance(current.state, MicroStrategyCheckpointState)
     assert not current.state.report_datasets.get(normalize_object_id(PROJECT_ID))
-    assert source.report.failures
+    assert "Kept Object Without Metric References" in {
+        warning.title for warning in source.report.warnings
+    }
 
 
 def test_unread_object_without_a_record_is_not_a_failure_when_not_scoped(
@@ -2163,7 +2166,7 @@ def test_per_report_transient_derived_metric_failure_is_read_again(
     assert rerun.source.report.report_datasets_skipped_unchanged == 0
 
 
-def test_failed_read_without_object_state_still_stops_stale_removal(
+def test_failed_read_without_object_state_keeps_metrics_and_does_not_fail(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
     server = _MicroStrategy()
@@ -2180,5 +2183,29 @@ def test_failed_read_without_object_state_still_stops_stale_removal(
         )
 
     assert "Kept Object Without Metric References" in {
-        failure.title for failure in run.source.report.failures
+        warning.title for warning in run.source.report.warnings
     }
+    # Stale removal is not blocked for everything else.
+    assert not run.source.report.failures
+
+
+def test_unknown_references_keep_the_projects_metrics_from_the_last_run(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
+    handler = source.stale_entity_removal_handler
+    this_project = f"urn:li:metric:(urn:li:dataPlatform:microstrategy,{PROJECT_ID},M-1)"
+    other_project = "urn:li:metric:(urn:li:dataPlatform:microstrategy,other,M-2)"
+    dataset = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,x.y,PROD)"
+    last = MagicMock()
+    last.state.urns = [this_project, other_project, dataset]
+
+    with (
+        patch.object(handler, "is_checkpointing_enabled", return_value=True),
+        patch.object(handler.state_provider, "get_last_checkpoint", return_value=last),
+        patch.object(handler, "add_entity_to_state") as add,
+    ):
+        source._keep_previous_metrics(PROJECT_ID)
+
+    add.assert_called_once_with("metric", this_project)
+    assert source.report.metrics_kept_for_unknown_references == 1
