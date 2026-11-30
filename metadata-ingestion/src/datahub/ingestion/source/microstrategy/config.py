@@ -12,6 +12,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_MAX_WORKERS_LIMIT,
     MSTR_MODEL_API_MIN_TIMEOUT_SECONDS,
     MicroStrategyDatasetIdentity,
+    SemanticModelMetricScope,
 )
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
@@ -529,6 +530,14 @@ class MicroStrategyConfig(
             "MicroStrategy modeling APIs."
         ),
     )
+    semantic_model_metric_scope: SemanticModelMetricScope = Field(
+        default=SemanticModelMetricScope.ALL,
+        description=(
+            "`all` emits every catalog metric in the semantic model. "
+            "`referenced` emits only the metrics the ingested dashboards and "
+            "reports use, plus the metrics those are built from."
+        ),
+    )
     tag_measures_and_dimensions: bool = Field(
         default=True,
         description=(
@@ -649,9 +658,27 @@ class MicroStrategyConfig(
             )
         return self
 
+    @model_validator(mode="after")
+    def _referenced_metric_scope_requires_a_source(self) -> "MicroStrategyConfig":
+        if self.scopes_semantic_model_metrics and not (
+            self.extract_dashboards or self.extract_reports
+        ):
+            raise ValueError(
+                "semantic_model_metric_scope: referenced requires extract_dashboards "
+                "or extract_reports: without them no metric is in scope."
+            )
+        return self
+
     @property
     def per_report(self) -> bool:
         return self.dataset_identity == MicroStrategyDatasetIdentity.PER_REPORT
+
+    @property
+    def scopes_semantic_model_metrics(self) -> bool:
+        return (
+            self.emit_semantic_model_entities
+            and self.semantic_model_metric_scope == SemanticModelMetricScope.REFERENCED
+        )
 
     def resolve_model_api_timeout_seconds(self) -> int:
         # Metric search and /api/model/tables are slow on large projects, so a

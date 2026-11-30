@@ -10,6 +10,7 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy.checkpoint_state import (
+    CheckpointDraft,
     MicroStrategyCheckpointState,
     MicroStrategyStateHandler,
     ObjectCheckpoint,
@@ -26,10 +27,14 @@ from datahub.ingestion.source.microstrategy.constants import (
     FINGERPRINT_EXCLUDED_CONFIG_FIELDS,
     MSTR_PROP_FINGERPRINT,
     MSTR_UNCHANGED_OBJECTS_JOB_ID,
+    MicroStrategyReadOutcome,
 )
 from datahub.ingestion.source.microstrategy.incremental import (
     ReportDatasetPlan,
     entities_present,
+)
+from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
+    MicroStrategySemanticModelMapper,
 )
 from datahub.ingestion.source.microstrategy.models import (
     Datasource,
@@ -38,6 +43,7 @@ from datahub.ingestion.source.microstrategy.models import (
     ModelTablesResponse,
     Project,
     SqlView,
+    normalize_object_id,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import MicroStrategySource
@@ -929,6 +935,226 @@ def test_report_with_a_transient_metric_model_failure_is_read_again(
     assert first.server.report_definition_reads == (["report-1"] if read_again else [])
 
 
+_SCOPED_METRICS: Dict[str, object] = {
+    "emit_semantic_model_entities": True,
+    "semantic_model_metric_scope": "referenced",
+}
+
+
+def _recording_metric_scopes(
+    scopes: List[Set[str]],
+) -> AbstractContextManager[object]:
+    def record_scope(
+        _mapper: MicroStrategySemanticModelMapper,
+        referenced_object_ids: Optional[Set[str]] = None,
+        **_: object,
+    ) -> Iterator[MetadataWorkUnit]:
+        assert referenced_object_ids is not None
+        scopes.append(set(referenced_object_ids))
+        return iter(())
+
+    return patch.object(
+        MicroStrategySemanticModelMapper,
+        "emit",
+        autospec=True,
+        side_effect=record_scope,
+    )
+
+
+@pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
+def test_skipped_objects_keep_their_metrics_in_the_semantic_model_scope(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    dataset_identity: str,
+) -> None:
+    overrides = {**_SCOPED_METRICS, "dataset_identity": dataset_identity}
+    scopes: List[Set[str]] = []
+    with _recording_metric_scopes(scopes):
+        first = _first_run(mock_datahub_graph, **overrides)
+        second = _run(mock_datahub_graph, first.server, "run-2", **overrides)
+
+    assert first.server.definition_reads == []
+    assert second.source.report.dashboards_skipped_unchanged == 2
+    first_scope, second_scope = scopes
+    assert normalize_object_id("metric-2") in first_scope
+    assert second_scope == first_scope
+
+
+@pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
+def test_report_pass_metrics_are_in_the_semantic_model_scope(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    dataset_identity: str,
+) -> None:
+    scopes: List[Set[str]] = []
+    with _recording_metric_scopes(scopes):
+        _first_run(
+            mock_datahub_graph,
+            **_SCOPED_METRICS,
+            dataset_identity=dataset_identity,
+            extract_dashboards=False,
+        )
+
+    (scope,) = scopes
+    assert normalize_object_id("metric-1") in scope
+
+
+def test_per_report_scope_keeps_metrics_only_a_later_dashboard_uses(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    # dash-2's copy of ds-2 has a metric dash-1's copy lacks; dash-1 binds first.
+    wider = {
+        **DATASETS["ds-2"],
+        "availableObjects": {
+            "metrics": [{"id": "metric-2"}, {"id": "metric-3"}],
+            "attributes": [],
+        },
+    }
+    server.dashboard_datasets["dash-2"] = ["ds-2-wider"]
+    scopes: List[Set[str]] = []
+    with patch.dict(DATASETS, {"ds-2-wider": wider}), _recording_metric_scopes(scopes):
+        _run(
+            mock_datahub_graph,
+            server,
+            "run-1",
+            **_SCOPED_METRICS,
+            dataset_identity="per_report",
+        )
+
+    (scope,) = scopes
+    assert normalize_object_id("metric-3") in scope
+
+
+@pytest.mark.parametrize(
+    ("previous_ids", "kept_ids", "scope", "fails"),
+    [
+        pytest.param(
+            ["METRIC-1"], ["METRIC-2", "METRIC-1"], {"METRIC-1"}, False, id="tracked"
+        ),
+        # Written before the scope was referenced: unknown, so nothing may be soft-deleted.
+        pytest.param(None, None, set(), True, id="untracked"),
+    ],
+)
+def test_partial_read_keeps_the_metric_references_of_its_last_read(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    previous_ids: Optional[List[str]],
+    kept_ids: Optional[List[str]],
+    scope: Set[str],
+    fails: bool,
+) -> None:
+    source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
+    source._referenced_object_ids = set()
+    failures_before = len(source.report.failures)
+    draft = CheckpointDraft(referenced_object_ids=["METRIC-2"])
+
+    source._keep_previous_urns(
+        draft, ObjectCheckpoint(referenced_object_ids=previous_ids)
+    )
+
+    assert draft.referenced_object_ids == kept_ids
+    assert source._referenced_object_ids == scope
+    assert (len(source.report.failures) > failures_before) == fails
+
+
+@pytest.mark.parametrize(
+    ("outcome", "fails"),
+    [
+        (MicroStrategyReadOutcome.FAILED, True),
+        (MicroStrategyReadOutcome.INCOMPLETE, True),
+        (MicroStrategyReadOutcome.COMPLETE, False),
+    ],
+)
+def test_unread_object_without_a_record_stops_stale_removal_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    outcome: MicroStrategyReadOutcome,
+    fails: bool,
+) -> None:
+    # Its metrics were never noted, so the scope cannot be trusted to soft-delete the rest.
+    source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
+    failures_before = len(source.report.failures)
+
+    recorded: List[CheckpointDraft] = []
+
+    source._finish_read(
+        CheckpointDraft(outcome=outcome, referenced_object_ids=[]),
+        None,
+        lambda _previous: None,
+        recorded.append,
+    )
+
+    assert (len(source.report.failures) > failures_before) == fails
+    # A partial reference list recorded as tracked would be trusted by the next run.
+    assert bool(recorded) != fails
+
+
+def test_failed_per_report_report_without_a_record_stops_stale_removal_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    source = _first_run(
+        mock_datahub_graph, dataset_identity="per_report", **_SCOPED_METRICS
+    ).source
+    failures_before = len(source.report.failures)
+
+    source._keep_failed_report_dataset(PROJECT_ID, "never-seen-report")
+
+    assert len(source.report.failures) > failures_before
+
+
+def test_incomplete_first_read_of_a_report_dataset_is_not_recorded_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    with patch.object(
+        MicroStrategySource, "_report_dataset_incomplete", return_value=True
+    ):
+        source = _run(
+            mock_datahub_graph,
+            _MicroStrategy(),
+            "run-1",
+            dataset_identity="per_report",
+            **_SCOPED_METRICS,
+        ).source
+
+    current = source.state_provider.get_current_checkpoint(
+        JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
+    )
+    assert current is not None
+    assert isinstance(current.state, MicroStrategyCheckpointState)
+    assert not current.state.report_datasets.get(normalize_object_id(PROJECT_ID))
+    assert source.report.failures
+
+
+def test_unread_object_without_a_record_is_not_a_failure_when_not_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    source = _first_run(mock_datahub_graph).source
+    failures_before = len(source.report.failures)
+
+    source._finish_read(
+        CheckpointDraft(outcome=MicroStrategyReadOutcome.FAILED),
+        None,
+        lambda _previous: None,
+        lambda _draft: None,
+    )
+
+    assert len(source.report.failures) == failures_before
+
+
+def test_checkpoints_track_metric_references_only_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    def dashboard_references(**overrides: object) -> Optional[List[str]]:
+        source = _first_run(mock_datahub_graph, **overrides).source
+        current = source.state_provider.get_current_checkpoint(
+            JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
+        )
+        assert current is not None
+        assert isinstance(current.state, MicroStrategyCheckpointState)
+        record = current.state.dashboards[normalize_object_id(PROJECT_ID)]["DASH-2"]
+        return record.referenced_object_ids
+
+    assert dashboard_references() is None
+    assert dashboard_references(**_SCOPED_METRICS) == ["METRIC-2"]
+
+
 def test_per_report_shared_report_keeps_every_dashboard(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
@@ -1701,7 +1927,11 @@ def test_checkpoint_state_normalizes_ids_and_urns() -> None:
         {
             "dashboards": {
                 "Project-1": {
-                    "Dash-1": {"fingerprint": "f", "urns": ["urn:b", "urn:a", "urn:b"]}
+                    "Dash-1": {
+                        "fingerprint": "f",
+                        "urns": ["urn:b", "urn:a", "urn:b"],
+                        "referenced_object_ids": ["metric-b", "Metric-a", "METRIC-B"],
+                    }
                 }
             }
         }
@@ -1709,6 +1939,7 @@ def test_checkpoint_state_normalizes_ids_and_urns() -> None:
 
     record = state.dashboards["PROJECT-1"]["DASH-1"]
     assert record.urns == ["urn:a", "urn:b"]
+    assert record.referenced_object_ids == ["METRIC-A", "METRIC-B"]
 
 
 def test_report_dataset_plan_marks_what_must_be_emitted() -> None:

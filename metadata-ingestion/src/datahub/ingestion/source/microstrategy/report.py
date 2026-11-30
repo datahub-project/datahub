@@ -181,6 +181,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     semantic_models_emitted: int = 0
     semantic_model_datasets_emitted: int = 0
     semantic_model_metrics_emitted: int = 0
+    semantic_model_metrics_out_of_scope: int = 0
     semantic_model_relationships_emitted: int = 0
     semantic_model_attribute_relationship_api_failures: int = 0
     semantic_model_consolidation_api_failures: int = 0
@@ -661,6 +662,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_semantic_model_metrics_emitted(self, count: int) -> None:
         with self._lock:
             self.semantic_model_metrics_emitted += count
+
+    def report_semantic_model_metrics_out_of_scope(self, count: int) -> None:
+        with self._lock:
+            self.semantic_model_metrics_out_of_scope += count
 
     def report_semantic_model_relationships_emitted(self, count: int) -> None:
         with self._lock:
