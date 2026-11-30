@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { DefaultTheme, ThemeProvider } from 'styled-components';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { DatePicker } from '@components/components/DatePicker/DatePicker';
 import { DatePickerVariant } from '@components/components/DatePicker/constants';
@@ -88,5 +88,22 @@ describe('DatePicker custom input', () => {
         fireEvent.click(switcher.children[1]);
 
         expect(switcher).toHaveFocus();
+    });
+});
+
+describe('DatePicker clear', () => {
+    it('clears a picked date with showClear', () => {
+        const onChange = vi.fn();
+        const { container } = renderDatePicker({ showClear: true, onChange });
+
+        fireEvent.click(container.querySelector('.clear-search') as Element);
+
+        expect(onChange).toHaveBeenLastCalledWith(null);
+    });
+
+    it('offers no clear without showClear', () => {
+        const { container } = renderDatePicker();
+
+        expect(container.querySelector('.clear-search')).not.toBeInTheDocument();
     });
 });
