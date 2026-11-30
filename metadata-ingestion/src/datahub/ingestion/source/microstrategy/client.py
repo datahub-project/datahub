@@ -1225,29 +1225,27 @@ class MicroStrategyClient:
     ) -> bool:
         """Re-login after a mid-run 401; a second 401 means auth is dead, so give up.
 
-        Returns whether this call logged in: a replay on another worker's
-        fresh token does not use up this request's one re-login."""
-        with self._auth_lock:
-            self._raise_if_auth_dead(method, path)
-            current_token = self._session_auth_token()
-            if current_token and current_token != sent_token:
-                # Another worker re-logged in after this request was sent, so
-                # its 401 says nothing about the new token: replay with it.
-                return False
-            if reauth_attempted:
-                self._auth_dead.set()
-                self.report.report_api_error()
-                raise MicroStrategyAuthError(
-                    "MicroStrategy rejected the request again immediately after "
-                    f"a successful re-login; aborting: {method} {path}"
-                )
+        Returns whether this call logged in, rather than finding a token another
+        worker had already refreshed."""
+        # Behind any re-login already running, whose new token may not be
+        # stored yet: judging the 401 before it is would declare auth dead.
         with self._relogin_lock:
             with self._auth_lock:
+                self._raise_if_auth_dead(method, path)
                 current_token = self._session_auth_token()
-            if current_token and current_token != sent_token:
-                # A worker ahead in the queue already logged in: a borrowed
-                # token, so this request keeps its own re-login.
-                return False
+                if current_token and current_token != sent_token:
+                    # Another worker refreshed the token: a borrowed token, so
+                    # this request keeps its own re-login.
+                    return False
+                if reauth_attempted:
+                    self._auth_dead.set()
+                    self.report.report_api_error()
+                    raise MicroStrategyAuthError(
+                        "MicroStrategy rejected the request again immediately "
+                        f"after a successful re-login; aborting: {method} {path}"
+                    )
+            # Outside the auth lock: the login's own retries can back off, and
+            # holding the lock would stall every other worker meanwhile.
             self._relogin(method, path)
         return True
 
