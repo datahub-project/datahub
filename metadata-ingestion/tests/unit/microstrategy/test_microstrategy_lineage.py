@@ -57,6 +57,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sqlglot_lineage import SqlParsingDebugInfo, SqlParsingResult
+from datahub.utilities.urn_aliases.resolver import lowercased_urn
 
 _CONTEXT = WarehouseLineageContext(
     platform="snowflake", env="PROD", database="SALES_DB", schema="SALES"
@@ -2428,8 +2429,9 @@ _AIRFLOW_ORDERS = (
 def _graph_with_datasets(*urns: str, fields: Sequence[str] = ()) -> mock.MagicMock:
     graph = mock.MagicMock()
     graph.get_entities.return_value = {}
+    # Keyed like GMS's alias index: only the dataset name lowercased.
     graph.get_dataset_urns_ignoring_case.side_effect = lambda lowered: [
-        urn for urn in urns if urn.lower() == lowered
+        urn for urn in urns if (lowercased_urn(urn) or urn) == lowered
     ]
     graph.get_schema_metadata.return_value = SchemaMetadataClass(
         schemaName="orders",
@@ -2582,7 +2584,7 @@ def test_failed_casing_lookup_is_retried_on_the_next_parse() -> None:
     lookup = graph.get_dataset_urns_ignoring_case.side_effect
     graph.get_dataset_urns_ignoring_case.side_effect = [
         ConnectionError("gms unavailable"),
-        lookup(_AIRFLOW_ORDERS.lower()),
+        lookup(lowercased_urn(_AIRFLOW_ORDERS)),
     ]
     sql = "select AMOUNT from FINANCE.ORDERS_SNAPSHOT"
 
@@ -2591,3 +2593,19 @@ def test_failed_casing_lookup_is_retried_on_the_next_parse() -> None:
 
     assert first.upstream_urns != [_AIRFLOW_ORDERS]
     assert second.upstream_urns == [_AIRFLOW_ORDERS]
+
+
+def test_matched_table_whose_schema_fetch_fails_is_parsed_again() -> None:
+    extractor = _extractor()
+    graph = _graph_with_datasets(_AIRFLOW_ORDERS, fields=["Amount"])
+    schema = graph.get_schema_metadata.return_value
+    graph.get_schema_metadata.side_effect = [ConnectionError("gms unavailable"), schema]
+    sql = "select AMOUNT from FINANCE.ORDERS_SNAPSHOT"
+
+    first = extractor.warehouse_lineage_from_sql(sql, _ORACLE, ["AMOUNT"], graph=graph)
+    second = extractor.warehouse_lineage_from_sql(sql, _ORACLE, ["AMOUNT"], graph=graph)
+
+    assert first.field_upstreams == {}
+    assert second.field_upstreams == {
+        "AMOUNT": [f"urn:li:schemaField:({_AIRFLOW_ORDERS},Amount)"]
+    }

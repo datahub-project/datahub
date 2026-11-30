@@ -83,6 +83,7 @@ from datahub.sql_parsing.sqlglot_lineage import (
 )
 from datahub.utilities.sentinels import Unset
 from datahub.utilities.str_enum import StrEnum
+from datahub.utilities.urn_aliases.resolver import lowercased_urn
 
 logger = logging.getLogger(__name__)
 
@@ -755,6 +756,9 @@ class MicroStrategyLineageExtractor:
         # Matched ignoring case, so its columns take that dataset's casing too.
         schema = self._warehouse_schema(table, graph)
         if schema.lookup_failed:
+            # Counted like a failed lookup, so this parse is not cached.
+            with self._urn_casing_lock:
+                self._urn_casing_failures += 1
             return None
         field_by_name = schema.field_by_name or {}
         column = field_by_name.get(ref.column.lower()) or (
@@ -968,7 +972,10 @@ class MicroStrategyLineageExtractor:
         try:
             # An exact lookup on the indexed urn fields, not a text search a
             # common table name could push past the first page of hits.
-            matches = set(graph.get_dataset_urns_ignoring_case(urn.lower()))
+            # GMS indexes the urn with only the dataset name lowercased.
+            matches = set(
+                graph.get_dataset_urns_ignoring_case(lowercased_urn(urn) or urn)
+            )
         except Exception as error:
             with self._urn_casing_lock:
                 self._urn_casing_failures += 1
