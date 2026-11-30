@@ -1714,9 +1714,19 @@ def test_datasource_for_model_table_rejects_duplicate_names(
     assert datasource_for_model_table(table, [*mixed_datasources, twin]) is None
 
 
-def test_model_lineage_skips_tables_that_cannot_be_qualified() -> None:
+@pytest.mark.parametrize(
+    "context",
+    [
+        WarehouseLineageContext(platform="snowflake", env="PROD"),
+        WarehouseLineageContext(platform="snowflake", env="PROD", schema="SALES"),
+    ],
+    ids=["bare", "schema_only"],
+)
+def test_model_lineage_skips_tables_that_cannot_be_qualified(
+    context: WarehouseLineageContext,
+) -> None:
     extractor = _extractor()
-    unqualified = WarehouseLineageContext(platform="snowflake", env="PROD")
+    unqualified = context
     table: Dict[str, object] = {
         "physicalTable": {"tableName": "orders"},
         "facts": [
@@ -2099,3 +2109,12 @@ def test_each_warehouse_gets_its_own_schema_resolver_closed_on_reset() -> None:
 
     assert not extractor._schema_resolvers
     assert all(resolver.closed for resolver in resolvers)
+
+
+def test_model_lineage_accepts_schema_qualified_oracle_tables() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(platform="oracle", env="PROD", schema="RMS")
+
+    assert extractor.model_table_dataset_urn(context, "ITEM_MASTER") == (
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,rms.item_master,PROD)"
+    )
