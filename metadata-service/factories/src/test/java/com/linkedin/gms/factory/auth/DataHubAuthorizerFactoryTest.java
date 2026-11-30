@@ -19,6 +19,10 @@ import com.linkedin.metadata.search.SearchEntityArray;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.testng.annotations.DataProvider;
@@ -28,19 +32,28 @@ public class DataHubAuthorizerFactoryTest {
 
   private SystemEntityClient client;
 
+  private static ScrollResult emptyScroll() {
+    return new ScrollResult().setNumEntities(0).setEntities(new SearchEntityArray());
+  }
+
   private DataHubAuthorizer build(boolean immediateUpdate, boolean broadcast) {
+    // An empty search result, so the startup load succeeds at once.
+    return build(immediateUpdate, broadcast, invocation -> emptyScroll());
+  }
+
+  private DataHubAuthorizer build(
+      boolean immediateUpdate, boolean broadcast, Answer<ScrollResult> scroll) {
     DataHubAuthorizerFactory factory = new DataHubAuthorizerFactory();
     ReflectionTestUtils.setField(factory, "policyCacheRefreshIntervalSeconds", 0);
     ReflectionTestUtils.setField(factory, "policyCacheFetchSize", 1000);
     ReflectionTestUtils.setField(factory, "policiesEnabled", true);
     ReflectionTestUtils.setField(factory, "immediateUpdateEnabled", immediateUpdate);
     ReflectionTestUtils.setField(factory, "recentChangeWindowSeconds", 600L);
-    // An empty search result, so the startup load succeeds at once.
     client = mock(SystemEntityClient.class);
     try {
       when(client.scrollAcrossEntities(
               any(OperationContext.class), anyList(), any(), any(), any(), any(), anyList(), any()))
-          .thenReturn(new ScrollResult().setNumEntities(0).setEntities(new SearchEntityArray()));
+          .thenAnswer(scroll);
     } catch (Exception e) {
       throw new IllegalStateException(e);
     }
@@ -79,6 +92,40 @@ public class DataHubAuthorizerFactoryTest {
       verify(client, never())
           .scrollAcrossEntities(
               any(OperationContext.class), anyList(), any(), any(), any(), any(), anyList(), any());
+    }
+  }
+
+  @Test
+  public void testFactoryReturnsWhileTheFirstLoadIsStillRunning() throws Exception {
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Answer<ScrollResult> blockingScroll =
+        invocation -> {
+          entered.countDown();
+          // Longer than the factory wait below, so a factory that waits for the load times out.
+          release.await(60, TimeUnit.SECONDS);
+          return emptyScroll();
+        };
+
+    DataHubAuthorizer authorizer = null;
+    try {
+      // On another thread with a timeout, so a factory that waits for the load fails the test
+      // instead of hanging it.
+      authorizer =
+          CompletableFuture.supplyAsync(() -> build(true, false, blockingScroll))
+              .get(5, TimeUnit.SECONDS);
+      assertTrue(entered.await(10, TimeUnit.SECONDS), "the first load did not start");
+      // Loads run one at a time, so this one waits for the blocked first load.
+      CompletableFuture<Void> next = authorizer.requestLoad();
+      assertFalse(next.isDone());
+
+      release.countDown();
+      next.get(10, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      if (authorizer != null) {
+        authorizer.close();
+      }
     }
   }
 }
