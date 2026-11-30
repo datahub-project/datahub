@@ -1396,6 +1396,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return warehouse_context_with_connection(
             context,
             connection,
+            datasource,
             self.config.datasource_platform_mapping,
         )
 
