@@ -46,6 +46,13 @@ public class BuildIndicesConfiguration {
   /** Smallest batch the vector-aware sizing and the retry back-off will use. Default 10. */
   private Integer reindexBatchMinSize;
 
+  /**
+   * Chunks per document the vector-aware sizing assumes. Most documents have far fewer chunks than
+   * the worst case, and a batch that still does not fit is shrunk by the retry back-off. 0 or unset
+   * assumes 200 chunks per document.
+   */
+  private Integer reindexBatchAssumedChunks;
+
   /** Maximum number of slices for reindex (capped from target shard count). Default 256. */
   private Integer reindexMaxSlices;
 

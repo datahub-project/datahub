@@ -720,6 +720,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "elasticsearch.buildIndices.reindexBatchSize",
           "elasticsearch.buildIndices.reindexBatchTargetBytes",
           "elasticsearch.buildIndices.reindexBatchMinSize",
+          "elasticsearch.buildIndices.reindexBatchAssumedChunks",
           "elasticsearch.buildIndices.reindexMaxSlices",
           "elasticsearch.buildIndices.reindexNoProgressRetryMinutes",
           "elasticsearch.buildIndices.waitForUnresolvedReindexTask",

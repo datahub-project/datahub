@@ -34,10 +34,12 @@ public class ReindexBatchSizerTest {
   }
 
   private static long documentBytes(long vectorValuesPerChunk) {
+    return documentBytes(ReindexBatchSizer.WORST_CASE_CHUNKS, vectorValuesPerChunk);
+  }
+
+  private static long documentBytes(int chunks, long vectorValuesPerChunk) {
     return ReindexBatchSizer.BASE_DOCUMENT_BYTES
-        + ReindexBatchSizer.ASSUMED_CHUNKS
-            * vectorValuesPerChunk
-            * ReindexBatchSizer.BYTES_PER_VECTOR_VALUE;
+        + chunks * vectorValuesPerChunk * ReindexBatchSizer.BYTES_PER_VECTOR_VALUE;
   }
 
   @Test
@@ -45,7 +47,8 @@ public class ReindexBatchSizerTest {
     assertEquals(
         ReindexBatchSizer.estimatedDocumentBytes(
             semantic(Map.of("cohere_embed_v3", 1024)),
-            Map.of("properties", Map.of("urn", Map.of()))),
+            Map.of("properties", Map.of("urn", Map.of())),
+            0),
         0L);
   }
 
@@ -56,10 +59,10 @@ public class ReindexBatchSizerTest {
 
     assertEquals(
         ReindexBatchSizer.estimatedDocumentBytes(
-            semantic, mappingWith("cohere_embed_v3", "text_embedding_3_large")),
+            semantic, mappingWith("cohere_embed_v3", "text_embedding_3_large"), 0),
         documentBytes(3072));
     assertEquals(
-        ReindexBatchSizer.estimatedDocumentBytes(semantic, mappingWith("cohere_embed_v3")),
+        ReindexBatchSizer.estimatedDocumentBytes(semantic, mappingWith("cohere_embed_v3"), 0),
         documentBytes(1024));
   }
 
@@ -67,8 +70,24 @@ public class ReindexBatchSizerTest {
   public void aMappedModelMissingFromTheConfigurationAddsNothing() {
     assertEquals(
         ReindexBatchSizer.estimatedDocumentBytes(
-            semantic(Map.of()), mappingWith("cohere_embed_v3")),
+            semantic(Map.of()), mappingWith("cohere_embed_v3"), 0),
         0L);
+  }
+
+  @Test
+  public void theAssumedChunkCountReplacesTheWorstCase() {
+    assertEquals(
+        ReindexBatchSizer.estimatedDocumentBytes(
+            semantic(Map.of("cohere_embed_v3", 1024)), mappingWith("cohere_embed_v3"), 100),
+        documentBytes(100, 1024));
+  }
+
+  @Test
+  public void noAssumedChunkCountAssumesTheWorstCase() {
+    assertEquals(
+        ReindexBatchSizer.estimatedDocumentBytes(
+            semantic(Map.of("cohere_embed_v3", 1024)), mappingWith("cohere_embed_v3"), 0),
+        documentBytes(ReindexBatchSizer.WORST_CASE_CHUNKS, 1024));
   }
 
   @Test
@@ -106,8 +125,31 @@ public class ReindexBatchSizerTest {
 
   @Test
   public void aRetryHalvesTheBatchDownToTheFloor() {
-    assertEquals(ReindexBatchSizer.reduced(100, 10), 50);
-    assertEquals(ReindexBatchSizer.reduced(15, 10), 10);
-    assertEquals(ReindexBatchSizer.reduced(10, 10), 10);
+    assertEquals(ReindexBatchSizer.reduced(100, 10, 5000), 50);
+    assertEquals(ReindexBatchSizer.reduced(15, 10, 5000), 10);
+    assertEquals(ReindexBatchSizer.reduced(10, 10, 5000), 10);
+  }
+
+  @Test
+  public void aRetryNeverGrowsPastTheConfiguredSize() {
+    assertEquals(ReindexBatchSizer.reduced(5, 10, 5), 5);
+    assertEquals(ReindexBatchSizer.reduced(8, 10, 8), 8);
+  }
+
+  @Test
+  public void aRetryAfterLostBulksHalvesTheAttemptNotTheConfiguredSize() {
+    // The attempt ran at 40; halving the configured 5000 would enlarge the retry.
+    assertEquals(ReindexBatchSizer.retryBatchSize(40, true, 10, 5000), 20);
+  }
+
+  @Test
+  public void aRetryAfterAStallKeepsTheAttemptSize() {
+    assertEquals(ReindexBatchSizer.retryBatchSize(40, false, 10, 5000), 40);
+  }
+
+  @Test
+  public void aRetryKeepsAtLeastOneDocument() {
+    assertEquals(ReindexBatchSizer.reduced(1, 0, 5000), 1);
+    assertEquals(ReindexBatchSizer.reduced(1, 10, 0), 1);
   }
 }

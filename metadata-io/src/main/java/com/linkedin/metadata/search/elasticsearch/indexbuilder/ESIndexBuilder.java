@@ -121,6 +121,7 @@ public class ESIndexBuilder {
   static final String METRIC_PREFIX = "datahub.es.reindex";
   static final String OPERATION_TYPE = "esReindex";
   static final String PHASE_POLL = "poll";
+  static final String REINDEX_BATCH_SIZE_KEY = "batchSize";
 
   //  this setting is not allowed to change as of now in AOS:
   // https://docs.aws.amazon.com/opensearch-service/latest/developerguide/supported-operations.html
@@ -1411,8 +1412,11 @@ public class ESIndexBuilder {
 
       Map<String, Object> latestReindexInfo = new HashMap<>(reindexInfo);
       int reindexCount = 1;
-      // Sized on the first retry only, so a reindex that never retries does not look up mappings.
-      Integer retryBatchSize = null;
+      // The batch size of the running task. Absent when the caller did not submit it (a resumed
+      // run), in which case it is sized on the first retry only, so a reindex that never retries
+      // does not look up mappings.
+      Integer attemptBatchSize =
+          reindexInfo.get(REINDEX_BATCH_SIZE_KEY) instanceof Integer recorded ? recorded : null;
       int count = 0;
       // The active ES task id changes each time we re-submit on stall; track it so status lookups
       // and diagnostics always reference the reindex that is currently running.
@@ -1571,21 +1575,26 @@ public class ESIndexBuilder {
                     : String.format("no progress for %d minutes", noProgressRetryMinutes),
                 activeTaskId,
                 taskLookup);
-            if (retryBatchSize == null) {
-              retryBatchSize = reindexBatchSizeFor(opContext, destIndex, targetShards);
+            if (attemptBatchSize == null) {
+              attemptBatchSize = reindexBatchSizeFor(opContext, destIndex, targetShards);
             }
+            // A task that finished with documents missing most often lost whole bulks to the
+            // node's indexing-pressure limit. Resubmitting at the same size fails the same way.
+            attemptBatchSize =
+                ReindexBatchSizer.retryBatchSize(
+                    attemptBatchSize,
+                    completedButShort,
+                    getReindexBatchMinSize(),
+                    getReindexBatchSize());
             if (completedButShort) {
-              // A task that finished with documents missing most often lost whole bulks to the
-              // node's indexing-pressure limit. Resubmitting at the same size fails the same way.
-              retryBatchSize = ReindexBatchSizer.reduced(retryBatchSize, getReindexBatchMinSize());
-              log.warn("Reindex retry for {} uses batch size {}", sourceIndex, retryBatchSize);
+              log.warn("Reindex retry for {} uses batch size {}", sourceIndex, attemptBatchSize);
             }
             latestReindexInfo =
                 submitReindex(
                     opContext,
                     new String[] {sourceIndex},
                     destIndex,
-                    retryBatchSize,
+                    attemptBatchSize,
                     null,
                     null,
                     targetShards);
@@ -2186,7 +2195,9 @@ public class ESIndexBuilder {
               .orElse(Map.of());
       final long documentBytes =
           ReindexBatchSizer.estimatedDocumentBytes(
-              config.getEntityIndex().getSemanticSearch(), destinationMappings);
+              config.getEntityIndex().getSemanticSearch(),
+              destinationMappings,
+              getReindexBatchAssumedChunks());
       final int batchSize =
           ReindexBatchSizer.batchSize(
               configured,
@@ -3298,6 +3309,9 @@ public class ESIndexBuilder {
             .build();
     String reindexTask = searchClient.submitReindexTask(opContext, reindexRequest, requestOptions);
     reindexInfo.put("taskId", reindexTask);
+    // A retry halves the size this attempt ran with; sizing it again would lose that when the
+    // destination mapping cannot be read.
+    reindexInfo.put(REINDEX_BATCH_SIZE_KEY, lBatchSize);
     return reindexInfo;
   }
 

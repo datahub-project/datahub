@@ -14,8 +14,8 @@ import javax.annotation.Nonnull;
  * <p>A reindex batch is a document count, but what a node rejects is bytes. Documents that carry
  * embedding vectors are large and vary widely, so the size is bounded from the configuration: the
  * largest model the destination maps, an assumed chunk count, and about {@link
- * #BYTES_PER_VECTOR_VALUE} bytes of JSON per vector value. The stored documents are not measured.
- * The bound is a worst case, so a batch that still fails is shrunk by the retry back-off.
+ * #BYTES_PER_VECTOR_VALUE} bytes of JSON per vector value. The stored documents are not measured,
+ * so a batch that still fails is shrunk by the retry back-off.
  */
 final class ReindexBatchSizer {
 
@@ -25,18 +25,21 @@ final class ReindexBatchSizer {
   /** Everything in a document that is not a vector. */
   static final long BASE_DOCUMENT_BYTES = 32L * 1024;
 
-  /** Chunks, each with its own vector, a document is assumed to carry. */
-  static final int ASSUMED_CHUNKS = 200;
+  /** Chunks, each with its own vector, assumed when no chunk count is configured. */
+  static final int WORST_CASE_CHUNKS = 200;
 
   private ReindexBatchSizer() {}
 
   /**
-   * Worst-case bytes of one document in the destination, or 0 when it cannot hold vectors. A
-   * destination holds one model's vectors per document, so the largest mapped model bounds it.
+   * Estimated bytes of one document in the destination, or 0 when it cannot hold vectors. A
+   * destination holds one model's vectors per document, so the largest mapped model bounds it. The
+   * document is assumed to carry {@code assumedChunks} vectors; 0 assumes {@link
+   * #WORST_CASE_CHUNKS}.
    */
   static long estimatedDocumentBytes(
       @Nonnull SemanticSearchConfiguration semanticSearch,
-      @Nonnull Map<String, Object> destinationMappings) {
+      @Nonnull Map<String, Object> destinationMappings,
+      int assumedChunks) {
     Map<String, ModelEmbeddingConfig> models = semanticSearch.getModels();
     if (models == null) {
       return 0;
@@ -51,7 +54,8 @@ final class ReindexBatchSizer {
     if (largestDimension == 0) {
       return 0;
     }
-    return BASE_DOCUMENT_BYTES + ASSUMED_CHUNKS * largestDimension * BYTES_PER_VECTOR_VALUE;
+    long chunks = assumedChunks > 0 ? assumedChunks : WORST_CASE_CHUNKS;
+    return BASE_DOCUMENT_BYTES + chunks * largestDimension * BYTES_PER_VECTOR_VALUE;
   }
 
   /**
@@ -73,9 +77,25 @@ final class ReindexBatchSizer {
     return (int) Math.max(floor, Math.min(configuredBatchSize, fitting));
   }
 
-  /** Half the batch, for a retry after a bulk that did not fit. */
-  static int reduced(int batchSize, int minBatchSize) {
-    return Math.max(Math.max(1, minBatchSize), batchSize / 2);
+  /**
+   * Half the batch, for a retry after a bulk that did not fit, with the same floor as {@link
+   * #batchSize}: a floor above the configured batch would grow the retry past what was configured.
+   */
+  static int reduced(int batchSize, int minBatchSize, int configuredBatchSize) {
+    long floor = Math.min(Math.max(1, minBatchSize), Math.max(1, configuredBatchSize));
+    return (int) Math.max(floor, batchSize / 2);
+  }
+
+  /**
+   * The batch for resubmitting a reindex whose last task ran with {@code attemptBatchSize}: half of
+   * it when that task lost bulks, the same size when it only stalled. Never larger than the attempt
+   * it replaces.
+   */
+  static int retryBatchSize(
+      int attemptBatchSize, boolean lostBulks, int minBatchSize, int configuredBatchSize) {
+    return lostBulks
+        ? reduced(attemptBatchSize, minBatchSize, configuredBatchSize)
+        : attemptBatchSize;
   }
 
   @Nonnull
