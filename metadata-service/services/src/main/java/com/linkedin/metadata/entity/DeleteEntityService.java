@@ -443,8 +443,8 @@ public class DeleteEntityService {
    * {@link #deleteReferencesTo(OperationContext, Urn, boolean)} with the graph references taken
    * from {@code graphReferrers} instead of the graph as it is now. An empty list removes no graph
    * references: the caller already removed them, and the key delete has dropped the edges, so
-   * scrolling again would find none. Referrers that depend on {@code urn} keep their reference:
-   * the hard delete deletes them ({@link HardDeleteService}), never this pass.
+   * scrolling again would find none. Referrers that depend on {@code urn} keep their reference: the
+   * hard delete deletes them ({@link HardDeleteService}), never this pass.
    *
    * @param graphReferrers the graph references to remove; null reads them from the graph
    */

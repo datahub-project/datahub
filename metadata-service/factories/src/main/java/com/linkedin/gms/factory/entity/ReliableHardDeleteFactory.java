@@ -51,8 +51,7 @@ public class ReliableHardDeleteFactory {
       final ObjectProvider<HardDeleteDispatcher> dispatcher,
       @Value("${hardDelete.graph-reference-cleanup-limit:100}")
           final int graphReferenceCleanupLimit,
-      @Value("${hardDelete.graph-reference-over-limit:SKIP}")
-          final String graphReferenceOverLimit,
+      @Value("${hardDelete.graph-reference-over-limit:SKIP}") final String graphReferenceOverLimit,
       final ObjectProvider<DependentEntityCleanup> dependentCleanups) {
     final HardDeleteDispatcher resolvedDispatcher = dispatcher.getIfAvailable();
     if (resolvedDispatcher != null) {

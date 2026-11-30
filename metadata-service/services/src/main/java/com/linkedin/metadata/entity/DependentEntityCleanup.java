@@ -6,8 +6,8 @@ import java.util.Collection;
 import javax.annotation.Nonnull;
 
 /**
- * Takes part in deleting the entities that depend on a hard-deleted entity (those that name it in
- * a field marked {@code deleteWithDestination}). {@link HardDeleteService} uses every bean of this
+ * Takes part in deleting the entities that depend on a hard-deleted entity (those that name it in a
+ * field marked {@code deleteWithDestination}). {@link HardDeleteService} uses every bean of this
  * type; there may be none.
  */
 public interface DependentEntityCleanup {

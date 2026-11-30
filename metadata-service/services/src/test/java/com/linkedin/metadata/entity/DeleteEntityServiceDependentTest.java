@@ -97,8 +97,8 @@ import org.testng.annotations.Test;
  * is hard-deleted, the assertion is hard-deleted after it, instead of having the reference
  * stripped, which would leave an assertion of nothing. The real {@link HardDeleteService} and
  * {@link DeleteEntityService} run against entities faked in memory: deleting one removes it, so a
- * later read finds it gone. Graph edges only change when a test changes them, as the graph lags
- * the key delete.
+ * later read finds it gone. Graph edges only change when a test changes them, as the graph lags the
+ * key delete.
  */
 public class DeleteEntityServiceDependentTest {
   private static final Urn DATASET = UrnUtils.toDatasetUrn("hive", "db.asserted", "PROD");
@@ -594,9 +594,9 @@ public class DeleteEntityServiceDependentTest {
   }
 
   /**
-   * The dataset is re-created under the same urn (as ingestion does, with its assertions) while
-   * its assertions are being deleted: the pass stops before the next one, which now belongs to the
-   * new dataset, and the delete does not fail. Catches a target checked once per pass.
+   * The dataset is re-created under the same urn (as ingestion does, with its assertions) while its
+   * assertions are being deleted: the pass stops before the next one, which now belongs to the new
+   * dataset, and the delete does not fail. Catches a target checked once per pass.
    */
   @Test
   public void aTargetReCreatedDuringThePassStopsItWithoutFailing() {
@@ -620,9 +620,9 @@ public class DeleteEntityServiceDependentTest {
   }
 
   /**
-   * Deleting a dependent removes the references other entities hold to it, as any hard delete
-   * with its references does: a data contract that includes the assertion no longer names it, and
-   * keeps the assertion it still has. Catches a dependent deleted by key only, leaving the contract
+   * Deleting a dependent removes the references other entities hold to it, as any hard delete with
+   * its references does: a data contract that includes the assertion no longer names it, and keeps
+   * the assertion it still has. Catches a dependent deleted by key only, leaving the contract
    * pointing at nothing.
    */
   @Test
@@ -680,9 +680,9 @@ public class DeleteEntityServiceDependentTest {
   }
 
   /**
-   * The switch off, every hard delete is the one before the change: no dependent is looked for
-   * (no graph read of the flagged relationship, no cleanup asked) or deleted. Catches an entry
-   * point that reads or deletes dependents without asking the switch.
+   * The switch off, every hard delete is the one before the change: no dependent is looked for (no
+   * graph read of the flagged relationship, no cleanup asked) or deleted. Catches an entry point
+   * that reads or deletes dependents without asking the switch.
    */
   @Test(dataProvider = "entryPoints")
   public void withTheSwitchOffNoDeleteLooksForOrDeletesADependent(

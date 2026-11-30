@@ -629,8 +629,8 @@ public class HardDeleteService {
    *
    * @param atLeast the graph is read until this many are found ({@link #overRequestLimit()} inside
    *     a request, which only needs to know whether there are more than its limit); {@link
-   *     Integer#MAX_VALUE} reads every page; once the graph and index give this many, no
-   *     cleanup is asked
+   *     Integer#MAX_VALUE} reads every page; once the graph and index give this many, no cleanup is
+   *     asked
    */
   @Nonnull
   private List<Urn> dependentCandidates(
@@ -745,14 +745,21 @@ public class HardDeleteService {
     }
     if (!candidates.isEmpty()) {
       log.info(
-          "Deleted {} entities that depended on {}, of {} found", deleted, target, candidates.size());
+          "Deleted {} entities that depended on {}, of {} found",
+          deleted,
+          target,
+          candidates.size());
     }
   }
 
   @Nonnull
   private static List<String> timeseriesAspectNames(
       @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
-    return opContext.getEntityRegistry().getEntitySpec(urn.getEntityType()).getAspectSpecs().stream()
+    return opContext
+        .getEntityRegistry()
+        .getEntitySpec(urn.getEntityType())
+        .getAspectSpecs()
+        .stream()
         .filter(AspectSpec::isTimeseries)
         .map(AspectSpec::getName)
         .collect(Collectors.toList());
