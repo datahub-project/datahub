@@ -906,7 +906,12 @@ class SupersetSource(StatefulIngestionSourceBase):
                 name for name in [database_name, schema_name, table_name] if name
             )
             if with_instance:
-                return self.gen_dataset_urn(dataset_name)
+                return make_dataset_urn_with_platform_instance(
+                    platform=platform,
+                    name=dataset_name,
+                    platform_instance=self.config.platform_instance,
+                    env=self.config.env,
+                )
             return make_dataset_urn(
                 platform=platform,
                 name=dataset_name,
@@ -1932,14 +1937,6 @@ class SupersetSource(StatefulIngestionSourceBase):
             fields=column_fields + metric_fields,
         )
         return schema_metadata
-
-    def gen_dataset_urn(self, datahub_dataset_name: str) -> str:
-        return make_dataset_urn_with_platform_instance(
-            platform=self.platform,
-            name=datahub_dataset_name,
-            platform_instance=self.config.platform_instance,
-            env=self.config.env,
-        )
 
     def _apply_database_alias_to_urn(self, urn: str) -> str:
         """Apply database_alias mapping to transform database names in URNs.

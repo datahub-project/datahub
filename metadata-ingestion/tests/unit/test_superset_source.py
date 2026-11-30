@@ -3108,6 +3108,7 @@ class TestDataPlatformInstanceAspect:
                 "my_instance", "my_instance.my_database.public.my_table", id="set"
             ),
             pytest.param(None, "my_database.public.my_table", id="unset"),
+            pytest.param("", "my_database.public.my_table", id="empty"),
         ],
     )
     def test_instance_reaches_superset_dataset_urns_only(

@@ -4,7 +4,7 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 #### Platform instance
 
-If you ingest from more than one Preset workspace, set `platform_instance` to keep them apart. Dashboards, charts and datasets then get the instance in their URNs and in a `dataPlatformInstance` aspect, so DataHub's Navigate panel lists each workspace under its own instance instead of "Default".
+If you ingest from more than one Preset workspace, set `platform_instance` to keep them apart. Dashboards, charts and datasets then get the instance in their URNs and in a `dataPlatformInstance` aspect, so DataHub's Navigate panel lists each workspace under its own instance instead of "Default". If you already set `platform_instance`, your dataset URNs change; follow the migration steps in `breaking-changes.md` before you upgrade.
 
 ```yml
 source:

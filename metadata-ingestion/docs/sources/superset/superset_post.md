@@ -27,6 +27,8 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 If you ingest from more than one Superset deployment, set `platform_instance` to keep them apart. Dashboards, charts and datasets then get the instance in their URNs and in a `dataPlatformInstance` aspect, so DataHub's Navigate panel lists each deployment under its own instance instead of "Default".
 
+Setting `platform_instance` on an existing recipe changes dataset URNs, and datasets ingested under the old URNs remain in DataHub. Follow the migration steps in `breaking-changes.md` before you change the value.
+
 ```yml
 source:
   type: superset
