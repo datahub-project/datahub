@@ -128,6 +128,23 @@ public class MatchedFieldsTest {
   }
 
   /**
+   * A phrase inside a longer query has the one-word synonyms of its equivalence line, as the
+   * synonym graph matches it there. A word of a multi-word synonym still does not match alone.
+   */
+  @Test
+  public void testSynonymsOfAPhraseInsideTheQueryMatch() {
+    assertEquals(
+        names(
+            new MatchedFields("data platform team", 3)
+                .find(Map.of("name", "dataplatform"), List.of("name"))),
+        List.of("name"));
+    assertTrue(
+        new MatchedFields("dataplatform team", 3)
+            .find(Map.of("name", "data"), List.of("name"))
+            .isEmpty());
+  }
+
+  /**
    * Across the paths that report one name, a typed match is reported ahead of a synonym-only one.
    * Typed matches on several paths of a name are all kept.
    */
@@ -226,6 +243,34 @@ public class MatchedFieldsTest {
     List<MatchedField> part =
         new MatchedFields("customers report", 3).find(source, List.of("fieldPaths"));
     assertEquals(part.get(0).getValue(), "customer_id");
+  }
+
+  /**
+   * A stored word also matches by the words inside it at a change from lower to upper case, as the
+   * index analyzers split it. A capitalized word and an acronym stay whole there, and a query word
+   * stays whole, as the search analyzers keep it.
+   */
+  @Test
+  public void testStoredCamelCaseWordsMatchByTheirParts() {
+    Map<String, Object> source = Map.of("name", "stgOrders");
+    assertEquals(
+        names(new MatchedFields("orders", 0).find(source, List.of("name"))), List.of("name"));
+    // stg and staging are one equivalence line in the synonym file
+    assertEquals(
+        names(new MatchedFields("staging", 0).find(source, List.of("name"))), List.of("name"));
+    List<MatchEvidence> evidence =
+        new MatchedFields("daily orders", 0).explain(source, List.of("name"), Map.of());
+    assertEquals(evidence.get(0).query(), "orders");
+    assertTrue(
+        new MatchedFields("ample", 0).find(Map.of("name", "Sample"), List.of("name")).isEmpty());
+    assertTrue(
+        new MatchedFields("parser", 0)
+            .find(Map.of("name", "XMLParser"), List.of("name"))
+            .isEmpty());
+    assertTrue(
+        new MatchedFields("stgOrders", 0)
+            .find(Map.of("name", "orders"), List.of("name"))
+            .isEmpty());
   }
 
   /**

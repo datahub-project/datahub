@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
@@ -22,6 +23,7 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  * {@code customer}.
  */
 public final class SearchTemplateSynonyms {
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
   private static volatile Map<String, List<String>> installed;
 
   private SearchTemplateSynonyms() {}
@@ -48,7 +50,7 @@ public final class SearchTemplateSynonyms {
   /** Other members of the equivalence class for the query and for each of its tokens. */
   @Nonnull
   public static List<String> expansions(@Nonnull String query) {
-    String text = query.toLowerCase(Locale.ROOT).trim();
+    String text = normalize(query);
     if (text.isEmpty()) {
       return List.of();
     }
@@ -68,7 +70,7 @@ public final class SearchTemplateSynonyms {
    */
   @Nonnull
   public static List<String> wholeQuery(@Nonnull String query) {
-    String text = query.toLowerCase(Locale.ROOT).trim();
+    String text = normalize(query);
     if (text.isEmpty()) {
       return List.of();
     }
@@ -76,6 +78,32 @@ public final class SearchTemplateSynonyms {
     addOthers(found, text);
     found.remove(text);
     return List.copyOf(found);
+  }
+
+  /**
+   * Other members of the equivalence class of each term of two or more words that the query holds
+   * as consecutive words, as the analyzers' synonym graph matches {@code data platform} inside
+   * {@code data platform team}. Each such term is looked for in the query, rather than each run of
+   * the query's words in the catalog, so a long query costs one scan per term.
+   */
+  @Nonnull
+  public static List<String> phrases(@Nonnull String query) {
+    String text = " " + normalize(query) + " ";
+    Set<String> found = new LinkedHashSet<>();
+    current()
+        .forEach(
+            (term, others) -> {
+              if (term.indexOf(' ') > 0 && text.contains(" " + term + " ")) {
+                found.addAll(others);
+              }
+            });
+    return List.copyOf(found);
+  }
+
+  /** Lower case, with each run of whitespace one space, as the analyzers split the words. */
+  @Nonnull
+  private static String normalize(@Nonnull String query) {
+    return WHITESPACE.matcher(query.toLowerCase(Locale.ROOT).trim()).replaceAll(" ");
   }
 
   private static void addOthers(Set<String> found, String term) {

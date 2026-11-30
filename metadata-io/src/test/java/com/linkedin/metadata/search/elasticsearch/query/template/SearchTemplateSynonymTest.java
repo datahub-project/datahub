@@ -69,6 +69,18 @@ public class SearchTemplateSynonymTest {
         "{{#exactSynonyms}}{ \"term\": { \"name\": \"{{synonym}}\" } }{{/exactSynonyms}}");
   }
 
+  /** Repeated whitespace inside the query reads as one space, as the analyzers split words. */
+  @Test
+  public void testRepeatedSpacesInsideTheQueryFindTheSamePhrase() {
+    List<String> phrase = SearchTemplateSynonyms.wholeQuery("data platform");
+    assertFalse(phrase.isEmpty());
+    assertEquals(SearchTemplateSynonyms.wholeQuery("Data  platform"), phrase);
+    assertEquals(SearchTemplateSynonyms.wholeQuery(" data \t platform "), phrase);
+    assertEquals(
+        SearchTemplateSynonyms.expansions("data  platform"),
+        SearchTemplateSynonyms.expansions("data platform"));
+  }
+
   @Test
   public void testEmptySynonymListRendersNoClauses() {
     String template = "{{#synonymQueries}}{{.}}{{/synonymQueries}}";

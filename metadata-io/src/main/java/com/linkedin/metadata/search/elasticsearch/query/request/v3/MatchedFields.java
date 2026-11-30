@@ -38,12 +38,13 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * would cost every write. A field matches when one of its words stems to the same word as a word of
  * the query, as the shared fields' {@code stemmed} subfields do, or starts with the last word of
  * the query, as their phrase prefix does; an identifier such as {@code customer_id} also matches by
- * its parts, as the analyzers index them. A one-word synonym of the query or of one of its words,
- * from the equivalence lines of the synonym files, matches a word with the same stem, but a field
- * reports it only when no typed word matched that field. This is best effort: multi-word synonyms
- * and explicit synonym rules are not applied, words are split on what is not a letter, a digit or
- * an underscore even when a main tokenizer is configured, and as on V2 only the first matching
- * value of a field is reported.
+ * its parts, and a stored word such as {@code stgOrders} by the words inside it at a change from
+ * lower to upper case, as the index analyzers keep them. A one-word synonym of the query, of one of
+ * its words, or of a phrase inside it such as {@code data platform}, from the equivalence lines of
+ * the synonym files, matches a word with the same stem, but a field reports it only when no typed
+ * word matched that field. This is best effort: multi-word synonyms and explicit synonym rules are
+ * not applied, words are split on what is not a letter, a digit or an underscore even when a main
+ * tokenizer is configured, and as on V2 only the first matching value of a field is reported.
  *
  * <p>One instance serves one query, for the hits of one response, from one thread.
  */
@@ -94,11 +95,15 @@ public final class MatchedFields {
     }
     this.queryStems =
         queryWords.stream().flatMap(List::stream).map(this::stem).collect(Collectors.toSet());
-    // The analyzers expand synonyms, so a document that holds a synonym matched the query. A
-    // multi-word synonym matches only as a phrase, which this word scan cannot check, so it is left
-    // out rather than matching each of its words alone.
+    // The analyzers expand synonyms, so a document that holds a synonym matched the query. Their
+    // synonym graph also matches a phrase inside a longer query. A multi-word synonym matches only
+    // as a phrase, which this word scan cannot check, so it is left out rather than matching each
+    // of its words alone.
+    final String foldedQuery = String.join(" ", foldedWords);
+    final List<String> synonyms = new ArrayList<>(SearchTemplateSynonyms.expansions(foldedQuery));
+    synonyms.addAll(SearchTemplateSynonyms.phrases(foldedQuery));
     final Set<String> synonymStems = new HashSet<>();
-    for (String synonym : SearchTemplateSynonyms.expansions(String.join(" ", foldedWords))) {
+    for (String synonym : synonyms) {
       final Matcher synonymWords = WORD.matcher(synonym);
       final List<String> words = new ArrayList<>();
       while (synonymWords.find()) {
@@ -273,7 +278,7 @@ public final class MatchedFields {
   private String queryWord(@Nonnull final String text) {
     final Matcher matcher = WORD.matcher(text);
     while (matcher.find()) {
-      for (String form : forms(matcher.group())) {
+      for (String form : valueForms(matcher.group())) {
         if (lastQueryForms.stream().anyMatch(form::startsWith) && !queryTokens.isEmpty()) {
           return queryTokens.get(queryTokens.size() - 1);
         }
@@ -330,7 +335,7 @@ public final class MatchedFields {
   private int firstMatch(@Nonnull final String text) {
     final Matcher matcher = WORD.matcher(text);
     while (matcher.find()) {
-      for (String form : forms(matcher.group())) {
+      for (String form : valueForms(matcher.group())) {
         if (lastQueryForms.stream().anyMatch(form::startsWith) || queryStems.contains(stem(form))) {
           return matcher.start();
         }
@@ -343,7 +348,7 @@ public final class MatchedFields {
   private int firstSynonymMatch(@Nonnull final String text) {
     final Matcher matcher = WORD.matcher(text);
     while (matcher.find()) {
-      for (String form : forms(matcher.group())) {
+      for (String form : valueForms(matcher.group())) {
         if (synonymStems.contains(stem(form))) {
           return matcher.start();
         }
@@ -374,20 +379,70 @@ public final class MatchedFields {
   }
 
   /**
+   * The forms the index analyzers keep of one word of a stored value: those of the word and of each
+   * word inside it. The search analyzers do not split a word, so a query word has only {@link
+   * #forms}.
+   */
+  @Nonnull
+  private List<String> valueForms(@Nonnull final String word) {
+    final List<String> forms = forms(word);
+    for (String part : camelParts(word)) {
+      for (String form : forms(part)) {
+        if (!forms.contains(form)) {
+          forms.add(form);
+        }
+      }
+    }
+    return forms;
+  }
+
+  /**
+   * The words inside a word as the index analyzers' camel-case filter splits it after ASCII
+   * folding: before an upper-case letter that follows a lower-case one, so {@code stgOrders} holds
+   * {@code stg} and {@code Orders}. A capitalized word such as {@code Sample}, an acronym such as
+   * {@code XMLParser}, and a case change after a digit or an underscore, as in {@code v2Orders},
+   * stay whole. Empty when the word does not split.
+   */
+  @Nonnull
+  private static List<String> camelParts(@Nonnull final String word) {
+    final String folded = asciiFold(word);
+    final List<String> parts = new ArrayList<>();
+    int start = 0;
+    // By UTF-16 unit, as the filter reads a word, so a letter outside the BMP never splits
+    for (int i = 1; i < folded.length(); i++) {
+      if (Character.getType(folded.charAt(i - 1)) == Character.LOWERCASE_LETTER
+          && Character.getType(folded.charAt(i)) == Character.UPPERCASE_LETTER) {
+        parts.add(folded.substring(start, i));
+        start = i;
+      }
+    }
+    if (parts.isEmpty()) {
+      return List.of();
+    }
+    parts.add(folded.substring(start));
+    return parts;
+  }
+
+  /**
    * Folds a word as the analyzers do: ASCII folding, which keeps combining marks, then lower case
    * one code point at a time.
    */
   @Nonnull
   private static String fold(@Nonnull final String word) {
-    final char[] chars = word.toCharArray();
-    // A character folds to at most four
-    final char[] folded = new char[chars.length * 4];
-    final int length = ASCIIFoldingFilter.foldToASCII(chars, 0, folded, 0, chars.length);
-    return new String(folded, 0, length)
+    return asciiFold(word)
         .codePoints()
         .map(Character::toLowerCase)
         .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
         .toString();
+  }
+
+  @Nonnull
+  private static String asciiFold(@Nonnull final String word) {
+    final char[] chars = word.toCharArray();
+    // A character folds to at most four
+    final char[] folded = new char[chars.length * 4];
+    final int length = ASCIIFoldingFilter.foldToASCII(chars, 0, folded, 0, chars.length);
+    return new String(folded, 0, length);
   }
 
   private boolean isKept(@Nonnull final String word) {
