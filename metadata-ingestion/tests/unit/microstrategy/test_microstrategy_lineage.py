@@ -2331,3 +2331,19 @@ def test_fact_uniqueness_is_checked_per_fact() -> None:
         f"urn:li:schemaField:({orders},amount)",
         f"urn:li:schemaField:({returns},amount)",
     ]
+
+
+def test_model_lineage_skips_a_table_with_a_database_but_no_schema() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(platform="snowflake", env="PROD", database="DB")
+    table: Dict[str, object] = {
+        "physicalTable": {"tableName": "orders"},
+        "facts": [
+            {"information": {"objectId": "fact-1"}, "expression": {"text": "AMOUNT"}}
+        ],
+        "attributes": [],
+    }
+
+    index = extractor.model_lineage_index_from_tables([table], lambda _: context)
+
+    assert index.fact_field_urns(["fact-1"]) == []

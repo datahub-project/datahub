@@ -820,7 +820,12 @@ class MicroStrategyClient:
             except MicroStrategyAPIError as error:
                 if error.status_code != HTTPStatus.BAD_REQUEST:
                     raise
-                self._visualization_limit_rejected.set()
+            # Some server versions reject the limit. Only a retry that succeeds
+            # without it shows the limit was the cause; then the rest of the run
+            # skips the failing call. A 400 for a bad key fails both ways.
+            payload = self._get_json(path, project_id=project_id)
+            self._visualization_limit_rejected.set()
+            return payload
         return self._get_json(path, project_id=project_id)
 
     def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
