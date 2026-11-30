@@ -248,6 +248,17 @@ public class SearchTemplateRenderTest {
     assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1));
   }
 
+  /** Write checks parse the multi-word branch of nameOnly, so a malformed one is rejected. */
+  @Test
+  public void testWriteChecksRejectAMalformedMultiWordBranchOfNameOnly() {
+    SearchTemplateProperties dangling =
+        template(
+            "NameOnlyDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
   @Test
   public void testBoostListRendersOneWeightAndCannotBeSpoofed() {
     SearchTemplateProperties weighted = template("Viewer", "{ \"match_all\": {} }");
