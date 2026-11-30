@@ -1054,6 +1054,16 @@ def _detail_for_names(
     return None
 
 
+def _details_for_names(
+    mapping: DatasourcePlatformMapping, *names: Optional[str]
+) -> List[ConnectionPlatformConfig]:
+    return [
+        detail
+        for name in names
+        if (detail := _detail_for_names(mapping, name)) is not None
+    ]
+
+
 def datasource_for_model_table(
     table: Dict[str, object],
     datasources: List[Datasource],
@@ -1086,7 +1096,8 @@ def warehouse_context_from_datasource(
     env: str,
     mapping: DatasourcePlatformMapping = None,
 ) -> Optional[WarehouseLineageContext]:
-    detail = _detail_for_names(mapping, datasource.connection_name, datasource.name)
+    details = _details_for_names(mapping, datasource.connection_name, datasource.name)
+    detail = details[0] if details else None
     platform = (
         detail.platform if detail and detail.platform else None
     ) or datahub_platform_for_datasource(datasource)
@@ -1096,9 +1107,12 @@ def warehouse_context_from_datasource(
         platform=platform,
         env=(detail.env if detail and detail.env else env),
         platform_instance=detail.platform_instance if detail else None,
+        # The connection-keyed entry wins, but a datasource-keyed entry can
+        # still supply defaults the connection entry leaves unset.
         database=datasource.database_name
-        or (detail.default_database if detail else None),
-        schema=datasource.schema_name or (detail.default_schema if detail else None),
+        or next((d.default_database for d in details if d.default_database), None),
+        schema=datasource.schema_name
+        or next((d.default_schema for d in details if d.default_schema), None),
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase if detail else True
         ),
