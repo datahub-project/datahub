@@ -1,7 +1,7 @@
 import React from 'react';
 
+import { Editor } from '@app/sharedV2/editor/Editor';
 import { Alert } from '@src/alchemy-components';
-import { Editor } from '@src/alchemy-components/components/Editor/Editor';
 
 import { Post } from '@types';
 

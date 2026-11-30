@@ -1,5 +1,5 @@
 import { LegendItem, LegendLabel, LegendOrdinal } from '@visx/legend';
-import { ScaleOrdinal } from 'd3-scale/src/ordinal';
+import type { ScaleOrdinal } from 'd3-scale';
 import React from 'react';
 import styled from 'styled-components';
 

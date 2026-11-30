@@ -25,6 +25,7 @@ export * from './components/Dropdown';
 export * from './components/EditableText';
 export * from './components/FileDragAndDropArea';
 export * from './components/FileNode';
+export * from './components/FilterBar';
 export * from './components/Form';
 export * from './components/GraphCard';
 export * from './components/Heading';

@@ -10,7 +10,11 @@ import DeprecatedIcon from '@images/deprecated-status.svg?react';
 export class DeprecationRenderer implements FilterRenderer {
     field = 'deprecated';
 
-    render = (props: FilterRenderProps) => <DeprecationFilter {...props} icon={this.icon()} />;
+    get name() {
+        return i18next.t('search:filters.deprecation.title');
+    }
+
+    render = (props: FilterRenderProps) => <DeprecationFilter {...props} />;
 
     icon = () => <DeprecatedIcon />;
 

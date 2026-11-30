@@ -6,6 +6,8 @@ import { Heading } from '@components/components/Heading';
 import { Link } from '@components/components/Link';
 import { Text } from '@components/components/Text';
 
+import { DATAHUB_GITHUB_URL } from '@app/sharedV2/constants';
+
 import dataHubLogo from '@images/datahublogo.png';
 
 const Section = styled.div`
@@ -61,7 +63,7 @@ const resources = [
     {
         /* untranslated-text */
         label: 'DataHub GitHub',
-        path: 'https://github.com/datahub-project/datahub',
+        path: DATAHUB_GITHUB_URL,
         shouldOpenInNewTab: true,
     },
 ];
@@ -75,7 +77,7 @@ export const ErrorSection = (): JSX.Element => {
         <Section>
             <div>
                 <TitleSection>
-                    <Logo src={themeLogo} alt={themeConfig.content.title} />
+                    <Logo src={themeLogo} alt="" />
                     <TitleText type="span" size="xl" weight="semiBold" color="textSecondary">
                         {themeConfig.content.title}
                     </TitleText>

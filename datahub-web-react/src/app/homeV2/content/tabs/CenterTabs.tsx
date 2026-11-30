@@ -1,10 +1,11 @@
-import { Skeleton, Tabs } from '@components';
+import { Skeleton } from '@components';
 import React, { useContext, useState } from 'react';
 import styled from 'styled-components';
 
 import { DEFAULT_TAB } from '@app/homeV2/content/tabs/tabs';
 import { useGetActiveTabs } from '@app/homeV2/content/tabs/useGetVisibleTabs';
 import OnboardingContext from '@app/onboarding/OnboardingContext';
+import { Tabs } from '@app/sharedV2/tabs/Tabs';
 import { useAppConfig } from '@app/useAppConfig';
 import { useShowNavBarRedesign } from '@src/app/useShowNavBarRedesign';
 

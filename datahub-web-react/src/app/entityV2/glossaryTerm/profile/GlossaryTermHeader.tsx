@@ -4,8 +4,8 @@ import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { AvatarsGroup } from '@app/sharedV2/avatar';
-import { safeUrl } from '@app/sharedV2/urlUtils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
+import { safeUrl } from '@utils/urlUtils';
 
 const VerticalStack = styled.div`
     display: inline-flex;

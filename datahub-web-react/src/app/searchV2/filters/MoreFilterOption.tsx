@@ -1,31 +1,19 @@
 import { Icon, OverflowText } from '@components';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
-import React, { useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import styled from 'styled-components';
 
-import { IconWrapper } from '@app/searchV2/filters/SearchFilterView';
 import { MoreFilterOptionLabel } from '@app/searchV2/filters/styledComponents';
 import { FilterPredicate } from '@app/searchV2/filters/types';
 import useSearchFilterDropdown from '@app/searchV2/filters/useSearchFilterDropdown';
-import { getFilterDropdownIcon, useElementDimensions, useFilterDisplayName } from '@app/searchV2/filters/utils';
+import { useElementDimensions, useFilterDisplayName } from '@app/searchV2/filters/utils';
 import ValueSelector from '@app/searchV2/filters/value/ValueSelector';
 
 import { FacetFilterInput, FacetMetadata } from '@types';
 
-const IconNameWrapper = styled.span`
-    display: flex;
-    align-items: center;
-    overflow: hidden;
-`;
-
-const DisplayName = styled(OverflowText)`
+const OptionDisplayName = styled(OverflowText)`
     white-space: nowrap;
-`;
-
-const StyledValueSelector = styled(ValueSelector)<{ width: number; height: number; isElementOutsideWindow: boolean }>`
-    position: absolute;
-    top: -${(props) => props.height}px;
-    ${(props) => (props.isElementOutsideWindow ? 'right' : 'left')}: ${(props) => props.width}px;
+    color: inherit;
 `;
 
 interface Props {
@@ -42,9 +30,17 @@ export default function MoreFilterOption({ filter, filterPredicates, activeFilte
         onChangeFilters,
     });
     const displayName = useFilterDisplayName(filter);
-    const filterIcon = getFilterDropdownIcon(filter.field);
     const labelRef = useRef<HTMLDivElement>(null);
-    const elementDimensions = useElementDimensions(labelRef);
+    const { width, height, isElementOutsideWindow } = useElementDimensions(labelRef);
+
+    const menuStyle = useMemo(
+        () => ({
+            top: -height,
+            left: isElementOutsideWindow ? undefined : width,
+            right: isElementOutsideWindow ? width : undefined,
+        }),
+        [width, height, isElementOutsideWindow],
+    );
 
     const onChangeFilterValues = (currentFilterPredicate: FilterPredicate, newValues) => {
         if (currentFilterPredicate.values !== newValues) {
@@ -57,27 +53,25 @@ export default function MoreFilterOption({ filter, filterPredicates, activeFilte
     ) as FilterPredicate;
 
     return (
-        <StyledValueSelector
+        <ValueSelector
             field={currentFilterPredicate?.field}
             values={currentFilterPredicate?.values}
             defaultOptions={finalAggregations}
             onChangeValues={(newValues) => onChangeFilterValues(currentFilterPredicate, newValues)}
             manuallyUpdateFilters={manuallyUpdateFilters}
-            {...elementDimensions}
+            menuStyle={menuStyle}
+            isRenderedInSubMenu
         >
             <MoreFilterOptionLabel
                 $isActive={!!numActiveFilters}
                 data-testid={`more-filter-${displayName?.replace(/\s/g, '-')}`}
                 ref={labelRef}
             >
-                <IconNameWrapper>
-                    {filterIcon && <IconWrapper>{filterIcon}</IconWrapper>}
-                    <DisplayName tooltip={displayName} tooltipPlacement="left" showArrow={false}>
-                        {displayName} {numActiveFilters ? `(${numActiveFilters}) ` : ''}
-                    </DisplayName>
-                </IconNameWrapper>
+                <OptionDisplayName tooltip={displayName} tooltipPlacement="left" showArrow={false}>
+                    {displayName} {numActiveFilters ? `(${numActiveFilters}) ` : ''}
+                </OptionDisplayName>
                 <Icon icon={CaretRight} size="sm" />
             </MoreFilterOptionLabel>
-        </StyledValueSelector>
+        </ValueSelector>
     );
 }

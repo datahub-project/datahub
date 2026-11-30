@@ -126,7 +126,7 @@ describe('SchemaTable metadata cells across the two loading phases', () => {
         await waitFor(() => expect(screen.getByTestId('schema-field-user_id')).toBeInTheDocument());
         expect(rowOrder()).toEqual(['schema-field-user_id', 'schema-field-user_name']);
 
-        // Ascending by name (already the fixture order), then descending, via the Name column's sort toggle.
+        // Ascending by name (already the fixture order), then descending.
         const nameHeader = screen.getByTestId('sort-fieldPath');
         fireEvent.click(nameHeader);
         await waitFor(() => expect(rowOrder()).toEqual(['schema-field-user_id', 'schema-field-user_name']));

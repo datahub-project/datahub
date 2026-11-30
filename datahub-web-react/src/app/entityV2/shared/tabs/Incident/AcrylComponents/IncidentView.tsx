@@ -25,14 +25,14 @@ import {
     Text,
 } from '@app/entityV2/shared/tabs/Incident/AcrylComponents/styledComponents';
 import { getOnOpenAssertionLink } from '@app/entityV2/shared/tabs/Incident/hooks';
-import { IncidentTableRow } from '@app/entityV2/shared/tabs/Incident/types';
+import { IncidentTableRow, TimelineContentDetails } from '@app/entityV2/shared/tabs/Incident/types';
 import { getAssigneeNamesWithAvatarUrl } from '@app/entityV2/shared/tabs/Incident/utils';
+import { IncidentPriorityLabel } from '@app/sharedV2/incidentPriorityLabel';
+import { IncidentStagePill } from '@app/sharedV2/incidentStagePill';
+import { getCapitalizeWord } from '@app/sharedV2/textUtil';
 import { Avatar, Icon } from '@src/alchemy-components';
 import { IconLabel } from '@src/alchemy-components/components/IconLabel';
 import { IconType } from '@src/alchemy-components/components/IconLabel/types';
-import { IncidentPriorityLabel } from '@src/alchemy-components/components/IncidentPriorityLabel';
-import { IncidentStagePill } from '@src/alchemy-components/components/IncidentStagePill';
-import { getCapitalizeWord } from '@src/alchemy-components/components/IncidentStagePill/utils';
 import { EntityLinkList } from '@src/app/homeV2/reference/sections/EntityLinkList';
 import { useEntityRegistry } from '@src/app/useEntityRegistry';
 import { useGetEntitiesLazyQuery } from '@src/graphql/entity.generated';
@@ -116,7 +116,7 @@ export const IncidentView = ({ incident }: { incident: IncidentTableRow }) => {
     }, [resolvedAssignees]);
 
     const navigateToUser = (user) => {
-        history.push(`${entityRegistry.getEntityUrl(EntityType.CorpUser, user.urn)}`);
+        history.push(`${entityRegistry.getEntityUrl(user.type || EntityType.CorpUser, user.urn)}`);
     };
 
     const renderAvatar = (assignee) => {
@@ -136,8 +136,9 @@ export const IncidentView = ({ incident }: { incident: IncidentTableRow }) => {
         });
     };
 
-    const renderActivities = (() => {
-        const baseActivity = {
+    const renderActivities = ((): TimelineContentDetails[] => {
+        const baseActivity: TimelineContentDetails = {
+            key: 'raised',
             actor: incidentCreator,
             action: INCIDENT_STATE_TO_ACTIVITY.RAISED,
             time: incident?.creator?.time,
@@ -148,6 +149,7 @@ export const IncidentView = ({ incident }: { incident: IncidentTableRow }) => {
             return [
                 baseActivity,
                 {
+                    key: 'resolved',
                     actor: incidentResolver,
                     action: INCIDENT_STATE_TO_ACTIVITY.RESOLVED,
                     time: incident?.lastUpdated?.time,
@@ -201,7 +203,9 @@ export const IncidentView = ({ incident }: { incident: IncidentTableRow }) => {
             </DetailsSection>
             <DetailsSection>
                 <DetailsLabel>{t('field.assigneesLabel')}</DetailsLabel>
-                <ListContainer>{renderAssignees(getAssigneeNamesWithAvatarUrl(incident?.assignees))}</ListContainer>
+                <ListContainer>
+                    {renderAssignees(getAssigneeNamesWithAvatarUrl(incident?.assignees, entityRegistry))}
+                </ListContainer>
             </DetailsSection>
             <DetailsSection>
                 <DetailsLabel>{t('field.linkedAssetsLabel')}</DetailsLabel>

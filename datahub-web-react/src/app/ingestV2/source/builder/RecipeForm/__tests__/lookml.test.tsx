@@ -1,5 +1,5 @@
+import { Form } from '@components';
 import { render, screen } from '@testing-library/react';
-import { Form } from 'antd';
 import React from 'react';
 
 import { FieldType } from '@app/ingestV2/source/builder/RecipeForm/common';

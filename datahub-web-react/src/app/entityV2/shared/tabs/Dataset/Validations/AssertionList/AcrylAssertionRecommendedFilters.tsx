@@ -45,12 +45,14 @@ export const AcrylAssertionRecommendedFilters: React.FC<AcrylAssertionRecommende
     };
 
     useEffect(() => {
-        const transformedAppliedFilters = appliedFilters.map((filter) => filter.name);
         const newVisibleFilters = filters.filter(
             (filter: FilterItem) =>
                 filter.category !== 'column' &&
                 filter.category !== 'tags' &&
-                (filter.count || transformedAppliedFilters.includes(filter.name)),
+                (filter.count ||
+                    appliedFilters.some(
+                        (applied) => applied.name === filter.name && applied.category === filter.category,
+                    )),
         );
         setVisibleFilters(newVisibleFilters);
     }, [filters, appliedFilters]);
@@ -60,6 +62,11 @@ export const AcrylAssertionRecommendedFilters: React.FC<AcrylAssertionRecommende
                 <Pill
                     key={`${filter.category}-${filter.name}`}
                     label={`${filter.displayName} (${filter.count})`}
+                    labelNode={
+                        <>
+                            <span>{filter.displayName}</span> ({filter.count})
+                        </>
+                    }
                     variant={isFilterApplied(filter) ? 'filled' : 'outline'}
                     color={isFilterApplied(filter) ? 'primary' : 'gray'}
                     clickable

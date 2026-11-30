@@ -131,7 +131,8 @@ export const DomainsList = () => {
             urn: domain.urn,
             name: displayName,
             entities: totalEntitiesText,
-            ownership: domain.ownership,
+            // The list query selects a subset of Ownership; the owners column only reads that subset.
+            ownership: domain.ownership as Maybe<Ownership>,
             url,
             domain: domain as Domain,
         };

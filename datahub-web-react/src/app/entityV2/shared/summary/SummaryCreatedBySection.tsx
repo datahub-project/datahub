@@ -6,7 +6,7 @@ import styled from 'styled-components';
 import ActorPill from '@app/sharedV2/owners/ActorPill';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
-import { OwnerType } from '@types';
+import { Maybe, OwnerType } from '@types';
 
 const StyledTitle = styled(Heading).attrs({ type: 'h3', size: 'md', weight: 'bold', color: 'text' })`
     display: flex;
@@ -24,9 +24,9 @@ const SectionContainer = styled.div`
     flex-direction: column;
 `;
 
-interface Props {
-    owner: OwnerType;
-}
+type Props = {
+    owner: Pick<OwnerType, 'type'> & { editableProperties?: Maybe<{ pictureLink?: Maybe<string> }> };
+};
 
 export default function SummaryCreatedBySection({ owner }: Props) {
     // This section shows ownership.owners[0], which is not the entity's creator — DataHub records no
@@ -43,7 +43,7 @@ export default function SummaryCreatedBySection({ owner }: Props) {
                 <SectionContainer>
                     <StyledTitle>{t('owner')}</StyledTitle>
                     <Details>
-                        <ActorPill actor={owner} />
+                        <ActorPill actor={owner as OwnerType} />
                     </Details>
                 </SectionContainer>
             )}

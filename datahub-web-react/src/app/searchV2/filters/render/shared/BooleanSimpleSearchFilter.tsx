@@ -20,11 +20,10 @@ const Title = styled.div`
     cursor: pointer;
 `;
 
-const CheckboxRow = styled.div`
-    display: inline-flex;
+const OptionRow = styled.div`
+    display: flex;
     align-items: center;
     gap: 8px;
-    margin-right: 8px;
     cursor: pointer;
 `;
 
@@ -64,10 +63,12 @@ export const BooleanSimpleSearchFilter = ({
                 )}
             </Title>
             {areFiltersVisible && (
-                <CheckboxRow onClick={onSelect}>
-                    <Checkbox isChecked={isSelected} onCheckboxChange={onSelect} />
+                // The whole row selects, as antd's Checkbox label did. The box stops its own click from
+                // reaching the row, so it doesn't toggle twice.
+                <OptionRow onClick={onSelect}>
+                    <Checkbox isChecked={isSelected} onCheckboxChange={onSelect} aria-label={option} size="xs" />
                     <SearchFilterLabel field={title} value={option} count={count} />
-                </CheckboxRow>
+                </OptionRow>
             )}
         </SearchFilterWrapper>
     );

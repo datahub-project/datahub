@@ -6,11 +6,6 @@ import { downgradeV2FieldPath } from '@app/lineageV3/utils/downgradeV2FieldPath'
 
 import { PlatformSchema, SchemaField } from '@types';
 
-// Structurally compatible with antd's `SorterResult`, so table callers can pass either sort state shape.
-export type FieldSortState = {
-    order?: 'ascend' | 'descend' | null;
-};
-
 export function filterKeyFieldPath(showKeySchema: boolean | undefined, field: SchemaField) {
     if (showKeySchema === undefined) return true;
     return field.fieldPath.indexOf(KEY_SCHEMA_PREFIX) > -1 ? showKeySchema : !showKeySchema;
@@ -149,45 +144,3 @@ export function getRawSchema(schema: PlatformSchema | undefined | null, showKeyS
 
 // we need to calculate excluding collapsed fields because Antd table expects
 // an indexToScroll to only counting based on visible fields
-export function findIndexOfFieldPathExcludingCollapsedFields(
-    fieldPath: string,
-    expandedRows: Set<string>,
-    rows: Array<ExtendedSchemaFields>,
-    sorter: FieldSortState | undefined,
-    compareFn: ((a: any, b: any) => number) | undefined,
-) {
-    let index = 0; // This will keep track of the index across recursive calls
-
-    function search(shadowedRows) {
-        let sortedRows = shadowedRows;
-        if (sorter?.order === 'ascend') {
-            sortedRows = shadowedRows.toSorted(compareFn);
-        } else if (sorter?.order === 'descend') {
-            sortedRows = shadowedRows.toSorted(compareFn).toReversed();
-        }
-
-        // eslint-disable-next-line no-restricted-syntax
-        for (const row of sortedRows) {
-            // eslint-disable-next) {
-            // Check if the current row's ID matches the ID we're looking for
-            if (row.fieldPath === fieldPath) {
-                return index;
-            }
-            index++; // Increment index for the current row
-
-            // Check if current row is expanded and has children
-            if (expandedRows.has(row.fieldPath) && row.children && row.children.length) {
-                const foundIndex = search(row.children); // Recursively search children
-                if (foundIndex !== -1) {
-                    // If found in children, return the found index
-                    return foundIndex;
-                }
-            }
-        }
-        // Return -1 if the ID was not found in this branch
-        return -1;
-    }
-
-    // Start the recursive search
-    return search(rows);
-}

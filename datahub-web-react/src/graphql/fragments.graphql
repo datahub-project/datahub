@@ -140,34 +140,8 @@ fragment glossaryNode on GlossaryNode {
         termsCount
         nodesCount
     }
-    children: relationships(input: { types: ["IsPartOf"], direction: INCOMING, start: 0, count: 1000 }) {
+    children: relationships(input: { types: ["IsPartOf"], direction: INCOMING, start: 0, count: 0 }) {
         total
-        relationships {
-            type
-            entity {
-                ... on GlossaryTerm {
-                    urn
-                    name
-                    type
-                    hierarchicalName
-                    properties {
-                        name
-                        description
-                    }
-                }
-                ... on GlossaryNode {
-                    urn
-                    type
-                    properties {
-                        name
-                        description
-                    }
-                    displayProperties {
-                        ...displayPropertiesFields
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1516,8 +1490,10 @@ fragment browsePathV2Fields on BrowsePathV2 {
 fragment entityDisplayNameFields on Entity {
     urn
     type
-    ... on Dataset {
+    ... on HasName {
         name
+    }
+    ... on Dataset {
         properties {
             name
             qualifiedName
@@ -1548,7 +1524,6 @@ fragment entityDisplayNameFields on Entity {
         }
     }
     ... on CorpGroup {
-        name
         info {
             displayName
         }
@@ -1599,21 +1574,6 @@ fragment entityDisplayNameFields on Entity {
             name
         }
     }
-    ... on MLFeatureTable {
-        name
-    }
-    ... on MLFeature {
-        name
-    }
-    ... on MLPrimaryKey {
-        name
-    }
-    ... on MLModel {
-        name
-    }
-    ... on MLModelGroup {
-        name
-    }
     ... on Tag {
         name
         properties {
@@ -1642,6 +1602,38 @@ fragment entityDisplayNameFields on Entity {
     ... on Api {
         properties {
             name
+        }
+    }
+    ... on Role {
+        properties {
+            name
+        }
+    }
+    ... on BusinessAttribute {
+        properties {
+            name
+        }
+    }
+    ... on Metric {
+        id
+        info {
+            name
+        }
+    }
+    ... on SemanticModel {
+        id
+        info {
+            name
+        }
+    }
+    ... on MLModel {
+        properties {
+            propertiesName: name
+        }
+    }
+    ... on MLModelGroup {
+        properties {
+            propertiesName: name
         }
     }
     ... on DataPlatformInstance {
@@ -1945,6 +1937,7 @@ fragment entityPrivileges on EntityPrivileges {
     canEditLineage
     canEditDomains
     canEditDataProducts
+    canManageDataProducts
     canEditTags
     canEditGlossaryTerms
     canEditDescription
@@ -1957,6 +1950,7 @@ fragment entityPrivileges on EntityPrivileges {
     canEditSchemaFieldTags
     canEditSchemaFieldGlossaryTerms
     canEditSchemaFieldDescription
+    canEditSchemaFieldProperties
     canViewQueries
     canEditQueries
     canEditEmbed

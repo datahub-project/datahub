@@ -1,4 +1,4 @@
-import { Button, Checkbox, Text } from '@components';
+import { Button, Checkbox, Pill } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import React, { useState } from 'react';
@@ -9,7 +9,6 @@ import ParentEntities from '@app/searchV2/filters/ParentEntities';
 import { Label } from '@app/searchV2/filters/styledComponents';
 import { FilterOptionType } from '@app/searchV2/filters/types';
 import {
-    FilterEntityIcon,
     getFilterIconAndLabel,
     getParentEntities,
     isAnyOptionSelected,
@@ -19,43 +18,37 @@ import {
     DOMAINS_FILTER_NAME,
     ENTITY_SUB_TYPE_FILTER_NAME,
     MAX_COUNT_VAL,
-    TAGS_FILTER_NAME,
     TYPE_NAMES_FILTER_NAME,
 } from '@app/searchV2/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
-import TagPill from '@app/sharedV2/tags/TagPill';
+import { EntitySelectOption } from '@app/sharedV2/select/EntitySelectOption';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
-import { Entity, EntityType, Tag } from '@types';
+import { Entity, EntityType } from '@types';
 
 const FilterOptionWrapper = styled.div<{ addPadding?: boolean }>`
     display: flex;
     align-items: center;
     border-radius: 8px;
-    margin: 0px 4px;
-
-    ${(props) => props.addPadding && 'padding-left: 16px;'}
-    &:hover {
-        background-color: ${(props) => props.theme.colors.bgSurface};
-    }
-`;
-
-const OptionRow = styled.div`
-    padding: 12px;
-    width: 100%;
-    height: 100%;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 14px;
+    padding: 8px 4px;
+    gap: 4px;
     cursor: pointer;
+    font-size: 14px;
+
+    ${(props) => props.addPadding && 'padding-left: 24px;'}
+
+    &:hover {
+        background-color: ${(props) => props.theme.colors.bgHover};
+    }
 `;
 
 const CheckboxContent = styled.div`
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px;
+    overflow: hidden;
+    flex: 1;
 `;
 
 export const TagColor = styled.span<{ color: string; colorHash?: string | null }>`
@@ -66,13 +59,9 @@ export const TagColor = styled.span<{ color: string; colorHash?: string | null }
     margin-right: 3px;
 `;
 
-const CountText = styled(Text)`
-    margin-left: 6px;
-`;
-
 const LabelCountWrapper = styled.div`
     display: flex;
-    align-items: baseline;
+    align-items: center;
 `;
 
 const ArrowButton = styled(Button)`
@@ -108,21 +97,17 @@ export default function FilterOption({
     const [areChildrenVisible, setAreChildrenVisible] = useState(true);
     const { field, value, count, entity } = filterOption;
     const entityRegistry = useEntityRegistry();
-    const { icon, label } = getFilterIconAndLabel(
-        field,
-        value,
-        entityRegistry,
-        entity || null,
-        14,
-        filterOption.displayName,
-    );
+    const { label } = getFilterIconAndLabel(field, value, entityRegistry, entity || null, 14, filterOption.displayName);
     const showParentEntityPath = field === DOMAINS_FILTER_NAME && entity?.type === EntityType.Domain;
     const isSubTypeFilter = field === TYPE_NAMES_FILTER_NAME;
-    const isTagOption = field === TAGS_FILTER_NAME && entity?.type === EntityType.Tag;
     const parentEntities: Entity[] = getParentEntities(entity as Entity) || [];
+    const isSelected = isFilterOptionSelected(selectedFilterOptions, value);
+    const isIndeterminate = isAnyOptionSelected(
+        selectedFilterOptions,
+        nestedOptions?.map((o) => o.value),
+    );
 
     const getCountText = () => {
-        // only entity type filters return 10,000 max aggs
         return count === MAX_COUNT_VAL && field === ENTITY_SUB_TYPE_FILTER_NAME ? '10k+' : formatNumber(count);
     };
 
@@ -130,7 +115,6 @@ export default function FilterOption({
         if (isFilterOptionSelected(selectedFilterOptions, value)) {
             setSelectedFilterOptions(selectedFilterOptions.filter((option) => option.value !== value));
         } else {
-            // if selecting parent filter, remove nested filter values
             const filteredSelectedOptions = selectedFilterOptions.filter(
                 (o) => !nestedOptions?.some((nestedOption) => nestedOption.value === o.value),
             );
@@ -140,61 +124,48 @@ export default function FilterOption({
 
     return (
         <>
-            <FilterOptionWrapper addPadding={addPadding}>
-                <OptionRow onClick={updateFilterValues} data-testid={`filter-option-${label}`}>
-                    <Checkbox
-                        isChecked={isFilterOptionSelected(selectedFilterOptions, value)}
-                        // show indeterminate if a nested option is selected
-                        isIntermediate={isAnyOptionSelected(
-                            selectedFilterOptions,
-                            nestedOptions?.map((o) => o.value),
+            <FilterOptionWrapper addPadding={addPadding} onClick={updateFilterValues}>
+                <CheckboxContent>
+                    <LabelWrapper className="test-label">
+                        {!showParentEntityPath && parentEntities.length > 0 && (
+                            <ParentWrapper>
+                                <ParentEntities parentEntities={parentEntities} />
+                            </ParentWrapper>
                         )}
-                        onCheckboxChange={updateFilterValues}
-                    />
-                    <CheckboxContent>
-                        {!isTagOption && <FilterEntityIcon field={field} entity={entity} icon={icon} />}
-                        <LabelWrapper className="test-label">
-                            {!showParentEntityPath && parentEntities.length > 0 && (
-                                <ParentWrapper>
-                                    <ParentEntities parentEntities={parentEntities} />
-                                </ParentWrapper>
+                        <LabelCountWrapper>
+                            {filterOption.entity ? (
+                                <EntitySelectOption entity={filterOption.entity} />
+                            ) : (
+                                <Label style={{ maxWidth: 150 }}>
+                                    {isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}
+                                </Label>
                             )}
-                            <LabelCountWrapper>
-                                {isTagOption ? (
-                                    <TagPill
-                                        name={String(label)}
-                                        color={(entity as Tag).properties?.colorHex}
-                                        colorHash={entity?.urn}
-                                        size="sm"
-                                    />
-                                ) : (
-                                    <Label tooltip={label} showArrow={false}>
-                                        {isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}
-                                    </Label>
-                                )}
-                                {includeCount && (
-                                    <CountText type="span" size="sm" color="textSecondary">
-                                        {getCountText()}
-                                    </CountText>
-                                )}
-                                {nestedOptions && nestedOptions.length > 0 && (
-                                    <ArrowButton
-                                        variant="text"
-                                        color="gray"
-                                        size="xs"
-                                        isCircle
-                                        icon={{ icon: areChildrenVisible ? CaretDown : CaretUp, size: 'sm' }}
-                                        onClick={(e) => {
-                                            // The row toggles the filter on click; the arrow only expands children.
-                                            e.stopPropagation();
-                                            setAreChildrenVisible(!areChildrenVisible);
-                                        }}
-                                    />
-                                )}
-                            </LabelCountWrapper>
-                        </LabelWrapper>
-                    </CheckboxContent>
-                </OptionRow>
+                            {nestedOptions && nestedOptions.length > 0 && (
+                                <ArrowButton
+                                    variant="text"
+                                    color="gray"
+                                    size="xs"
+                                    isCircle
+                                    icon={{ icon: areChildrenVisible ? CaretDown : CaretUp, size: 'sm' }}
+                                    onClick={(e) => {
+                                        // The row toggles the filter on click; the arrow only expands children.
+                                        e.stopPropagation();
+                                        setAreChildrenVisible(!areChildrenVisible);
+                                    }}
+                                />
+                            )}
+                        </LabelCountWrapper>
+                    </LabelWrapper>
+                </CheckboxContent>
+                {includeCount && <Pill label={getCountText()} size="xs" variant="filled" color="gray" />}
+                <Checkbox
+                    isChecked={isSelected}
+                    isIntermediate={isIndeterminate}
+                    onCheckboxChange={() => updateFilterValues()}
+                    dataTestId={`filter-option-${label}`}
+                    aria-label={typeof label === 'string' ? label : filterOption.displayName || value}
+                    size="xs"
+                />
             </FilterOptionWrapper>
             {areChildrenVisible && (
                 <>

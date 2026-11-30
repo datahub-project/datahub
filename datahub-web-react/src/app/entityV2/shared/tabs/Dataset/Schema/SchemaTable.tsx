@@ -1,24 +1,26 @@
-import { Table } from '@components';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
 import { useDebounce } from 'react-use';
 import styled from 'styled-components';
 
-import { Column, SortState, SortingState, TableHandle } from '@components/components/Table/types';
+import { Table } from '@components/components/Table';
+import { Column, SortingState, TableSortState, TableTreeDataProps } from '@components/components/Table/types';
+import { getSortedData } from '@components/components/Table/utils';
 
 import useSchemaTitleRenderer from '@app/entityV2/dataset/profile/schema/utils/schemaTitleRenderer';
 import useSchemaTypeRenderer from '@app/entityV2/dataset/profile/schema/utils/schemaTypeRenderer';
 import translateFieldPath from '@app/entityV2/dataset/profile/schema/utils/translateFieldPath';
 import { ExtendedSchemaFields } from '@app/entityV2/dataset/profile/schema/utils/types';
 import { hasNestedSchemaRows } from '@app/entityV2/dataset/profile/schema/utils/utils';
-import ExpandIcon from '@app/entityV2/shared/tabs/Dataset/Schema/components/ExpandIcon';
+import SchemaFieldDepthBadge from '@app/entityV2/shared/tabs/Dataset/Schema/components/SchemaFieldDepthBadge';
 import SchemaFieldDrawer from '@app/entityV2/shared/tabs/Dataset/Schema/components/SchemaFieldDrawer/SchemaFieldDrawer';
 import {
     MetadataStatus,
     renderMetadataCell as renderMetadataCellFor,
 } from '@app/entityV2/shared/tabs/Dataset/Schema/metadataStatus';
 import useKeyboardControls from '@app/entityV2/shared/tabs/Dataset/Schema/useKeyboardControls';
+import { getFieldUsageCount } from '@app/entityV2/shared/tabs/Dataset/Schema/utils/statsUtil';
 import useBusinessAttributeRenderer from '@app/entityV2/shared/tabs/Dataset/Schema/utils/useBusinessAttributeRenderer';
 import useDescriptionRenderer from '@app/entityV2/shared/tabs/Dataset/Schema/utils/useDescriptionRenderer';
 import useEditableSchemaFieldInfoMaps from '@app/entityV2/shared/tabs/Dataset/Schema/utils/useEditableSchemaFieldInfoMaps';
@@ -34,106 +36,23 @@ import { useEntityData } from '@src/app/entityV2/shared/EntityContext';
 
 import { EditableSchemaMetadata, SchemaField, SchemaMetadata, UsageQueryResult } from '@types';
 
-const TableContainer = styled.div<{ isSearchActive: boolean; hasRowWithDepth: boolean }>`
-    overflow: inherit;
+const TableContainer = styled.div`
     height: inherit;
-
-    &&& tbody > tr {
-        background-color: ${(props) => props.theme.colors.bg};
-    }
-
-    &&& tbody > tr.expanded-child {
-        background-color: ${(props) => props.theme.colors.bgSurface};
-    }
-
-    &&& tbody > tr > td {
-        height: 45px;
-        padding-top: 0px;
-        padding-bottom: 0px;
-        background-color: inherit;
-        cursor: pointer;
-        overflow: visible;
-        white-space: normal;
-    }
-
-    /* The name cell holds the expand icon, which draws its own depth indentation. */
-    &&& tbody > tr > td[data-testid='fieldPath'] {
-        padding: 0px;
-        white-space: pre;
-    }
-
-    &&& tbody > tr > td[data-testid='description'] {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        max-width: 400px;
-    }
-
-    &&& .selected-row {
-        background: ${(props) => props.theme.colors.border} !important;
-    }
-
-    &&& .level-0 td .row-icon-container .row-icon {
-        ${(props) => (props.isSearchActive && props.hasRowWithDepth ? '' : `display: none;`)}
-    }
-
-    &&& .level-1 td .row-icon-container .row-icon {
-        ${(props) => (props.isSearchActive && props.hasRowWithDepth ? '' : `display: none;`)}
-    }
-
-    &&& tr.expanded-row td:first-of-type {
-        border-left: ${(props) =>
-            props.isSearchActive ? '4px solid transparent' : `4px solid ${props.theme.colors.bgSurfaceBrand}`};
-    }
-
-    &&& .expanded-child > td {
-        .depth-container {
-            background: ${(props) => props.theme.colors.bgSurfaceBrand};
-        }
-    }
+    overflow: hidden;
 `;
 
-/**
- * Column definitions keep the `render(value, record, index)` shape the schema cell renderers
- * (and the structured-property columns) are written against; `toTableColumn` adapts them.
- */
-type SchemaColumn = {
-    key: string;
-    title: React.ReactNode;
-    dataIndex?: string;
-    width?: number;
-    fixed?: 'left';
-    ellipsis?: boolean;
-    render?: (value: any, record: ExtendedSchemaFields, index: number) => React.ReactNode;
-    sorter?: (a: ExtendedSchemaFields, b: ExtendedSchemaFields) => number;
-};
-
-function toTableColumn({ render, dataIndex, width, ...column }: SchemaColumn): Column<ExtendedSchemaFields> {
-    return {
-        ...column,
-        dataIndex,
-        width: width !== undefined ? `${width}px` : undefined,
-        render: render ? (record, index) => render(dataIndex ? record[dataIndex] : record, record, index) : undefined,
-    };
-}
-
-/** Rows in display order: the (sorted) tree with collapsed children left out. */
-function flattenExpandedRows(rows: ExtendedSchemaFields[], expandedRows: Set<string>): ExtendedSchemaFields[] {
-    const visibleRows: ExtendedSchemaFields[] = [];
-    const visit = (data: ExtendedSchemaFields[]) => {
-        data.forEach((record) => {
-            visibleRows.push(record);
-            if (expandedRows.has(record.fieldPath) && record.children) visit(record.children);
-        });
-    };
-    visit(rows);
-    return visibleRows;
-}
+const NameCell = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+`;
 
 type Props = {
     rows: Array<ExtendedSchemaFields>;
     schemaMetadata: SchemaMetadata | undefined | null;
     editableSchemaMetadata?: EditableSchemaMetadata | null;
+    editedPrimaryKeys?: string[] | null;
     usageStats?: UsageQueryResult | null;
     expandedRowsFromFilter?: Set<string>;
     filterText?: string;
@@ -142,12 +61,6 @@ type Props = {
     setExpandedDrawerFieldPath: (path: string | null) => void;
     openTimelineDrawer?: boolean;
     setOpenTimelineDrawer?: any;
-    // Kept for callers; not used by the table itself.
-    // eslint-disable-next-line react/no-unused-prop-types
-    matches?: {
-        path: string;
-        index: number;
-    }[];
     refetch?: () => void;
     visibleColumns?: string[];
     /** Phase 2 (full metadata) state; drives skeleton / unavailable rendering of metadata cells. */
@@ -155,17 +68,23 @@ type Props = {
 };
 
 const EMPTY_SET: Set<string> = new Set();
+const NAME_COLUMN_WIDTH = '240px';
+const UNSORTED: TableSortState = { sortColumn: null, sortOrder: SortingState.ORIGINAL };
 const KEYBOARD_CONTROL_DEBOUNCE_MS = 50;
-const SCROLL_X = 'max-content';
-const CHILDREN_FIELD = 'children';
-// 45px cells plus the row border.
-const ESTIMATED_ROW_HEIGHT = 46;
-const VIRTUALIZED = { height: '100%', estimatedRowHeight: ESTIMATED_ROW_HEIGHT };
+// Virtualized rows are exactly this tall, matching the previous antd schema table.
+const SCHEMA_ROW_HEIGHT = 45;
+// A constant so the table's virtualized window keeps one scroll listener across renders. Schema cells
+// are heavy (descriptions, tags, properties), so only a few rows render beyond the viewport.
+const VIRTUALIZATION = { rowHeight: SCHEMA_ROW_HEIGHT, overscan: 5 };
+// Depth 0 and 1 are obvious from the indent; deeper rows (and every row while search flattens
+// the tree's context) get the depth badge.
+const MIN_DEPTH_FOR_BADGE = 2;
 
 export default function SchemaTable({
     rows,
     schemaMetadata,
     editableSchemaMetadata,
+    editedPrimaryKeys,
     usageStats,
     expandedRowsFromFilter = EMPTY_SET,
     filterText = '',
@@ -188,9 +107,8 @@ export default function SchemaTable({
         setExpandedDrawerFieldPath(null);
     }, [location.pathname, setExpandedDrawerFieldPath]);
 
-    const [sortState, setSortState] = useState<SortState | undefined>(undefined);
-
-    const [isSearchActive, setIsSearchActive] = useState<boolean>(false);
+    const [sortState, setSortState] = useState<TableSortState>(UNSORTED);
+    const isSearchActive = filterText !== '';
 
     const schemaFields = schemaMetadata ? schemaMetadata.fields : inputFields;
 
@@ -223,32 +141,43 @@ export default function SchemaTable({
     const extractFieldTagsInfo = useExtractFieldTagsInfo(editableSchemaMetadata, fieldInfoMaps);
     const extractFieldDescription = useExtractFieldDescriptionInfo(editableSchemaMetadata, fieldInfoMaps);
     const businessAttributeRenderer = useBusinessAttributeRenderer(filterText, false);
-    const schemaTitleRenderer = useSchemaTitleRenderer(entityUrn, schemaMetadata, filterText);
+    const schemaTitleRenderer = useSchemaTitleRenderer(entityUrn, schemaMetadata, editedPrimaryKeys, filterText);
     const schemaTypeRenderer = useSchemaTypeRenderer();
     const businessAttributesFlag = useBusinessAttributesFlag();
 
     const tableColumnStructuredProps = useGetTableColumnProperties(entityData?.platform?.urn);
     const structuredPropColumns = useGetStructuredPropColumns(tableColumnStructuredProps, metadataStatus);
 
+    const hasNestedRows = useMemo(() => hasNestedSchemaRows(rows), [rows]);
+
     const fieldColumn = useMemo(
-        (): SchemaColumn => ({
+        (): Column<ExtendedSchemaFields> => ({
             fixed: 'left',
-            width: 200,
+            width: NAME_COLUMN_WIDTH,
+            // Only the pinned Name column keeps a floor; the rest shrink so the last columns stay in view.
+            minWidth: NAME_COLUMN_WIDTH,
             title: tc('name'),
-            dataIndex: 'fieldPath',
             key: 'fieldPath',
-            render: schemaTitleRenderer,
+            render: (record) => {
+                const depth = record.depth ?? 0;
+                const showDepthBadge = depth >= MIN_DEPTH_FOR_BADGE || (isSearchActive && hasNestedRows);
+                return (
+                    <NameCell>
+                        {showDepthBadge && <SchemaFieldDepthBadge depth={depth} />}
+                        {schemaTitleRenderer(record.fieldPath, record)}
+                    </NameCell>
+                );
+            },
             sorter: (sourceA, sourceB) =>
                 translateFieldPath(sourceA.fieldPath).localeCompare(translateFieldPath(sourceB.fieldPath)),
         }),
-        [schemaTitleRenderer, tc],
+        [schemaTitleRenderer, tc, isSearchActive, hasNestedRows],
     );
 
     const typeColumn = useMemo(
-        (): SchemaColumn => ({
-            width: 100,
+        (): Column<ExtendedSchemaFields> => ({
+            width: '100px',
             title: tc('type'),
-            dataIndex: 'type',
             key: 'type',
             render: schemaTypeRenderer,
             sorter: (sourceA, sourceB) => sourceA.type.localeCompare(sourceB.type),
@@ -266,13 +195,12 @@ export default function SchemaTable({
     );
 
     const descriptionColumn = useMemo(
-        (): SchemaColumn => ({
-            ellipsis: true,
+        (): Column<ExtendedSchemaFields> => ({
+            width: '400px',
             title: tc('description'),
-            dataIndex: 'description',
             key: 'description',
-            render: (description, record, index) =>
-                renderMetadataCell(120, () => descriptionRender(description, record, index)),
+            render: (record) =>
+                renderMetadataCell(120, () => descriptionRender(record.description ?? undefined, record)),
             sorter: (sourceA, sourceB) =>
                 (extractFieldDescription(sourceA).sanitizedDescription ? 1 : 0) -
                 (extractFieldDescription(sourceB).sanitizedDescription ? 1 : 0),
@@ -281,12 +209,11 @@ export default function SchemaTable({
     );
 
     const tagColumn = useMemo(
-        (): SchemaColumn => ({
-            width: 100,
+        (): Column<ExtendedSchemaFields> => ({
+            width: '100px',
             title: tc('tags'),
-            dataIndex: 'globalTags',
             key: 'tag',
-            render: (tags, record) => renderMetadataCell(80, () => tagRenderer(tags, record)),
+            render: (record) => renderMetadataCell(80, () => tagRenderer(record.globalTags, record)),
             sorter: (sourceA, sourceB) =>
                 extractFieldTagsInfo(sourceA).numberOfTags - extractFieldTagsInfo(sourceB).numberOfTags,
         }),
@@ -294,12 +221,11 @@ export default function SchemaTable({
     );
 
     const termColumn = useMemo(
-        (): SchemaColumn => ({
-            width: 200,
+        (): Column<ExtendedSchemaFields> => ({
+            width: '200px',
             title: t('schemaTable.glossaryTermsColumn'),
-            dataIndex: 'globalTags',
             key: 'term',
-            render: (tags, record) => renderMetadataCell(80, () => termRenderer(tags, record)),
+            render: (record) => renderMetadataCell(80, () => termRenderer(record.globalTags, record)),
             sorter: (sourceA, sourceB) =>
                 extractFieldGlossaryTermsInfo(sourceA).numberOfTerms -
                 extractFieldGlossaryTermsInfo(sourceB).numberOfTerms,
@@ -308,50 +234,44 @@ export default function SchemaTable({
     );
 
     const businessAttributeColumn = useMemo(
-        (): SchemaColumn => ({
-            width: 150,
+        (): Column<ExtendedSchemaFields> => ({
+            width: '150px',
             title: t('schemaTable.businessAttributeColumn'),
-            dataIndex: 'businessAttribute',
             key: 'businessAttribute',
             render: businessAttributeRenderer,
         }),
         [businessAttributeRenderer, t],
     );
 
-    // Function to get the count of each usageStats fieldPath
-    const getCount = useCallback(
-        (fieldPath: any) => {
-            const data: any =
-                usageStats?.aggregations?.fields &&
-                usageStats?.aggregations?.fields?.find((field) => {
-                    return field?.fieldName === fieldPath;
-                });
-            return (data && data.count) ?? 0;
-        },
-        [usageStats],
-    );
-
     const usageColumn = useMemo(
-        (): SchemaColumn => ({
-            width: 100,
+        (): Column<ExtendedSchemaFields> => ({
+            width: '100px',
             title: t('schemaTable.statsColumn'),
-            dataIndex: 'fieldPath',
             key: 'usage',
-            render: usageStatsRenderer,
-            sorter: (sourceA, sourceB) => getCount(sourceA.fieldPath) - getCount(sourceB.fieldPath),
+            render: (record) => usageStatsRenderer(record.fieldPath),
+            sorter: (sourceA, sourceB) =>
+                getFieldUsageCount(usageStats, sourceA.fieldPath) - getFieldUsageCount(usageStats, sourceB.fieldPath),
         }),
-        [usageStatsRenderer, getCount, t],
+        [usageStatsRenderer, usageStats, t],
     );
 
-    const allColumns = useMemo(() => {
-        let columns: SchemaColumn[] = [fieldColumn, typeColumn, descriptionColumn, tagColumn, termColumn, usageColumn];
+    const tableColumns = useMemo(() => {
+        let columns: Column<ExtendedSchemaFields>[] = [
+            fieldColumn,
+            typeColumn,
+            descriptionColumn,
+            tagColumn,
+            termColumn,
+            usageColumn,
+        ];
 
         if (businessAttributesFlag) {
             columns = [...columns, businessAttributeColumn];
         }
 
-        if (structuredPropColumns) columns.splice(columns?.length - 1, 0, ...structuredPropColumns);
-        return columns.map(toTableColumn);
+        if (structuredPropColumns) columns.splice(columns.length - 1, 0, ...structuredPropColumns);
+        if (visibleColumns) columns = columns.filter((column) => visibleColumns.includes(column.key));
+        return columns;
     }, [
         fieldColumn,
         typeColumn,
@@ -362,112 +282,38 @@ export default function SchemaTable({
         usageColumn,
         structuredPropColumns,
         businessAttributesFlag,
+        visibleColumns,
     ]);
-
-    const finalColumns = useMemo(() => {
-        if (!visibleColumns) return allColumns;
-
-        return allColumns.filter((column) => visibleColumns.includes(column.key));
-    }, [allColumns, visibleColumns]);
 
     const [expandedRows, setExpandedRows] = useState<Set<string>>(new Set());
 
     useEffect(() => {
-        if (filterText === '') {
-            setIsSearchActive(false);
-        } else setIsSearchActive(true);
-    }, [filterText]);
-
-    useEffect(() => {
-        setExpandedRows((previousRows) => {
-            const finalRowsSet = new Set();
-            expandedRowsFromFilter.forEach((row) => finalRowsSet.add(row));
-            previousRows.forEach((row) => finalRowsSet.add(row));
-            return finalRowsSet as Set<string>;
-        });
+        setExpandedRows((previousRows) => new Set([...expandedRowsFromFilter, ...previousRows]));
     }, [expandedRowsFromFilter]);
 
-    const tableHandleRef = useRef<TableHandle>(null);
-
-    useDebounce(
-        () => {
-            if (!expandedDrawerFieldPath) return;
-            tableHandleRef.current?.scrollToRowKey(expandedDrawerFieldPath, { align: 'nearest', behavior: 'smooth' });
-            // only scroll to new row on arrow key, navigate from header click or initial load
-        },
-        KEYBOARD_CONTROL_DEBOUNCE_MS,
-        [expandedDrawerFieldPath, filterText, sortState],
-    );
-
-    const [shouldScrollToSelectedRow, setShouldScrollToSelectedRow] = useState(true);
-
-    // scroll to expanded field on page load (once its row is displayed, i.e. its parents are expanded)
-    useEffect(() => {
-        if (expandedDrawerFieldPath && shouldScrollToSelectedRow) {
-            if (tableHandleRef.current?.scrollToRowKey(expandedDrawerFieldPath)) {
-                setShouldScrollToSelectedRow(false);
-            }
-        }
-        /* eslint-disable-next-line react-hooks/exhaustive-deps */
-    }, [expandedRows, expandedDrawerFieldPath, finalColumns]);
-
-    // Pre-compute prefixes once per expandedRows change rather than inside the per-row callback.
-    // expandedRows.forEach inside rowClassName was O(expandedRows) × O(rows) on every render.
-    const expandedRowPrefixes = useMemo(() => Array.from(expandedRows).map((r) => `${r}.`), [expandedRows]);
-
-    const rowClassName = useCallback(
-        (record) => {
-            let className = '';
-
-            if (expandedDrawerFieldPath === record.fieldPath) {
-                className += 'selected-row';
-            }
-            if (expandedRows.has(record?.fieldPath)) {
-                className += ' expanded-row';
-            }
-            // Add different classes based on depth
-            if (record?.depth < 2) className += ` level-${record?.depth}`;
-            else className += ' level-n';
-
-            const path: string = record?.fieldPath?.toString();
-            if (expandedRowPrefixes.some((prefix) => path.startsWith(prefix))) {
-                className += ' expanded-child';
-            }
-
-            return className;
-        },
-        [expandedDrawerFieldPath, expandedRows, expandedRowPrefixes],
-    );
-
-    const hasSomeRowsWithDepthGreaterThanZero = useMemo(() => hasNestedSchemaRows(rows), [rows]);
-
-    const [schemaFieldDrawerFieldPath, setSchemaFieldDrawerFieldPath] = useState(expandedDrawerFieldPath);
-    useDebounce(() => setSchemaFieldDrawerFieldPath(expandedDrawerFieldPath), KEYBOARD_CONTROL_DEBOUNCE_MS, [
-        expandedDrawerFieldPath,
-    ]);
-
-    // The tree in the table's current sort order (children sorted within their parent); the
-    // table re-sorts on its own when rows are rebuilt (e.g. when Phase 2 metadata lands).
-    const [sortedRows, setSortedRows] = useState(rows);
-    const handleSortedDataChange = useCallback((sortedData: ExtendedSchemaFields[], state: SortState) => {
-        setSortedRows(sortedData);
-        setSortState(state.sortColumn && state.sortOrder !== SortingState.ORIGINAL ? state : undefined);
-    }, []);
-
-    const displayedRows = useMemo(
-        () => flattenExpandedRows(sortState ? sortedRows : rows, expandedRows),
-        [sortState, sortedRows, rows, expandedRows],
-    );
-
-    // useKeyboardControls scrolls through this when selection wraps around; it only ever asks
-    // for the first row (scrollToIndex(0)) or the last one (scrollTo(-1)).
-    const keyboardScroller = useMemo(
-        () => ({
-            scrollToIndex: (index: number) => tableHandleRef.current?.scrollToIndex(index),
-            scrollTo: () => tableHandleRef.current?.scrollToIndex(Number.MAX_SAFE_INTEGER),
+    // Memoized: whenever this object changes, the table re-sorts and re-flattens the whole field tree.
+    const treeData = useMemo(
+        (): TableTreeDataProps<ExtendedSchemaFields> => ({
+            getChildren: (field) => field.children,
+            expandedRowKeys: Array.from(expandedRows),
+            onExpandedRowsChange: (keys) => setExpandedRows(new Set(keys)),
         }),
-        [],
+        [expandedRows],
     );
+
+    // The rows on screen in table order (children sorted within their parent, like the table),
+    // so keyboard navigation and the drawer's previous/next follow what the user sees.
+    const displayedRows = useMemo(() => {
+        const visibleRows: ExtendedSchemaFields[] = [];
+        const collect = (fields: ExtendedSchemaFields[]) => {
+            getSortedData(tableColumns, fields, sortState.sortColumn, sortState.sortOrder).forEach((field) => {
+                visibleRows.push(field);
+                if (field.children && expandedRows.has(field.fieldPath)) collect(field.children);
+            });
+        };
+        collect(rows);
+        return visibleRows;
+    }, [rows, expandedRows, tableColumns, sortState]);
 
     const { selectPreviousField, selectNextField } = useKeyboardControls(
         displayedRows,
@@ -475,71 +321,42 @@ export default function SchemaTable({
         setExpandedDrawerFieldPath,
         expandedRows,
         setExpandedRows,
-        keyboardScroller,
     );
 
-    const expandedRowKeys = useMemo(() => Array.from(expandedRows), [expandedRows]);
+    const [schemaFieldDrawerFieldPath, setSchemaFieldDrawerFieldPath] = useState(expandedDrawerFieldPath);
+    useDebounce(() => setSchemaFieldDrawerFieldPath(expandedDrawerFieldPath), KEYBOARD_CONTROL_DEBOUNCE_MS, [
+        expandedDrawerFieldPath,
+    ]);
 
     return (
         <>
-            <TableContainer
-                isSearchActive={isSearchActive}
-                hasRowWithDepth={hasSomeRowsWithDepthGreaterThanZero}
-                data-testid="schema-table-container"
-            >
+            <TableContainer data-testid="schema-table-container">
                 <Table<ExtendedSchemaFields>
                     data-testid="schema-table"
-                    tableRef={tableHandleRef}
-                    virtualized={VIRTUALIZED}
-                    isBorderless
-                    scrollX={SCROLL_X}
-                    rowClassName={rowClassName}
-                    columns={finalColumns}
+                    columns={tableColumns}
                     data={rows}
                     rowKey="fieldPath"
-                    onSortedDataChange={handleSortedDataChange}
-                    focusedRowKey={null}
-                    expandable={{
-                        childrenColumnName: CHILDREN_FIELD,
-                        expandedRowKeys,
-                        expandIcon: ({ record, expanded, expandable, onExpand }) => (
-                            <ExpandIcon
-                                record={record}
-                                expanded={expanded}
-                                expandable={expandable}
-                                onExpand={onExpand}
-                            />
-                        ),
-                        onExpand: (expanded, record) => {
-                            if (expanded) {
-                                setExpandedRows((previousRows) => new Set(previousRows.add(record.fieldPath)));
-                            } else {
-                                setExpandedRows((previousRows) => {
-                                    previousRows.delete(record.fieldPath);
-                                    return new Set(previousRows);
-                                });
-                            }
-                        },
-                        indentSize: 0,
-                    }}
-                    onRowClick={(record) => {
-                        // shouldScrollToSelectedRow is meant for scrolling on page load, scrolling
-                        // on select for certain screen sizes causes weird UI bug
-                        setShouldScrollToSelectedRow(false);
+                    isScrollable
+                    maxHeight="100%"
+                    virtualization={VIRTUALIZATION}
+                    treeData={treeData}
+                    sortState={sortState}
+                    onSortChange={setSortState}
+                    focusedRowKey={expandedDrawerFieldPath}
+                    scrollToRowKey={expandedDrawerFieldPath}
+                    onRowClick={(record) =>
                         setExpandedDrawerFieldPath(
                             expandedDrawerFieldPath === record.fieldPath ? null : record.fieldPath,
-                        );
-                    }}
-                    rowProps={(record) => ({
-                        id: `column-${record.fieldPath}`,
-                        'data-testid': `schema-field-${record.fieldPath}`,
-                        'data-row-key': record.fieldPath,
-                    })}
+                        )
+                    }
+                    rowDataTestId={(record) => `schema-field-${record.fieldPath}`}
                 />
             </TableContainer>
             {!!schemaFields && (
                 <SchemaFieldDrawer
                     schemaFields={schemaFields}
+                    schemaPrimaryKeys={schemaMetadata?.primaryKeys}
+                    editedPrimaryKeys={editedPrimaryKeys}
                     expandedDrawerFieldPath={schemaFieldDrawerFieldPath}
                     editableSchemaMetadata={editableSchemaMetadata}
                     setExpandedDrawerFieldPath={setExpandedDrawerFieldPath}

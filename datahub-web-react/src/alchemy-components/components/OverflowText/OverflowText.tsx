@@ -24,46 +24,43 @@ type Props = {
     className?: string;
 };
 
-export const OverflowText = ({
-    text,
-    children,
-    tooltip,
-    showTooltip = true,
-    tooltipPlacement,
-    showArrow,
-    className,
-}: Props) => {
-    const textRef = useRef<HTMLSpanElement>(null);
-    const [isTruncated, setIsTruncated] = useState(false);
+// Memoized: menus render one per item and re-render them on every hover.
+export const OverflowText = React.memo(
+    ({ text, children, tooltip, showTooltip = true, tooltipPlacement, showArrow, className }: Props) => {
+        const textRef = useRef<HTMLSpanElement>(null);
+        const [isTruncated, setIsTruncated] = useState(false);
 
-    useEffect(() => {
-        const el = textRef.current;
-        if (el) {
-            setIsTruncated(el.scrollWidth > el.clientWidth);
-        }
-    }, [text, children]);
+        useEffect(() => {
+            const el = textRef.current;
+            if (el) {
+                setIsTruncated(el.scrollWidth > el.clientWidth);
+            }
+        }, [text, children]);
 
-    // Width changes (parent resize, sidebar toggle) can truncate text without its content changing.
-    useEffect(() => {
-        const el = textRef.current;
-        if (!el || typeof ResizeObserver === 'undefined') return undefined;
-        const observer = new ResizeObserver(() => setIsTruncated(el.scrollWidth > el.clientWidth));
-        observer.observe(el);
-        return () => observer.disconnect();
-    }, []);
+        // Width changes (parent resize, sidebar toggle) can truncate text without its content changing.
+        useEffect(() => {
+            const el = textRef.current;
+            if (!el || typeof ResizeObserver === 'undefined') return undefined;
+            const observer = new ResizeObserver(() => setIsTruncated(el.scrollWidth > el.clientWidth));
+            observer.observe(el);
+            return () => observer.disconnect();
+        }, []);
 
-    const content = children ?? text;
-    const tooltipContent = tooltip ?? text ?? children;
+        const content = children ?? text;
+        const tooltipContent = tooltip ?? text ?? children;
 
-    return (
-        <Tooltip
-            title={showTooltip && isTruncated ? tooltipContent : undefined}
-            placement={tooltipPlacement}
-            showArrow={showArrow}
-        >
-            <TextWrapper ref={textRef} className={className}>
-                {content}
-            </TextWrapper>
-        </Tooltip>
-    );
-};
+        return (
+            <Tooltip
+                title={showTooltip && isTruncated ? tooltipContent : undefined}
+                placement={tooltipPlacement}
+                showArrow={showArrow}
+            >
+                <TextWrapper ref={textRef} className={className}>
+                    {content}
+                </TextWrapper>
+            </Tooltip>
+        );
+    },
+);
+
+OverflowText.displayName = 'OverflowText';

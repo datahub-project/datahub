@@ -16,18 +16,13 @@ export interface Column<T> {
     onCellClick?: (record: T) => void;
     isCellClickable?: (record: T) => boolean;
     cellWrapper?: (content: React.ReactNode, record: T) => React.ReactNode;
-    /** Pins the column to the left edge while scrolling horizontally. Give fixed columns a px `width`. */
+    /** Pins the column to the left edge while the table scrolls horizontally. Use on leading columns. */
     fixed?: 'left';
     /** Truncates the cell content to one line; plain-text content shows a tooltip when truncated. */
     ellipsis?: boolean;
 }
 
 export type RowHTMLProps = React.HTMLAttributes<HTMLTableRowElement> & { [dataAttribute: `data-${string}`]: string };
-
-export interface SortState {
-    sortColumn: string | null;
-    sortOrder: SortingState;
-}
 
 export interface TableProps<T> extends TableHTMLAttributes<HTMLTableElement> {
     columns: Column<T>[];
@@ -37,8 +32,6 @@ export interface TableProps<T> extends TableHTMLAttributes<HTMLTableElement> {
     isScrollable?: boolean;
     maxHeight?: string;
     isBorderless?: boolean;
-    isExpandedInnerTable?: boolean;
-    expandable?: ExpandableProps<T>;
     onRowClick?: (record: T) => void;
     /**
      * When set (including `null`), row highlight is controlled by this key
@@ -48,7 +41,6 @@ export interface TableProps<T> extends TableHTMLAttributes<HTMLTableElement> {
     focusedRowKey?: string | null;
     rowClassName?: (record: T) => string;
     rowDataTestId?: (record: T) => string;
-    onExpand?: (record: T) => void;
     handleSortColumnChange?: ({ sortColumn, sortOrder }: { sortColumn: string; sortOrder: SortingState }) => void;
     rowKey?: string | ((record: T) => string);
     rowSelection?: RowSelectionProps<T>;
@@ -56,47 +48,94 @@ export interface TableProps<T> extends TableHTMLAttributes<HTMLTableElement> {
     headerRef?: React.RefObject<HTMLTableSectionElement>;
     footer?: React.ReactNode;
     renderScrollObserver?: () => React.ReactNode;
-    /** Key of the column to sort by on first render. */
+    /** Renders rows in collapsible groups, each with a header row inside the same table. */
+    groupBy?: TableGroupByProps<T>;
+    /** Renders nested rows (e.g. schema fields) as an expandable tree. Needs `rowKey`. */
+    treeData?: TableTreeDataProps<T>;
+    /** Controlled sort. Pass together with `onSortChange`. */
+    sortState?: TableSortState;
+    onSortChange?: (sortState: TableSortState) => void;
+    /** Uncontrolled: key of the column to sort by on first render. */
     defaultSortColumn?: string;
-    /** Sort order applied to `defaultSortColumn` on first render. Defaults to ascending. */
+    /** Uncontrolled: sort order applied to `defaultSortColumn` on first render. Defaults to ascending. */
     defaultSortOrder?: SortingState;
-    /** Called with the rows in display order (tree children sorted too) whenever data or sort state changes. */
-    onSortedDataChange?: (sortedData: T[], sortState: SortState) => void;
     /** Rendered in place of the rows when `data` is empty. */
     emptyState?: React.ReactNode;
     /** Extra attributes (id, data-*, etc.) for each body row. */
     rowProps?: (record: T, index: number) => RowHTMLProps;
     /** Table width when it should scroll horizontally (e.g. 'max-content' or '1200px'). */
     scrollX?: string;
+    /** Renders only the rows in view. Rows must have a fixed height. Needs `isScrollable` and a bounded height. */
+    virtualization?: TableVirtualizationProps;
     /**
-     * Renders only the rows near the viewport (plus spacer rows), for very long tables. The table
-     * scrolls inside a container of `height`; rows may differ in height and are measured as they render.
+     * Re-renders a cell only when its row or column object changes, so pass memoized columns. Always on
+     * with `virtualization`; worth turning on for small tables whose parent re-renders often.
      */
-    virtualized?: VirtualizedProps;
-    /** Imperative handle, e.g. to scroll a row into view. */
-    tableRef?: React.Ref<TableHandle>;
+    memoizeCells?: boolean;
+    /** Scrolls this row into view whenever the key changes, including rows outside the virtualized window. */
+    scrollToRowKey?: string | null;
+    /** Cell density. `sm` uses 8px cell padding for narrow, dense lists (e.g. sidebars). Defaults to `md`. */
+    size?: 'sm' | 'md';
+    /** Opens a full-width detail panel under each row in `expandedRowKeys`. Needs `rowKey`. */
+    rowDetail?: TableRowDetailProps<T>;
 }
 
-export interface VirtualizedProps {
-    /** Height of the scroll container: px number or any CSS length (e.g. '100%' of a sized parent). */
-    height: number | string;
-    /** Height assumed for rows that haven't been rendered yet, in px. Defaults to 48. */
-    estimatedRowHeight?: number;
-    /** Rows rendered beyond each edge of the viewport. Defaults to 8. */
+export interface TableRowDetailProps<T> {
+    /** Keys (from `rowKey`) of the rows whose detail panel is open. The caller owns the toggle. */
+    expandedRowKeys: string[];
+    render: (record: T, index: number) => React.ReactNode;
+}
+
+export interface TableSortState {
+    sortColumn: string | null;
+    sortOrder: SortingState;
+}
+
+export interface TableTreeDataProps<T> {
+    getChildren: (record: T) => T[] | undefined | null;
+    /** Uncontrolled: rows expanded on first render. */
+    defaultExpandedRowKeys?: string[];
+    /** Controlled: the expanded rows. Pass together with `onExpandedRowsChange`. */
+    expandedRowKeys?: string[];
+    onExpandedRowsChange?: (expandedRowKeys: string[]) => void;
+    /** Indent per nesting level, in px. Defaults to 16. */
+    indentSize?: number;
+}
+
+export interface TableVirtualizationProps {
+    /** Height of every row (and group header row), in px. */
+    rowHeight: number;
+    /** Extra rows rendered above and below the visible window. Defaults to 10. */
     overscan?: number;
 }
 
-export interface TableScrollOptions {
-    /** Where the row ends up: top of the body (default), centered, or the minimal scroll that shows it. */
-    align?: 'start' | 'center' | 'nearest';
-    behavior?: ScrollBehavior;
+export interface TableRowGroup<T> {
+    key: string;
+    rows: T[];
 }
 
-export interface TableHandle {
-    /** Scrolls to a row by its position among the displayed rows (tree rows flattened, collapsed children excluded). */
-    scrollToIndex: (index: number, options?: TableScrollOptions) => void;
-    /** Scrolls to a displayed row by its `rowKey`. Returns false if no displayed row has that key. */
-    scrollToRowKey: (key: string, options?: TableScrollOptions) => boolean;
+export interface TableGroupRenderProps<T> extends TableRowGroup<T> {
+    collapsed: boolean;
+}
+
+export interface TableGroupByProps<T> {
+    getGroupKey: (record: T) => string;
+    /** Content for the group header row: typically an icon and a label. The table adds the caret and count. */
+    renderGroupHeader: (group: TableGroupRenderProps<T>) => React.ReactNode;
+    /** Optional content pinned to the right of the group header row, e.g. an add or actions button. */
+    renderGroupActions?: (group: TableGroupRenderProps<T>) => React.ReactNode;
+    /** Orders groups. Defaults to the order in which each group's first row appears in the data. */
+    groupOrder?: (a: TableRowGroup<T>, b: TableRowGroup<T>) => number;
+    /** Uncontrolled: groups collapsed on first render. */
+    defaultCollapsedKeys?: string[];
+    /** Controlled: the collapsed groups. Pass together with `onCollapsedChange`. */
+    collapsedKeys?: string[];
+    onCollapsedChange?: (collapsedKeys: string[]) => void;
+    /** Shows the number of rows in each group header. Defaults to true. */
+    showCount?: boolean;
+    /** Keeps each group's header row pinned below the column header while its rows scroll. Needs `isScrollable`. */
+    stickyGroupHeaders?: boolean;
+    groupHeaderDataTestId?: (group: TableGroupRenderProps<T>) => string;
 }
 
 export interface RowSelectionProps<T> {
@@ -105,40 +144,6 @@ export interface RowSelectionProps<T> {
     getCheckboxProps?: (T) => {
         disabled: boolean;
     };
-}
-
-export interface ExpandIconProps<T> {
-    record: T;
-    expanded: boolean;
-    /** Whether the row has children to expand. */
-    expandable: boolean;
-    depth: number;
-    onExpand: (record: T, event?: React.MouseEvent) => void;
-}
-
-export interface ExpandableProps<T> {
-    expandedRowRender?: (record: T, index: number) => React.ReactNode;
-    rowExpandable?: (record: T) => boolean;
-    /** Initially expanded row keys (by `rowKey`) when expansion is uncontrolled. */
-    defaultExpandedRowKeys?: string[];
-    expandIconPosition?: 'start' | 'end'; // Configurable position of the expand icon
-    /** @deprecated Matches rows by `record.name`; prefer `expandedRowKeys`. */
-    expandedGroupIds?: string[];
-    /** Controlled expanded row keys (by `rowKey`). */
-    expandedRowKeys?: string[];
-    /** Called when a row is expanded or collapsed. */
-    onExpand?: (expanded: boolean, record: T) => void;
-    /**
-     * Enables tree data: rows holding an array under this field (e.g. 'children') render their
-     * children as nested, indented rows. Provide `rowKey` so expansion survives sorting.
-     */
-    childrenColumnName?: string;
-    /** Tree data only: expand every row with children on first render. */
-    defaultExpandAllRows?: boolean;
-    /** Tree data only: indentation per nesting level, in px. Defaults to 16. */
-    indentSize?: number;
-    /** Tree data only: custom expand toggle rendered at the start of the first column. */
-    expandIcon?: (props: ExpandIconProps<T>) => React.ReactNode;
 }
 
 export enum SortingState {

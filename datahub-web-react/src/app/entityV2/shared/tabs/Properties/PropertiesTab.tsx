@@ -1,10 +1,10 @@
 import { Column, EmptyState, Table } from '@components';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
+
+import { TableTreeDataProps } from '@components/components/Table/types';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
-import ExpandIcon from '@app/entityV2/shared/tabs/Dataset/Schema/components/ExpandIcon';
 import NameColumn from '@app/entityV2/shared/tabs/Properties/NameColumn';
 import TabHeader from '@app/entityV2/shared/tabs/Properties/TabHeader';
 import ValuesColumn from '@app/entityV2/shared/tabs/Properties/ValuesColumn';
@@ -20,17 +20,10 @@ import { TabRenderType } from '@app/entityV2/shared/types';
 import Loading from '@app/sharedV2/Loading';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { EditColumn } from '@src/app/entityV2/shared/tabs/Properties/Edit/EditColumn';
+import { canEditDisplayedStructuredProperties } from '@src/app/entityV2/shared/tabs/Properties/structuredPropertyPrivileges';
 import { Maybe, SchemaFieldEntity } from '@src/types.generated';
 
 const PROPERTY_ROW_KEY = 'qualifiedName';
-const CHILDREN_FIELD = 'children';
-
-// Aligns the expand toggle rendered by ExpandIcon with the property name.
-const TableWrapper = styled.div`
-    .row-icon-container {
-        margin-bottom: 4px;
-    }
-`;
 
 interface Props {
     properties?: {
@@ -77,6 +70,15 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
 
     useUpdateExpandedRowsFromFilter({ expandedRowsFromFilter, setExpandedRows });
 
+    const treeData = useMemo(
+        (): TableTreeDataProps<PropertyRow> => ({
+            getChildren: (row) => row.children,
+            expandedRowKeys: Array.from(expandedRows),
+            onExpandedRowsChange: (keys) => setExpandedRows(new Set(keys)),
+        }),
+        [expandedRows],
+    );
+
     const propertyTableColumns: Column<PropertyRow>[] = [
         {
             key: 'name',
@@ -99,9 +101,7 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
         },
     ];
 
-    const canEditProperties =
-        (entityData?.parent?.privileges?.canEditProperties || entityData?.privileges?.canEditProperties) &&
-        !properties?.disableEdit;
+    const canEditProperties = canEditDisplayedStructuredProperties(entityData, !!fieldPath) && !properties?.disableEdit;
 
     if (canEditProperties) {
         propertyTableColumns.push({
@@ -129,7 +129,7 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
                     refetch={refetch}
                 />
             )}
-            <TableWrapper data-testid="entity-properties-table">
+            <div data-testid="entity-properties-table">
                 {isLoadingFieldProperties ? (
                     <Loading />
                 ) : (
@@ -139,25 +139,10 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
                         emptyState={<EmptyState title={t('properties.empty')} size="sm" />}
                         rowKey={PROPERTY_ROW_KEY}
                         isBorderless
-                        expandable={{
-                            childrenColumnName: CHILDREN_FIELD,
-                            expandedRowKeys: [...Array.from(expandedRows)],
-                            expandIcon: (props) => <ExpandIcon {...props} isCompact />,
-                            onExpand: (expanded, record) => {
-                                if (expanded) {
-                                    setExpandedRows((previousRows) => new Set(previousRows.add(record.qualifiedName)));
-                                } else {
-                                    setExpandedRows((previousRows) => {
-                                        previousRows.delete(record.qualifiedName);
-                                        return new Set(previousRows);
-                                    });
-                                }
-                            },
-                            indentSize: 16,
-                        }}
+                        treeData={treeData}
                     />
                 )}
-            </TableWrapper>
+            </div>
         </>
     );
 };
