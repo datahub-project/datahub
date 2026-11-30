@@ -186,7 +186,9 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           // row, or a fill the non-blocking phase resumes from its own checkpoint. A replaced
           // cluster (new OpenSearch volume, upgrade history kept in primary storage) has the row
           // and not the index, so the missing index is created again.
-          if (config.exists() && ownedByThisDeploy(upgradeState, config.name())) {
+          if (config.exists()
+              && ownedByThisDeploy(upgradeState, config.name())
+              && !mappingsChangedSinceCompleted(upgradeState, config)) {
             log.info(
                 "Index {} already {} in previous run, skipping",
                 config.name(),
@@ -625,6 +627,19 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
      * completes.
      */
     REBUILD_INTO_NEXT
+  }
+
+  /**
+   * A COMPLETED row records that an earlier run built the index, not the mappings this build wants.
+   * Config-driven mapping changes (such as a new embedding model) do not change the upgrade
+   * version, so a completed index whose live mapping still differs must be rebuilt.
+   */
+  private static boolean mappingsChangedSinceCompleted(
+      Map<String, String> upgradeState, ReindexConfig config) {
+    return config.requiresReindex()
+        && IncrementalReindexState.getStatus(upgradeState, config.name())
+            .filter(status -> status == IncrementalReindexState.Status.COMPLETED)
+            .isPresent();
   }
 
   /**

@@ -637,20 +637,39 @@ public class BuildIndicesIncrementalStepTest {
   }
 
   @Test
-  public void testSkipsCompletedFromPreviousRun() throws Throwable {
-    // Simulate previous state with COMPLETED for our index
-    Map<String, String> previousState =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            NEXT_INDEX_NAME,
-            null,
-            1679000000000L,
-            0L,
-            null,
-            false,
-            IncrementalReindexState.Status.COMPLETED);
+  public void testRebuildsCompletedIndexWhoseMappingsChanged() throws Throwable {
+    // A new mapping (e.g. a model added by config) under the same upgrade version must not be
+    // skipped
+    ReindexConfig changedConfig = mockReindexConfig(INDEX_NAME, true);
+    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(changedConfig));
+    DataHubUpgradeResult upgradeResult = mock(DataHubUpgradeResult.class);
+    when(upgradeResult.getResult()).thenReturn(new StringMap(completedRow()));
+    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(upgradeResult));
 
+    step.executable().apply(upgradeContext);
+
+    verify(indexBuilder).buildIndexIncremental(any(OperationContext.class), any(), anyString());
+  }
+
+  private static Map<String, String> completedRow() {
+    return IncrementalReindexState.setPhase1State(
+        null,
+        INDEX_NAME,
+        NEXT_INDEX_NAME,
+        null,
+        1679000000000L,
+        0L,
+        null,
+        false,
+        IncrementalReindexState.Status.COMPLETED);
+  }
+
+  @Test
+  public void testSkipsCompletedFromPreviousRun() throws Throwable {
+    // Simulate previous state with COMPLETED for our index whose live mapping already matches
+    Map<String, String> previousState = completedRow();
+    ReindexConfig matchingConfig = mockReindexConfig(INDEX_NAME, false);
+    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(matchingConfig));
     DataHubUpgradeResult upgradeResult = mock(DataHubUpgradeResult.class);
     when(upgradeResult.getResult()).thenReturn(new StringMap(previousState));
     when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(upgradeResult));
