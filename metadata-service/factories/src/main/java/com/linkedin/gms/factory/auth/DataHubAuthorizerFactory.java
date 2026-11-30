@@ -20,12 +20,6 @@ import org.springframework.context.annotation.Scope;
 @Configuration
 public class DataHubAuthorizerFactory {
 
-  // Startup load: try a few times, then continue and retry in the background, so a short search or
-  // database problem does not stop the process from starting. All attempts share one 60 s limit, so
-  // bean creation is blocked for at most about 60 s.
-  private static final int INITIAL_LOAD_ATTEMPTS = 3;
-  private static final long INITIAL_LOAD_BACKOFF_MILLIS = 2000;
-
   @Value("${authorization.defaultAuthorizer.cacheRefreshIntervalSecs}")
   private Integer policyCacheRefreshIntervalSeconds;
 
@@ -80,7 +74,8 @@ public class DataHubAuthorizerFactory {
 
     if (authorizer.isImmediateUpdateEnabled()) {
       authorizer.setRecentChangeWindow(Duration.ofSeconds(recentChangeWindowSeconds));
-      authorizer.initialLoad(INITIAL_LOAD_ATTEMPTS, INITIAL_LOAD_BACKOFF_MILLIS);
+      // Not waited for: the cache is empty (deny by default) until this load succeeds.
+      authorizer.startInitialLoad();
     } else {
       log.info("policy cache immediate updates off; refreshing from search on the timer");
     }

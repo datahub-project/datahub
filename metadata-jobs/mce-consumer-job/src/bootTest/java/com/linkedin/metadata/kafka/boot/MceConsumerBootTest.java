@@ -75,7 +75,7 @@ public class MceConsumerBootTest {
       assertNull(ctx.getBeanProvider(PolicyChangeObserver.class).getIfAvailable());
       DataHubAuthorizer authorizer = ctx.getBean("dataHubAuthorizer", DataHubAuthorizer.class);
       assertFalse(authorizer.isImmediateUpdateEnabled());
-      assertFalse(authorizer.hasRunInitialLoad());
+      assertFalse(authorizer.hasStartedInitialLoad());
     }
   }
 

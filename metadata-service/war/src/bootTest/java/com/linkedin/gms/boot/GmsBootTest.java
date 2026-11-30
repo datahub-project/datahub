@@ -86,7 +86,7 @@ public class GmsBootTest {
       assertNotNull(ctx.getBeanProvider(PolicyChangeObserver.class).getIfAvailable());
       DataHubAuthorizer authorizer = ctx.getBean("dataHubAuthorizer", DataHubAuthorizer.class);
       assertTrue(authorizer.isImmediateUpdateEnabled());
-      assertTrue(authorizer.hasRunInitialLoad());
+      assertTrue(authorizer.hasStartedInitialLoad());
     }
   }
 
