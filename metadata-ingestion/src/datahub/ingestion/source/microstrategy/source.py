@@ -355,6 +355,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._dashboard_search_order: Dict[str, int] = {}
         self._read_dashboards: Set[str] = set()
         self._dashboard_fingerprints: Dict[str, str] = {}
+        # Normalized ids of dashboards whose read failed this project.
+        self._failed_dashboards: Set[str] = set()
         self._report_plan: Optional[ReportDatasetPlan] = None
         if self.config.skip_unchanged_objects and not self._skips_unchanged():
             self.report.warning(
@@ -886,6 +888,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._dashboard_search_order = {}
         self._read_dashboards = set()
         self._dashboard_fingerprints = {}
+        self._failed_dashboards = set()
         self._report_plan = None
         source_warehouses = self._get_project_source_warehouses(project.id)
         # Warehouse/model-table lookups are deferred until an allowed dashboard/report
@@ -1350,6 +1353,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 checkpoint.outcome = MicroStrategyReadOutcome.FAILED
         finally:
             self._log_dashboard_progress()
+        if checkpoint is not None and (
+            checkpoint.outcome == MicroStrategyReadOutcome.FAILED
+        ):
+            self._failed_dashboards.add(normalize_object_id(dashboard_object.id))
         if checkpoint is None:
             return
         previous = self._object_state.previous_dashboard(
@@ -1746,8 +1753,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project_keys = [
             key for key in self._report_datasets if key.project_id == project_id
         ]
+        settled: Set[str] = set()
         for cache_key in project_keys:
             entry = self._report_datasets.pop(cache_key)
+            settled.add(normalize_object_id(cache_key.report_id))
             if not self._emits_report_dataset(entry):
                 continue
             if plan is not None and not plan.emits(cache_key.report_id):
@@ -1789,10 +1798,26 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 self._object_state.record_report_dataset(
                     project_id, entry.dataset.id, checkpoint
                 )
-        if plan is not None:
-            for report_id, previous in plan.kept_reports().items():
-                self._keep_report_dataset(project_id, report_id, previous)
-                self.report.report_datasets_skipped_unchanged += 1
+        kept = plan.kept_reports() if plan is not None else {}
+        for report_id, previous in kept.items():
+            self._keep_report_dataset(project_id, report_id, previous)
+            self.report.report_datasets_skipped_unchanged += 1
+        # A dashboard that failed to read may have been a dataset's only
+        # embedder; keep the dataset and read it again next run.
+        if self._records_checkpoints():
+            for report_id, previous in self._object_state.previous_report_datasets(
+                project_id
+            ).items():
+                if (
+                    report_id not in settled
+                    and report_id not in kept
+                    and self._failed_dashboards.intersection(previous.dashboard_ids)
+                ):
+                    self._keep_report_dataset(
+                        project_id,
+                        report_id,
+                        previous.model_copy(update={"fingerprint": None}),
+                    )
 
     def _keep_report_dataset(
         self, project_id: str, report_id: str, previous: ReportDatasetCheckpoint
@@ -1867,7 +1892,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         if checkpoint is not None:
             # No fingerprint once the session is gone, so the next run reads it again.
-            if cached_only or self._report_dataset_incomplete(entry):
+            if cached_only or self._report_dataset_incomplete(
+                entry,
+                self._object_state.previous_report_dataset(project_id, dataset.id),
+            ):
                 self._keep_previous_urns(
                     checkpoint,
                     self._object_state.previous_report_dataset(project_id, dataset.id),
@@ -1900,13 +1928,26 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             checkpoint,
         )
 
-    def _report_dataset_incomplete(self, entry: "_ReportDatasetEntry") -> bool:
-        # A dashboard read that missed lineage also missed it for the shared dataset.
-        return entry.incomplete or (
-            self._skips_unchanged()
-            and any(
-                normalize_object_id(dashboard_id) not in self._dashboard_fingerprints
-                for dashboard_id in entry.dashboard_ids
+    def _report_dataset_incomplete(
+        self,
+        entry: "_ReportDatasetEntry",
+        previous: Optional[ReportDatasetCheckpoint],
+    ) -> bool:
+        # A dashboard read that missed lineage also missed it for the shared
+        # dataset, and one that failed never listed itself among its embedders.
+        embedders = {normalize_object_id(d) for d in entry.dashboard_ids}
+        if previous is not None:
+            embedders.update(previous.dashboard_ids)
+        return (
+            entry.incomplete
+            or bool(self._failed_dashboards & embedders)
+            or (
+                self._skips_unchanged()
+                and any(
+                    normalize_object_id(dashboard_id)
+                    not in self._dashboard_fingerprints
+                    for dashboard_id in entry.dashboard_ids
+                )
             )
         )
 
@@ -1988,8 +2029,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._release_dashboard_instance(project_id, dashboard_object)
         if model_lineage_index:
             self.mapper.attach_model_lineage(dashboard, model_lineage_index)
-            if lineage_context.model_lineage_degraded:
-                _mark_incomplete(checkpoint)
+        if lineage_context.model_lineage_degraded:
+            _mark_incomplete(checkpoint)
         if self.config.extract_derived_metrics:
             self.mapper.attach_derived_metrics(dashboard)
             self._enrich_report_derived_metrics(project_id, dashboard)
@@ -2632,8 +2673,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         model_lineage_index = lineage_context.model_lineage_index
         if model_lineage_index:
             self.mapper.attach_dataset_model_lineage(dataset, model_lineage_index)
-            return complete and not lineage_context.model_lineage_degraded
-        return complete
+        return complete and not lineage_context.model_lineage_degraded
 
     def _enrich_report_dataset_sql_lineage(
         self,
@@ -3916,6 +3956,7 @@ class _LazyProjectLineage:
         # Object identity: the cached table list is shared by both passes.
         self._counted_tables: Set[int] = set()
         self._table_connection_unavailable = False
+        self._lookup_failed = False
 
     def _resolve(self, part: str, fetch: Callable[[], _T]) -> Optional[_T]:
         """Run a project-level lookup once. An unexpected error is reported
@@ -3926,6 +3967,7 @@ class _LazyProjectLineage:
         except (MicroStrategyAuthError, ConfigurationError):
             raise
         except Exception as error:
+            self._lookup_failed = True
             self._source.report.warning(
                 title="Project lineage context unavailable",
                 message=(
@@ -4051,7 +4093,11 @@ class _LazyProjectLineage:
 
     @property
     def model_lineage_degraded(self) -> bool:
-        # A failed connection lookup left some field URNs without their schema.
+        # A failed project lookup (the model index among them) left objects
+        # without lineage; a failed connection lookup left some field URNs
+        # without their schema.
+        if self._lookup_failed:
+            return True
         if self.model_lineage_index is None:
             return False
         context = self.warehouse_context
