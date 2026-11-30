@@ -15,6 +15,30 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset
+
+**Affected:** Dremio recipes where datasets have tags in Dremio. Each tag becomes a glossary term on the
+dataset.
+
+**Before:** each run wrote the dataset's full list of glossary terms. Terms that a user added in the
+UI, or that another source wrote, were removed on the next Dremio run.
+
+**Now:** Dremio adds and removes only its own terms, and each one is marked as coming from Dremio.
+Other terms on the dataset are kept. When a tag is removed in Dremio, its term is removed on the next
+run, except when it is the dataset's last tag: then the term stays in DataHub, as before, and you can
+remove it in the UI.
+
+**After upgrading:**
+
+- Terms that Dremio wrote before this release are not marked as coming from Dremio. On the first run,
+  those that still match a tag in Dremio are marked as coming from Dremio. A term whose tag was
+  removed in Dremio before you upgraded stays on the dataset; remove it in the UI.
+- A term added in the UI that matches a Dremio tag is now treated as Dremio's, so it is removed when
+  the tag is removed in Dremio.
+- If your Dremio recipe uses the `set_attribution` transformer, Dremio's terms are now marked as
+  coming from Dremio instead of from the source you configured. The terms written under your
+  configured source before the upgrade stay, so each term shows twice. Remove the old ones in the UI.
+
 ### Term transformers no longer replace terms that a source adds by patch ([#21759](https://github.com/datahub-project/datahub/pull/21759))
 
 **Affected:** recipes that use `simple_add_dataset_terms`, `pattern_add_dataset_terms` or `tags_to_term`

@@ -28,7 +28,6 @@ from datahub.ingestion.source.dremio.dremio_models import (
 )
 from datahub.metadata.schema_classes import (
     ArrayTypeClass,
-    AuditStampClass,
     BooleanTypeClass,
     BrowsePathEntryClass,
     BrowsePathsV2Class,
@@ -41,9 +40,7 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DateTypeClass,
     DomainsClass,
-    GlossaryTermAssociationClass,
     GlossaryTermInfoClass,
-    GlossaryTermsClass,
     MySqlDDLClass,
     NullTypeClass,
     NumberTypeClass,
@@ -62,6 +59,7 @@ from datahub.metadata.schema_classes import (
     TimeTypeClass,
     ViewPropertiesClass,
 )
+from datahub.specific.aspect_helpers.terms import make_source_scoped_terms_patch
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
@@ -290,12 +288,17 @@ class DremioAspects:
                 yield mcp.as_workunit()
 
         if dataset.glossary_terms:
-            glossary_terms = self._create_glossary_terms(dataset)
-            mcp = MetadataChangeProposalWrapper(
-                entityUrn=dataset_urn,
-                aspect=glossary_terms,
+            # Patch only Dremio's own terms. A full glossaryTerms aspect would
+            # drop terms added in the UI or written by other sources.
+            terms_patch = make_source_scoped_terms_patch(
+                dataset_urn,
+                [term.urn for term in dataset.glossary_terms],
+                attribution_source=make_data_platform_urn(self.platform),
             )
-            yield mcp.as_workunit()
+            yield MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(terms_patch),
+                mcp_raw=terms_patch,
+            )
 
         if dataset.columns:
             schema_metadata = self._create_schema_metadata(dataset)
@@ -475,18 +478,6 @@ class DremioAspects:
             return ownership
 
         return None
-
-    def _create_glossary_terms(self, entity: DremioDataset) -> GlossaryTermsClass:
-        return GlossaryTermsClass(
-            terms=[
-                GlossaryTermAssociationClass(urn=term.urn)
-                for term in entity.glossary_terms
-            ],
-            auditStamp=AuditStampClass(
-                time=round(time.time() * 1000),
-                actor="urn:li:corpuser:admin",
-            ),
-        )
 
     def _create_schema_metadata(self, dataset: DremioDataset) -> SchemaMetadataClass:
         return SchemaMetadataClass(
