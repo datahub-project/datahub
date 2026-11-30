@@ -207,6 +207,32 @@ def test_a_full_queue_drops_and_counts_and_never_blocks(
     sender.close()
 
 
+def test_calls_in_the_same_millisecond_get_distinct_timestamps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # GMS keys usage events by type, actor and timestamp: equal timestamps would
+    # leave one event in the index.
+    caller = Caller(token="t", actor_urn="urn:li:corpuser:alice", gms_auth=GmsAuth.ON)
+    monkeypatch.setattr(
+        "datahub_ai_service.usage_events.current_caller", lambda: caller
+    )
+    posted: list[dict[str, Any]] = []
+    sent = threading.Semaphore(0)
+
+    def post(event: dict[str, Any], token: Optional[str]) -> None:
+        posted.append(event)
+        sent.release()
+
+    sender = UsageEventSender("http://gms.invalid", post=post, clock=lambda: 1000.0)
+    for _ in range(3):
+        sender(_call())
+    for _ in range(3):
+        assert sent.acquire(timeout=5)
+    sender.close()
+
+    assert sorted(e["timestamp"] for e in posted) == [1_000_000, 1_000_001, 1_000_002]
+
+
 async def test_gms_refusing_events_never_affects_calls(gms: FakeGms) -> None:
     def refuse(event: dict[str, Any], token: Optional[str]) -> None:
         raise httpx.HTTPError("GMS answered 500")

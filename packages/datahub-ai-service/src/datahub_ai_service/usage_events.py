@@ -13,6 +13,7 @@ finishes, inside its own request, so an event can never borrow another
 request's identity.
 """
 
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -88,6 +89,8 @@ class UsageEventSender:
         self._url = f"{gms_url.rstrip('/')}{TRACK_PATH}"
         self._timeout_seconds = timeout_seconds
         self._clock = clock
+        self._timestamp_lock = threading.Lock()
+        self._last_timestamp_ms = 0
         self._post = post or self._post_to_gms
         self._session: Optional[requests.Session] = None
         dropped = metrics.usage_events_dropped.inc if metrics is not None else None
@@ -103,13 +106,23 @@ class UsageEventSender:
         actor_urn = actor_for(caller) if caller is not None else None
         if caller is None or actor_urn is None:
             return
-        event = usage_event(call, actor_urn, timestamp_ms=round(self._clock() * 1000))
+        event = usage_event(call, actor_urn, timestamp_ms=self._next_timestamp_ms())
         token, post = caller.token, self._post
 
         def send() -> None:
             post(event, token)
 
         self._dispatch(send)
+
+    def _next_timestamp_ms(self) -> int:
+        # GMS indexes a usage event under its type, actor and timestamp, so two
+        # calls by one user in the same millisecond (agents call tools in
+        # parallel) would overwrite each other. Each event this sender makes gets
+        # its own millisecond.
+        with self._timestamp_lock:
+            timestamp_ms = max(round(self._clock() * 1000), self._last_timestamp_ms + 1)
+            self._last_timestamp_ms = timestamp_ms
+            return timestamp_ms
 
     def close(self) -> None:
         self._dispatch.close()
