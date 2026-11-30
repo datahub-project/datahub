@@ -26,6 +26,7 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
         "source": {
             "config": {
                 "password": "hunter2",
+                "aws_access_key_id": "AKIAEXAMPLE",
                 "token": "${API_TOKEN}",
                 "private_key_path": "/keys/rsa.p8",
                 "options": {"connect_args": {"client_secret": "s3cret"}},
@@ -37,6 +38,7 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
 
     assert literal_secret_paths(recipe) == [
         "source.config.password",
+        "source.config.aws_access_key_id",
         "source.config.options.connect_args.client_secret",
         "sink.config.servers[0].api_key",
     ]
@@ -45,6 +47,22 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
 def test_a_recipe_with_a_literal_credential_is_refused() -> None:
     with pytest.raises(ToolError, match=r"source\.config\.password"):
         checked_recipe("source:\n  type: postgres\n  config:\n    password: pw\n")
+
+
+def test_recipe_dates_stay_text_and_non_json_values_are_refused() -> None:
+    parsed = checked_recipe(
+        "source:\n  type: file\n  config:\n    start_time: 2024-01-01\n"
+        "    end_time: 2024-01-02 03:04:05\n"
+    )
+    source = parsed["source"]
+    assert isinstance(source, dict)
+    assert source["config"] == {
+        "start_time": "2024-01-01",
+        "end_time": "2024-01-02 03:04:05",
+    }
+
+    with pytest.raises(ToolError, match="JSON cannot store"):
+        checked_recipe("source:\n  type: file\n  config:\n    blob: !!binary aGk=\n")
 
 
 def test_list_connector_types_filters_by_name() -> None:

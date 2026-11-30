@@ -16,6 +16,7 @@ has already passed through the model that wrote it. The tools that send a
 recipe refuse literal ones (``require_secret_references``).
 """
 
+import json
 import re
 from typing import Optional, TypedDict, cast
 
@@ -33,7 +34,8 @@ JsonObject = dict[str, JsonValue]
 # SecretStr fields, is usually not installed here. Keys that name a path, a
 # file or a reference to a credential are not credentials themselves.
 _SECRET_KEY_RE = re.compile(
-    r"password|passwd|secret|token|private_key|api_key|apikey|credential",
+    r"password|passwd|secret|token|private_key|api_key|apikey|access_key|account_key"
+    r"|credential",
     re.IGNORECASE,
 )
 _NON_SECRET_KEY_SUFFIXES = ("_path", "_file", "_url", "_uri", "_name", "_env")
@@ -87,14 +89,37 @@ def require_secret_references(value: object, what: str) -> None:
         )
 
 
+class _RecipeLoader(yaml.SafeLoader):
+    """Reads dates and timestamps as the text they were written as.
+
+    A recipe is saved as JSON, which has no date type, and connector configs
+    parse dates from text. Other YAML 1.1 types (yes/no as booleans) are kept:
+    the CLI reads recipes with ``yaml.safe_load`` too.
+    """
+
+
+def _timestamp_as_text(loader: _RecipeLoader, node: yaml.Node) -> str:
+    return str(loader.construct_scalar(cast(yaml.ScalarNode, node)))
+
+
+_RecipeLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_as_text)
+
+
 def parse_recipe(recipe: str) -> JsonObject:
     """A recipe's YAML or JSON as a mapping, or a ToolError."""
     try:
-        parsed = yaml.safe_load(recipe)
+        parsed = yaml.load(recipe, Loader=_RecipeLoader)
     except yaml.YAMLError as e:
         raise ToolError(f"The recipe is not valid YAML or JSON: {e}") from e
     if not isinstance(parsed, dict):
         raise ToolError("The recipe must be a mapping with a `source` block.")
+    try:
+        json.dumps(parsed)
+    except (TypeError, ValueError) as e:
+        raise ToolError(
+            f"The recipe holds a value JSON cannot store ({e}). Write it as plain "
+            "text, a number, a boolean, a list or a mapping."
+        ) from e
     return cast(JsonObject, parsed)
 
 
