@@ -189,6 +189,7 @@ from datahub.metadata.schema_classes import (
     EdgeClass,
     UpstreamMetricsClass,
 )
+from datahub.metadata.urns import MetricUrn
 from datahub.utilities.sentinels import Unset, unset
 from datahub.utilities.urns.urn import guess_entity_type
 from datahub.utilities.urns.urn_iter import list_urns
@@ -341,6 +342,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.report = MicroStrategyReport()
         self.client = MicroStrategyClient(config, self.report)
         self._spill_connection = SpillConnection()
+        self._metric_links_checked = False
         self.mapper = MicroStrategyMapper(config, self.report, self._spill_connection)
         self.lineage = self.mapper.lineage
         self._cache_lock = threading.RLock()
@@ -1143,6 +1145,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _process_project(self, project: Project) -> Iterable[MetadataWorkUnit]:
         self._changes = _ProjectChangeState()
+        if self._metric_links_checked is False:
+            self._metric_links_checked = True
+            self.mapper.tracks_metric_consumers = (
+                self.config.emit_semantic_model_entities or self._datahub_has_metrics()
+            )
         # A project that failed before its semantic model leaves its consumers.
         self.mapper.take_metric_consumers()
         source_warehouses = self._get_project_source_warehouses(project.id)
@@ -1160,6 +1167,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._release_report_caches()
         if self.config.emit_semantic_model_entities:
             yield from self._process_project_semantic_model(project, lineage_context)
+        elif self.mapper.tracks_metric_consumers:
+            # Semantic model turned off: its metrics are soft-deleted, so the
+            # datasets and charts this run read drop their links to them.
+            yield from self._gen_metric_consumer_workunits(
+                self.mapper.take_metric_consumers(), {}
+            )
 
     def _start_change_tracking(
         self,
@@ -1288,6 +1301,38 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             yield from self._gen_metric_consumer_workunits(
                 metric_consumers, semantic_model_mapper.metric_urns
             )
+
+    def _datahub_has_metrics(self) -> bool:
+        # Links a run with the semantic model on wrote point at this instance's
+        # metrics; once none are left there is nothing to clear.
+        graph = self.ctx.graph
+        if graph is None:
+            return False
+        try:
+            return (
+                next(
+                    iter(
+                        graph.get_urns_by_filter(
+                            entity_types=[MetricUrn.ENTITY_TYPE],
+                            platform=MICROSTRATEGY_PLATFORM,
+                            platform_instance=self.config.platform_instance,
+                            batch_size=1,
+                        )
+                    ),
+                    None,
+                )
+                is not None
+            )
+        except Exception as error:
+            self.report.warning(
+                title="Could not check DataHub for MicroStrategy metrics",
+                message=(
+                    "Links from datasets and charts to metrics a previous run "
+                    "emitted are not cleared this run."
+                ),
+                exc=error,
+            )
+            return False
 
     def _gen_metric_consumer_workunits(
         self, consumers: Dict[str, Set[str]], metric_urns: Dict[str, str]

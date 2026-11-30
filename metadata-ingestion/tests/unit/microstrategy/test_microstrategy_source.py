@@ -6887,3 +6887,34 @@ def test_metric_consumers_are_not_recorded_without_semantic_model_entities() -> 
     source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
 
     assert source.mapper.take_metric_consumers() == {}
+
+
+@pytest.mark.parametrize("metrics_in_datahub", [True, False])
+def test_turning_the_semantic_model_off_clears_metric_links(
+    metrics_in_datahub: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.return_value = iter(
+        [_REVENUE_URN] if metrics_in_datahub else []
+    )
+    source.ctx.graph = graph
+
+    def read_project(*_: object) -> Iterator[MetadataWorkUnit]:
+        source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+        return iter([])
+
+    with (
+        mock.patch.object(source, "_get_project_source_warehouses", return_value=[]),
+        mock.patch.object(source.mapper, "gen_project_container", return_value=[]),
+        mock.patch.object(source, "_process_project_content", side_effect=read_project),
+    ):
+        workunits = list(source._process_project(_PROJECT))
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    if metrics_in_datahub:
+        assert {urn: aspect.metrics for urn, aspect in links.items()} == {
+            _DATASET_URN: []
+        }
+    else:
+        assert links == {}

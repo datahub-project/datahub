@@ -187,6 +187,9 @@ class MicroStrategyMapper:
         # semantic model pass can link it to the metrics it emits.
         self._metric_consumers: Dict[str, Set[str]] = {}
         self._metric_consumers_lock = threading.Lock()
+        # Set by the source: with the semantic model on, or to clear the
+        # links a previous run wrote once it is turned off.
+        self.tracks_metric_consumers = config.emit_semantic_model_entities
 
     def project_key(self, project_id: str) -> ProjectKey:
         return ProjectKey(
@@ -693,7 +696,7 @@ class MicroStrategyMapper:
             yield self._ownership_workunit(dataset_urn, dataset_object.owner)
 
     def record_metric_consumer(self, urn: str, object_ids: Iterable[str]) -> None:
-        if not self.config.emit_semantic_model_entities:
+        if not self.tracks_metric_consumers:
             return
         normalized = {normalize_object_id(object_id) for object_id in object_ids}
         with self._metric_consumers_lock:
