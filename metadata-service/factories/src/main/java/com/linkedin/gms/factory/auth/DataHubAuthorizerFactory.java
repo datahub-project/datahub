@@ -35,7 +35,9 @@ public class DataHubAuthorizerFactory {
   @Value("${authorization.defaultAuthorizer.immediateUpdate.recentChangeWindowSeconds:600}")
   private Long recentChangeWindowSeconds;
 
-  @Bean(name = "dataHubAuthorizer")
+  // close() stops the load thread and the timers, so a startup load that is still running or
+  // retrying does not outlive the application context.
+  @Bean(name = "dataHubAuthorizer", destroyMethod = "close")
   @Scope("singleton")
   @Nonnull
   protected DataHubAuthorizer dataHubAuthorizer(
