@@ -1,4 +1,3 @@
-import functools
 import logging
 import threading
 import time
@@ -8,18 +7,23 @@ from typing import Any, Callable, Dict, Optional, Union
 
 import pydantic
 from confluent_kafka import KafkaError, KafkaException, SerializingProducer
-from confluent_kafka.schema_registry import SchemaRegistryClient
+from confluent_kafka.schema_registry import Schema, SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroSerializer
+from confluent_kafka.schema_registry.error import SchemaRegistryError
 from confluent_kafka.serialization import SerializationContext, StringSerializer
 from pydantic import field_validator
 from typing_extensions import deprecated
 
-from datahub.configuration.common import ConfigModel
+from datahub.configuration.common import ConfigModel, ConfigurationError
 from datahub.configuration.kafka import KafkaProducerConnectionConfig
 from datahub.configuration.kafka_consumer_config import KafkaOAuthCallbackResolver
 from datahub.configuration.validate_field_removal import pydantic_removed_field
-from datahub.emitter.generic_emitter import Emitter
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.generic_emitter import (
+    MCE_DEPRECATION_MESSAGE,
+    Emitter,
+    warn_mce_deprecated,
+)
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.closeable import Closeable
 from datahub.metadata.schema_classes import (
@@ -51,12 +55,6 @@ _MAX_QUEUE_FULL_BLOCK_SECONDS = 300.0
 # Re-emit the "queue full" warning every N polls while blocked, so a persistent
 # stall stays visible to operators instead of going silent after the first log.
 _QUEUE_FULL_WARN_EVERY_N_POLLS = 30
-
-_MCE_DEPRECATION_MESSAGE = (
-    "Emitting MetadataChangeEvents is deprecated and will be removed in a "
-    "future release. They are converted to MCPs; emit "
-    "MetadataChangeProposalWrapper instead."
-)
 
 
 class MessageTooLargeError(Exception):
@@ -108,6 +106,15 @@ class DatahubKafkaEmitter(Closeable, Emitter):
         }
         schema_registry_client = SchemaRegistryClient(schema_registry_conf)
 
+        avro_serializer_conf: Dict[str, Any] = {}
+        if not self.config.connection.auto_register_schemas:
+            avro_serializer_conf["auto.register.schemas"] = False
+            logger.warning(
+                "Schema auto-registration is disabled; the MCP schema must already "
+                f"be registered in the Schema Registry at {self.config.connection.schema_registry_url}."
+            )
+            self._verify_schemas_registered(schema_registry_client)
+
         def convert_mcp_to_dict(
             mcp: Union[MetadataChangeProposal, MetadataChangeProposalWrapper],
             ctx: SerializationContext,
@@ -118,6 +125,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
             schema_str=getMetadataChangeProposalSchema(),
             schema_registry_client=schema_registry_client,
             to_dict=convert_mcp_to_dict,
+            conf=dict(avro_serializer_conf),
         )
 
         producers_config = {
@@ -150,6 +158,46 @@ class DatahubKafkaEmitter(Closeable, Emitter):
                 producer.poll(0)  # Non-blocking - just triggers OAuth callback
             logger.debug("OAuth callbacks triggered for Kafka producers")
 
+    def _verify_schemas_registered(
+        self, schema_registry_client: SchemaRegistryClient
+    ) -> None:
+        """Fail fast if the MCP topic's schema is not pre-registered.
+
+        With auto-registration off, AvroSerializer looks up this exact schema
+        under the topic's "<topic>-value" subject (TopicNameStrategy) on the
+        first produce. Doing the same lookup here surfaces a missing or
+        outdated subject at startup instead of as a serialization error on
+        every record.
+
+        MetadataChangeEvent routes are ignored: MCEs are converted to MCPs and
+        published on the MCP topic, so only that subject is checked.
+        """
+        schemas = {
+            MCP_KEY: getMetadataChangeProposalSchema(),
+        }
+        for key, schema_str in schemas.items():
+            topic = self.config.topic_routes.get(key)
+            if topic is None:
+                continue
+            subject = f"{topic}-value"
+            try:
+                schema_registry_client.lookup_schema(
+                    subject, Schema(schema_str, schema_type="AVRO")
+                )
+            except SchemaRegistryError as e:
+                if e.http_status_code == 404:
+                    raise ConfigurationError(
+                        f"auto_register_schemas is disabled, but the {key} schema is "
+                        f"not registered under subject {subject!r} in the Schema "
+                        f"Registry at {self.config.connection.schema_registry_url}. "
+                        "Register the schema bundled with this DataHub version under "
+                        "that subject, or check that topic_routes matches your topics."
+                    ) from e
+                raise ConfigurationError(
+                    f"auto_register_schemas is disabled, but checking subject "
+                    f"{subject!r} in the Schema Registry failed: {e}"
+                ) from e
+
     def emit(  # type: ignore[override]
         self,
         item: Union[
@@ -163,7 +211,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
             return self.emit_mcp_async(item, callback or _error_reporting_callback)
         else:
             warnings.warn(
-                _MCE_DEPRECATION_MESSAGE, DataHubDeprecationWarning, stacklevel=2
+                MCE_DEPRECATION_MESSAGE, DataHubDeprecationWarning, stacklevel=2
             )
             return self._emit_mce(item, callback or _error_reporting_callback)
 
@@ -248,7 +296,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
             self.backpressure_engagements += 1
             self.backpressure_blocked_seconds += blocked_seconds
 
-    @deprecated(_MCE_DEPRECATION_MESSAGE, category=DataHubDeprecationWarning)
+    @deprecated(MCE_DEPRECATION_MESSAGE, category=DataHubDeprecationWarning)
     def emit_mce_async(
         self,
         mce: MetadataChangeEvent,
@@ -262,10 +310,7 @@ class DatahubKafkaEmitter(Closeable, Emitter):
 
         ``callback`` never fires after the raise, but may already have fired with an earlier aspect's error.
         """
-        # Deferred: mcp_builder pulls in ingestion sources, which pgqueue must not import.
-        from datahub.emitter.mcp_builder import mcps_from_mce
-
-        _warn_mce_deprecated()
+        warn_mce_deprecated()
         # The MCP topic is consumed by every GMS that consumes the MCE topic.
         mcps = list(mcps_from_mce(mce))
         if not mcps:
@@ -374,12 +419,6 @@ class _AggregatingKafkaCallback:
             self._failed = True
             self._suppressed = True
             return already_failed
-
-
-# Cached so the warning prints once per process: the Airflow hook builds a new emitter per call.
-@functools.lru_cache(maxsize=None)
-def _warn_mce_deprecated() -> None:
-    logger.warning(_MCE_DEPRECATION_MESSAGE)
 
 
 def _error_reporting_callback(err: Any, msg: Any) -> None:
