@@ -2428,7 +2428,9 @@ _AIRFLOW_ORDERS = (
 def _graph_with_datasets(*urns: str, fields: Sequence[str] = ()) -> mock.MagicMock:
     graph = mock.MagicMock()
     graph.get_entities.return_value = {}
-    graph.get_urns_by_filter.side_effect = lambda **_: iter(urns)
+    graph.get_dataset_urns_ignoring_case.side_effect = lambda lowered: [
+        urn for urn in urns if urn.lower() == lowered
+    ]
     graph.get_schema_metadata.return_value = SchemaMetadataClass(
         schemaName="orders",
         platform="urn:li:dataPlatform:oracle",
@@ -2531,3 +2533,61 @@ def test_connection_entry_without_casing_keeps_the_datasource_entry_casing() -> 
     assert result.platform_instance == "finance"
     assert result.convert_urns_to_lowercase is False
     assert not result.matches_urn_casing
+
+
+def test_datasource_casing_applies_when_its_connection_entry_leaves_it_unset() -> None:
+    datasource = DatasourceReference.model_validate(
+        {
+            "id": "source-1",
+            "name": "Oracle Finance",
+            "database": {
+                "type": "oracle",
+                "connection": {"id": "conn-1", "name": "Oracle Finance Connection"},
+            },
+        }
+    )
+    mapping = {
+        "Oracle Finance": ConnectionPlatformConfig(
+            convert_urns_to_lowercase=False, convert_column_urns_to_lowercase=True
+        ),
+        "Oracle Finance Connection": ConnectionPlatformConfig(
+            platform_instance="finance"
+        ),
+    }
+
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+
+    assert context is not None
+    assert context.platform_instance == "finance"
+    assert context.convert_urns_to_lowercase is False
+    assert context.convert_column_urns_to_lowercase is True
+
+
+def test_matched_table_whose_schema_fetch_fails_gets_no_column_lineage() -> None:
+    extractor = _extractor()
+    graph = _graph_with_datasets(_AIRFLOW_ORDERS)
+    graph.get_schema_metadata.side_effect = ConnectionError("gms unavailable")
+
+    lineage = extractor.warehouse_lineage_from_sql(
+        "select AMOUNT from FINANCE.ORDERS_SNAPSHOT", _ORACLE, ["AMOUNT"], graph=graph
+    )
+
+    assert lineage.upstream_urns == [_AIRFLOW_ORDERS]
+    assert lineage.field_upstreams == {}
+
+
+def test_failed_casing_lookup_is_retried_on_the_next_parse() -> None:
+    extractor = _extractor()
+    graph = _graph_with_datasets(_AIRFLOW_ORDERS)
+    lookup = graph.get_dataset_urns_ignoring_case.side_effect
+    graph.get_dataset_urns_ignoring_case.side_effect = [
+        ConnectionError("gms unavailable"),
+        lookup(_AIRFLOW_ORDERS.lower()),
+    ]
+    sql = "select AMOUNT from FINANCE.ORDERS_SNAPSHOT"
+
+    first = extractor.warehouse_lineage_from_sql(sql, _ORACLE, [], graph=graph)
+    second = extractor.warehouse_lineage_from_sql(sql, _ORACLE, [], graph=graph)
+
+    assert first.upstream_urns != [_AIRFLOW_ORDERS]
+    assert second.upstream_urns == [_AIRFLOW_ORDERS]

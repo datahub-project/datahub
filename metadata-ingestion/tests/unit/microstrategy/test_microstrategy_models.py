@@ -183,6 +183,34 @@ def test_panel_stack_visualizations_carry_their_chapter_and_page() -> None:
     }
 
 
+def test_visualization_without_a_native_key_is_one_chart() -> None:
+    definition = DashboardDefinition.from_api_response(
+        object_id="dash-1",
+        object_name="Executive Sales",
+        response={
+            "chapters": [
+                {
+                    "key": "chapter-1",
+                    "name": "Summary",
+                    "pages": [
+                        {
+                            "key": "page-1",
+                            "name": "Overview",
+                            "panelStacks": [
+                                {"panels": [{"visualizations": [{"name": "Sales"}]}]}
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    (visualization,) = definition.visualizations
+    assert visualization.name == "Sales"
+    assert visualization.page_name == "Overview"
+
+
 def test_datasource_extracts_source_type_and_connection() -> None:
     datasource = Datasource.model_validate(
         {
