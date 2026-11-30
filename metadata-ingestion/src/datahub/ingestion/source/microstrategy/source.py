@@ -871,7 +871,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
 
     def _new_draft(self) -> Optional[CheckpointDraft]:
-        if not self._object_state.is_checkpointing_enabled():
+        # Referenced metric scope tracks every read even without object state,
+        # so a failed read still stops stale removal from dropping its metrics.
+        if not (
+            self._object_state.is_checkpointing_enabled()
+            or self.config.scopes_semantic_model_metrics
+        ):
             return None
         return CheckpointDraft(
             referenced_object_ids=[]
