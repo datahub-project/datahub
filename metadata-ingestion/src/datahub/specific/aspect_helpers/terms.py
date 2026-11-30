@@ -1,4 +1,4 @@
-from typing import Optional, Union
+from typing import Dict, Iterable, Optional, Union
 
 from typing_extensions import Self
 
@@ -10,11 +10,95 @@ from datahub.emitter.mcp_patch_builder import (
 from datahub.metadata.schema_classes import (
     GlossaryTermAssociationClass as Term,
     GlossaryTermsClass,
+    MetadataAttributionClass,
+    MetadataChangeProposalClass,
 )
 from datahub.metadata.urns import GlossaryTermUrn, Urn
 
 DEFAULT_TERMS_KEY_FIELDS = ["urn", f"attribution{UNIT_SEPARATOR}source"]
 _TERMS_APK = {"terms": DEFAULT_TERMS_KEY_FIELDS}
+
+# Source first, so a single op at /terms/<source> addresses that source's whole group.
+_SOURCE_SCOPED_TERMS_APK = {"terms": [f"attribution{UNIT_SEPARATOR}source", "urn"]}
+_GLOSSARY_TERM_URN_PREFIX = "urn:li:glossaryTerm:"
+_URN_PREFIX = "urn:li:"
+_UNATTRIBUTED_SOURCE = ""
+
+
+def make_source_scoped_terms_patch(
+    entity_urn: Union[str, Urn],
+    term_urns: Iterable[Union[str, GlossaryTermUrn]],
+    attribution_source: Union[str, Urn],
+    *,
+    actor: str = "urn:li:corpuser:datahub",
+    attribution_time: int = 0,
+    source_detail: Optional[Dict[str, str]] = None,
+    remove_unattributed: bool = True,
+) -> MetadataChangeProposalClass:
+    """Builds a PATCH that sets an entity's glossary terms for one source only.
+
+    Use this instead of emitting a full ``glossaryTerms`` aspect. A full aspect
+    replaces every term on the entity, including terms a user added in the UI
+    and terms written by other sources. This patch replaces only the terms
+    attributed to ``attribution_source``: terms the source no longer reports are
+    removed, and everything else is left alone. Works for any entity type.
+
+    Args:
+        entity_urn: The entity to patch.
+        term_urns: Every term the source currently reports for the entity. An
+            empty list removes all of this source's terms.
+        attribution_source: URN identifying the writer. It must be unique among
+            everything that writes terms to this entity, because each patch
+            replaces all terms under it. The data platform URN works when one
+            recipe per platform writes to the entity. If several recipes of the
+            same platform can write to the same entity, use a URN that also
+            identifies the recipe, such as one built from the platform instance.
+        actor: Actor recorded in the attribution.
+        attribution_time: Time recorded in the attribution. Keep it stable
+            across runs: a changing value rewrites the aspect on every run even
+            when the terms are unchanged.
+        source_detail: Optional details recorded in the attribution.
+        remove_unattributed: Also remove unattributed entries for the same
+            terms. Sources that used to emit the full aspect left their terms
+            unattributed; without this, those terms show twice once the source
+            switches to patching.
+    """
+    source = str(attribution_source)
+    if not source.startswith(_URN_PREFIX):
+        raise ValueError(f"attribution_source must be a URN, got {source!r}")
+    terms = list(dict.fromkeys(str(term) for term in term_urns))
+    for term in terms:
+        if not term.startswith(_GLOSSARY_TERM_URN_PREFIX):
+            raise ValueError(f"Not a glossary term URN: {term!r}")
+
+    attribution = MetadataAttributionClass(
+        time=attribution_time,
+        actor=actor,
+        source=source,
+        sourceDetail=source_detail,
+    )
+    patch = MetadataPatchProposal(str(entity_urn))
+    if remove_unattributed:
+        for term in terms:
+            # Removing an entry that is not there is a no-op on the server.
+            patch._add_patch(
+                GlossaryTermsClass.ASPECT_NAME,
+                "remove",
+                path=("terms", _UNATTRIBUTED_SOURCE, term),
+                value={},
+                array_primary_keys=_SOURCE_SCOPED_TERMS_APK,
+            )
+    patch._add_patch(
+        GlossaryTermsClass.ASPECT_NAME,
+        "add",
+        path=("terms", source),
+        value={
+            term: Term(urn=term, attribution=attribution).to_obj() for term in terms
+        },
+        array_primary_keys=_SOURCE_SCOPED_TERMS_APK,
+    )
+    (mcp,) = patch.build()
+    return mcp
 
 
 class HasTermsPatch(MetadataPatchProposal):
