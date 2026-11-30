@@ -18,15 +18,23 @@ lineage runs through SQLMesh from table to table:
   warehouse source plugin's own lineage on that table is kept.
 - Each external model (a `Source`) takes the table it declares as its upstream.
 - `skip_external_models_in_lineage: true` takes external models off the path: models
-  read their warehouse tables directly, like dbt's `skip_sources_in_lineage`.
+  read their warehouse tables directly, like dbt's `skip_sources_in_lineage`. The
+  external model keeps its table edge but not the column mappings, so the table
+  doesn't show column lineage into an entity nothing reads from.
 - Outside `prod`, models link to their environment's views (for example
   `analytics__dev.orders`). External models and undeclared tables keep their own
   names, because SQLMesh doesn't create environment copies of them.
 - If the warehouse platform can't be resolved (no `target_platform`, and none detected
   from the gateway), the warehouse links are skipped and the run reports a warning.
+  Upstream lineage from undeclared tables is dropped too, and the report lists the
+  dropped edges in `upstreams_dropped_unresolved_platform`. A detected platform that
+  no DataHub source is known to use (for example `spark`) also gets a warning; set
+  `target_platform` to the platform your warehouse source plugin emits.
 - Lineage on SQLMesh datasets is restated on each run, as with dbt, so dependencies
-  removed from the project drop out. SQLMesh dataset URNs don't include the
-  environment, so ingest each environment under its own `env` or `platform_instance`.
+  removed from the project drop out. The exception, also as with dbt, is a model left
+  with no upstreams: no lineage is emitted for it, so its previous lineage stays.
+  SQLMesh dataset URNs don't include the environment, so ingest each environment
+  under its own `env` or `platform_instance`.
 
 The warehouse source plugin must also keep the SQLMesh edge. Most warehouse sources
 (Snowflake, BigQuery, Redshift and others) default to `incremental_lineage: false`,

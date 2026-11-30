@@ -14,7 +14,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000162,
+        "lastObserved": 1719792000180,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -37,7 +37,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000163,
+        "lastObserved": 1719792000180,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -53,7 +53,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000163,
+        "lastObserved": 1719792000180,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -69,7 +69,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000163,
+        "lastObserved": 1719792000180,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -87,7 +87,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000163,
+        "lastObserved": 1719792000180,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -103,7 +103,351 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000163,
+        "lastObserved": 1719792000180,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:155421f7dcf6f5ee138dbb1d58a3e998",
+    "changeType": "UPSERT",
+    "aspectName": "containerProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "platform": "sqlmesh",
+                "env": "PROD",
+                "database": "",
+                "schema": "raw"
+            },
+            "name": "raw",
+            "env": "PROD"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000181,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:155421f7dcf6f5ee138dbb1d58a3e998",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000181,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:155421f7dcf6f5ee138dbb1d58a3e998",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:sqlmesh"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000181,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:155421f7dcf6f5ee138dbb1d58a3e998",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Schema"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000181,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "container",
+    "entityUrn": "urn:li:container:155421f7dcf6f5ee138dbb1d58a3e998",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000181,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000182,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:sqlmesh"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000182,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+        "json": {
+            "schemaName": "",
+            "platform": "urn:li:dataPlatform:sqlmesh",
+            "version": 0,
+            "created": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            },
+            "hash": "",
+            "platformSchema": {
+                "com.linkedin.schema.Schemaless": {}
+            },
+            "fields": [
+                {
+                    "fieldPath": "orderid",
+                    "nullable": true,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "BIGINT",
+                    "recursive": false,
+                    "isPartOfKey": false
+                },
+                {
+                    "fieldPath": "ordertotal",
+                    "nullable": true,
+                    "type": {
+                        "type": {
+                            "com.linkedin.schema.NumberType": {}
+                        }
+                    },
+                    "nativeDataType": "DOUBLE",
+                    "recursive": false,
+                    "isPartOfKey": false
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000182,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.web_orders,PROD)",
+                    "type": "COPY"
+                }
+            ],
+            "fineGrainedLineages": [
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.web_orders,PROD),orderid)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD),orderid)"
+                    ],
+                    "confidenceScore": 1.0
+                },
+                {
+                    "upstreamType": "FIELD_SET",
+                    "upstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.web_orders,PROD),ordertotal)"
+                    ],
+                    "downstreamType": "FIELD",
+                    "downstreams": [
+                        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD),ordertotal)"
+                    ],
+                    "confidenceScore": 1.0
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000182,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "sqlmesh.model_name": "raw.web_orders",
+                "sqlmesh.environment": "prod",
+                "sqlmesh.warehouse": "snowflake",
+                "sqlmesh.gateway": "my_warehouse",
+                "sqlmesh.model_kind": "EXTERNAL"
+            },
+            "description": "Orders table loaded by another tool.",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000182,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+        "json": {
+            "typeNames": [
+                "Source"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000183,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "container",
+    "aspect": {
+        "json": {
+            "container": "urn:li:container:155421f7dcf6f5ee138dbb1d58a3e998"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000183,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "siblings",
+    "aspect": {
+        "json": {
+            "siblings": [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.web_orders,PROD)"
+            ],
+            "primary": true
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000183,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "browsePathsV2",
+    "aspect": {
+        "json": {
+            "path": [
+                {
+                    "id": "urn:li:container:155421f7dcf6f5ee138dbb1d58a3e998",
+                    "urn": "urn:li:container:155421f7dcf6f5ee138dbb1d58a3e998"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000183,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.web_orders,PROD)",
+    "changeType": "PATCH",
+    "aspectName": "siblings",
+    "aspect": {
+        "json": [
+            {
+                "op": "add",
+                "path": "/siblings/urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+                "value": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)"
+            }
+        ]
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000183,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -119,7 +463,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000164,
+        "lastObserved": 1719792000184,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -135,7 +479,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000164,
+        "lastObserved": 1719792000184,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -227,7 +571,40 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000164,
+        "lastObserved": 1719792000184,
+        "runId": "sqlmesh-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,myschema.raw_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.store_orders,PROD)",
+                    "type": "TRANSFORMED"
+                },
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.web_orders,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1719792000184,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -251,7 +628,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000164,
+        "lastObserved": 1719792000185,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -269,7 +646,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000165,
+        "lastObserved": 1719792000185,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -285,7 +662,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000165,
+        "lastObserved": 1719792000185,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -304,7 +681,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000165,
+        "lastObserved": 1719792000185,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -325,7 +702,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000165,
+        "lastObserved": 1719792000185,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -345,7 +722,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000165,
+        "lastObserved": 1719792000185,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -407,7 +784,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000165,
+        "lastObserved": 1719792000185,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -419,7 +796,7 @@
     "aspectName": "operation",
     "aspect": {
         "json": {
-            "timestampMillis": 1719792000165,
+            "timestampMillis": 1719792000185,
             "partitionSpec": {
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
@@ -431,7 +808,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000166,
+        "lastObserved": 1719792000186,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -443,7 +820,7 @@
     "aspectName": "datasetProfile",
     "aspect": {
         "json": {
-            "timestampMillis": 1719792000166,
+            "timestampMillis": 1719792000186,
             "partitionSpec": {
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
@@ -452,7 +829,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000166,
+        "lastObserved": 1719792000186,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -468,7 +845,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000167,
+        "lastObserved": 1719792000187,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -484,7 +861,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000167,
+        "lastObserved": 1719792000187,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -576,7 +953,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000167,
+        "lastObserved": 1719792000187,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -601,7 +978,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000167,
+        "lastObserved": 1719792000187,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -626,7 +1003,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000167,
+        "lastObserved": 1719792000188,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -644,7 +1021,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000168,
+        "lastObserved": 1719792000188,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -660,7 +1037,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000168,
+        "lastObserved": 1719792000188,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -679,7 +1056,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000168,
+        "lastObserved": 1719792000188,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -700,7 +1077,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000168,
+        "lastObserved": 1719792000188,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -720,7 +1097,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000168,
+        "lastObserved": 1719792000188,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -782,7 +1159,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000168,
+        "lastObserved": 1719792000188,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -798,7 +1175,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000169,
+        "lastObserved": 1719792000189,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -832,7 +1209,7 @@
             "source": {
                 "type": "EXTERNAL",
                 "created": {
-                    "time": 1719792000168,
+                    "time": 1719792000188,
                     "actor": "urn:li:corpuser:__datahub_system"
                 }
             },
@@ -840,7 +1217,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000169,
+        "lastObserved": 1719792000189,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -856,7 +1233,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000169,
+        "lastObserved": 1719792000189,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -890,7 +1267,7 @@
             "source": {
                 "type": "EXTERNAL",
                 "created": {
-                    "time": 1719792000169,
+                    "time": 1719792000189,
                     "actor": "urn:li:corpuser:__datahub_system"
                 }
             },
@@ -898,7 +1275,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000169,
+        "lastObserved": 1719792000189,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -914,7 +1291,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000169,
+        "lastObserved": 1719792000190,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -945,7 +1322,7 @@
             "source": {
                 "type": "EXTERNAL",
                 "created": {
-                    "time": 1719792000169,
+                    "time": 1719792000189,
                     "actor": "urn:li:corpuser:__datahub_system"
                 }
             },
@@ -953,7 +1330,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000170,
+        "lastObserved": 1719792000190,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -965,7 +1342,7 @@
     "aspectName": "operation",
     "aspect": {
         "json": {
-            "timestampMillis": 1719792000169,
+            "timestampMillis": 1719792000189,
             "partitionSpec": {
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
@@ -977,7 +1354,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000170,
+        "lastObserved": 1719792000190,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -989,7 +1366,7 @@
     "aspectName": "datasetProfile",
     "aspect": {
         "json": {
-            "timestampMillis": 1719792000170,
+            "timestampMillis": 1719792000190,
             "partitionSpec": {
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
@@ -998,7 +1375,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000170,
+        "lastObserved": 1719792000191,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1014,7 +1391,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000171,
+        "lastObserved": 1719792000191,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1030,7 +1407,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000171,
+        "lastObserved": 1719792000191,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1122,7 +1499,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000171,
+        "lastObserved": 1719792000191,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1147,7 +1524,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000171,
+        "lastObserved": 1719792000192,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1170,7 +1547,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000172,
+        "lastObserved": 1719792000192,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1188,7 +1565,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000172,
+        "lastObserved": 1719792000192,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1204,7 +1581,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000172,
+        "lastObserved": 1719792000192,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1223,7 +1600,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000172,
+        "lastObserved": 1719792000192,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1244,7 +1621,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000172,
+        "lastObserved": 1719792000192,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1264,7 +1641,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000172,
+        "lastObserved": 1719792000193,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1326,7 +1703,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000172,
+        "lastObserved": 1719792000193,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1338,7 +1715,7 @@
     "aspectName": "operation",
     "aspect": {
         "json": {
-            "timestampMillis": 1719792000172,
+            "timestampMillis": 1719792000193,
             "partitionSpec": {
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
@@ -1350,7 +1727,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000173,
+        "lastObserved": 1719792000193,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1362,7 +1739,7 @@
     "aspectName": "datasetProfile",
     "aspect": {
         "json": {
-            "timestampMillis": 1719792000173,
+            "timestampMillis": 1719792000193,
             "partitionSpec": {
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
@@ -1371,7 +1748,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000173,
+        "lastObserved": 1719792000193,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1401,7 +1778,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000173,
+        "lastObserved": 1719792000194,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1431,7 +1808,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000174,
+        "lastObserved": 1719792000194,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1469,7 +1846,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000174,
+        "lastObserved": 1719792000194,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1499,7 +1876,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1719792000174,
+        "lastObserved": 1719792000194,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1521,7 +1898,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000174,
+        "lastObserved": 1719792000194,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1543,7 +1920,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000174,
+        "lastObserved": 1719792000195,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -1565,7 +1942,7 @@
         ]
     },
     "systemMetadata": {
-        "lastObserved": 1719792000174,
+        "lastObserved": 1719792000195,
         "runId": "sqlmesh-test",
         "lastRunId": "no-run-id-provided"
     }

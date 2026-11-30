@@ -22,6 +22,7 @@ from datahub.ingestion.source.sqlmesh.constants import (
     DEFAULT_MODEL_SUBTYPE,
     ENV_SUFFIX_TARGET_CATALOG,
     ENV_SUFFIX_TARGET_TABLE,
+    MODEL_KIND_EXTERNAL,
     PROD_ENVIRONMENT,
     SNOWFLAKE_PLATFORM,
     SQLMESH_PLATFORM,
@@ -32,6 +33,7 @@ from datahub.ingestion.source.sqlmesh.models import (
     _EffectiveProjectConfig,
 )
 from datahub.ingestion.source.sqlmesh.sqlmesh_config import (
+    KNOWN_TARGET_PLATFORMS,
     MODEL_KIND_TO_SUBTYPE,
     SqlmeshSourceConfig,
     SqlmeshSourceReport,
@@ -103,6 +105,7 @@ class SqlmeshSourceBase:
                 platform,
                 connection_type,
             )
+            self._warn_if_unknown_platform(platform, context=str(connection_type))
             return platform
         except Exception as e:
             # Falling back to "unknown" yields structurally-valid-but-wrong
@@ -110,7 +113,7 @@ class SqlmeshSourceBase:
             # the report — not just a logger.warning that never reaches the summary.
             self.report.warning(
                 title="Could not auto-detect target_platform",
-                message="Links between SQLMesh models and their warehouse tables (siblings and lineage) are skipped. Set target_platform explicitly in your recipe config.",
+                message="Links between SQLMesh models and their warehouse tables (siblings and lineage) are skipped, and so is upstream lineage from undeclared tables. Set target_platform explicitly in your recipe config.",
                 exc=e,
             )
             return UNKNOWN_PLATFORM
@@ -187,10 +190,12 @@ class SqlmeshSourceBase:
             except Exception as e:
                 self.report.warning(
                     title="Could not auto-detect target_platform for a gateway",
-                    message="Reading the gateway's engine-adapter dialect failed; set target_platform for this gateway under gateway_overrides or its warehouse sibling URNs will be wrong.",
+                    message="Reading the gateway's engine-adapter dialect failed, so links to warehouse tables are skipped for models on this gateway. Set target_platform for it under gateway_overrides.",
                     context=gw_key,
                     exc=e,
                 )
+            if auto_platform and not (override and override.target_platform):
+                self._warn_if_unknown_platform(auto_platform, context=gw_key)
             target_platform = (
                 (override.target_platform if override else None)
                 or auto_platform
@@ -202,7 +207,7 @@ class SqlmeshSourceBase:
                 # sibling stitching for every model on this gateway. Surface it.
                 self.report.warning(
                     title="Unresolved target_platform for a gateway",
-                    message="Links between SQLMesh models on this gateway and their warehouse tables (siblings and lineage) are skipped. Set target_platform for it under gateway_overrides.",
+                    message="Links between SQLMesh models on this gateway and their warehouse tables (siblings and lineage) are skipped, and so is upstream lineage from undeclared tables. Set target_platform for it under gateway_overrides.",
                     context=gw_key,
                 )
 
@@ -435,7 +440,7 @@ class SqlmeshSourceBase:
         return ".".join(parts)
 
     def _make_warehouse_urn(
-        self, fqn: str, effective: _EffectiveProjectConfig, *, managed: bool = True
+        self, fqn: str, effective: _EffectiveProjectConfig, *, managed: bool
     ) -> str:
         # Only tables SQLMesh builds get a per-environment view, so the environment
         # suffix applies to managed models alone. External models and undeclared
@@ -462,6 +467,17 @@ class SqlmeshSourceBase:
         return bool(effective.target_platform) and (
             effective.target_platform != UNKNOWN_PLATFORM
         )
+
+    def _warn_if_unknown_platform(self, platform: str, context: str) -> None:
+        # map_sqlmesh_platform passes unmapped engine names through. Those may
+        # still be valid DataHub platforms, so the links are kept, but a name no
+        # DataHub source uses gives warehouse URNs nothing will ever match.
+        if platform not in KNOWN_TARGET_PLATFORMS:
+            self.report.warning(
+                title="Auto-detected target_platform has no known DataHub source",
+                message="Links to warehouse tables use this platform name, which no DataHub source is known to emit, so they may point at datasets that never appear. Set target_platform (or target_platform under gateway_overrides) to the platform your warehouse source uses.",
+                context=f"{platform} (from {context})",
+            )
 
     def _get_kind_name(self, model: "SqlmeshModel") -> Optional[str]:
         kind = getattr(model, "kind", None)
@@ -498,6 +514,11 @@ class SqlmeshSourceBase:
             return False
         kind_name = self._get_kind_name(model)
         return bool(kind_name) and kind_name not in self.config.model_kind_filter
+
+    def _is_external(self, model: "SqlmeshModel") -> bool:
+        # An EXTERNAL model stands for a warehouse table SQLMesh reads but
+        # doesn't build (dbt's "source").
+        return self._get_kind_name(model) == MODEL_KIND_EXTERNAL
 
     def _is_embedded(self, model: "SqlmeshModel") -> bool:
         kind = getattr(model, "kind", None)

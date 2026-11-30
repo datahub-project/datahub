@@ -1,3 +1,4 @@
+import hashlib
 import json as _json
 import os
 import pathlib
@@ -6,14 +7,20 @@ import sys
 import textwrap
 import time
 import types
+import warnings
 from pathlib import Path
 from typing import Any, Iterable, List, Type, TypeVar
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 from sqlglot import exp
 
-from datahub.emitter.mce_builder import make_schema_field_urn, make_user_urn
+from datahub.configuration.common import ConfigurationWarning
+from datahub.emitter.mce_builder import (
+    make_assertion_urn,
+    make_schema_field_urn,
+    make_user_urn,
+)
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.sqlmesh.compat import (
@@ -2803,7 +2810,7 @@ class TestUnresolvedTargetPlatform:
             for upstream in aspect.upstreams
         )
         assert not any("dataPlatform:unknown" in wu.get_urn() for wu in workunits)
-        assert source.report.warnings
+        assert "Could not auto-detect target_platform" in _warning_titles(source)
 
     def test_unknown_platform_drops_warehouse_upstreams(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2863,6 +2870,15 @@ class TestUnresolvedTargetPlatform:
             for upstream in fgl.upstreams or []
         ] == [make_schema_field_urn(external_urn, "id")]
         assert not any("dataPlatform:unknown" in str(wu.metadata) for wu in workunits)
+        # The skipped external model falls back to its sqlmesh entity, so only the
+        # undeclared and kind-filtered deps are dropped, and nothing is counted
+        # as routed to a warehouse table.
+        assert list(source.report.upstreams_dropped_unresolved_platform) == [
+            "star.dim_developer -> raw.undeclared",
+            "star.dim_developer -> seeds.countries",
+        ]
+        assert source.report.num_upstreams_dropped_unresolved_platform == 2
+        assert source.report.num_undeclared_upstream_refs == 0
 
 
 @pytest.mark.parametrize("incremental_lineage", [True, False])
@@ -2905,3 +2921,326 @@ def test_sqlmesh_lineage_is_restated_and_warehouse_edge_patched(
 )
 def test_map_sqlmesh_platform(raw: str, platform: str) -> None:
     assert map_sqlmesh_platform(raw) == platform
+
+
+def _warning_titles(source: SqlmeshSource) -> List[str]:
+    return [w.title or "" for w in source.report.warnings]
+
+
+def _upstream_lineage_of(
+    workunits: list, entity_urn: str
+) -> List[UpstreamLineageClass]:
+    return [
+        aspect
+        for wu in workunits
+        if wu.get_urn() == entity_urn
+        for aspect in [getattr(wu.metadata, "aspect", None)]
+        if isinstance(aspect, UpstreamLineageClass)
+    ]
+
+
+DIM_DEVELOPER_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,star.dim_developer,PROD)"
+)
+
+
+class TestZeroUpstreams:
+    """A model left with no upstreams emits no upstreamLineage, so lineage from an
+    earlier run isn't restated away. dbt behaves the same; the docs say so."""
+
+    def test_model_without_deps_emits_no_lineage(self):
+        source = _make_source()
+        model = _make_mock_model(depends_on=set())
+
+        workunits = _run_project(source, {"star.dim_developer": model}, {})
+
+        assert _upstream_lineage_of(workunits, DIM_DEVELOPER_URN) == []
+
+    def test_model_whose_only_dep_is_dropped_emits_no_lineage(self):
+        """The only dep is an undeclared table on an unresolved platform, so it is
+        dropped and nothing is emitted that would clear an old unknown-platform edge."""
+        source = _make_source({"target_platform": None})
+        model = _make_mock_model(depends_on={"raw.undeclared"})
+
+        workunits = _run_project(
+            source,
+            {"star.dim_developer": model},
+            {},
+            connection_type=None,  # type: ignore[arg-type]
+        )
+
+        assert _upstream_lineage_of(workunits, DIM_DEVELOPER_URN) == []
+        assert source.report.num_upstreams_dropped_unresolved_platform == 1
+        assert list(source.report.upstreams_dropped_unresolved_platform) == [
+            "star.dim_developer -> raw.undeclared"
+        ]
+        assert source.report.num_undeclared_upstream_refs == 0
+
+
+class TestMixedGatewayResolution:
+    def test_unresolved_gateway_warns_and_dep_casing_follows_dep_gateway(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One gateway resolves (Snowflake), one doesn't. The unresolved one is
+        reported, its model's undeclared upstream is dropped and recorded, and a
+        column upstream on the Snowflake gateway is cased by that gateway's rules
+        (lowercased), not by the downstream model's BigQuery gateway."""
+        _install_fake_column_dependencies(
+            monkeypatch, {"PSN": {"star.base_developer": {"ID"}}}
+        )
+        source = _make_source({"target_platform": None})
+        downstream = _make_mock_model(
+            "star.dim_developer",
+            columns={"PSN": MagicMock(__str__=lambda s: "BIGINT")},
+            depends_on={"star.base_developer"},
+        )
+        downstream.gateway = None  # selected gateway: bigquery
+        upstream = _make_mock_model("star.base_developer")
+        upstream.gateway = "snow"
+        orphan = _make_mock_model("star.orphan", depends_on={"raw.undeclared"})
+        orphan.gateway = "mystery"
+
+        workunits = _run_multi_gateway_project(
+            source,
+            {
+                "star.dim_developer": downstream,
+                "star.base_developer": upstream,
+                "star.orphan": orphan,
+            },
+            gateway_dialects={"bq": "bigquery", "snow": "snowflake", "mystery": ""},
+            selected_gateway="bq",
+        )
+
+        unresolved = [
+            w
+            for w in source.report.warnings
+            if w.title == "Unresolved target_platform for a gateway"
+        ]
+        assert [list(w.context or []) for w in unresolved] == [["mystery"]]
+        assert list(source.report.upstreams_dropped_unresolved_platform) == [
+            "star.orphan -> raw.undeclared"
+        ]
+        [lineage] = _upstream_lineage_of(workunits, DIM_DEVELOPER_URN)
+        upstream_urn = (
+            "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,star.base_developer,PROD)"
+        )
+        assert [u.dataset for u in lineage.upstreams] == [upstream_urn]
+        [fgl] = lineage.fineGrainedLineages or []
+        assert fgl.upstreams == [make_schema_field_urn(upstream_urn, "id")]
+        assert fgl.downstreams == [make_schema_field_urn(DIM_DEVELOPER_URN, "PSN")]
+
+
+def _run_in_environment(
+    models: dict,
+    *,
+    environment: str,
+    catalog_mapping: dict | None = None,
+    extra_config: dict | None = None,
+) -> list:
+    mock_ctx = _make_mock_context(models, {})
+    mock_ctx.config.environment_suffix_target = "EnvironmentSuffixTarget.SCHEMA"
+    mock_ctx.config.environment_catalog_mapping = catalog_mapping or {}
+    config = SqlmeshSourceConfig.model_validate(
+        {
+            "project_path": "/proj",
+            "environment": environment,
+            "target_platform": "snowflake",
+            **(extra_config or {}),
+        }
+    )
+    source = SqlmeshSource(config, PipelineContext(run_id="test"))
+    with patch(
+        "datahub.ingestion.source.sqlmesh.sqlmesh_source.SqlmeshContext",
+        return_value=mock_ctx,
+    ):
+        return list(source._ingest_project())
+
+
+def _warehouse_sibling(workunits: list, sqlmesh_urn: str) -> str:
+    [siblings] = [
+        aspect.siblings
+        for wu in workunits
+        if wu.get_urn() == sqlmesh_urn
+        for aspect in [getattr(wu.metadata, "aspect", None)]
+        if isinstance(aspect, SiblingsClass)
+    ]
+    return siblings[0]
+
+
+class TestUndeclaredDepsOutsideProd:
+    """SQLMesh makes per-environment views only for the models it builds, so an
+    undeclared table keeps its own name outside prod."""
+
+    def test_undeclared_dep_has_no_env_suffix(self):
+        model = _make_mock_model(depends_on={"raw.undeclared"})
+
+        workunits = _run_in_environment(
+            {"star.dim_developer": model}, environment="dev"
+        )
+
+        assert (
+            _warehouse_sibling(workunits, DIM_DEVELOPER_URN)
+            == "urn:li:dataset:(urn:li:dataPlatform:snowflake,star__dev.dim_developer,PROD)"
+        )
+        [lineage] = _upstream_lineage_of(workunits, DIM_DEVELOPER_URN)
+        assert [u.dataset for u in lineage.upstreams] == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.undeclared,PROD)"
+        ]
+
+    def test_catalog_mapping_applies_to_managed_models_only(self):
+        model = _make_mock_model(depends_on={"raw.undeclared"})
+
+        workunits = _run_in_environment(
+            {"star.dim_developer": model},
+            environment="dev",
+            catalog_mapping={"^dev$": "dev_catalog"},
+            extra_config={"default_catalog": "analytics"},
+        )
+
+        sqlmesh_urn = (
+            "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,"
+            "analytics.star.dim_developer,PROD)"
+        )
+        assert (
+            _warehouse_sibling(workunits, sqlmesh_urn)
+            == "urn:li:dataset:(urn:li:dataPlatform:snowflake,dev_catalog.star.dim_developer,PROD)"
+        )
+        [lineage] = _upstream_lineage_of(workunits, sqlmesh_urn)
+        assert [u.dataset for u in lineage.upstreams] == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.raw.undeclared,PROD)"
+        ]
+
+
+class TestEnvironmentNamingReadFailure:
+    def test_read_failure_is_reported(self):
+        model = _make_mock_model()
+        mock_ctx = _make_mock_context({"star.dim_developer": model}, {})
+        type(mock_ctx.config).environment_suffix_target = PropertyMock(
+            side_effect=RuntimeError("boom")
+        )
+        source = _make_source()
+
+        with patch(
+            "datahub.ingestion.source.sqlmesh.sqlmesh_source.SqlmeshContext",
+            return_value=mock_ctx,
+        ):
+            list(source._ingest_project())
+
+        assert "Could not read SQLMesh environment naming" in _warning_titles(source)
+
+
+class TestUnknownTargetPlatformName:
+    def test_detected_platform_without_known_source_warns_and_keeps_links(self):
+        source = _make_source({"target_platform": None})
+        model = _make_mock_model()
+
+        workunits = _run_project(
+            source, {"star.dim_developer": model}, {}, connection_type="spark"
+        )
+
+        [warning] = [
+            w
+            for w in source.report.warnings
+            if w.title == "Auto-detected target_platform has no known DataHub source"
+        ]
+        assert list(warning.context or []) == ["spark (from spark)"]
+        assert (
+            _warehouse_sibling(workunits, DIM_DEVELOPER_URN)
+            == "urn:li:dataset:(urn:li:dataPlatform:spark,star.dim_developer,PROD)"
+        )
+
+    def test_known_platform_does_not_warn(self):
+        source = _make_source({"target_platform": None})
+
+        _run_project(source, {"star.dim_developer": _make_mock_model()}, {})
+
+        assert (
+            "Auto-detected target_platform has no known DataHub source"
+            not in _warning_titles(source)
+        )
+
+
+class TestExternalModelColumnEdgesWhenSkipped:
+    def test_skip_external_keeps_table_edge_without_column_edges(self):
+        """Like dbt's skip_sources_in_lineage: models read the warehouse table
+        directly, so column edges into the external entity would lead nowhere."""
+        source = _make_source({"skip_external_models_in_lineage": True})
+        external = _make_mock_model("raw.source_table", kind_name="EXTERNAL")
+
+        workunits = _run_project(source, {"raw.source_table": external}, {})
+
+        external_urn = (
+            "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,raw.source_table,PROD)"
+        )
+        [lineage] = _upstream_lineage_of(workunits, external_urn)
+        assert [u.dataset for u in lineage.upstreams] == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.source_table,PROD)"
+        ]
+        assert lineage.fineGrainedLineages is None
+
+
+class TestAuditColumnCasing:
+    @staticmethod
+    def _assertion(extra_config: dict, dialect: str = "snowflake") -> tuple:
+        source = _make_source(extra_config)
+        model = _make_mock_model(columns={"PSN": MagicMock(__str__=lambda s: "BIGINT")})
+        model.dialect = dialect
+        model.audits = [
+            ("not_null", {"columns": exp.Array(expressions=[exp.column("psn")])})
+        ]
+        workunits = _run_project(source, {"star.dim_developer": model}, {})
+        [wu] = [
+            wu
+            for wu in workunits
+            if isinstance(getattr(wu.metadata, "aspect", None), AssertionInfoClass)
+        ]
+        return source, wu.get_urn(), wu.metadata.aspect
+
+    def test_assertion_urn_does_not_move_with_field_casing(self):
+        """Audit run events from before an upgrade must still match their
+        assertion, so the URN hashes the column as written, whatever the casing
+        of the field it points at."""
+        _, lower_urn, lower_info = self._assertion({})
+        _, kept_urn, kept_info = self._assertion(
+            {"convert_column_urns_to_lowercase": False}
+        )
+
+        expected = make_assertion_urn(
+            hashlib.md5(f"{DIM_DEVELOPER_URN}:not_null:psn".encode()).hexdigest()
+        )
+        assert lower_urn == kept_urn == expected
+        assert lower_info.customAssertion.field == make_schema_field_urn(
+            DIM_DEVELOPER_URN, "psn"
+        )
+        assert kept_info.customAssertion.field == make_schema_field_urn(
+            DIM_DEVELOPER_URN, "PSN"
+        )
+
+    def test_normalization_failure_is_reported(self):
+        source, _, info = self._assertion(
+            {"convert_column_urns_to_lowercase": False}, dialect="not_a_dialect"
+        )
+
+        [warning] = [
+            w
+            for w in source.report.warnings
+            if w.title == "Could not normalize audit column"
+        ]
+        [context] = warning.context or []
+        assert context.startswith("psn (dialect=not_a_dialect)")
+        # Falls back to the name as written.
+        assert info.customAssertion.field == make_schema_field_urn(
+            DIM_DEVELOPER_URN, "psn"
+        )
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_incremental_lineage_warns_whenever_set(value: bool) -> None:
+    with pytest.warns(ConfigurationWarning, match="incremental_lineage has no effect"):
+        _make_source({"incremental_lineage": value})
+
+
+def test_incremental_lineage_unset_does_not_warn() -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConfigurationWarning)
+        _make_source()

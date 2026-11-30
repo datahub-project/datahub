@@ -13,9 +13,6 @@ from datahub.ingestion.source.sqlmesh.compat import (
     SqlmeshContextType,
     SqlmeshModel,
 )
-from datahub.ingestion.source.sqlmesh.constants import (
-    MODEL_KIND_EXTERNAL,
-)
 from datahub.ingestion.source.sqlmesh.models import (
     _EffectiveProjectConfig,
 )
@@ -54,10 +51,11 @@ class LineageMixin(SqlmeshSourceBase):
 
     def _resolve_dep_urn(
         self,
+        model_name: str,
         dep_name: str,
         effective: _EffectiveProjectConfig,
         sqlmesh_ctx: "SqlmeshContextType",
-        count_undeclared: bool = True,
+        record: bool = True,
     ) -> Optional[str]:
         """
         Map a dependency name to the correct DataHub URN using 3-category logic.
@@ -78,9 +76,10 @@ class LineageMixin(SqlmeshSourceBase):
         fall back to the caller's effective (the dep is undeclared and we
         have no better signal).
 
-        ``count_undeclared`` gates the category-3 report counter. Table lineage
-        visits each dep exactly once, so it counts; column lineage revisits the
-        same deps once per column and must not inflate the number.
+        ``record`` gates the report counters (category-3 refs and drops for an
+        unresolved platform). Table lineage visits each dep exactly once, so it
+        records; column lineage revisits the same deps once per column and must
+        not inflate the numbers.
         """
         dep_model = sqlmesh_ctx.get_model(dep_name)
         dep_effective = self._dep_effective(dep_name, effective, sqlmesh_ctx)
@@ -92,16 +91,14 @@ class LineageMixin(SqlmeshSourceBase):
                 "Dep %r not in SQLMesh context; routing lineage to warehouse URN",
                 dep_name,
             )
-            if count_undeclared:
-                self.report.num_undeclared_upstream_refs += 1
             if not platform_resolved:
+                self._record_unresolved_drop(model_name, dep_name, record)
                 return None
+            if record:
+                self.report.num_undeclared_upstream_refs += 1
             return self._make_warehouse_urn(dep_fqn, dep_effective, managed=False)
 
-        kind = getattr(dep_model, "kind", None)
-        is_external = (
-            str(getattr(kind, "model_kind_name", "")).upper() == MODEL_KIND_EXTERNAL
-        )
+        is_external = self._is_external(dep_model)
         if (
             is_external
             and self.config.skip_external_models_in_lineage
@@ -113,11 +110,22 @@ class LineageMixin(SqlmeshSourceBase):
             # was emitted for it. Point at the warehouse table instead of a
             # sqlmesh URN that would dangle.
             if not platform_resolved:
+                self._record_unresolved_drop(model_name, dep_name, record)
                 return None
             return self._make_warehouse_urn(
                 dep_fqn, dep_effective, managed=not is_external
             )
         return self._make_sqlmesh_urn(dep_fqn, dep_effective)
+
+    def _record_unresolved_drop(
+        self, model_name: str, dep_name: str, record: bool
+    ) -> None:
+        # The platform warning says why; this records which edges it cost.
+        if record:
+            self.report.num_upstreams_dropped_unresolved_platform += 1
+            self.report.upstreams_dropped_unresolved_platform.append(
+                f"{model_name} -> {dep_name}"
+            )
 
     def _build_upstreams(
         self,
@@ -136,6 +144,7 @@ class LineageMixin(SqlmeshSourceBase):
             )
             return None
 
+        model_name = str(getattr(model, "name", ""))
         upstreams = []
         # raw_deps is a set; sort so upstream ordering (and the emitted MCP) is
         # stable run-to-run rather than dependent on set iteration order.
@@ -145,7 +154,9 @@ class LineageMixin(SqlmeshSourceBase):
             dep_fqn = self._build_logical_fqn(dep_name, dep_effective)
             if not self.config.model_name_pattern.allowed(dep_fqn):
                 continue
-            dep_urn = self._resolve_dep_urn(dep_name, effective, sqlmesh_ctx)
+            dep_urn = self._resolve_dep_urn(
+                model_name, dep_name, effective, sqlmesh_ctx
+            )
             if dep_urn is None:
                 continue
             upstreams.append(
@@ -232,13 +243,14 @@ class LineageMixin(SqlmeshSourceBase):
                 ):
                     continue
                 upstream_dataset_urn = self._resolve_dep_urn(
+                    model_name,
                     dep_name,
                     effective,
                     sqlmesh_ctx,
-                    # Table lineage already counted this dep once; counting again
-                    # per column would multiply the reported number by the column
-                    # count.
-                    count_undeclared=False,
+                    # Table lineage already recorded this dep once; recording
+                    # again per column would multiply the reported numbers by
+                    # the column count.
+                    record=False,
                 )
                 if upstream_dataset_urn is None:
                     continue

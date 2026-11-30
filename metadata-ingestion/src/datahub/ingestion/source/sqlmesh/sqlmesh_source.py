@@ -46,7 +46,6 @@ from datahub.ingestion.source.sqlmesh.constants import (
     DATASET_NAME_DELIMITER,
     DEFAULT_GATEWAY,
     ENV_SUFFIX_TARGET_SCHEMA,
-    MODEL_KIND_EXTERNAL,
     PROP_FINGERPRINT_STALE,
     SNOWFLAKE_PLATFORM,
     SQLMESH_DISPLAY_NAME,
@@ -367,8 +366,12 @@ class SqlmeshSource(
                         or {}
                     )
                 except Exception as e:
-                    logger.debug(
-                        "Could not read environment suffix config from context: %s", e
+                    # Outside prod the fallback names the wrong views, and lineage
+                    # is patched onto them, so this must reach the summary.
+                    self.report.warning(
+                        title="Could not read SQLMesh environment naming",
+                        message="Reading environment_suffix_target or environment_catalog_mapping failed, so the default (schema suffix, no catalog mapping) is used. Outside prod, links to warehouse views may point at the wrong names.",
+                        exc=e,
                     )
 
                 effective = _EffectiveProjectConfig(
@@ -493,7 +496,7 @@ class SqlmeshSource(
             warehouse_urn = self._make_warehouse_urn(
                 fqn,
                 model_effective,
-                managed=self._get_kind_name(model) != MODEL_KIND_EXTERNAL,
+                managed=not self._is_external(model),
             )
             # Always show the gateway label so multi-gateway routing is
             # diagnosable. The default-gateway effective has gateway=None
@@ -530,8 +533,8 @@ class SqlmeshSource(
         if is_embedded:
             self.report.num_embedded_models += 1
 
-        kind_name = self._get_kind_name(model)
-        if kind_name == MODEL_KIND_EXTERNAL:
+        is_external = self._is_external(model)
+        if is_external:
             self.report.num_external_models += 1
 
         custom_props: Optional[Dict[str, str]] = None
@@ -576,7 +579,6 @@ class SqlmeshSource(
             if key:
                 self._sqlmesh_urn_by_model_key[key] = sqlmesh_urn
 
-        is_external = kind_name == MODEL_KIND_EXTERNAL
         # EMBEDDED models have no warehouse object to link to.
         warehouse_urn = (
             self._make_warehouse_urn(fqn, effective, managed=not is_external)

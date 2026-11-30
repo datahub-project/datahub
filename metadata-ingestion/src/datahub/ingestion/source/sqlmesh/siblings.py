@@ -103,12 +103,18 @@ class SiblingsMixin(SqlmeshSourceBase):
         An external model stands for a warehouse table SQLMesh reads but doesn't
         build (dbt's "source"), so the table is its upstream. Kept even with
         ``skip_external_models_in_lineage``, so the external entity's own lineage
-        reaches the table.
+        reaches the table. The column edges are not: models then read the table
+        directly, so the table would show column edges into an entity nothing
+        reads from. Same as dbt's ``skip_sources_in_lineage``.
         """
-        column_edges = [
-            _column_copy(warehouse_urn, sqlmesh_urn, column)
-            for column in self._warehouse_edge_columns(model, effective)
-        ]
+        column_edges = (
+            []
+            if self.config.skip_external_models_in_lineage
+            else [
+                _column_copy(warehouse_urn, sqlmesh_urn, column)
+                for column in self._warehouse_edge_columns(model, effective)
+            ]
+        )
         return UpstreamLineageClass(
             upstreams=[
                 *(upstreams.upstreams if upstreams else []),

@@ -111,6 +111,7 @@ class AssertionMixin(SqlmeshSourceBase):
         if col_array is None or not isinstance(dialect, str):
             return {}
         # Imported lazily: sqlglot isn't a base dependency.
+        from sqlglot.errors import SqlglotError
         from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
         names: Dict[str, str] = {}
@@ -120,12 +121,14 @@ class AssertionMixin(SqlmeshSourceBase):
                 continue
             try:
                 names[raw] = normalize_identifiers(expr.copy(), dialect=dialect).name
-            except Exception:
-                logger.warning(
-                    "Could not normalize audit column %r for dialect %r; using it as written",
-                    raw,
-                    dialect,
-                    exc_info=True,
+            except (SqlglotError, ValueError) as e:
+                # sqlglot raises ValueError for a dialect it doesn't know. Other
+                # errors reach the per-audit handler, which reports them too.
+                self.report.warning(
+                    title="Could not normalize audit column",
+                    message="The assertion uses the column name as written in the audit, so it may not match the schema field (for example psn vs PSN on Snowflake).",
+                    context=f"{raw} (dialect={dialect})",
+                    exc=e,
                 )
         return names
 
