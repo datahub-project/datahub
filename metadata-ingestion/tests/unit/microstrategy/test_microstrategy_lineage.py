@@ -206,12 +206,12 @@ def test_datasource_platform_mapping_defaults_fill_unnamed_database_and_schema()
     None
 ):
     datasource = DatasourceReference.model_validate(
-        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
     )
     mapping = {
-        "Oracle HPCM": ConnectionPlatformConfig(
-            default_database="ORCL",
-            default_schema="JCPRMS",
+        "Oracle Finance": ConnectionPlatformConfig(
+            default_database="FINDB",
+            default_schema="FINANCE",
             convert_urns_to_lowercase=False,
         )
     }
@@ -219,8 +219,8 @@ def test_datasource_platform_mapping_defaults_fill_unnamed_database_and_schema()
     context = warehouse_context_from_datasource(datasource, "PROD", mapping)
 
     assert context is not None
-    assert context.database == "ORCL"
-    assert context.schema == "JCPRMS"
+    assert context.database == "FINDB"
+    assert context.schema == "FINANCE"
     assert context.convert_urns_to_lowercase is False
 
 
@@ -242,20 +242,20 @@ def test_datasource_platform_mapping_defaults_yield_to_named_schema() -> None:
 
 def test_connection_platform_mapping_default_schema_fills_connection_gap() -> None:
     datasource = DatasourceReference.model_validate(
-        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
     )
     mapping = {
-        "Oracle HPCM Connection": ConnectionPlatformConfig(default_schema="JCPRMS")
+        "Oracle Finance Connection": ConnectionPlatformConfig(default_schema="FINANCE")
     }
     context = warehouse_context_from_datasource(datasource, "PROD", mapping)
     assert context is not None
 
     connection = DatasourceConnection.model_validate(
-        {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
+        {"id": "conn-1", "name": "Oracle Finance Connection", "driverType": "odbc"}
     )
     result = warehouse_context_with_connection(context, connection, datasource, mapping)
 
-    assert result.schema == "JCPRMS"
+    assert result.schema == "FINANCE"
     assert result.database is None
 
 
@@ -263,14 +263,14 @@ def test_connection_platform_mapping_defaults_beat_datasource_mapping_defaults()
     None
 ):
     datasource = DatasourceReference.model_validate(
-        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
     )
     mapping = {
-        "Oracle HPCM": ConnectionPlatformConfig(
+        "Oracle Finance": ConnectionPlatformConfig(
             default_database="DS_DB", default_schema="DS_SCHEMA"
         ),
-        "Oracle HPCM Connection": ConnectionPlatformConfig(
-            platform_instance="hpcm",
+        "Oracle Finance Connection": ConnectionPlatformConfig(
+            platform_instance="finance",
             default_database="CONN_DB",
             default_schema="CONN_SCHEMA",
         ),
@@ -278,13 +278,13 @@ def test_connection_platform_mapping_defaults_beat_datasource_mapping_defaults()
     context = warehouse_context_from_datasource(datasource, "PROD", mapping)
     assert context is not None
     connection = DatasourceConnection.model_validate(
-        {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
+        {"id": "conn-1", "name": "Oracle Finance Connection", "driverType": "odbc"}
     )
 
     result = warehouse_context_with_connection(context, connection, datasource, mapping)
 
     assert (result.platform_instance, result.database, result.schema) == (
-        "hpcm",
+        "finance",
         "CONN_DB",
         "CONN_SCHEMA",
     )
@@ -2354,27 +2354,29 @@ def test_datasource_mapping_defaults_apply_alongside_a_connection_entry() -> Non
     datasource = DatasourceReference.model_validate(
         {
             "id": "source-1",
-            "name": "Oracle HPCM",
+            "name": "Oracle Finance",
             "database": {
                 "type": "oracle",
-                "connection": {"id": "conn-1", "name": "Oracle HPCM Connection"},
+                "connection": {"id": "conn-1", "name": "Oracle Finance Connection"},
             },
         }
     )
     mapping = {
-        "Oracle HPCM": ConnectionPlatformConfig(
-            default_database="ORCL", default_schema="JCPRMS"
+        "Oracle Finance": ConnectionPlatformConfig(
+            default_database="FINDB", default_schema="FINANCE"
         ),
-        "Oracle HPCM Connection": ConnectionPlatformConfig(platform_instance="hpcm"),
+        "Oracle Finance Connection": ConnectionPlatformConfig(
+            platform_instance="finance"
+        ),
     }
 
     context = warehouse_context_from_datasource(datasource, "PROD", mapping)
 
     assert context is not None
     assert (context.platform_instance, context.database, context.schema) == (
-        "hpcm",
-        "ORCL",
-        "JCPRMS",
+        "finance",
+        "FINDB",
+        "FINANCE",
     )
 
 
@@ -2385,10 +2387,10 @@ def test_datasource_mapping_defaults_apply_alongside_a_connection_entry() -> Non
             WarehouseLineageContext(
                 platform="oracle",
                 env="PROD",
-                schema="JCPRMS",
+                schema="FINANCE",
                 convert_urns_to_lowercase=False,
             ),
-            "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.ORDERS,PROD)",
+            "urn:li:dataset:(urn:li:dataPlatform:oracle,FINANCE.ORDERS,PROD)",
         ),
         (
             WarehouseLineageContext(platform="snowflake", env="PROD", schema="SALES"),
@@ -2419,7 +2421,7 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
 
 _ORACLE = WarehouseLineageContext(platform="oracle", env="PROD")
 _AIRFLOW_ORDERS = (
-    "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.orders_snapshot,PROD)"
+    "urn:li:dataset:(urn:li:dataPlatform:oracle,FINANCE.orders_snapshot,PROD)"
 )
 
 
@@ -2450,7 +2452,7 @@ def test_warehouse_table_takes_the_casing_of_its_one_datahub_match() -> None:
     graph = _graph_with_datasets(_AIRFLOW_ORDERS, fields=["Amount"])
 
     lineage = extractor.warehouse_lineage_from_sql(
-        "select AMOUNT from JCPRMS.ORDERS_SNAPSHOT", _ORACLE, ["AMOUNT"], graph=graph
+        "select AMOUNT from FINANCE.ORDERS_SNAPSHOT", _ORACLE, ["AMOUNT"], graph=graph
     )
 
     assert lineage.upstream_urns == [_AIRFLOW_ORDERS]
@@ -2463,7 +2465,7 @@ def test_warehouse_table_takes_the_casing_of_its_one_datahub_match() -> None:
 def test_model_table_takes_the_casing_of_its_one_datahub_match() -> None:
     extractor = _extractor()
     graph = _graph_with_datasets(_AIRFLOW_ORDERS)
-    context = WarehouseLineageContext(platform="oracle", env="PROD", schema="JCPRMS")
+    context = WarehouseLineageContext(platform="oracle", env="PROD", schema="FINANCE")
 
     assert extractor.warehouse_dataset_urn(context, "ORDERS_SNAPSHOT", graph) == (
         _AIRFLOW_ORDERS
@@ -2477,7 +2479,7 @@ def test_model_table_takes_the_casing_of_its_one_datahub_match() -> None:
             _ORACLE,
             [
                 _AIRFLOW_ORDERS,
-                "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.Orders_Snapshot,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:oracle,FINANCE.Orders_Snapshot,PROD)",
             ],
             1,
         ),
@@ -2498,32 +2500,34 @@ def test_warehouse_table_keeps_its_fallback_casing_without_one_match(
     graph = _graph_with_datasets(*datasets)
 
     lineage = extractor.warehouse_lineage_from_sql(
-        "select AMOUNT from JCPRMS.ORDERS_SNAPSHOT", context, [], graph=graph
+        "select AMOUNT from FINANCE.ORDERS_SNAPSHOT", context, [], graph=graph
     )
 
     # The SQL parser's own fallback for a table DataHub has no schema for.
     assert lineage.upstream_urns == [
-        "urn:li:dataset:(urn:li:dataPlatform:oracle,jcprms.orders_snapshot,PROD)"
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,finance.orders_snapshot,PROD)"
     ]
     assert extractor.report.warehouse_urns_ambiguous_case == ambiguous
 
 
 def test_connection_entry_without_casing_keeps_the_datasource_entry_casing() -> None:
     datasource = DatasourceReference.model_validate(
-        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
     )
     mapping = {
-        "Oracle HPCM": ConnectionPlatformConfig(convert_urns_to_lowercase=False),
-        "Oracle HPCM Connection": ConnectionPlatformConfig(platform_instance="hpcm"),
+        "Oracle Finance": ConnectionPlatformConfig(convert_urns_to_lowercase=False),
+        "Oracle Finance Connection": ConnectionPlatformConfig(
+            platform_instance="finance"
+        ),
     }
     context = warehouse_context_from_datasource(datasource, "PROD", mapping)
     assert context is not None
     connection = DatasourceConnection.model_validate(
-        {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
+        {"id": "conn-1", "name": "Oracle Finance Connection", "driverType": "odbc"}
     )
 
     result = warehouse_context_with_connection(context, connection, datasource, mapping)
 
-    assert result.platform_instance == "hpcm"
+    assert result.platform_instance == "finance"
     assert result.convert_urns_to_lowercase is False
     assert not result.matches_urn_casing
