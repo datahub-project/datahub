@@ -2,6 +2,10 @@ import i18next from 'i18next';
 
 import { EntityType } from '@types';
 
+// Values requested for entity type filter options. Above the backend default of 20 so rare types
+// aren't cut off; the backend caps any request at 60 by default.
+export const ENTITY_TYPE_MAX_AGG_VALUES = 60;
+
 export const FILTER_URL_PREFIX = 'filter_';
 export const SEARCH_FOR_ENTITY_PREFIX = 'SEARCH__';
 export const EXACT_SEARCH_PREFIX = 'EXACT__';

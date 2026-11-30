@@ -10,7 +10,11 @@ import {
     useFilterOptionsBySearchQuery,
     useLoadAggregationOptions,
 } from '@app/searchV2/filters/value/utils';
-import { ENTITY_SUB_TYPE_FILTER_NAME, FILTER_DELIMITER } from '@app/searchV2/utils/constants';
+import {
+    ENTITY_SUB_TYPE_FILTER_NAME,
+    ENTITY_TYPE_MAX_AGG_VALUES,
+    FILTER_DELIMITER,
+} from '@app/searchV2/utils/constants';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { EntityType } from '@src/types.generated';
 
@@ -49,6 +53,7 @@ export default function EntityTypeMenu({
         visible: showDefaultOptions,
         includeCounts: includeCount,
         aggregationsEntityTypes,
+        maxAggValues: ENTITY_TYPE_MAX_AGG_VALUES,
     });
 
     const allOptions = [...defaultOptions, ...deduplicateOptions(defaultOptions, aggOptions)];

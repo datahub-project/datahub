@@ -13,6 +13,7 @@ import {
     FiltersAppliedHandler,
     FiltersRenderer,
 } from '@app/searchV2/filtersV2/types';
+import { mergeFieldToFacetStateMaps } from '@app/searchV2/filtersV2/utils';
 import { MIN_CHARACTER_COUNT_FOR_SEARCH } from '@app/searchV2/utils/constants';
 
 interface Props {
@@ -26,6 +27,7 @@ interface Props {
     fieldToFacetStateMap?: FieldToFacetStateMap;
     shouldUpdateFacetsForFieldsWithAppliedFilters?: boolean;
     shouldUpdateFacetsForFieldsWithoutAppliedFilters?: boolean;
+    shouldUpdateEntityTypeFacets?: boolean;
 }
 
 export default function SearchFilters({
@@ -39,12 +41,13 @@ export default function SearchFilters({
     fieldToFacetStateMap,
     shouldUpdateFacetsForFieldsWithAppliedFilters,
     shouldUpdateFacetsForFieldsWithoutAppliedFilters,
+    shouldUpdateEntityTypeFacets,
 }: Props) {
     const [internalFieldToFacetStateMap, setInternalFieldToFacetStateMap] = useState<FieldToFacetStateMap>(new Map());
     const [dynamicFieldToFacetStateMap, setDynamicFieldToFacetStateMap] = useState<FieldToFacetStateMap>(new Map());
 
     useEffect(() => {
-        setInternalFieldToFacetStateMap(new Map([...(fieldToFacetStateMap ?? []), ...dynamicFieldToFacetStateMap]));
+        setInternalFieldToFacetStateMap(mergeFieldToFacetStateMaps(fieldToFacetStateMap, dynamicFieldToFacetStateMap));
     }, [fieldToFacetStateMap, dynamicFieldToFacetStateMap]);
 
     const wrappedQuery = useMemo(() => {
@@ -79,6 +82,7 @@ export default function SearchFilters({
                 onFieldFacetsUpdated={onFieldFacetsUpdated}
                 shouldUpdateFacetsForFieldsWithAppliedFilters={shouldUpdateFacetsForFieldsWithAppliedFilters}
                 shouldUpdateFacetsForFieldsWithoutAppliedFilters={shouldUpdateFacetsForFieldsWithoutAppliedFilters}
+                shouldUpdateEntityTypeFacets={shouldUpdateEntityTypeFacets}
             />
             {/* Renders filters */}
             <FiltersRenderingRunner fieldNames={fields} hideEmptyFilters />
