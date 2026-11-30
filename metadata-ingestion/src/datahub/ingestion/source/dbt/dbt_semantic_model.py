@@ -1,9 +1,12 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from datahub.emitter.mce_builder import make_dataplatform_instance_urn, make_tag_urn
+from datahub.emitter.mce_builder import (
+    make_dataplatform_instance_urn,
+    make_global_tag_aspect_with_tag_list,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import SdkUsageError
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -35,6 +38,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelPropertiesClass,
     StatusClass,
     SubTypesClass,
+    _Aspect,
 )
 from datahub.metadata.urns import MetricUrn, SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk.entity import Entity
@@ -46,6 +50,7 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.mapping import Constants, OperationProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +253,15 @@ class DbtSemanticModelMapper:
         )
         self.dialect = _TARGET_PLATFORM_TO_DIALECT.get(
             (config.target_platform or "").lower(), DialectClass.ANSI_SQL
+        )
+        # Same settings as the dbt node path, so a rule maps a metric's meta
+        # exactly as it maps a model's.
+        self.meta_processor = OperationProcessor(
+            config.meta_mapping,
+            config.tag_prefix,
+            "SOURCE_CONTROL",
+            config.strip_user_ids_from_email,
+            match_nested_props=True,
         )
 
     @staticmethod
@@ -1099,12 +1113,56 @@ class DbtSemanticModelMapper:
             expression=self._metric_definition_expression(metric_definition, index),
             upstream_datasets=upstreams,
             derived_from=resolved.metric_urns,
-            tags=[make_tag_urn(tag) for tag in metric_definition.tags] or None,
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(metric_definition.type)]),
                 *self._common_aspects(),
+                *self._metric_meta_aspects(metric_definition),
             ],
         )
+
+    def _metric_meta_aspects(self, metric_definition: DBTMetric) -> List[_Aspect]:
+        """Tags, plus whatever meta_mapping derives from the metric's meta.
+
+        Gated like the dbt node path (`_generate_base_dbt_aspects`). Built from
+        the processor's aspects rather than the SDK's owners/terms arguments,
+        so owners keep their SOURCE_CONTROL source like every other dbt owner.
+        """
+        meta_aspects: Dict[str, Any] = {}
+        if self.config.enable_meta_mapping and metric_definition.meta:
+            try:
+                meta_aspects = self.meta_processor.process(metric_definition.meta)
+            except Exception as e:
+                self.report.warning(
+                    title="Failed to process metric meta_mapping",
+                    message="The metric is emitted without the metadata its "
+                    "meta_mapping rules would have added.",
+                    context=metric_definition.unique_id,
+                    exc=e,
+                )
+
+        aspects: List[_Aspect] = []
+        tags = set(metric_definition.tags)
+        meta_tags = meta_aspects.get(Constants.ADD_TAG_OPERATION)
+        if meta_tags:
+            tags.update(
+                association.tag[len("urn:li:tag:") :] for association in meta_tags.tags
+            )
+        if tags:
+            aspects.append(make_global_tag_aspect_with_tag_list(sorted(tags)))
+
+        if self.config.enable_owner_extraction and meta_aspects.get(
+            Constants.ADD_OWNER_OPERATION
+        ):
+            aspects.append(meta_aspects[Constants.ADD_OWNER_OPERATION])
+        for operation in (
+            Constants.ADD_TERM_OPERATION,
+            Constants.ADD_DOMAIN_OPERATION,
+            Constants.ADD_DOC_LINK_OPERATION,
+            Constants.ADD_STRUCTURED_PROPERTY_OPERATION,
+        ):
+            if meta_aspects.get(operation):
+                aspects.append(meta_aspects[operation])
+        return aspects
 
     def _metric_definition_expression(
         self, metric_definition: DBTMetric, index: _MeasureIndex

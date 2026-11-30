@@ -2455,6 +2455,8 @@ class DBTMetric:
     grain_to_date: Optional[str] = None
     tags: List[str] = field(default_factory=list)
     depends_on: List[str] = field(default_factory=list)
+    # config.meta, falling back to the top-level meta; input to meta_mapping.
+    meta: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def display_name(self) -> str:
@@ -2583,6 +2585,12 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
 
     tags = [tag_prefix + tag for tag in metric_node.get("tags") or []]
 
+    # Same precedence as semantic models: dbt >= 1.10 nests meta under config.
+    config = metric_node.get("config")
+    meta = (
+        config.get("meta") if isinstance(config, dict) else None
+    ) or metric_node.get("meta")
+
     # dbt 1.9 moved these into their own block; earlier versions put them
     # directly on type_params.
     cumulative = type_params.get("cumulative_type_params")
@@ -2613,6 +2621,7 @@ def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBT
         ),
         tags=tags,
         depends_on=depends_on_nodes,
+        meta=meta if isinstance(meta, dict) else {},
     )
 
 

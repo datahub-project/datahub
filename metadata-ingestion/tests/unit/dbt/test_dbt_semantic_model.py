@@ -31,10 +31,12 @@ from datahub.metadata.schema_classes import (
     DialectExpressionClass,
     ERModelRelationshipCardinalityClass,
     GlobalTagsClass,
+    GlossaryTermsClass,
     MetricExpressionClass,
     MetricInfoClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
+    OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
@@ -1087,6 +1089,137 @@ def test_a_filter_on_a_ratio_is_stated_not_hung_off_the_denominator():
         "sum(orders.order_total) / count(orders.order_count) "
         "/* filtered: region = 'EU' */"
     )
+
+
+# --- meta_mapping on metrics -----------------------------------------------
+
+_TERM_MAPPING = {
+    "datahub.business_term": {
+        "match": "^(.*)$",
+        "operation": "add_term",
+        "config": {"term": "{{ $match }}"},
+    }
+}
+_REVENUE_URN = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue)"
+
+
+def _revenue(**fields: Any) -> List[DBTMetric]:
+    return _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                **fields,
+            }
+        }
+    )
+
+
+def _metric_aspect(
+    workunits: List[MetadataWorkUnit], aspect_type: Type[_A]
+) -> Optional[_A]:
+    return dict(_aspects(workunits, aspect_type)).get(_REVENUE_URN)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param(
+            {"config": {"meta": {"datahub": {"business_term": "sales.revenue"}}}},
+            id="config_meta",
+        ),
+        pytest.param(
+            {"meta": {"datahub": {"business_term": "sales.revenue"}}},
+            id="top_level_meta",
+        ),
+    ],
+)
+def test_meta_mapping_adds_glossary_terms_to_a_metric(fields: Dict[str, Any]):
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], _revenue(**fields))
+
+    terms = _metric_aspect(workunits, GlossaryTermsClass)
+    assert terms is not None
+    assert [t.urn for t in terms.terms] == ["urn:li:glossaryTerm:sales.revenue"]
+
+
+def test_meta_mapping_is_not_applied_to_metrics_when_disabled():
+    mapper = _mapper(enable_meta_mapping=False, meta_mapping=_TERM_MAPPING)
+    metrics = _revenue(config={"meta": {"datahub": {"business_term": "x"}}})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert _metric_aspect(workunits, GlossaryTermsClass) is None
+
+
+def test_meta_mapped_tags_merge_with_the_metrics_own_tags():
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            "tier": {
+                "match": ".*",
+                "operation": "add_tag",
+                "config": {"tag": "tier_{{ $match }}"},
+            }
+        },
+    )
+    metrics = _revenue(tags=["finance"], config={"meta": {"tier": "gold"}})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    tags = _metric_aspect(workunits, GlobalTagsClass)
+    assert tags is not None
+    # The processor applies tag_prefix ("dbt:" by default) as it does for
+    # models; _metrics() parses the metric's own tags with an empty prefix.
+    assert [t.tag for t in tags.tags] == [
+        "urn:li:tag:dbt:tier_gold",
+        "urn:li:tag:finance",
+    ]
+
+
+def test_meta_mapped_owners_follow_enable_owner_extraction():
+    owner_mapping = {
+        "owner": {
+            "match": ".*",
+            "operation": "add_owner",
+            "config": {"owner_type": "user"},
+        }
+    }
+    metrics = _revenue(config={"meta": {"owner": "alice"}})
+
+    enabled = _emit(
+        _mapper(enable_meta_mapping=True, meta_mapping=owner_mapping),
+        [_sm_node("orders", _ORDERS)],
+        metrics,
+    )
+    ownership = _metric_aspect(enabled, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:alice"]
+
+    disabled = _emit(
+        _mapper(
+            enable_meta_mapping=True,
+            meta_mapping=owner_mapping,
+            enable_owner_extraction=False,
+        ),
+        [_sm_node("orders", _ORDERS)],
+        metrics,
+    )
+    assert _metric_aspect(disabled, OwnershipClass) is None
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({"config": {"meta": {"a": 1}}, "meta": {"b": 2}}, {"a": 1}),
+        ({"config": {"meta": {}}, "meta": {"b": 2}}, {"b": 2}),
+        ({"meta": "not an object"}, {}),
+        ({}, {}),
+    ],
+)
+def test_metric_meta_prefers_config_meta(
+    fields: Dict[str, Any], expected: Dict[str, Any]
+):
+    assert _revenue(**fields)[0].meta == expected
 
 
 # --- browse paths -----------------------------------------------------------
