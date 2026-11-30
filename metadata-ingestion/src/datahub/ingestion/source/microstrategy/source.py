@@ -360,6 +360,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             compress=True,
         )
         self._model_document_unavailable_projects: Set[str] = set()
+        self._metric_model_lock = threading.Lock()
+        # Upper-cased id to the id as fetched, for metric models that 404'd.
+        self._metric_models_not_found: Dict[str, str] = {}
+        self._embedded_metric_ids: Set[str] = set()
         self._model_tables_non_retryable_projects: Set[str] = set()
         self._model_document_slot = _ModelDocumentSlot()
         self._prefetch_execution_slot = _PrefetchExecutionSlot()
@@ -591,6 +595,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     exc=error,
                 )
             finally:
+                self._report_missing_metric_models(project.id)
                 self._reset_project_caches()
         if self.config.extract_usage_statistics and not auth_lost:
             yield from self._process_usage_statistics(projects)
@@ -2913,6 +2918,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         for definition in definitions:
             if definition.has_expression:
                 continue
+            with self._metric_model_lock:
+                self._embedded_metric_ids.add(definition.id.upper())
             model = self._get_metric_model(project_id, definition.id)
             if not model:
                 continue
@@ -3880,38 +3887,66 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _fetch_metric_model(
         self, project_id: str, metric_id: str
     ) -> Optional[Dict[str, object]]:
-        # None marks a failed fetch, already warned and counted.
+        # None marks a failed fetch. A 404 is reported when the project ends,
+        # once it is known whether the id is a report-level derived metric.
         try:
             model = self.client.get_metric_model(project_id, metric_id)
         except MicroStrategyAPIError as error:
-            self._note_failure(project_id, metric_id, error)
-            self.report.report_metric_expression_api_failure()
-            self.report.report_failed_metric_model(
-                f"{metric_id} (HTTP {getattr(error, 'status_code', None)})"
-            )
-            # Aggregated under one title (log=False avoids one line per metric) so
-            # operators see that some metric models were skipped -- most often
-            # because the metric lives in another project or the principal lacks
-            # modeling access to it.
-            self.report.warning(
-                title="MicroStrategy metric model unavailable",
-                message=(
-                    "Could not fetch a metric model, so expression metadata and "
-                    "fact-based lineage were skipped for it. The metric may belong "
-                    "to another project or the ingestion principal may lack "
-                    "modeling access."
-                ),
-                context=f"project={project_id}, metric={metric_id}",
-                log=False,
-            )
-            logger.debug(
-                "Failed to fetch MicroStrategy metric model %s",
-                metric_id,
-                exc_info=True,
-            )
+            if error.status_code == 404:
+                with self._metric_model_lock:
+                    self._metric_models_not_found[metric_id.upper()] = metric_id
+                return None
+            self._report_metric_model_failure(project_id, metric_id, error)
             return None
         self.report.report_metric_expression_scanned()
         return model
+
+    def _report_missing_metric_models(self, project_id: str) -> None:
+        # Most report-level derived metrics have no standalone model object,
+        # so their 404 is the normal answer, not a failure.
+        with self._metric_model_lock:
+            not_found = dict(self._metric_models_not_found)
+            embedded = set(self._embedded_metric_ids)
+            self._metric_models_not_found.clear()
+            self._embedded_metric_ids.clear()
+        for key, metric_id in not_found.items():
+            if key in embedded:
+                self.report.report_report_derived_metric_model_absent()
+            else:
+                self._report_metric_model_failure(project_id, metric_id, None)
+
+    def _report_metric_model_failure(
+        self,
+        project_id: str,
+        metric_id: str,
+        error: Optional[MicroStrategyAPIError],
+    ) -> None:
+        # error is None for a deferred 404.
+        status = error.status_code if error is not None else 404
+        if error is not None:
+            self._note_failure(project_id, metric_id, error)
+        self.report.report_metric_expression_api_failure()
+        self.report.report_failed_metric_model(f"{metric_id} (HTTP {status})")
+        # Aggregated under one title (log=False avoids one line per metric) so
+        # operators see that some metric models were skipped -- most often
+        # because the metric lives in another project or the principal lacks
+        # modeling access to it.
+        self.report.warning(
+            title="MicroStrategy metric model unavailable",
+            message=(
+                "Could not fetch a metric model, so expression metadata and "
+                "fact-based lineage were skipped for it. The metric may belong "
+                "to another project or the ingestion principal may lack "
+                "modeling access."
+            ),
+            context=f"project={project_id}, metric={metric_id}",
+            log=False,
+        )
+        logger.debug(
+            "Failed to fetch MicroStrategy metric model %s",
+            metric_id,
+            exc_info=error,
+        )
 
     def _metric_model_fact_ids(
         self,
