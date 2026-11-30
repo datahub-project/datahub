@@ -15,6 +15,53 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### BigQuery: `dataset_pattern` entries listing several datasets with `|` ([#21430](https://github.com/datahub-project/datahub/pull/21430))
+
+**Affected config:** a BigQuery recipe with `match_fully_qualified_names: true` (the default) and a
+`dataset_pattern` allow or deny entry that has no `.` and uses `|`:
+
+```yaml
+dataset_pattern:
+  deny:
+    - "staging|tmp"
+```
+
+**Before:** only the first alternative got the project prefix: `.*\.staging|tmp`. The `tmp` alternative
+was compared against `<project_id>.<dataset_name>` and matched only when the project ID itself started
+with `tmp`. So `tmp` datasets were not denied (in `allow`, they were not ingested), while every dataset
+in a project whose ID starts with `tmp` was.
+
+**Now:** the entry becomes `.*\.(?:staging|tmp)`, so in every project, datasets whose names start with
+`staging` or `tmp` are denied (or, in `allow`, ingested). Review such entries: datasets they used to miss
+are now filtered or ingested.
+
+**Unchanged:** an entry that contains a `.` is still matched as written against
+`<project_id>.<dataset_name>`. `^staging_.*` still matches nothing; write `.*\.staging_.*` instead.
+This includes an entry with `|` where any alternative has a `.`, such as `a|proj\.b`: it is kept
+as written, so its `a` alternative is still matched against the start of
+`<project_id>.<dataset_name>`, that is, against project IDs. Write each alternative in full
+(`.*\.a|proj\.b`) or split the entry into one per dataset.
+
+### Snowflake: schemas whose names end in `INFORMATION_SCHEMA` ([#21430](https://github.com/datahub-project/datahub/pull/21430))
+
+**Affected config:** any Snowflake recipe for an account with a schema whose name ends in
+`INFORMATION_SCHEMA` but is not `INFORMATION_SCHEMA` itself, such as `MY_INFORMATION_SCHEMA`.
+
+**Before:** every recipe got the deny rule `.*INFORMATION_SCHEMA$`, which is matched case-insensitively
+against the schema name (or `<database>.<schema>` with `match_fully_qualified_names: true`). It also
+matched `MY_INFORMATION_SCHEMA`, so that schema was skipped silently.
+
+**Now:** the rule is `^(.*\.)?INFORMATION_SCHEMA$`. It skips only `INFORMATION_SCHEMA` itself, and
+schemas such as `MY_INFORMATION_SCHEMA` are ingested. A recipe that already lists `.*INFORMATION_SCHEMA$`
+in `schema_pattern.deny` keeps that entry and still skips them. To keep skipping such a schema, add
+it to the deny list, in either matching mode:
+
+```yaml
+schema_pattern:
+  deny:
+    - ".*MY_INFORMATION_SCHEMA$"
+```
+
 ### `gitlab-documents` takes its projects from `repositories`; `repository` is deprecated
 
 The `gitlab-documents` source now reads a list of projects from `repositories` ([PR #21683](https://github.com/datahub-project/datahub/pull/21683)), and can read every project in a `group`. The single-project `repository` option still works and logs a deprecation warning, but it is no longer documented and will be removed.
@@ -60,6 +107,10 @@ If you read these children through the API, request them in pages and keep going
 ### Snowflake default `table_types` includes interactive tables ([PR #21476](https://github.com/datahub-project/datahub/pull/21476))
 
 - **(Ingestion / Snowflake)** The Snowflake source now includes `'INTERACTIVE TABLE'` in the default `table_types` set, so interactive tables are discovered and ingested as datasets with subtype `Interactive Table` on a default recipe. Recipes that set `table_types` explicitly are unchanged. **Action:** none required. To keep interactive tables out of ingestion, set `table_types` to a set that omits `'INTERACTIVE TABLE'` (for example `BASE TABLE` and `EXTERNAL TABLE` only).
+
+### dbt Cloud test results carry the time the test ran ([#21688](https://github.com/datahub-project/datahub/pull/21688))
+
+- **(Ingestion / dbt)** The dbt Cloud source now stamps each assertion result with the time the dbt test ran (the Discovery API's `executeStartedAt`, or `runGeneratedAt` when that is missing), as the dbt Core source already does. Before, it used the ingestion time, so every ingestion of the same dbt Cloud run added another result to each assertion's history. A test result for which the Discovery API returns neither time is no longer emitted; the ingestion report shows a warning naming the test and counts it under `num_test_results_missing_execution_time`. **Action:** none for most users. Results already ingested keep their ingestion-time stamps, including the duplicates.
 
 ### Remote executor logs ingestion run output ([#21529](https://github.com/datahub-project/datahub/pull/21529))
 
@@ -546,6 +597,7 @@ Requirements:
 
 ### Breaking Changes
 
+- [#21648](https://github.com/datahub-project/datahub/pull/21648) **(Ingestion / Omni)** Owners of Omni dashboards and charts are now DataHub users named by the owner's lowercased email address (for example `urn:li:corpuser:jane.doe@example.com`) instead of Omni's internal user ID, so they match users provisioned through SSO. The source looks up emails once per run through the Omni users API, which accepts only Organization API keys. If the key may not read users, as with a personal access token, owners stay as Omni user IDs. If the lookup fails for another reason, that run leaves ownership unchanged. The rest of ingestion is unaffected either way. The previous ID-based user entities stay in DataHub but are no longer referenced. **Action:** ingest with an Organization API key to get email-based owners. Set `lowercase_owner_emails: false` if your DataHub user IDs keep the email's original case, or `resolve_owner_emails: false` to keep the previous behaviour.
 - [#21608](https://github.com/datahub-project/datahub/pull/21608) **(Ingestion / Qlik Sense)** The `type` property of Qlik space and stream containers now holds the space type, such as `managed`, `shared` or `stream`, instead of the Python enum name, such as `SpaceType.MANAGED`. URNs and other metadata are unchanged. **Action:** after the next Qlik Sense run, update any saved search or filter that matches the old `SpaceType.<TYPE>` values.
 
 - [#21608](https://github.com/datahub-project/datahub/pull/21608) **(Ingestion / Qlik Sense)** The user in the created and last-modified details of Qlik apps and sheets is now the same user the owner of the app or sheet is, taken from the Qlik user's name, instead of a user built from the raw Qlik user id. When the name can't be read it is the unknown user. **Action:** none, unless you filter or report on the old id-based users.
@@ -683,6 +735,10 @@ Requirements:
 
 - [#20962](https://github.com/datahub-project/datahub/pull/20962) **(Ingestion / Kafka emitter, Airflow)** Emitting a `MetadataChangeEvent` with `DatahubKafkaEmitter` (`emit` or `emit_mce_async`) is deprecated. **Action:** emit `MetadataChangeProposalWrapper` instead.
 
+- [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / REST emitter)** Emitting a `MetadataChangeEvent` with `DatahubRestEmitter` or `DataHubGraph` (`emit` or `emit_mce`) is deprecated and will be removed in a future release. **Action:** emit `MetadataChangeProposalWrapper` instead.
+
+- [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / file source)** Reading `MetadataChangeEvent` records with the `file` source is deprecated and will be removed in a future release. The run report shows a warning for each file that contains them, so `datahub ingest --strict-warnings` over such a file now exits non-zero. **Action:** rewrite the file as MCPs, for example by running it through the `file` source into the `file` sink.
+
 ### Other Notable Changes
 
 - [#21554](https://github.com/datahub-project/datahub/pull/21554) **(Ingestion / Grafana)** Grafana ingestion no longer stops or runs forever when Grafana returns unexpected data. Dashboards, search results and panels that cannot be read are skipped and listed as warnings in the ingestion report (`Dashboard Fetch Error`, `Dashboard Parse Error`, `Dashboard Search Result Skipped`, `Panel Skipped`); one bad panel no longer drops the other panels on its dashboard. A dashboard search response that is not a list is reported as a `Dashboard Search Error` failure, and if Grafana keeps returning the same full page, paging stops with a `Paging Stopped` failure. If stateful ingestion removes stale metadata, a run that skips dashboards is also marked as failed and removes no stale metadata, so that the skipped dashboards are not deleted from DataHub. `skip_text_panels: true` now takes effect; before, text panels were still ingested as charts. **Action:** none. Expect new warnings in the report where these problems were previously silent or stopped ingestion. If you set `skip_text_panels: true`, text-panel charts ingested earlier are removed as stale on the next run with stale-metadata removal on.
@@ -704,6 +760,10 @@ Requirements:
 - [#21359](https://github.com/datahub-project/datahub/pull/21359) **(Search / Search V3 templates)** The search template model gains the semantic search fields: `retrieval.combine`, `querySource`, `anchor`, `profileScore`, `minSimilarity`, and `vectorBody`, plus `profiles`, `scope`, and route `match`. A template that sets one must declare `apiVersion: 2`, so an earlier release rejects it instead of ignoring the field. This release stores them and fails a selected template that needs one it does not run, except a `keywordRerank` rung, which binds whether or not document rerank is available and keeps its keyword order. A later release that seeds `keywordRerank` templates can roll back to this one without keyword searches failing. **Action:** none.
 
 - [#21116](https://github.com/datahub-project/datahub/pull/21116) **(GMS / Search)** New `siblingGroups` GraphQL query, used by the search "Show siblings" option and the dataset "Composed of" section. It is off by default: set `GRAPHQL_QUERY_MAX_SIBLING_GROUP_URNS` above 0 (the search UI sends up to 30 urns per page) to turn it on. Each request walks up to 1,000 sibling-group members per dataset, and with view authorization on (`VIEW_AUTHORIZATION_ENABLED`) it view-checks every member, so test it on your largest sibling groups before enabling. **Action:** none unless you want the feature.
+
+- [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / file source)** The `file` source now turns each `MetadataChangeEvent` it reads into one MCP per aspect, so transformers and sinks receive MCPs only. A `file` sink fed from it writes MCPs, and a custom transformer that handles only MCEs no longer sees these records. `datahub check metadata-file --rewrite` therefore rewrites an MCE file as MCPs, and its `--unpack-mces` flag has no effect. `datahub check metadata-file` now counts MCPs (one per aspect) instead of MCEs in its summary and lists the report warnings under it. An MCE with no aspects is skipped with a warning. An MCE that cannot be converted, such as one with an invalid URN, is reported as a failure for that record and the rest of the file is still read. The `aspect` option now applies to these MCPs too, so it ingests only the matching aspect from an MCE instead of the whole MCE; without it, the stored aspects are the same. With the `datahub-rest` sink in `SYNC` or `ASYNC` mode, each of those MCPs is its own request, so the timeline shows one change per aspect instead of one per MCE. **Action:** none, unless a custom transformer expects MCEs from a file or a recipe sets `aspect` over an MCE file and relies on the whole MCE being ingested.
+
+- [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / REST emitter)** `DatahubRestEmitter` and `DataHubGraph` now send a `MetadataChangeEvent` as its MCPs in one batch request, through the same endpoint the emitter uses for MCP batches, instead of posting it to `/entities?action=ingest`. The `datahub-rest` sink does the same in `SYNC` and `ASYNC` mode; the default `ASYNC_BATCH` mode already sent MCPs. The stored aspects are the same. MCEs now follow the emit mode like MCPs do: `emit_mce`, and `emit` without `emit_mode`, use the emitter's `default_emit_mode` or the `DATAHUB_EMIT_MODE` environment variable (default `SYNC_PRIMARY`) instead of always writing synchronously. In the sink's `ASYNC` mode, GMS writes MCE aspects asynchronously, so a validation or database error for them no longer shows in the run report. An MCE is no longer written all-or-nothing: if GMS rejects one aspect, others from the same MCE may already be stored. An MCE with no aspects is no longer sent at all. **Action:** none, unless you rely on an MCE being written atomically.
 
 - [#21155](https://github.com/datahub-project/datahub/pull/21155) **(Ingestion / datahub-gc)** The soft-deleted entity cleanup no longer hard-deletes a soft-deleted container that still has child entities, including soft-deleted, draft or hidden ones (on a server without the `includeHiddenLifecycleStages` search flag, hidden children are not counted). Hard-deleting it left every child linked to a container that no longer exists (before #20589, it removed the link altogether), so the subtree could not be restored. Such containers now stay soft-deleted, are counted in `num_soft_deleted_containers_retained_with_children`, and are listed in the run report. A subtree that is soft-deleted as a whole is now removed one level per run, children first, so a tree N levels deep takes N runs. **Action:** none. Restore the container to bring its subtree back, or delete its children so a later run can remove it.
 

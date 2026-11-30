@@ -250,10 +250,41 @@ def test_connection_platform_mapping_default_schema_fills_connection_gap() -> No
     connection = DatasourceConnection.model_validate(
         {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
     )
-    result = warehouse_context_with_connection(context, connection, mapping)
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
 
     assert result.schema == "JCPRMS"
     assert result.database is None
+
+
+def test_connection_platform_mapping_defaults_beat_datasource_mapping_defaults() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+    )
+    mapping = {
+        "Oracle HPCM": ConnectionPlatformConfig(
+            default_database="DS_DB", default_schema="DS_SCHEMA"
+        ),
+        "Oracle HPCM Connection": ConnectionPlatformConfig(
+            platform_instance="hpcm",
+            default_database="CONN_DB",
+            default_schema="CONN_SCHEMA",
+        ),
+    }
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
+    )
+
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
+
+    assert (result.platform_instance, result.database, result.schema) == (
+        "hpcm",
+        "CONN_DB",
+        "CONN_SCHEMA",
+    )
 
 
 def test_connection_platform_mapping_default_yields_to_datasource_schema() -> None:
@@ -266,7 +297,9 @@ def test_connection_platform_mapping_default_yields_to_datasource_schema() -> No
         {"id": "conn-1", "name": "Sales Connection", "driverType": "odbc"}
     )
 
-    result = warehouse_context_with_connection(context, connection, mapping)
+    result = warehouse_context_with_connection(
+        context, connection, _snowflake_datasource(), mapping
+    )
 
     assert result.schema == "SALES"
     assert result.database == "SALES_DB"
