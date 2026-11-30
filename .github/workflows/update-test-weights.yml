@@ -196,7 +196,7 @@ jobs:
             --framework "Smoke pytest (Docker-free)" \
             --workflow e2e-tests.yml \
             --entry-noun tests \
-            --batch-hint "FULL_BATCH_COUNT / P0_BATCH_COUNT in docker-free-e2e.yml (full=9; p0=3)" \
+            --batch-hint "FULL_BATCH_COUNT / P0_BATCH_COUNT in docker-free-e2e.yml (full=5; p0=2)" \
             --test-id-key testId \
             --threshold 5.0 \
             --pr-gate threshold \
