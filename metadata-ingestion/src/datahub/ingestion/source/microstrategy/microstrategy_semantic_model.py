@@ -277,6 +277,16 @@ class MicroStrategySemanticModelMapper:
             )
         ]
 
+    def _logical_dataset_browse_path(
+        self, project_container_key: ContainerKey, model_urn: str
+    ) -> BrowsePathsV2Class:
+        # Browsed under their semantic model rather than straight in the
+        # project, where they would sit among the report folders.
+        (model_path,) = self._browse_path_aspects(project_container_key)
+        return BrowsePathsV2Class(
+            path=[*model_path.path, BrowsePathEntryClass(id=model_urn, urn=model_urn)]
+        )
+
     # ------------------------------------------------------------------
     # Tables -> logical datasets
     # ------------------------------------------------------------------
@@ -495,7 +505,10 @@ class MicroStrategySemanticModelMapper:
                 schema=list(table_info.fields.values()),
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
-                extra_aspects=self._container_aspects(project_container_key),
+                extra_aspects=[
+                    *self._container_aspects(project_container_key),
+                    self._logical_dataset_browse_path(project_container_key, model_urn),
+                ],
             )
             # Without a display name the UI shows the urn's dotted name
             # (instance.project id.alias) instead of the logical table's.

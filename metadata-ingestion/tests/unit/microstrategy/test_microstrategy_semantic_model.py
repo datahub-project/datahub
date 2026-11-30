@@ -236,6 +236,12 @@ def test_table_becomes_semantic_model_dataset_with_dimension_and_measure_fields(
     dataset_props = aspects[dataset_urn]["DatasetPropertiesClass"]
     assert isinstance(dataset_props, DatasetPropertiesClass)
     assert dataset_props.name == "SALES"
+    browse_path = aspects[dataset_urn]["BrowsePathsV2Class"]
+    assert isinstance(browse_path, BrowsePathsV2Class)
+    assert browse_path.path[-1].urn == model_urn
+    model_browse_path = aspects[model_urn]["BrowsePathsV2Class"]
+    assert isinstance(model_browse_path, BrowsePathsV2Class)
+    assert browse_path.path[:-1] == model_browse_path.path
 
     schema_meta = aspects[dataset_urn]["SchemaMetadataClass"]
     assert isinstance(schema_meta, SchemaMetadataClass)
