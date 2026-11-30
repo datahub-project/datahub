@@ -168,7 +168,7 @@ export function useUpdateDocumentTitleMutation() {
 
 export function useMoveDocumentTreeMutation() {
     const { t } = useTranslation('misc');
-    const { moveNode, getNode } = useDocumentTree();
+    const { moveNode, getNode, getChildren } = useDocumentTree();
     const [moveDocumentMutation] = useMoveDocumentMutation();
 
     const moveDocument = useCallback(
@@ -181,6 +181,10 @@ export function useMoveDocumentTreeMutation() {
                 console.error('Document not found in tree:', urn);
                 return false;
             }
+            // Remember where it sat so a failed move puts it back in the same spot, and whether
+            // the target already had children so a failed drop doesn't leave it with an expander.
+            const originalIndex = getChildren(oldParentUrn).findIndex((sibling) => sibling.urn === urn);
+            const targetHadChildren = newParentUrn ? getNode(newParentUrn)?.hasChildren : undefined;
 
             // 1. Optimistically update tree state
             moveNode(urn, newParentUrn);
@@ -216,12 +220,15 @@ export function useMoveDocumentTreeMutation() {
                 toast.error(badRequestMessage(error) ?? t('document.moveError'));
 
                 // 3. Rollback on error
-                moveNode(urn, oldParentUrn);
+                moveNode(urn, oldParentUrn, {
+                    index: originalIndex >= 0 ? originalIndex : undefined,
+                    previousParentHasChildren: targetHadChildren,
+                });
 
                 return false;
             }
         },
-        [moveNode, getNode, moveDocumentMutation, t],
+        [moveNode, getNode, getChildren, moveDocumentMutation, t],
     );
 
     return { moveDocument };

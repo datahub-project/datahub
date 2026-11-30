@@ -82,6 +82,7 @@ from datahub.ingestion.source.dbt.dbt_tests import (
     DBTTestResult,
     ExistingAssertionNote,
     classify_contract_model_run,
+    is_passing_test_result,
     make_assertion_from_freshness,
     make_assertion_from_test,
     make_assertion_note_from_test,
@@ -90,6 +91,13 @@ from datahub.ingestion.source.dbt.dbt_tests import (
     make_assertion_result_from_test,
     make_contract_assertion_info,
     make_custom_assertion_info,
+    select_test_results_to_emit,
+)
+from datahub.ingestion.source.dremio.dremio_naming import (
+    DBT_DREMIO_NO_SCHEMA,
+    DbtDremioSchemaResolver,
+    dremio_dataset_name,
+    is_dremio_platform,
 )
 from datahub.ingestion.source.sql.sql_types import resolve_sql_type
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -417,6 +425,13 @@ class DBTSourceReport(StaleEntityRemovalSourceReport):
     node_emission_failures: int = 0
     node_emission_failures_list: LossyList[str] = field(default_factory=LossyList)
 
+    # Non-passing dbt test results skipped because a newer result for the same
+    # test was present (only_emit_latest_test_result).
+    num_superseded_test_failures_not_emitted: int = 0
+    # dbt Cloud test results not emitted because the Discovery API returned
+    # neither executeStartedAt nor runGeneratedAt for the test.
+    num_test_results_missing_execution_time: int = 0
+
     # Details on where column info comes from.
     nodes_with_catalog_columns: int = 0
     nodes_with_inferred_columns: int = 0
@@ -709,13 +724,11 @@ class DBTCommonConfig(
     emit_semantic_model_entities: Optional[bool] = Field(
         default=None,
         description="Tri-state control for describing dbt semantic models with "
-        "first-class `semanticModel` and `metric` entities: one `semanticModel` "
-        "per dbt project holding the join relationships, per-field semantic "
+        "first-class `semanticModel` and `metric` entities, per-field semantic "
         "annotations on each semantic model's existing dbt dataset, and one "
         "`metric` per `create_metric` measure and per top-level `metrics:` "
-        "definition (dbt Core only - the dbt Cloud Discovery API does not "
-        "expose the `metrics:` block). Purely additive: the dataset urns and "
-        "every aspect the connector already emits for them are unchanged. "
+        "definition. Purely additive: the dataset urns and every aspect the "
+        "connector already emits for them are unchanged. "
         "`None` (default): follow the server - enabled on DataHub Cloud new "
         "enough to register these entity types, unless the Metrics feature is "
         "explicitly disabled; off on OSS/self-hosted, older Cloud, and "
@@ -771,7 +784,9 @@ class DBTCommonConfig(
     )
     prefer_sql_parser_lineage: bool = Field(
         default=False,
-        description="Normally we use dbt's metadata to generate table lineage. When enabled, we prefer results from the SQL parser when generating lineage instead. "
+        description="Normally we use dbt's metadata to generate table lineage. When enabled, the SQL parser's table and column lineage replaces dbt's lineage for each model it parses. "
+        "If the parser reports a table-level error, dbt's table lineage is used instead and no column lineage is emitted for that model. "
+        "Models without a usable parser result (for example when `include_column_lineage` is disabled, compiled code is missing, or the model depends on ephemeral models) keep dbt's lineage. "
         "This can be useful when dbt models reference tables directly, instead of using the ref() macro. "
         "This requires that `skip_sources_in_lineage` is enabled.",
     )
@@ -869,6 +884,17 @@ class DBTCommonConfig(
             "The default will change to ``true`` in a future release once assertion "
             "result consumers can filter by severity; set ``true`` today to adopt the "
             "forthcoming behavior."
+        ),
+    )
+    only_emit_latest_test_result: bool = Field(
+        default=True,
+        description=(
+            "When multiple run_results files contain a result for the same dbt test "
+            "(e.g. a glob over historical runs, or `dbt build` followed by `dbt retry`), "
+            "only emit the most recent result. Older results are stale, and replaying "
+            "them on every ingestion re-triggers assertion notifications (a failure "
+            "immediately followed by a pass). Set to false to emit every result, "
+            "e.g. to backfill assertion run history."
         ),
     )
     infer_dbt_schemas: bool = Field(
@@ -1185,6 +1211,11 @@ _CONTRACT_FOR_RELATIONSHIP = "ContractFor"
 # dbt applies constraints only to these materializations; views and
 # ephemerals get the column/type preflight but no constraint DDL.
 _CONSTRAINT_MATERIALIZATIONS = frozenset({"table", "incremental"})
+# Materializations that store no data. Any other, custom ones included,
+# counts as materialized.
+_UNMATERIALIZED_MATERIALIZATIONS = frozenset(
+    {"view", "ephemeral", "semantic_view", "metric_view"}
+)
 _CONTRACT_PREFETCH_CHUNK_SIZE = 200
 
 
@@ -2154,6 +2185,27 @@ class DBTNode:
         fqn = self._join_parts([self.database, self.schema, self.name])
         return fqn.replace('"', "")
 
+    def _target_platform_schema(self, target_platform: str) -> Optional[str]:
+        if is_dremio_platform(target_platform) and self.schema == DBT_DREMIO_NO_SCHEMA:
+            return None
+        return self.schema
+
+    def get_target_platform_fqn(self, target_platform: str) -> str:
+        """The name the target platform's own source gives this node's dataset.
+
+        The Dremio source names every dataset ``dremio.<path>``, lowercased, and
+        dbt-dremio's ``no_schema`` placeholder is not part of that path.
+        """
+        if self.is_semantic_model() or not is_dremio_platform(target_platform):
+            return self.get_db_fqn()
+        return dremio_dataset_name(
+            [
+                self.database,
+                self._target_platform_schema(target_platform),
+                self.name,
+            ]
+        ).replace('"', "")
+
     def get_urn(
         self,
         target_platform: str,
@@ -2162,7 +2214,7 @@ class DBTNode:
         # Otherwise, it's the target platform instance.
         data_platform_instance: Optional[str],
     ) -> str:
-        db_fqn = self.get_db_fqn()
+        db_fqn = self.get_target_platform_fqn(target_platform)
         if self.convert_urns_to_lowercase:
             db_fqn = db_fqn.lower()
         return mce_builder.make_dataset_urn_with_platform_instance(
@@ -2178,15 +2230,30 @@ class DBTNode:
     def is_semantic_model(self) -> bool:
         return self.node_type == DBT_NODE_TYPE_SEMANTIC_MODEL
 
-    def get_fake_ephemeral_table_name(self) -> str:
+    def _fake_ephemeral_parts(self, target_platform: str) -> List[Optional[str]]:
         assert self.is_ephemeral_model()
 
-        # Similar to get_db_fqn.
-        db_fqn = self._join_parts(
-            [self.database, self.schema, f"__datahub__dbt__ephemeral__{self.name}"]
-        )
-        db_fqn = db_fqn.lower()
-        return db_fqn.replace('"', "")
+        schema = self._target_platform_schema(target_platform)
+        if schema and is_dremio_platform(target_platform):
+            # A nested Dremio folder is a dotted schema, but detach_ctes keeps only
+            # 3 parts of the swapped-in name. Fold the folders into one part: the
+            # name is a placeholder that only has to match its own URN.
+            schema = schema.replace(".", "_")
+        return [self.database, schema, f"__datahub__dbt__ephemeral__{self.name}"]
+
+    def get_fake_ephemeral_table_name(self, target_platform: str) -> str:
+        """The table name an ephemeral model's CTE is swapped for in compiled SQL."""
+        db_fqn = self._join_parts(self._fake_ephemeral_parts(target_platform))
+        return db_fqn.lower().replace('"', "")
+
+    def get_fake_ephemeral_dataset_name(self, target_platform: str) -> str:
+        """The placeholder dataset name the schema resolver gives
+        get_fake_ephemeral_table_name."""
+        if is_dremio_platform(target_platform):
+            return dremio_dataset_name(
+                self._fake_ephemeral_parts(target_platform)
+            ).replace('"', "")
+        return self.get_fake_ephemeral_table_name(target_platform)
 
     def get_urn_for_upstream_lineage(
         self,
@@ -2310,6 +2377,35 @@ METRIC_TYPES_WITH_METRIC_INPUTS = frozenset(
 )
 
 
+def parse_dbt_metric_filter(value: Any) -> Optional[str]:
+    """Flatten a dbt metric filter into a single SQL predicate.
+
+    dbt >= 1.7 emits ``{"where_filters": [{"where_sql_template": "..."}]}``;
+    dbt 1.6 emitted a bare string. dbt Cloud's Discovery API returns the same
+    object shape.
+    """
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, dict):
+        where_filters = value.get("where_filters")
+        if isinstance(where_filters, list):
+            templates = [
+                where_filter["where_sql_template"]
+                for where_filter in where_filters
+                if isinstance(where_filter, dict)
+                and isinstance(where_filter.get("where_sql_template"), str)
+            ]
+            if len(templates) > 1:
+                # AND binds tighter than OR, so joining `a OR b` to `c OR d`
+                # bare gives `a OR (b AND c) OR d` - a different predicate
+                # than dbt's, which applies each where_filter in turn. A lone
+                # template needs no grouping, since nothing is joined to it.
+                return " AND ".join(f"({template})" for template in templates)
+            if templates:
+                return templates[0]
+    return None
+
+
 @dataclass(frozen=True)
 class DBTMetricInput:
     """A measure or metric reference inside a dbt metric's `type_params`.
@@ -2378,6 +2474,174 @@ class DBTMetricsParse:
     # reported at parse time so the caller can report them only on a run that
     # would have emitted them.
     unreadable: List[Tuple[str, Exception]] = field(default_factory=list)
+
+
+def _metric_input(value: Any) -> Optional[DBTMetricInput]:
+    """Coerce a dbt measure/metric reference into a DBTMetricInput.
+
+    dbt >= 1.7 emits ``{"name": ..., "alias": ...}``; dbt 1.6 sometimes emits a
+    bare string. Anything else (including a null) yields None.
+    """
+    if isinstance(value, str):
+        return DBTMetricInput(name=value) if value else None
+    if isinstance(value, dict):
+        name = value.get("name")
+        if isinstance(name, str) and name:
+            return DBTMetricInput(
+                name=name, filter=parse_dbt_metric_filter(value.get("filter"))
+            )
+    return None
+
+
+def _metric_inputs(values: Any) -> List[DBTMetricInput]:
+    if not isinstance(values, list):
+        return []
+    return [parsed for parsed in (_metric_input(value) for value in values) if parsed]
+
+
+def _dedupe_metric_inputs(inputs: List[DBTMetricInput]) -> List[DBTMetricInput]:
+    seen: Set[str] = set()
+    deduped: List[DBTMetricInput] = []
+    for item in inputs:
+        if item.name in seen:
+            continue
+        seen.add(item.name)
+        deduped.append(item)
+    return deduped
+
+
+def _metric_window(value: Any) -> Optional[str]:
+    """Flatten a cumulative metric's window into `"<count> <granularity>"`.
+
+    dbt >= 1.7 emits ``{"count": 7, "granularity": "day"}``; earlier versions
+    emitted a bare string.
+    """
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, dict):
+        count = value.get("count")
+        granularity = value.get("granularity")
+        if isinstance(count, int) and isinstance(granularity, str):
+            return f"{count} {granularity}"
+    return None
+
+
+def _optional_str_value(value: Any) -> Optional[str]:
+    """Keep a non-string manifest value out of the typed model."""
+    return value if isinstance(value, str) else None
+
+
+def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBTMetric:
+    type_params = metric_node.get("type_params")
+    if type_params is None:
+        type_params = {}
+    elif not isinstance(type_params, dict):
+        # Not a parse crash, so the per-entry guard would never engage - and
+        # everything a metric is computed from lives in here, so the metric
+        # would be published with neither an expression nor an upstream. Raised
+        # so it is dropped and reported like any other unreadable entry.
+        raise ValueError(
+            f"type_params is {type(type_params).__name__}, expected an object"
+        )
+
+    # Rendered into a subTypes aspect, so a non-string would fail at
+    # serialization; fall back to the same default as an absent type.
+    metric_type = _optional_str_value(metric_node.get("type")) or METRIC_TYPE_SIMPLE
+
+    measures = _metric_inputs(type_params.get("input_measures"))
+    single_measure = _metric_input(type_params.get("measure"))
+    if single_measure:
+        measures.append(single_measure)
+
+    input_metrics = _metric_inputs(type_params.get("metrics"))
+    # A ratio's numerator/denominator name metrics in modern dbt but named
+    # measures in early 1.6. Collect both; the emitter resolves against the
+    # known metric names first and falls back to measures.
+    numerator = _metric_input(type_params.get("numerator"))
+    denominator = _metric_input(type_params.get("denominator"))
+    for ratio_input in (numerator, denominator):
+        if ratio_input:
+            input_metrics.append(ratio_input)
+
+    # dbt 1.9 moved conversion/cumulative inputs into their own blocks.
+    for nested_key, measure_keys in (
+        ("conversion_type_params", ("base_measure", "conversion_measure")),
+        ("cumulative_type_params", ("measure",)),
+    ):
+        nested = type_params.get(nested_key)
+        if not isinstance(nested, dict):
+            continue
+        for measure_key in measure_keys:
+            nested_measure = _metric_input(nested.get(measure_key))
+            if nested_measure:
+                measures.append(nested_measure)
+
+    depends_on = metric_node.get("depends_on")
+    depends_on_nodes = (
+        depends_on.get("nodes", []) if isinstance(depends_on, dict) else []
+    )
+
+    tags = [tag_prefix + tag for tag in metric_node.get("tags") or []]
+
+    # dbt 1.9 moved these into their own block; earlier versions put them
+    # directly on type_params.
+    cumulative = type_params.get("cumulative_type_params")
+    cumulative = cumulative if isinstance(cumulative, dict) else {}
+
+    return DBTMetric(
+        # Coerced like expr and grain_to_date below: a manifest can hold
+        # anything, `name` becomes a urn id and `label` becomes metricInfo.name,
+        # and a non-string reaching either fails at serialization in the sink,
+        # outside every guard this source has. A non-string name is dropped to
+        # "" and skipped by the emitter, like an absent one.
+        name=_optional_str_value(metric_node.get("name")) or "",
+        unique_id=key,
+        label=_optional_str_value(metric_node.get("label")),
+        description=_optional_str_value(metric_node.get("description")),
+        type=metric_type,
+        measures=_dedupe_metric_inputs(measures),
+        input_metrics=_dedupe_metric_inputs(input_metrics),
+        numerator=numerator,
+        denominator=denominator,
+        # Coerced: the emitter calls .strip() on it, and a manifest can hold
+        # anything. Same guard as a measure's `agg`.
+        expr=_optional_str_value(type_params.get("expr")),
+        filter=parse_dbt_metric_filter(metric_node.get("filter")),
+        window=_metric_window(type_params.get("window") or cumulative.get("window")),
+        grain_to_date=_optional_str_value(
+            type_params.get("grain_to_date") or cumulative.get("grain_to_date")
+        ),
+        tags=tags,
+        depends_on=depends_on_nodes,
+    )
+
+
+def extract_dbt_metrics(
+    manifest_metrics: Dict[str, Dict[str, Any]], tag_prefix: str
+) -> DBTMetricsParse:
+    """Extract dbt metrics from the manifest.json metrics section (dbt 1.6+).
+
+    Unreadable entries are returned rather than reported here: metrics are
+    parsed on every run but only used when semanticModel/metric emission is
+    on, and a warning about skipping a metric that was never going to be
+    emitted is noise for everyone else. The caller reports them at the point
+    of use.
+    """
+    metrics: List[DBTMetric] = []
+    unreadable: List[Tuple[str, Exception]] = []
+    for key, metric_node in manifest_metrics.items():
+        # Per entry: one unreadable metric must not cost the project every
+        # other one.
+        try:
+            parsed = _parse_metric(key, metric_node, tag_prefix)
+        except Exception as e:
+            # Logged unconditionally, so a dropped metric is never invisible
+            # even on a run that does not reach the report.
+            logger.warning(f"Could not read dbt metric {key}: {e}", exc_info=True)
+            unreadable.append((key, e))
+            continue
+        metrics.append(parsed)
+    return DBTMetricsParse(metrics=metrics, unreadable=unreadable)
 
 
 @dataclass(frozen=True)
@@ -2804,6 +3068,15 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     raise upstream_errors[node.dbt_name]
                 upstreams = upstreams_by_test[node.dbt_name]
 
+                results_to_emit = select_test_results_to_emit(
+                    node.test_results,
+                    latest_only=self.config.only_emit_latest_test_result,
+                )
+                if (
+                    self.config.entities_enabled.can_emit_test_results
+                    and self.config.only_emit_latest_test_result
+                ):
+                    self._report_superseded_non_passing_results(node, results_to_emit)
                 # In case a dbt test depends on multiple tables, we create separate assertions for each.
                 for upstream_node_name, upstream_urn in upstreams.items():
                     assertion_urn = self._make_test_assertion_urn(
@@ -2850,7 +3123,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         if ownership_mcp:
                             yield ownership_mcp
 
-                    for test_result in node.test_results:
+                    for test_result in results_to_emit:
                         if self.config.entities_enabled.can_emit_test_results:
                             yield make_assertion_result_from_test(
                                 node,
@@ -3046,6 +3319,27 @@ class DBTSourceBase(StatefulIngestionSourceBase):
 
         return result
 
+    def _report_superseded_non_passing_results(
+        self, node: DBTNode, results_to_emit: List[DBTTestResult]
+    ) -> None:
+        # Without a record of what earlier ingestions already emitted we cannot tell
+        # a superseded failure that was ingested before from one that never was, so
+        # surface it rather than dropping it silently.
+        for test_result in node.test_results:
+            if test_result in results_to_emit or is_passing_test_result(
+                test_result, self.config.test_warnings_are_errors
+            ):
+                continue
+            self.report.num_superseded_test_failures_not_emitted += 1
+            self.report.warning(
+                title="Superseded dbt test failures not emitted",
+                message="A newer result exists for these dbt tests, so older non-passing "
+                "results from other run_results files were not emitted. Set "
+                "`only_emit_latest_test_result: false` to emit every result.",
+                context=f"{node.dbt_name} ({test_result.invocation_id}: {test_result.status})",
+                log=False,
+            )
+
     def create_freshness_assertion_mcps(
         self,
         source_nodes: List[DBTNode],
@@ -3199,13 +3493,6 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         """Yield each dbt project to emit, one at a time."""
         raise NotImplementedError()
 
-    def report_metric_source_limitations(self) -> None:
-        """Report what this source cannot read from dbt's `metrics:` block.
-
-        Separate from loading so the note is tied to a run that actually
-        emits semantic-model entities, rather than to the act of loading.
-        """
-
     def create_exposure_mcps(
         self,
         exposures: List[DBTExposure],
@@ -3251,14 +3538,10 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                             f"Exposure {exposure.unique_id} depends on {upstream_dbt_name} which was not found in nodes"
                         )
 
-                # Dashboard info aspect
-                # Use current ingestion time for audit stamps since dbt exposures
-                # don't have created/modified timestamps
-                current_timestamp = int(datetime.now().timestamp() * 1000)
-                audit_stamp = AuditStampClass(
-                    time=current_timestamp,
-                    actor=mce_builder.make_user_urn("dbt_ingestion"),
-                )
+                # dbt exposures have no created or modified time. Leave the
+                # schema default (time 0 / unknown actor) so an unchanged
+                # exposure does not allocate a new dashboardInfo version. A
+                # wall clock is not a real modification time.
                 yield MetadataChangeProposalWrapper(
                     entityUrn=exposure_urn,
                     aspect=DashboardInfoClass(
@@ -3266,10 +3549,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         description=exposure.description or "",
                         customProperties=custom_properties,
                         externalUrl=exposure.url,
-                        lastModified=ChangeAuditStampsClass(
-                            created=audit_stamp,
-                            lastModified=audit_stamp,
-                        ),
+                        lastModified=ChangeAuditStampsClass(),
                         datasets=upstream_urns if upstream_urns else None,
                     ),
                 )
@@ -3593,7 +3873,6 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         semanticFieldAnnotation aspects.
         """
         parsed_metrics = project.metrics
-        self.report_metric_source_limitations()
         for unique_id, cause in parsed_metrics.unreadable:
             # Reported here rather than at parse time: this is the first point
             # at which the metric would actually have been emitted.
@@ -3715,7 +3994,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         warehouse_model_names: Dict[str, str] = {}  # warehouse name -> model unique id
         for node in original_nodes:
             if node.node_type == "model" and node.exists_in_target_platform:
-                warehouse_model_names[node.get_db_fqn()] = node.dbt_name
+                warehouse_model_names[
+                    node.get_target_platform_fqn(self.config.target_platform)
+                ] = node.dbt_name
 
         # Pass 2 - identify + drop duplicate sources.
         source_references_to_update: Dict[
@@ -3726,7 +4007,11 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             if (
                 node.node_type == "source"
                 and node.exists_in_target_platform
-                and (model_name := warehouse_model_names.get(node.get_db_fqn()))
+                and (
+                    model_name := warehouse_model_names.get(
+                        node.get_target_platform_fqn(self.config.target_platform)
+                    )
+                )
             ):
                 self.report.warning(
                     title="Duplicate model and source names detected",
@@ -3825,11 +4110,13 @@ class DBTSourceBase(StatefulIngestionSourceBase):
 
         graph: Optional[DataHubGraph] = self.ctx.graph
 
-        resolver_class: Type[SchemaResolver] = (
-            SchemaResolver
-            if self.config.include_database_name
-            else _TwoTierSchemaResolver
-        )
+        resolver_class: Type[SchemaResolver]
+        if is_dremio_platform(self.config.target_platform):
+            resolver_class = DbtDremioSchemaResolver
+        elif self.config.include_database_name:
+            resolver_class = SchemaResolver
+        else:
+            resolver_class = _TwoTierSchemaResolver
         schema_resolver = resolver_class(
             platform=self.config.target_platform,
             platform_instance=self.config.target_platform_instance,
@@ -3875,7 +4162,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     target_node_urn = (
                         mce_builder.make_dataset_urn_with_platform_instance(
                             platform=self.config.target_platform,
-                            name=node.get_fake_ephemeral_table_name(),
+                            name=node.get_fake_ephemeral_dataset_name(
+                                self.config.target_platform
+                            ),
                             platform_instance=self.config.target_platform_instance,
                             env=self.config.env,
                         )
@@ -3981,7 +4270,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                 elif node.compiled_code:
                     # Add CTE stops based on the upstreams list.
                     cte_mapping = {
-                        cte_name: upstream_node.get_fake_ephemeral_table_name()
+                        cte_name: upstream_node.get_fake_ephemeral_table_name(
+                            self.config.target_platform
+                        )
                         for upstream_node in [
                             all_nodes_map[upstream_node_name]
                             for upstream_node_name in node.upstream_nodes
@@ -5110,7 +5401,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             )
             compiled_code = self._truncate_code(compiled_code, _DBT_MAX_SQL_LENGTH)
 
-        materialized = node.materialization in {"table", "incremental", "snapshot"}
+        materialized = node.materialization not in _UNMATERIALIZED_MATERIALIZATIONS
         view_properties = ViewPropertiesClass(
             materialized=materialized,
             viewLanguage="SQL",
