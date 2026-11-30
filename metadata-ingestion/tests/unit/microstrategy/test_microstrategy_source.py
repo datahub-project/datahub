@@ -50,12 +50,12 @@ from datahub.ingestion.source.microstrategy.models import (
     Project,
     ReportDefinition,
     SqlView,
+    object_cache_key,
 )
 from datahub.ingestion.source.microstrategy.source import (
     MicroStrategySource,
     _LazyProjectLineage,
 )
-from datahub.ingestion.source.microstrategy.spill_cache import object_cache_key
 from datahub.ingestion.source.microstrategy.usage import UsageBucket
 from datahub.metadata.schema_classes import (
     ChartInfoClass,
@@ -75,6 +75,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.sqlglot_lineage import create_lineage_from_sql_statements
 from datahub.utilities.file_backed_collections import FileBackedDict
+from datahub.utilities.sentinels import Unset
 
 
 def _source(extra_config: dict | None = None) -> MicroStrategySource:
@@ -1598,7 +1599,7 @@ def test_semantic_model_keeps_metric_models_but_not_report_caches() -> None:
     source._reset_project_caches()
 
     assert caches_at_emit == [(True, False)]
-    assert metric_key not in source._metric_model_cache
+    assert isinstance(source._metric_model_cache.get(metric_key), Unset)
     assert source.report.cache_project_resets == 1
 
 
@@ -3859,8 +3860,7 @@ def test_project_caches_are_dropped_at_the_project_boundary() -> None:
 
     assert client.report_instances_created == ["rep-1", "rep-1"]
     assert source.report.sql_parses_executed == 2
-    assert source._metric_model_cache.entry_count == 0
-    assert source.report.cache_entries_peak["metric_model"] == 1
+    assert isinstance(source._metric_model_cache.get(metric_key), Unset)
     assert source.report.cache_project_resets == 1
 
 
@@ -5553,7 +5553,7 @@ class _ObjectInfoClient(_ReportSearchClient):
         return self.get_object_info(project_id, report_id, 3)
 
 
-def test_report_object_lookups_are_shared_across_datasets_links_and_search() -> None:
+def test_report_object_lookups_are_shared_and_search_results_serve_only_links() -> None:
     source = _report_scope_source({"extract_independent_reports": True})
     client = _ObjectInfoClient()
     source.client = client  # type: ignore[assignment]
@@ -5568,12 +5568,14 @@ def test_report_object_lookups_are_shared_across_datasets_links_and_search() -> 
     searched_link = source._linked_report_object("project-1", "report-1")
     searched_dataset = source._dataset_object_info("project-1", "REPORT-2")
 
-    # One lookup for the dataset and its link; searched reports need none.
-    assert client.object_info_calls == ["report-9"]
+    # One lookup for the dataset and its link. A searched report serves its
+    # link, but a dataset still reads the object endpoint, whose subtype and
+    # ancestors a search result may not carry.
+    assert client.object_info_calls == ["report-9", "REPORT-2"]
     assert linked_object == dataset_object
     assert searched_link is not None and searched_link.name == "Linked Report"
-    assert searched_dataset is not None and searched_dataset.name == "Unlinked Report"
-    assert source.report.dataset_object_lookups == 1
+    assert searched_dataset is not None and searched_dataset.subtype == "768"
+    assert source.report.dataset_object_lookups == 2
 
 
 class _FailsFirstObjectInfoClient(_ObjectInfoClient):
@@ -5710,14 +5712,6 @@ def test_project_failure_still_closes_every_spill_cache() -> None:
         "Failed to Process Project"
     ]
     assert source.report.cache_project_resets == 1
-    assert source.report.cache_entries_peak == {
-        "report_sql": 1,
-        "report_object": 1,
-        "report_derived_metric": 1,
-        "report_definition": 1,
-        "sql_parse": 1,
-        "metric_model": 1,
-    }
 
 
 def _model_table(

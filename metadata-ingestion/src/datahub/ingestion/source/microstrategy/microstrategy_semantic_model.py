@@ -42,16 +42,14 @@ from datahub.ingestion.source.microstrategy.lineage import (
 from datahub.ingestion.source.microstrategy.models import (
     MicroStrategyObject,
     normalize_object_id,
+    object_cache_key,
 )
 from datahub.ingestion.source.microstrategy.parallel import (
     SingleFlight,
     ordered_parallel_map,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
-from datahub.ingestion.source.microstrategy.spill_cache import (
-    SpillCache,
-    object_cache_key,
-)
+from datahub.ingestion.source.microstrategy.spill_cache import SpillCache
 from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     BrowsePathsV2Class,
@@ -69,6 +67,7 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.sentinels import Unset
 
 # MicroStrategy's attribute-relationship API states cardinality parent-to-child
 # (e.g. "one_to_many" == one parent value maps to many child values). The
@@ -867,7 +866,7 @@ class MicroStrategySemanticModelMapper:
             cached = self.metric_model_cache.get(
                 object_cache_key(project_id, metric_id)
             )
-            if cached is not None:
+            if not isinstance(cached, Unset) and cached is not None:
                 return cached
         return self.client.get_metric_model(project_id, metric_id)
 

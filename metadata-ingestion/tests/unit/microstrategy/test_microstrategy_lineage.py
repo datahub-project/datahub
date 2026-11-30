@@ -40,6 +40,7 @@ from datahub.ingestion.source.microstrategy.models import (
     Visualization,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.spill_cache import SpillConnection
 from datahub.ingestion.source.microstrategy.sqlglot_warnings import (
     suppress_sqlglot_warnings,
 )
@@ -72,7 +73,9 @@ def _extractor() -> MicroStrategyLineageExtractor:
     config = MicroStrategyConfig.model_validate(
         {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
     )
-    return MicroStrategyLineageExtractor(config, MicroStrategyReport())
+    return MicroStrategyLineageExtractor(
+        config, MicroStrategyReport(), SpillConnection()
+    )
 
 
 def test_maps_microstrategy_source_type_to_datahub_platform() -> None:

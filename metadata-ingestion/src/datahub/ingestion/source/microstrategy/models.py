@@ -1398,3 +1398,7 @@ def extract_folder_parts(raw_object: MicroStrategyDict) -> List[FolderPart]:
     return [
         FolderPart(name=part) for part in (path or "").strip("/").split("/") if part
     ]
+
+
+def object_cache_key(project_id: str, object_id: str) -> str:
+    return f"{normalize_object_id(project_id)}:{normalize_object_id(object_id)}"

@@ -6,11 +6,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_STATE_SIZE_PROBE_MARGIN_BYTES,
     MSTR_UNCHANGED_OBJECTS_JOB_ID,
     MicroStrategyReadOutcome,
     UsageTargetKind,
 )
-from datahub.ingestion.source.microstrategy.spill_cache import object_cache_key
+from datahub.ingestion.source.microstrategy.models import object_cache_key
 from datahub.ingestion.source.state.checkpoint import Checkpoint, CheckpointStateBase
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.stateful_ingestion_base import (
@@ -47,6 +48,8 @@ class ObjectCheckpoint(BaseModel):
 
 class ReportDatasetCheckpoint(BaseModel):
     fingerprint: Optional[str] = None
+    # The dataset whose properties carry the fingerprint.
+    stamped_urn: Optional[str] = None
     urns: List[str] = Field(default_factory=list)
     usage_targets: List[RecordedUsageTarget] = Field(default_factory=list)
     # Normalized ids of the dashboards whose definitions built the dataset.
@@ -83,7 +86,7 @@ def _report_datasets(
 
 
 def _in_project(entries: Dict[str, _Entry], project_id: str) -> Dict[str, _Entry]:
-    prefix = f"{project_id}:"
+    prefix = object_cache_key(project_id, "")
     return {
         key[len(prefix) :]: entry
         for key, entry in entries.items()
@@ -110,7 +113,7 @@ class MicroStrategyStateHandler(
         self.pipeline_name = pipeline_name
         self.run_id = run_id
         self._job_id = JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
-        # Change checks may run on worker threads.
+        # Change checks and reads run on the extraction worker threads.
         self._lock = threading.RLock()
         self.state_provider.register_stateful_ingestion_usecase_handler(self)
 
@@ -119,15 +122,23 @@ class MicroStrategyStateHandler(
         return self._job_id
 
     def is_checkpointing_enabled(self) -> bool:
-        # Also kept for stale removal, so a failed read keeps its last entities.
         return (
-            self.stale_job_id is not None or self.config.skip_unchanged_objects
-        ) and self.state_provider.is_stateful_ingestion_configured()
+            self.config.skip_unchanged_objects
+            and self.state_provider.is_stateful_ingestion_configured()
+        )
 
     def is_too_large(self) -> bool:
         stateful = self.state_provider.stateful_ingestion_config
         current = self._current()
         if current is None or stateful is None:
+            return False
+        # bz2 never grows JSON by more than a little and base85 adds a quarter,
+        # so a state well under the cap skips the level-9 compression probe.
+        with self._lock:
+            json_size = len(current.state.model_dump_json())
+        if json_size * 5 // 4 + MSTR_STATE_SIZE_PROBE_MARGIN_BYTES < (
+            stateful.max_checkpoint_state_size
+        ):
             return False
         try:
             with self._lock:

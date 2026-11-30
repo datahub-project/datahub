@@ -7,7 +7,6 @@ from typing_extensions import LiteralString
 from datahub.ingestion.api.source import StructuredLogCategory
 from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SQLGLOT_WARNINGS_TOP_K,
-    MicroStrategyCache,
 )
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
@@ -189,9 +188,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     sql_statements_parsed: int = 0
     report_sql_fetched: int = 0
     schema_resolver: SchemaResolverReport = field(default_factory=SchemaResolverReport)
-    cache_entries_peak: TopKDict[str, int] = field(
-        default_factory=lambda: TopKDict(int)
-    )
     cache_project_resets: int = 0
     sqlglot_warnings_suppressed: TopKDict[str, int] = field(
         default_factory=lambda: TopKDict(int, top_k=MSTR_SQLGLOT_WARNINGS_TOP_K)
@@ -577,11 +573,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_sql_view_row_without_context(self) -> None:
         with self._lock:
             self.sql_view_rows_without_context += 1
-
-    def report_cache_entries(self, name: MicroStrategyCache, entries: int) -> None:
-        with self._lock:
-            key = str(name)
-            self.cache_entries_peak[key] = max(self.cache_entries_peak[key], entries)
 
     def report_model_table_without_schema_skipped(self) -> None:
         with self._lock:

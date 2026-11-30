@@ -142,6 +142,8 @@ MSTR_AVAILABLE_OBJECTS_ATTRIBUTES = "attributes"
 # Stamped on emitted properties so a skip is trusted only if DataHub still has it.
 MSTR_PROP_FINGERPRINT = "microstrategyFingerprint"
 ENTITY_CHECK_BATCH_SIZE = 100
+# Headroom for bz2 framing when estimating a checkpoint's encoded size.
+MSTR_STATE_SIZE_PROBE_MARGIN_BYTES = 64 * 1024
 MSTR_UNCHANGED_OBJECTS_JOB_ID = "microstrategy_unchanged_objects"
 # Config fields that change how a run reads, not what it emits.
 FINGERPRINT_EXCLUDED_CONFIG_FIELDS: FrozenSet[str] = frozenset(
@@ -636,9 +638,11 @@ MSTR_MODEL_API_MIN_TIMEOUT_SECONDS = 120
 MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS = 25
 MSTR_PROGRESS_LOG_INTERVAL_METRICS = 1000
 
-# Per-project report SQL and parsed SQL lineage entries kept in memory before
-# older ones spill to a temporary local file.
+# Entries each per-project cache keeps in memory before older ones spill to a
+# temporary local file. Full JSON payloads (report v2 definitions, metric
+# models) can be large, so those caches keep fewer.
 MSTR_CACHE_MEMORY_ENTRIES = 2000
+MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES = 200
 
 MSTR_SQLGLOT_LOGGER = "sqlglot"
 # One warning per generated statement; they fill the executor's bounded log.

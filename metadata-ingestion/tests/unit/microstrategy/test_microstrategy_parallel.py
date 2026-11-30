@@ -46,6 +46,7 @@ from datahub.ingestion.source.microstrategy.parallel import (
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import MicroStrategySource
+from datahub.ingestion.source.microstrategy.spill_cache import SpillConnection
 from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
     StatusClass,
@@ -1028,7 +1029,7 @@ class _InMemoryGraphStore:
         aspects: List[str],
         with_system_metadata: bool = True,
     ) -> Dict[str, object]:
-        if aspects != [StatusClass.ASPECT_NAME]:
+        if aspects[0] != StatusClass.ASPECT_NAME:
             return {}
         found: Dict[str, object] = {}
         with self._lock:
@@ -1037,11 +1038,22 @@ class _InMemoryGraphStore:
                     _AspectKey(urn=urn, aspect_name=StatusClass.ASPECT_NAME)
                 )
                 if isinstance(status, StatusClass):
+                    stamped = {
+                        name: (aspect, None)
+                        for name in aspects[1:]
+                        if (
+                            aspect := self._aspects.get(
+                                _AspectKey(urn=urn, aspect_name=name)
+                            )
+                        )
+                        is not None
+                    }
                     found[urn] = {
+                        **stamped,
                         StatusClass.ASPECT_NAME: (
                             StatusClass(removed=status.removed),
                             None,
-                        )
+                        ),
                     }
         return found
 
@@ -1335,7 +1347,7 @@ def test_semantic_model_parallel_emit_matches_serial_and_coalesces_consolidation
             config=config,
             report=report,
             client=client,  # type: ignore[arg-type]
-            lineage=MicroStrategyLineageExtractor(config, report),
+            lineage=MicroStrategyLineageExtractor(config, report, SpillConnection()),
         )
         wus = list(
             mapper.emit(
