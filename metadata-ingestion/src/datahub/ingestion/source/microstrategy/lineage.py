@@ -38,6 +38,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_NON_ALNUM_RE,
     MSTR_PARSE_LABEL_HASH_CHARS,
     MSTR_PARSE_LABEL_PREFIX,
+    MSTR_PLATFORM_MIN_NAME_PARTS,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
@@ -1184,6 +1185,10 @@ def _platform_name_parts(platform: str) -> int:
     )
 
 
+def _min_name_parts(platform: str) -> int:
+    return MSTR_PLATFORM_MIN_NAME_PARTS.get(platform, _platform_name_parts(platform))
+
+
 def _physical_table_name(
     physical_table: Dict[str, object],
     context: WarehouseLineageContext,
@@ -1200,13 +1205,15 @@ def _physical_table_name(
     # context without a database gives no name rather than a guessed one.
     if not context.database:
         return None
-    return qualify_table_name(
+    name = qualify_table_name(
         table_name,
         database=context.database,
         schema=_clean_identifier_part(physical_table.get("tablePrefix"))
         or context.schema,
         name_parts=_platform_name_parts(context.platform),
     )
+    # A database with no schema leaves a bare table name on 3-part platforms.
+    return name if len(name.split(".")) >= _min_name_parts(context.platform) else None
 
 
 def _model_expression_field_names(item: Dict[str, object]) -> List[str]:
