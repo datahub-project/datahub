@@ -54,6 +54,18 @@ public class SearchTemplateSynonymTest {
    * view takes every line.
    */
   @Test
+  public void hyphenatedPhrasesAreFoundByTheirWords() {
+    Map<String, List<String>> catalog =
+        SearchTemplateSynonyms.parse(List.of("mfa, multi-factor authentication, 2fa"));
+    assertTrue(
+        SearchTemplateSynonyms.phrases(catalog, "multi factor authentication").contains("mfa"));
+    assertTrue(
+        SearchTemplateSynonyms.phrases(catalog, "enable multi factor authentication now")
+            .contains("2fa"));
+    assertTrue(SearchTemplateSynonyms.phrases(catalog, "multi factor").isEmpty());
+  }
+
+  @Test
   public void templateListsKeepATermsLastLine() {
     List<String> lines = List.of("org, organization", "organization, organisation");
     assertEquals(

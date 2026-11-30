@@ -233,6 +233,21 @@ public class SearchTemplateRenderTest {
     assertFalse(render("urn:li:searchTemplate:nameOnly", "orders daily", true).contains("\"id\""));
   }
 
+  /**
+   * Write checks count the multi-word branch of nameOnly, the larger one in the shipped light body.
+   */
+  @Test
+  public void testWriteChecksCountTheMultiWordBranchOfNameOnly() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}}"
+                + " {{#nameOnly}}{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(properties, 2);
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1));
+  }
+
   @Test
   public void testBoostListRendersOneWeightAndCannotBeSpoofed() {
     SearchTemplateProperties weighted = template("Viewer", "{ \"match_all\": {} }");

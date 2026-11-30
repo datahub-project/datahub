@@ -190,7 +190,9 @@ public final class SearchTemplateMustache {
     context.put(SearchTemplateContextVariables.EXACT_SYNONYMS, synonymElements(synonyms));
     context.put(SearchTemplateContextVariables.SYNONYM_PRIORITY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.MULTI_WORD, Boolean.TRUE);
-    context.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
+    // False, so the multi-word branch renders and its clauses count toward the leaf limit: the
+    // shipped light body adds clauses under {{^nameOnly}}. The key still makes {{#nameOnly}} valid.
+    context.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.FALSE);
     context.put(SearchTemplateContextVariables.LONG_QUERY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.LONG_PHRASE, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.DOTTED_QUERY, Boolean.TRUE);

@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
+import com.google.common.annotations.VisibleForTesting;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,6 +13,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import org.springframework.core.io.Resource;
@@ -24,6 +27,8 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  */
 public final class SearchTemplateSynonyms {
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  // A word is a run of letters, digits, marks and underscores, as MatchedFields splits a query.
+  private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}\\p{M}_]+");
   private static volatile Catalog installed;
 
   /**
@@ -119,17 +124,34 @@ public final class SearchTemplateSynonyms {
    * the query's words in the catalog, so a long query costs one scan per term.
    */
   @Nonnull
-  private static List<String> phrases(
+  /**
+   * The other members of each multi-word term whose words appear in order in the query. Both sides
+   * are compared as words, so {@code multi-factor authentication} is found in {@code multi factor
+   * authentication}, as the analyzers find it.
+   */
+  @VisibleForTesting
+  static List<String> phrases(
       @Nonnull Map<String, List<String>> catalog, @Nonnull String normalized) {
-    String text = " " + normalized + " ";
+    String text = " " + words(normalized) + " ";
     Set<String> found = new LinkedHashSet<>();
     catalog.forEach(
         (term, others) -> {
-          if (term.indexOf(' ') > 0 && text.contains(" " + term + " ")) {
+          String phrase = words(term);
+          if (phrase.indexOf(' ') > 0 && text.contains(" " + phrase + " ")) {
             found.addAll(others);
           }
         });
     return List.copyOf(found);
+  }
+
+  @Nonnull
+  private static String words(@Nonnull String text) {
+    StringJoiner joined = new StringJoiner(" ");
+    Matcher matcher = WORD.matcher(text);
+    while (matcher.find()) {
+      joined.add(matcher.group());
+    }
+    return joined.toString();
   }
 
   /** Lower case, with each run of whitespace one space, as the analyzers split the words. */
