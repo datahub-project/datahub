@@ -711,6 +711,75 @@ public class BuildIndicesIncrementalStepTest {
         "another index's catch-up verdict stays");
   }
 
+  private static Map<String, String> filledCompletedRow() {
+    Map<String, String> filled =
+        IncrementalReindexState.setBackfillPending(
+            completedRow("previous-target-hash", LIVE_HASH),
+            INDEX_NAME,
+            INDEX_NAME,
+            1679000000000L);
+    return IncrementalReindexState.setPhase1Completed(filled, INDEX_NAME);
+  }
+
+  @Test
+  public void testRebuildOfFilledIndexDropsTheFillStartOnceItsCatchUpFinished() throws Throwable {
+    // Left in place, the fill start would pull the rebuild's catch-up back to the original fill and
+    // replay the whole history since then.
+    stubUpgradeResults(
+        filledCompletedRow(),
+        IncrementalReindexState.setCatchUpStatus(
+            null, INDEX_NAME, IncrementalReindexState.CatchUpStatus.COMPLETED));
+    stubSuccessfulReindex();
+
+    UpgradeStepResult result = step.executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertEquals(
+        IncrementalReindexState.get(
+            persistedState(), INDEX_NAME, IncrementalReindexState.BACKFILL_START_TIME),
+        Optional.empty());
+  }
+
+  @Test
+  public void testRebuildOfFilledIndexKeepsTheFillStartWhileItsCatchUpIsUnfinished()
+      throws Throwable {
+    // The rebuild copies an index that still lacks the writes of the fill window, so those writes
+    // must still be replayed from the fill start.
+    stubUpgradeResults(
+        filledCompletedRow(),
+        IncrementalReindexState.setCatchUpStatus(
+            null, INDEX_NAME, IncrementalReindexState.CatchUpStatus.FAILED));
+    stubSuccessfulReindex();
+
+    UpgradeStepResult result = step.executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertEquals(
+        IncrementalReindexState.get(
+            persistedState(), INDEX_NAME, IncrementalReindexState.BACKFILL_START_TIME),
+        Optional.of("1679000000000"));
+  }
+
+  @Test
+  public void testRebuildOfFinishedIndexDropsThePreviousWindowsDualWriteStart() throws Throwable {
+    // A direct create, or the first rollback write after a swap, records the previous window's
+    // end. Kept, it precedes the rebuild's reindex start and catch-up would close the new window
+    // as empty.
+    stubPreviousState(
+        IncrementalReindexState.setDualWriteStartTime(
+            completedRow("previous-target-hash", LIVE_HASH), INDEX_NAME, 1679000000500L));
+    stubSuccessfulReindex();
+
+    UpgradeStepResult result = step.executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    verify(indexBuilder).buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    assertEquals(
+        IncrementalReindexState.get(
+            persistedState(), INDEX_NAME, IncrementalReindexState.DUAL_WRITE_START_TIME),
+        Optional.empty());
+  }
+
   @Test
   public void testRebuildsCompletedRowWrittenBeforeHashesOnceAndRecordsThem() throws Throwable {
     stubPreviousState(completedRow());

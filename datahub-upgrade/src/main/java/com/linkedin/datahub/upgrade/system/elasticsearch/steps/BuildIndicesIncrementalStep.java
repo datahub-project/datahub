@@ -333,7 +333,13 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           if (existingStatus.isPresent()
               && (existingStatus.get() == IncrementalReindexState.Status.COMPLETED
                   || existingStatus.get() == IncrementalReindexState.Status.DUAL_WRITE_DISABLED)) {
-            clearCatchUpVerdict(context, config.name());
+            // The fill start opens the catch-up window of a filled index. Once that window has
+            // been caught up, the rebuild copies a complete index and opens its own, so the fill
+            // start must not pull the rebuild's replay back to the original fill. Until then it
+            // stays: the rebuild copies an index that still lacks those writes.
+            if (clearCatchUpVerdict(context, config.name())) {
+              upgradeState = IncrementalReindexState.clearFillStart(upgradeState, config.name());
+            }
           }
 
           IncrementalReindexResult result =
@@ -1013,25 +1019,33 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
   /**
    * Drops this index's catch-up verdict and resume cursor when a new fill replaces one that already
    * finished. No catch-up result is written when this index has neither.
+   *
+   * @return whether the dropped verdict was terminal, that is, catch-up of the previous window had
+   *     finished
    */
-  private void clearCatchUpVerdict(UpgradeContext context, String indexName) {
+  private boolean clearCatchUpVerdict(UpgradeContext context, String indexName) {
     Urn catchUpUrn =
         BootstrapStep.getUpgradeUrn(
             IncrementalReindexState.CATCH_UP_UPGRADE_ID_PREFIX + "_" + upgradeVersion);
     Optional<DataHubUpgradeResult> previous =
         context.upgrade().getUpgradeResult(opContext, catchUpUrn, entityService);
     if (previous.isEmpty() || previous.get().getResult() == null) {
-      return;
+      return false;
     }
     Map<String, String> existing = previous.get().getResult();
+    boolean caughtUp =
+        IncrementalReindexState.getCatchUpStatus(existing, indexName)
+            .map(IncrementalReindexState.CatchUpStatus::isTerminal)
+            .orElse(false);
     Map<String, String> cleared = IncrementalReindexState.clearCatchUpStatus(existing, indexName);
     if (cleared.equals(existing)) {
-      return;
+      return caughtUp;
     }
     context
         .upgrade()
         .setUpgradeResult(
             opContext, catchUpUrn, entityService, DataHubUpgradeState.IN_PROGRESS, cleared);
+    return caughtUp;
   }
 
   private EntityIndexVersion indexVersionOf(String indexName) {
