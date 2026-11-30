@@ -23,6 +23,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PROGRESS_LOG_INTERVAL_METRICS,
     MSTR_REASON_NO_GRAPH,
     MSTR_REASON_PRESENCE_CHECK_FAILED,
+    MSTR_SEMANTIC_MODEL_BROWSE_FOLDER,
     MetricPresence,
 )
 from datahub.ingestion.source.microstrategy.lineage import (
@@ -280,11 +281,15 @@ class MicroStrategySemanticModelMapper:
     def _logical_dataset_browse_path(
         self, project_container_key: ContainerKey, model_urn: str
     ) -> BrowsePathsV2Class:
-        # Browsed under their semantic model rather than straight in the
-        # project, where they would sit among the report folders.
+        # Browsed in a folder of their own rather than straight in the project,
+        # where they would sit among the report folders. A plain id, not the
+        # semanticModel urn: the UI cannot name that entity in a breadcrumb.
         (model_path,) = self._browse_path_aspects(project_container_key)
         return BrowsePathsV2Class(
-            path=[*model_path.path, BrowsePathEntryClass(id=model_urn, urn=model_urn)]
+            path=[
+                *model_path.path,
+                BrowsePathEntryClass(id=MSTR_SEMANTIC_MODEL_BROWSE_FOLDER),
+            ]
         )
 
     # ------------------------------------------------------------------
