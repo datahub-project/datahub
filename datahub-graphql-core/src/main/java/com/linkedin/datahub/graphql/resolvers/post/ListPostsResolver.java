@@ -28,12 +28,14 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstan
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver.Intent;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -45,6 +47,13 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
   private static final Integer DEFAULT_START = 0;
   private static final Integer DEFAULT_COUNT = 20;
   private static final String DEFAULT_QUERY = "";
+  private static final String CREATED_FIELD_NAME = "created";
+
+  /** Post audit times Search V3 does not index; their V3 equivalents under {@code _system}. */
+  private static final Map<String, String> V3_AUDIT_TIME_FIELDS =
+      Map.of(
+          LAST_MODIFIED_FIELD_NAME, MappingConstants.SYSTEM_MODIFIED_TIME_FIELD,
+          CREATED_FIELD_NAME, MappingConstants.SYSTEM_CREATED_TIME_FIELD);
 
   private final EntityClient _entityClient;
   @Nullable private final EntityIndexConfiguration _entityIndexConfiguration;
@@ -95,7 +104,7 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
                     context.getOperationContext().withSearchFlags(flags -> flags.setFulltext(true)),
                     POST_ENTITY_NAME,
                     query,
-                    buildFilters(maybeResourceUrn, filters),
+                    buildFilters(context.getOperationContext(), maybeResourceUrn, filters),
                     sortCriteria,
                     start,
                     count);
@@ -133,7 +142,16 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
   }
 
   @Nullable
-  private Filter buildFilters(@Nullable String maybeResourceUrn, List<AndFilterInput> filters) {
+  private Filter buildFilters(
+      @Nonnull OperationContext opContext,
+      @Nullable final String maybeResourceUrn,
+      @Nonnull final List<AndFilterInput> filters) {
+    filters.forEach(
+        andFilter ->
+            Optional.ofNullable(andFilter.getAnd())
+                .orElse(List.of())
+                .forEach(criterion -> remapAuditTimeField(opContext, criterion)));
+
     // Or between filters provided by the user and the maybeResourceUrn if present
     if (maybeResourceUrn != null) {
       filters.add(
@@ -144,5 +162,16 @@ public class ListPostsResolver implements DataFetcher<CompletableFuture<ListPost
     }
 
     return ResolverUtils.buildFilter(null, filters);
+  }
+
+  /** Search V3 stores post audit times under {@code _system}; V2 keeps the requested field. */
+  private void remapAuditTimeField(
+      @Nonnull OperationContext opContext, @Nonnull final FacetFilterInput criterion) {
+    final String v3Field = V3_AUDIT_TIME_FIELDS.get(criterion.getField());
+    if (v3Field != null) {
+      criterion.setField(
+          EntitySearchIndexResolver.indexedField(
+              _entityIndexConfiguration, opContext, criterion.getField(), v3Field, Intent.FILTER));
+    }
   }
 }

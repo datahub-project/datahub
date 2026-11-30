@@ -16,6 +16,9 @@ import com.linkedin.common.MediaType;
 import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.generated.AndFilterInput;
+import com.linkedin.datahub.graphql.generated.FacetFilterInput;
+import com.linkedin.datahub.graphql.generated.FilterOperator;
 import com.linkedin.datahub.graphql.generated.ListPostsInput;
 import com.linkedin.datahub.graphql.generated.ListPostsResult;
 import com.linkedin.entity.Aspect;
@@ -23,11 +26,14 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.metadata.config.search.EntityIndexConfiguration;
+import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstants;
 import com.linkedin.policy.DataHubRoleInfo;
 import com.linkedin.post.PostContent;
 import com.linkedin.post.PostContentType;
@@ -36,6 +42,7 @@ import com.linkedin.post.PostType;
 import graphql.schema.DataFetchingEnvironment;
 import java.net.URISyntaxException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
@@ -210,5 +217,58 @@ public class ListPostsResolverTest {
     Filter passed = filterCaptor.getValue();
     assertEquals(passed.getOr().get(0).getAnd().get(0).getValues().get(0), resourceUrn);
     assertEquals(passed.getOr().get(0).getAnd().get(0).getField(), "target");
+  }
+
+  @Test
+  public void testLastModifiedFilterMapsToSystemModifiedTimeOnlyForSearchV3() throws Exception {
+    assertEquals(filteredField(new ListPostsResolver(_entityClient)), LAST_MODIFIED_FIELD_NAME);
+
+    EntityIndexConfiguration searchV3 =
+        EntityIndexConfiguration.builder()
+            .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
+            .v3(EntityIndexVersionConfiguration.builder().enabled(true).build())
+            .build();
+    assertEquals(
+        filteredField(new ListPostsResolver(_entityClient, searchV3)),
+        MappingConstants.SYSTEM_MODIFIED_TIME_FIELD);
+  }
+
+  /** Lists posts with a lastModified filter and returns the field the search was sent. */
+  private String filteredField(ListPostsResolver resolver) throws Exception {
+    QueryContext mockContext = getMockAllowContext();
+    when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
+    when(mockContext.getAuthentication()).thenReturn(_authentication);
+
+    ListPostsInput input = new ListPostsInput();
+    input.setOrFilters(
+        List.of(
+            new AndFilterInput(
+                List.of(
+                    new FacetFilterInput(
+                        LAST_MODIFIED_FIELD_NAME,
+                        List.of("1700000000000"),
+                        false,
+                        FilterOperator.GREATER_THAN)))));
+    when(_dataFetchingEnvironment.getArgument("input")).thenReturn(input);
+
+    clearInvocations(_entityClient);
+    when(_entityClient.search(
+            any(), eq(POST_ENTITY_NAME), any(), any(Filter.class), any(), anyInt(), anyInt()))
+        .thenReturn(
+            new SearchResult()
+                .setMetadata(new SearchResultMetadata())
+                .setFrom(0)
+                .setPageSize(0)
+                .setNumEntities(0)
+                .setEntities(new SearchEntityArray()));
+    when(_entityClient.batchGetV2(any(), eq(POST_ENTITY_NAME), any(), any())).thenReturn(Map.of());
+
+    resolver.get(_dataFetchingEnvironment).join();
+
+    ArgumentCaptor<Filter> filterCaptor = ArgumentCaptor.forClass(Filter.class);
+    verify(_entityClient)
+        .search(
+            any(), eq(POST_ENTITY_NAME), any(), filterCaptor.capture(), any(), anyInt(), anyInt());
+    return filterCaptor.getValue().getOr().get(0).getAnd().get(0).getField();
   }
 }
