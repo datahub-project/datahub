@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.opensearch.index.query.QueryBuilder;
@@ -25,6 +26,8 @@ import org.opensearch.index.query.QueryBuilders;
  * Elasticsearch bodies are parsed. Postgres bodies are rendered only.
  */
 public final class SearchTemplateChecks {
+  private static final Pattern NAME_ONLY_SECTION =
+      Pattern.compile("\\{\\{[#^]\\s*" + SearchTemplateContextVariables.NAME_ONLY + "\\s*}}");
 
   private SearchTemplateChecks() {}
 
@@ -535,6 +538,53 @@ public final class SearchTemplateChecks {
     if (leaves > maxLeafClauses) {
       throw new SearchTemplateException(
           "Search template has " + leaves + " leaf clauses and the limit is " + maxLeafClauses);
+    }
+    if (NAME_ONLY_SECTION.matcher(source).find()) {
+      checkOneWordBranch(
+          query, clauses, functionScore, rescore, fragments, mustache, maxLeafClauses);
+    }
+  }
+
+  /**
+   * The sample renders nameOnly false, the multi-word branch. A one-word query renders the other
+   * branch, so a body that uses the section is also parsed and counted that way.
+   */
+  private static void checkOneWordBranch(
+      @Nullable String query,
+      @Nullable String clauses,
+      @Nullable String functionScore,
+      @Nullable String rescore,
+      @Nonnull Map<String, String> fragments,
+      @Nonnull Map<String, Object> mustache,
+      int maxLeafClauses) {
+    Map<String, Object> oneWord = new LinkedHashMap<>(mustache);
+    oneWord.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
+    Map<String, Object> spliced = new LinkedHashMap<>(oneWord);
+    for (Map.Entry<String, String> entry : fragments.entrySet()) {
+      String rendered = render(entry.getValue(), oneWord);
+      if (rendered != null) {
+        spliced.put(entry.getKey(), rendered);
+      }
+    }
+    String renderedQuery = render(query, spliced);
+    String renderedClauses = render(clauses, oneWord);
+    String renderedFunctionScore = render(functionScore, oneWord);
+    String renderedRescore = render(rescore, oneWord);
+    rejectForbidden(renderedQuery, "query");
+    rejectForbidden(renderedClauses, "clauses");
+    rejectForbidden(renderedFunctionScore, "functionScore");
+    rejectForbidden(renderedRescore, "rescore");
+    if (renderedQuery != null) {
+      SearchTemplateJson.parseQuery(renderedQuery);
+    }
+    int leaves = composedLeaves(renderedQuery, renderedClauses, renderedFunctionScore);
+    leaves += SearchTemplateJson.rescoreLeaves(renderedRescore);
+    if (leaves > maxLeafClauses) {
+      throw new SearchTemplateException(
+          "Search template has "
+              + leaves
+              + " leaf clauses for a one-word query and the limit is "
+              + maxLeafClauses);
     }
   }
 

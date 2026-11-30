@@ -259,6 +259,29 @@ public class SearchTemplateRenderTest {
     assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
   }
 
+  /** Write checks also count the one-word branch of nameOnly, as a one-word query renders it. */
+  @Test
+  public void testWriteChecksCountTheOneWordBranchOfNameOnly() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyOneWordCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(properties, 2);
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1));
+  }
+
+  /** Write checks also parse the one-word branch of nameOnly, so a malformed one is rejected. */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchOfNameOnly() {
+    SearchTemplateProperties dangling =
+        template(
+            "NameOnlyOneWordDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
   @Test
   public void testBoostListRendersOneWeightAndCannotBeSpoofed() {
     SearchTemplateProperties weighted = template("Viewer", "{ \"match_all\": {} }");
