@@ -3601,6 +3601,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     context=f"project_id={project_id}, dashboard_id={dashboard_id}",
                     exc=error,
+                    # A per-document 500 repeats for the same dossiers every run;
+                    # the report lists them under one title without a log line each.
+                    log=project_wide,
                 )
         slot.key = key
         slot.value = model_document

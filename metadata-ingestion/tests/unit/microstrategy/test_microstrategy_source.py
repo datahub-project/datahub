@@ -1034,7 +1034,9 @@ def test_resolve_visualization_bindings_memoizes_modeling_failure() -> None:
 @pytest.mark.parametrize(
     "status, project_wide", [(403, True), (501, True), (404, False), (500, False)]
 )
-def test_model_document_failure_scope(status: int, project_wide: bool) -> None:
+def test_model_document_failure_scope(
+    status: int, project_wide: bool, caplog: pytest.LogCaptureFixture
+) -> None:
     # Missing access applies to the project; the endpoint answers 404 or 500
     # for some documents while others still work.
     source = _source()
@@ -1049,9 +1051,17 @@ def test_model_document_failure_scope(status: int, project_wide: bool) -> None:
 
     source.client = FakeClient()  # type: ignore[assignment]
 
-    assert source._model_document("project-1", "dash-1") is None
+    with caplog.at_level(logging.WARNING):
+        assert source._model_document("project-1", "dash-1") is None
     second = source._model_document("project-1", "dash-2")
     assert second == (None if project_wide else {"id": "dash-2"})
+    assert len(source.report.warnings) == 1
+    # Per-document failures stay in the report without a log line each.
+    logged = any(
+        "Modeling document API unavailable" in record.getMessage()
+        for record in caplog.records
+    )
+    assert logged == project_wide
 
 
 @pytest.mark.parametrize(
