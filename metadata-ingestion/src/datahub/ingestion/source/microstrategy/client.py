@@ -131,8 +131,13 @@ class MicroStrategyClient:
         self.report = report
         self.base_url = config.base_url
         self._auth_lock = threading.RLock()
+        # Metadata search state lives on the server session, so concurrent
+        # searches on one session can 404 or read another search's results.
         self._metadata_search_lock = threading.Lock()
         self._visualization_limit_rejected = threading.Event()
+        # Held across a re-login instead of _auth_lock, so the login's own
+        # retries only hold up workers that also need a new session.
+        self._relogin_lock = threading.Lock()
         # An event, not a flag, so workers backing off before a retry wake up
         # as soon as auth dies instead of holding up the pool's shutdown.
         self._auth_dead = threading.Event()
@@ -394,7 +399,6 @@ class MicroStrategyClient:
         object_id: str,
         object_type: str,
     ) -> List[MicroStrategyObject]:
-        # Metadata search state is per session on the server; concurrent searches 404.
         with self._metadata_search_lock:
             token = self._session_auth_token()
             try:
@@ -1241,23 +1245,33 @@ class MicroStrategyClient:
                     "MicroStrategy rejected the request again immediately after "
                     f"a successful re-login; aborting: {method} {path}"
                 )
-            logger.info(
-                "MicroStrategy session was rejected (401) on %s %s; "
-                "re-authenticating and replaying the request",
-                method,
-                path,
-            )
-            try:
-                self.login()
-            except Exception as error:
-                self._auth_dead.set()
-                self.report.report_api_error()
-                raise MicroStrategyAuthError(
-                    "MicroStrategy session was invalidated and re-login failed: "
-                    f"{method} {path}: {error}"
-                ) from error
-            self.report.report_session_reauthenticated()
-            return True
+        with self._relogin_lock:
+            with self._auth_lock:
+                current_token = self._session_auth_token()
+            if current_token and current_token != sent_token:
+                # A worker ahead in the queue already logged in: a borrowed
+                # token, so this request keeps its own re-login.
+                return False
+            self._relogin(method, path)
+        return True
+
+    def _relogin(self, method: str, path: str) -> None:
+        logger.info(
+            "MicroStrategy session was rejected (401) on %s %s; "
+            "re-authenticating and replaying the request",
+            method,
+            path,
+        )
+        try:
+            self.login()
+        except Exception as error:
+            self._auth_dead.set()
+            self.report.report_api_error()
+            raise MicroStrategyAuthError(
+                "MicroStrategy session was invalidated and re-login failed: "
+                f"{method} {path}: {error}"
+            ) from error
+        self.report.report_session_reauthenticated()
 
     @staticmethod
     def _raise_if_stopped(
