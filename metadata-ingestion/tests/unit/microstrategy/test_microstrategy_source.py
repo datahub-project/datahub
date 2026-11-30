@@ -7291,3 +7291,26 @@ def test_derived_metric_with_an_expression_still_404s_quietly() -> None:
 
     assert source.report.report_derived_metric_models_absent == 1
     assert source.report.metric_expression_api_failures == 0
+
+
+def test_cube_kept_unchanged_counts_as_existing_before_the_loop() -> None:
+    source = _per_report_source()
+    plan = mock.MagicMock()
+    plan.kept_reports.return_value = {"CUBE-1": mock.MagicMock()}
+
+    kept = source._report_datasets_kept_after_loop(_PROJECT.id, plan, [])
+
+    assert kept == {"CUBE-1"}
+
+
+def test_cube_without_a_search_subtype_is_recognised_by_lookup() -> None:
+    source = _per_report_source()
+    source.client = _CubeObjectClient()  # type: ignore[assignment]
+    entry = _ReportDatasetEntry(
+        dataset=DatasetObject(id="cube-1", name="Cube"),
+        report_object=MicroStrategyObject.model_validate(
+            {"id": "cube-1", "name": "Cube"}
+        ),
+    )
+
+    assert source._is_cube_entry(_PROJECT.id, entry, cached_only=False)

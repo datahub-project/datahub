@@ -2228,15 +2228,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         outcome.error, (MicroStrategyAuthError, ConfigurationError)
                     ):
                         outcome.unwrap()
-        # Datasets emitted or kept so far this run. Cubes go first, so a view
-        # report links only to a cube whose dataset is already there.
-        self._existing_report_dataset_ids = set()
+        # Datasets emitted or kept so far this run, starting with the ones kept
+        # after the loop. Cubes go first, so a view report links only to a cube
+        # whose dataset is already there.
+        self._existing_report_dataset_ids = self._report_datasets_kept_after_loop(
+            project_id, plan, project_keys
+        )
         with self._cache_lock:
-            project_keys.sort(
-                key=lambda key: (
-                    not self._is_cube_entry(project_id, self._report_datasets[key])
-                )
-            )
+            entries = {key: self._report_datasets[key] for key in project_keys}
+        cube_keys = {
+            key
+            for key, entry in entries.items()
+            if self._is_cube_entry(project_id, entry, cached_only)
+        }
+        project_keys.sort(key=lambda key: key not in cube_keys)
         for cache_key in project_keys:
             with self._cache_lock:
                 entry = self._report_datasets.pop(cache_key)
@@ -2305,6 +2310,28 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dataset_id, draft.to_report_dataset_checkpoint()
             ),
         )
+
+    def _report_datasets_kept_after_loop(
+        self,
+        project_id: str,
+        plan: Optional[ReportDatasetPlan],
+        project_keys: Sequence["_ReportDatasetKey"],
+    ) -> Set[str]:
+        # The datasets _keep_unemitted_report_datasets keeps once the loop ends.
+        unchanged = set(plan.kept_reports()) if plan is not None else set()
+        in_loop = {normalize_object_id(key.report_id) for key in project_keys}
+        failed = self._changes.failed_dashboards
+        kept = {normalize_object_id(report_id) for report_id in unchanged}
+        for report_id, previous in self._object_state.previous_report_datasets(
+            project_id
+        ).items():
+            if (
+                normalize_object_id(report_id) not in in_loop
+                and report_id not in unchanged
+                and failed.intersection(previous.dashboard_ids)
+            ):
+                kept.add(normalize_object_id(report_id))
+        return kept
 
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
@@ -2528,6 +2555,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 entry.referenced_by_report = True
                 return
         available_objects: MicroStrategyDict = {}
+        definition_failed = False
         try:
             available_objects = ReportDefinition.from_api_response(
                 source_id,
@@ -2537,6 +2565,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAuthError:
             raise
         except MicroStrategyAPIError as error:
+            definition_failed = True
             self._note_failure(project_id, source_id, error)
             self.report.warning(
                 title="Cube definition unavailable",
@@ -2553,20 +2582,26 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         dataset = DatasetObject.from_available_objects(
             source_id, cube_object.name, cube_object.description, available_objects
         )
+        dataset.definition_unread = definition_failed
         with self._cache_lock:
             entry = self._report_datasets.setdefault(
                 cache_key, _ReportDatasetEntry(dataset=dataset)
             )
             entry.referenced_by_report = True
 
-    def _is_cube_entry(self, project_id: str, entry: "_ReportDatasetEntry") -> bool:
-        # Cache only: the object lookups ran before the emission loop.
+    def _is_cube_entry(
+        self, project_id: str, entry: "_ReportDatasetEntry", cached_only: bool = True
+    ) -> bool:
+        # A search result can lack the subtype, so the object lookup decides then.
         dataset_object = entry.report_object
-        if dataset_object is None:
+        if dataset_object is None or not dataset_object.subtype:
             cached = self._type3_objects.get(
                 object_cache_key(project_id, entry.dataset.id)
             )
-            dataset_object = None if isinstance(cached, Unset) else cached.report_object
+            if not isinstance(cached, Unset):
+                dataset_object = cached.report_object
+            elif not cached_only:
+                dataset_object = self._dataset_object_info(project_id, entry.dataset.id)
         return (
             dataset_object is not None
             and (dataset_object.subtype or "").strip() in MSTR_CUBE_SUBTYPES
