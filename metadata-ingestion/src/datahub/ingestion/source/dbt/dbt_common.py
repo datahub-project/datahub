@@ -2653,6 +2653,28 @@ def extract_dbt_metrics(
     return DBTMetricsParse(metrics=metrics, unreadable=unreadable)
 
 
+def meta_mapped_passthrough_aspects(
+    meta_aspects: Dict[str, Any], *, enable_meta_mapping: bool
+) -> List[Any]:
+    """The meta_mapping aspects emitted as built, shared by dbt nodes and metrics.
+
+    Owners and tags are not here: each caller merges them with what the entity
+    already carries from dbt.
+    """
+    aspects: List[Any] = []
+    if meta_aspects.get(Constants.ADD_TERM_OPERATION) and enable_meta_mapping:
+        aspects.append(meta_aspects[Constants.ADD_TERM_OPERATION])
+    if meta_aspects.get(Constants.ADD_DOMAIN_OPERATION):
+        aspects.append(meta_aspects[Constants.ADD_DOMAIN_OPERATION])
+    for operation in (
+        Constants.ADD_DOC_LINK_OPERATION,
+        Constants.ADD_STRUCTURED_PROPERTY_OPERATION,
+    ):
+        if meta_aspects.get(operation) and enable_meta_mapping:
+            aspects.append(meta_aspects[operation])
+    return aspects
+
+
 @dataclass(frozen=True)
 class DBTProject:
     """One dbt project, the unit that is loaded and emitted independently.
@@ -3920,6 +3942,11 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             report=self.report,
             project_name=project_name,
             platform_instance=project.platform_instance,
+            merge_with_server_aspects=(
+                self._merge_with_server_aspects
+                if self.config.write_semantics == "PATCH"
+                else None
+            ),
         )
         yield from mapper.emit(
             semantic_model_nodes=semantic_model_nodes,
@@ -5457,27 +5484,11 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                 mce_builder.make_global_tag_aspect_with_tag_list(aggregated_tags)
             )
 
-        # add meta term aspects
-        if (
-            meta_aspects.get(Constants.ADD_TERM_OPERATION)
-            and self.config.enable_meta_mapping
-        ):
-            aspects.append(meta_aspects.get(Constants.ADD_TERM_OPERATION))
-
-        # add meta domains aspect
-        if meta_aspects.get(Constants.ADD_DOMAIN_OPERATION):
-            aspects.append(meta_aspects.get(Constants.ADD_DOMAIN_OPERATION))
-
-        # add meta links aspect
-        meta_links_aspect = meta_aspects.get(Constants.ADD_DOC_LINK_OPERATION)
-        if meta_links_aspect and self.config.enable_meta_mapping:
-            aspects.append(meta_links_aspect)
-
-        meta_structured_properties_aspect = meta_aspects.get(
-            Constants.ADD_STRUCTURED_PROPERTY_OPERATION
+        aspects.extend(
+            meta_mapped_passthrough_aspects(
+                meta_aspects, enable_meta_mapping=self.config.enable_meta_mapping
+            )
         )
-        if meta_structured_properties_aspect and self.config.enable_meta_mapping:
-            aspects.append(meta_structured_properties_aspect)
 
         # add schema metadata aspect
         schema_metadata = self.get_schema_metadata(

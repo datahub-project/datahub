@@ -1,7 +1,7 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from datahub.emitter.mce_builder import (
     make_dataplatform_instance_urn,
@@ -23,6 +23,7 @@ from datahub.ingestion.source.dbt.dbt_common import (
     DBTSemanticMeasure,
     DBTSemanticModelDefinition,
     DBTSourceReport,
+    meta_mapped_passthrough_aspects,
 )
 from datahub.metadata.schema_classes import (
     AiContextClass,
@@ -240,8 +241,12 @@ class DbtSemanticModelMapper:
         report: DBTSourceReport,
         project_name: str,
         platform_instance: Optional[str],
+        merge_with_server_aspects: Optional[Callable[[str, List[Any]], None]] = None,
     ) -> None:
         self.config = config
+        # Set under write_semantics PATCH: merges ownership, tags and terms
+        # with the server's in place, as the dbt node path does.
+        self.merge_with_server_aspects = merge_with_server_aspects
         self.report = report
         self.project_name = project_name
         self.platform_instance = platform_instance
@@ -1102,6 +1107,12 @@ class DbtSemanticModelMapper:
             # dataset upstream, so emit it rather than skipping it.
             self.report.num_metrics_without_upstreams += 1
 
+        meta_aspects = self._metric_meta_aspects(metric_definition)
+        if self.merge_with_server_aspects is not None:
+            self.merge_with_server_aspects(
+                self._metric_urn(metric_definition.name), meta_aspects
+            )
+
         return Metric(
             platform=DBT_PLATFORM,
             path=self.path,
@@ -1116,7 +1127,7 @@ class DbtSemanticModelMapper:
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(metric_definition.type)]),
                 *self._common_aspects(),
-                *self._metric_meta_aspects(metric_definition),
+                *meta_aspects,
             ],
         )
 
@@ -1154,14 +1165,11 @@ class DbtSemanticModelMapper:
             Constants.ADD_OWNER_OPERATION
         ):
             aspects.append(meta_aspects[Constants.ADD_OWNER_OPERATION])
-        for operation in (
-            Constants.ADD_TERM_OPERATION,
-            Constants.ADD_DOMAIN_OPERATION,
-            Constants.ADD_DOC_LINK_OPERATION,
-            Constants.ADD_STRUCTURED_PROPERTY_OPERATION,
-        ):
-            if meta_aspects.get(operation):
-                aspects.append(meta_aspects[operation])
+        aspects.extend(
+            meta_mapped_passthrough_aspects(
+                meta_aspects, enable_meta_mapping=self.config.enable_meta_mapping
+            )
+        )
         return aspects
 
     def _metric_definition_expression(

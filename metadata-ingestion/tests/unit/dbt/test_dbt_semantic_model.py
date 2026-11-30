@@ -1135,7 +1135,7 @@ def _metric_aspect(
         ),
     ],
 )
-def test_meta_mapping_adds_glossary_terms_to_a_metric(fields: Dict[str, Any]):
+def test_meta_mapping_adds_glossary_terms_to_a_metric(fields: Dict[str, Any]) -> None:
     mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
     workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], _revenue(**fields))
 
@@ -1207,6 +1207,37 @@ def test_meta_mapped_owners_follow_enable_owner_extraction():
     assert _metric_aspect(disabled, OwnershipClass) is None
 
 
+def test_metric_tags_owners_and_terms_go_through_the_server_merge():
+    merged: List[Tuple[str, List[Any]]] = []
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            **_TERM_MAPPING,
+            "owner": {
+                "match": ".*",
+                "operation": "add_owner",
+                "config": {"owner_type": "user"},
+            },
+        },
+    )
+    mapper.merge_with_server_aspects = lambda urn, aspects: merged.append(
+        (urn, list(aspects))
+    )
+    metrics = _revenue(
+        tags=["finance"],
+        config={"meta": {"owner": "alice", "datahub": {"business_term": "t"}}},
+    )
+    _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    ((urn, aspects),) = merged
+    assert urn == _REVENUE_URN
+    assert {type(a) for a in aspects} >= {
+        GlobalTagsClass,
+        OwnershipClass,
+        GlossaryTermsClass,
+    }
+
+
 @pytest.mark.parametrize(
     "fields, expected",
     [
@@ -1218,7 +1249,7 @@ def test_meta_mapped_owners_follow_enable_owner_extraction():
 )
 def test_metric_meta_prefers_config_meta(
     fields: Dict[str, Any], expected: Dict[str, Any]
-):
+) -> None:
     assert _revenue(**fields)[0].meta == expected
 
 
