@@ -1,4 +1,5 @@
 import { Checkbox, EmptyState } from '@components';
+import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -12,23 +13,17 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity, EntityPath, EntityType, SearchResult } from '@types';
 
-const StyledList = styled.div<{ $bordered: boolean }>`
+const ResultsList = styled.div<{ $bordered: boolean }>`
     height: 100%;
     flex: 1;
     overflow: auto;
-    ${(props) =>
-        props.$bordered &&
-        `
-        border: 1px solid ${props.theme.colors.border};
-        border-radius: 2px;
-    `}
+    ${({ $bordered, theme }) => $bordered && `border: 1px solid ${theme.colors.border}; border-radius: 8px;`}
 `;
 
-const EmptyWrapper = styled.div`
-    padding: 16px;
+const EmptyContainer = styled.div`
+    padding: 48px 16px;
 `;
 
-// alchemy Checkbox spreads extra props onto its hidden input, so spacing lives on a wrapper.
 const CheckboxWrapper = styled.div`
     margin-right: 12px;
 `;
@@ -136,15 +131,16 @@ export const EntitySearchResults = ({
     const { isFullViewCard } = useSearchContext();
 
     return (
-        <StyledList $bordered={bordered}>
-            {!searchResults.length && (
-                <EmptyWrapper>
-                    <EmptyState title={noResultsMessage || tc('noResults')} size="sm" />
-                </EmptyWrapper>
+        <ResultsList $bordered={bordered} data-testid="entity-search-results">
+            {searchResults.length === 0 && (
+                <EmptyContainer>
+                    <EmptyState icon={MagnifyingGlass} title={noResultsMessage || tc('noResults')} size="sm" />
+                </EmptyContainer>
             )}
             {searchResults.map((searchResult) => {
                 const { entity } = searchResult;
                 const expandedSection = isFullViewCard ? urnToExpandedSection[entity.urn] : undefined;
+                const isSelected = selectedEntityUrns.includes(entity.urn);
                 return (
                     <MatchContextAndEntityContainer key={entity.urn} data-testid={`search-result-row-${entity.urn}`}>
                         <MatchContextContainer
@@ -163,14 +159,15 @@ export const EntitySearchResults = ({
                                 {isSelectMode && (
                                     <CheckboxWrapper>
                                         <Checkbox
-                                            isChecked={selectedEntityUrns.indexOf(entity.urn) >= 0}
+                                            isChecked={isSelected}
                                             isDisabled={
                                                 selectLimit !== undefined &&
                                                 selectedEntities.length >= selectLimit &&
-                                                !selectedEntityUrns.includes(entity.urn)
+                                                !isSelected
                                             }
-                                            onCheckboxChange={(checked) => onSelectEntity(entity, checked)}
+                                            setIsChecked={(checked) => onSelectEntity(entity, checked)}
                                             dataTestId={`checkbox-${entity.urn}`}
+                                            aria-label={entityRegistry.getDisplayName(entity.type, entity)}
                                         />
                                     </CheckboxWrapper>
                                 )}
@@ -181,6 +178,6 @@ export const EntitySearchResults = ({
                     </MatchContextAndEntityContainer>
                 );
             })}
-        </StyledList>
+        </ResultsList>
     );
 };

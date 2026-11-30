@@ -1,145 +1,135 @@
-import { Button, Divider, EmptyState, Heading, Pill, Table, Text, Tooltip } from '@components';
-import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
+import { Button, Pill, Table, Text, Tooltip } from '@components';
 import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
-import { Prohibit } from '@phosphor-icons/react/dist/csr/Prohibit';
-import { XCircle } from '@phosphor-icons/react/dist/csr/XCircle';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { getResultText } from '@app/entityV2/shared/tabs/Dataset/Governance/testUtils';
+import type { Column } from '@components/components/Table/types';
+
+import { getCategoryPillColors, getResultPillProps } from '@app/entityV2/shared/tabs/Dataset/Governance/testUtils';
 
 import { TestResult, TestResultType } from '@types';
 
-const ResultContainer = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: left;
+const TableContainer = styled.div`
+    flex: 1;
+    min-height: 0;
+    padding: 0 20px 20px;
 `;
 
-const TestResultsContainer = styled.div`
-    padding: 20px;
+// Table cells default to a single clipped line; names and descriptions are prose, so let them wrap.
+const PrimaryText = styled.div`
+    color: ${(props) => props.theme.colors.text};
+    white-space: normal;
 `;
 
-const TestName = styled(Heading)`
-    margin-bottom: 4px;
+const WrappingText = styled.div`
+    color: ${(props) => props.theme.colors.textSecondary};
+    white-space: normal;
 `;
 
-const TitleHeading = styled(Heading)`
-    margin-bottom: 8px;
-`;
-
-const DescriptionRow = styled.div`
-    display: flex;
-    align-items: center;
-    gap: 8px;
-`;
-
-type ResultsTableRow = {
-    urn?: string;
-    name?: string;
-    category?: string;
+type ResultRow = {
+    urn: string;
+    name: string;
+    category: string;
     description?: string | null;
-    resultType?: TestResultType;
+    resultType: TestResultType;
 };
 
-function getResultPillProps(resultType?: TestResultType) {
-    switch (resultType) {
-        case TestResultType.Success:
-            return { color: 'green' as const, leftIcon: CheckCircle };
-        case TestResultType.Failure:
-            return { color: 'red' as const, leftIcon: XCircle };
-        default:
-            return { color: 'gray' as const, leftIcon: Prohibit };
-    }
-}
-
 type Props = {
-    title: string;
     results: Array<TestResult>;
 };
 
-export const TestResultsList = ({ title, results }: Props) => {
-    const { t } = useTranslation('entity.profile.tests');
-    const { t: tc } = useTranslation(['entity.profile.queries', 'shared.misc']);
-    const resultsTableData: ResultsTableRow[] = results.map((result) => ({
-        urn: result.test?.urn,
-        name: result?.test?.name,
-        category: result?.test?.category,
-        description: result?.test?.description,
-        resultType: result.type,
-    }));
+function toRows(results: Array<TestResult>): ResultRow[] {
+    return results.flatMap((result) =>
+        result.test
+            ? [
+                  {
+                      urn: result.test.urn,
+                      name: result.test.name,
+                      category: result.test.category,
+                      description: result.test.description,
+                      resultType: result.type,
+                  },
+              ]
+            : [],
+    );
+}
 
-    const resultsTableCols = [
+export const TestResultsList = ({ results }: Props) => {
+    const { t } = useTranslation(['entity.profile.tests', 'entity.profile.queries', 'shared.misc']);
+    const rows = toRows(results);
+    const categoryColors = getCategoryPillColors(rows.map((row) => row.category));
+
+    const columns: Column<ResultRow>[] = [
+        {
+            title: t('entity.profile.tests:table.test'),
+            key: 'name',
+            width: '240px',
+            render: (row) => (
+                <PrimaryText>
+                    <Text weight="semiBold">{row.name}</Text>
+                </PrimaryText>
+            ),
+            sorter: (a, b) => a.name.localeCompare(b.name),
+        },
+        {
+            title: t('entity.profile.tests:table.description'),
+            key: 'description',
+            render: (row) => (
+                <WrappingText>
+                    <Text>{row.description || t('entity.profile.queries:queryCard.noDescription')}</Text>
+                </WrappingText>
+            ),
+        },
+        {
+            title: t('entity.profile.tests:table.category'),
+            key: 'category',
+            width: '160px',
+            render: (row) => (
+                <Pill
+                    label={row.category}
+                    variant="squareFilled"
+                    color={categoryColors.get(row.category)}
+                    size="sm"
+                    clickable={false}
+                />
+            ),
+            sorter: (a, b) => a.category.localeCompare(b.category),
+        },
+        {
+            title: t('entity.profile.tests:table.status'),
+            key: 'status',
+            width: '120px',
+            render: (row) => <Pill {...getResultPillProps(row.resultType)} size="sm" clickable={false} />,
+            // Failing sorts ahead of passing in ascending order.
+            sorter: (a, b) =>
+                Number(a.resultType === TestResultType.Success) - Number(b.resultType === TestResultType.Success),
+        },
         {
             title: '',
-            key: 'result',
-            render: (record: ResultsTableRow) => {
-                const resultText =
-                    (record.resultType && getResultText(record.resultType)) || t('testResults.noEvaluations');
-                return (
-                    <ResultContainer>
-                        <div>
-                            <Pill
-                                label={resultText}
-                                variant="outline"
-                                size="sm"
-                                clickable={false}
-                                {...getResultPillProps(record.resultType)}
-                            />
-                        </div>
-                        <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between' }}>
-                            <div style={{ marginLeft: 8 }}>
-                                <TestName type="h5" size="lg" weight="semiBold">
-                                    {record.name}
-                                </TestName>
-                                <DescriptionRow>
-                                    <Text type="span" color="textTertiary">
-                                        {record.category}
-                                    </Text>
-                                    <Divider type="vertical" />
-                                    {record.description ? (
-                                        <Text type="span">{record.description}</Text>
-                                    ) : (
-                                        <Text type="span" color="textTertiary">
-                                            {tc('entity.profile.queries:queryCard.noDescription')}
-                                        </Text>
-                                    )}
-                                </DescriptionRow>
-                            </div>
-                            {navigator.clipboard && (
-                                <Tooltip title={tc('shared.misc:copyUrn.tooltip')}>
-                                    <Button
-                                        variant="outline"
-                                        color="gray"
-                                        size="sm"
-                                        icon={{ icon: Copy }}
-                                        aria-label={tc('shared.misc:copyUrn.tooltip')}
-                                        onClick={() => {
-                                            if (record.urn) navigator.clipboard.writeText(record.urn);
-                                        }}
-                                    />
-                                </Tooltip>
-                            )}
-                        </div>
-                    </ResultContainer>
-                );
-            },
+            key: 'actions',
+            width: '56px',
+            alignment: 'right',
+            render: (row) =>
+                navigator.clipboard && (
+                    <Tooltip title={t('shared.misc:copyUrn.tooltip')}>
+                        <Button
+                            variant="text"
+                            color="gray"
+                            size="sm"
+                            isCircle
+                            icon={{ icon: Copy }}
+                            aria-label={t('shared.misc:copyUrn.tooltip')}
+                            onClick={() => navigator.clipboard.writeText(row.urn)}
+                        />
+                    </Tooltip>
+                ),
         },
     ];
 
     return (
-        <TestResultsContainer>
-            <TitleHeading type="h5" size="lg" weight="semiBold">
-                {title}
-            </TitleHeading>
-            <Table
-                columns={resultsTableCols}
-                data={resultsTableData}
-                rowKey="urn"
-                emptyState={<EmptyState title={t('testResults.empty')} size="sm" />}
-                showHeader={false}
-            />
-        </TestResultsContainer>
+        <TableContainer>
+            <Table<ResultRow> columns={columns} data={rows} rowKey="urn" isScrollable maxHeight="100%" />
+        </TableContainer>
     );
 };

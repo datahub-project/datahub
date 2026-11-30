@@ -1,7 +1,6 @@
 import { Form, Text } from '@components';
 import styled from 'styled-components';
 
-import { Button } from '@src/alchemy-components';
 import radius from '@src/alchemy-components/theme/foundations/radius';
 import spacing from '@src/alchemy-components/theme/foundations/spacing';
 
@@ -95,8 +94,6 @@ export const CategoryType = styled(Text).attrs({ type: 'div', color: 'textSecond
     text-overflow: ellipsis;
     max-width: 100px;
 `;
-
-export const CreateButton = styled(Button)``;
 
 export const SiblingSelectionDropdownLink = styled.div`
     margin-bottom: 4px;

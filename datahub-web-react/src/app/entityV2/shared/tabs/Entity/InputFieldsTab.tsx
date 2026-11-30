@@ -1,4 +1,5 @@
 import { EmptyState } from '@components';
+import { Columns } from '@phosphor-icons/react/dist/csr/Columns';
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
@@ -12,8 +13,8 @@ import SchemaEditableContext from '@app/sharedV2/SchemaEditableContext';
 
 import { SchemaField } from '@types';
 
-const NoSchema = styled(EmptyState)`
-    margin-top: 60px;
+const NoSchemaContainer = styled.div`
+    padding-top: 60px;
 `;
 
 const SchemaTableContainer = styled.div`
@@ -21,8 +22,8 @@ const SchemaTableContainer = styled.div`
     height: 100%;
 `;
 export const InputFieldsTab = () => {
+    const { t } = useTranslation('entity.profile.tabs');
     const { entityData } = useEntityData();
-    const { t } = useTranslation('alchemy');
     const inputFields = entityData?.inputFields || undefined;
     const ungroupedRows = inputFields?.fields?.map((field) => field?.schemaField) as SchemaField[];
 
@@ -55,7 +56,9 @@ export const InputFieldsTab = () => {
                         </SchemaEditableContext.Provider>
                     </>
                 ) : (
-                    <NoSchema title={t('noData')} size="sm" />
+                    <NoSchemaContainer>
+                        <EmptyState icon={Columns} title={t('inputFields.empty')} />
+                    </NoSchemaContainer>
                 )}
             </SchemaTableContainer>
         </>

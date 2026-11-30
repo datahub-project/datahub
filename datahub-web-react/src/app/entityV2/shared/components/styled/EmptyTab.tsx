@@ -1,4 +1,4 @@
-import { EmptyState } from '@components';
+import { EmptyState, LoadedImage } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -6,26 +6,15 @@ import { EMPTY_MESSAGES } from '@app/entityV2/shared/constants';
 
 import NoDocs from '@images/no-docs.svg';
 
-const Container = styled.div`
-    padding: 40px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
+// The image-less variant sits inline in summary sections, which supply their own spacing.
+const Container = styled.div<{ $compact?: boolean }>`
+    padding: ${({ $compact }) => ($compact ? '0' : '40px')};
 `;
 
-const EmptyDescription = styled.div`
-    max-width: 70ch;
-`;
-
-const EmptyImage = styled.img`
-    height: 86px;
-`;
-
-const Footer = styled.div`
+const ActionsRow = styled.div`
     display: flex;
     align-items: center;
     gap: 16px;
-    justify-content: center;
 `;
 
 type Props = {
@@ -36,15 +25,14 @@ type Props = {
 
 export const EmptyTab = ({ tab, hideImage, children }: Props) => {
     return (
-        <Container>
-            <EmptyDescription data-testid="empty-tab-description">
-                <EmptyState
-                    title={EMPTY_MESSAGES[tab]?.title ?? ''}
-                    description={EMPTY_MESSAGES[tab]?.description}
-                    image={hideImage ? undefined : <EmptyImage src={NoDocs} alt="" />}
-                />
-            </EmptyDescription>
-            {children && <Footer>{children}</Footer>}
+        <Container data-testid="empty-tab-description" $compact={hideImage}>
+            <EmptyState
+                title={EMPTY_MESSAGES[tab]?.title ?? ''}
+                description={EMPTY_MESSAGES[tab]?.description}
+                image={hideImage ? undefined : <LoadedImage src={NoDocs} alt="" width="86px" />}
+            >
+                {children && <ActionsRow>{children}</ActionsRow>}
+            </EmptyState>
         </Container>
     );
 };

@@ -1,7 +1,10 @@
-import { Checkbox, Column, EmptyState, Table } from '@components';
+import { Checkbox, EmptyState, Table } from '@components';
+import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
+
+import type { Column } from '@components/components/Table/types';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import {
@@ -12,25 +15,16 @@ import { getEntityUrnForAssertion, getSiblingWithUrn } from '@app/entityV2/share
 import { useOpenAssertionDetailModal } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/hooks';
 import { AssertionProfileDrawer } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/AssertionProfileDrawer';
 
-import { Assertion, AssertionRunEvent, AssertionRunStatus, DataContract } from '@types';
-
-// Kept for importers; rows get the pointer cursor from `onRowClick` and truncation from `ellipsis`.
-export const StyledTable = Table;
-
-type AssertionsTableRow = {
-    urn: string;
-    lastEvaluation?: AssertionRunEvent | false | 0;
-    assertion: Assertion;
-};
+import { Assertion, AssertionRunStatus, DataContract } from '@types';
 
 const DetailsColumnWrapper = styled.div`
     display: flex;
     align-items: center;
-    justify-content: left;
+    gap: 12px;
 `;
 
-const AssertionSelectCheckboxWrapper = styled.span`
-    margin-right: 12px;
+const EmptyContainer = styled.div`
+    padding: 48px 0;
 `;
 
 type Props = {
@@ -94,7 +88,9 @@ export const AcrylAssertionsTable = ({
         assertion,
     }));
 
-    const assertionsTableCols: Column<AssertionsTableRow>[] = [
+    type AssertionRow = (typeof assertionsTableData)[number];
+
+    const assertionsTableCols: Column<AssertionRow>[] = [
         {
             title: '',
             key: 'details',
@@ -104,12 +100,11 @@ export const AcrylAssertionsTable = ({
                 return (
                     <DetailsColumnWrapper>
                         {showSelect && (
-                            <AssertionSelectCheckboxWrapper>
-                                <Checkbox
-                                    isChecked={!!selected}
-                                    onCheckboxChange={() => onSelect?.(record.urn as string)}
-                                />
-                            </AssertionSelectCheckboxWrapper>
+                            <Checkbox
+                                isChecked={selected}
+                                onCheckboxChange={() => onSelect?.(record.urn)}
+                                aria-label={record.urn}
+                            />
                         )}
                         <DetailsColumn
                             assertion={record.assertion}
@@ -124,48 +119,37 @@ export const AcrylAssertionsTable = ({
         {
             title: '',
             key: 'actions',
-            render: (record) => {
-                // TODO: Add permission for editing contract.
-                return (
-                    <>
-                        {(showMenu && (
-                            <ActionsColumn
-                                assertion={record.assertion}
-                                contract={contract}
-                                canEditContract
-                                refetch={refetch}
-                            />
-                        )) ||
-                            undefined}
-                    </>
-                );
-            },
+            alignment: 'right',
+            // TODO: Add permission for editing contract.
+            render: (record) =>
+                showMenu ? (
+                    <ActionsColumn assertion={record.assertion} contract={contract} canEditContract refetch={refetch} />
+                ) : null,
         },
     ];
 
     return (
         <>
-            <StyledTable
-                columns={assertionsTableCols}
-                data={assertionsTableData}
-                rowKey="urn"
-                rowClassName={(record) =>
-                    record.urn === focusAssertionUrn
-                        ? 'acryl-selected-assertions-table-row'
-                        : 'acryl-assertions-table-row'
-                }
-                focusedRowKey={focusAssertionUrn}
-                emptyState={<EmptyState title={t('assertionList.noAssertionsTitle')} size="sm" />}
-                onRowClick={(record) => {
-                    if (showSelect) {
-                        onSelect?.(record.urn);
-                    } else {
-                        setFocusAssertionUrn(record.urn);
-                    }
-                }}
-                showHeader={false}
-                isBorderless
-            />
+            {assertionsTableData.length === 0 ? (
+                <EmptyContainer>
+                    <EmptyState icon={ShieldCheck} title={t('assertionList.noAssertionsTitle')} size="sm" />
+                </EmptyContainer>
+            ) : (
+                <Table<AssertionRow>
+                    columns={assertionsTableCols}
+                    data={assertionsTableData}
+                    rowKey="urn"
+                    showHeader={false}
+                    focusedRowKey={focusAssertionUrn}
+                    onRowClick={(record) => {
+                        if (showSelect) {
+                            onSelect?.(record.urn);
+                        } else {
+                            setFocusAssertionUrn(record.urn);
+                        }
+                    }}
+                />
+            )}
             {focusAssertionUrn && focusedAssertionEntity && (
                 <AssertionProfileDrawer
                     urn={focusAssertionUrn}

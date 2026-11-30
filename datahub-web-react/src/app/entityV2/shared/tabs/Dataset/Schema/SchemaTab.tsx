@@ -1,4 +1,5 @@
 import { EmptyState, Loader } from '@components';
+import { Columns } from '@phosphor-icons/react/dist/csr/Columns';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
@@ -37,8 +38,8 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 import { GetDatasetQuery } from '@graphql/dataset.generated';
 import { ChangeCategoryType } from '@types';
 
-const NoSchema = styled(EmptyState)`
-    margin-top: 60px;
+const NoSchemaContainer = styled.div`
+    padding-top: 60px;
 `;
 
 // height: 100% on purpose. The tab pane does not give this container a definite flex
@@ -377,7 +378,9 @@ export const SchemaTab = ({ renderType, properties }: { renderType: TabRenderTyp
                                         <Loader size="md" />
                                     </LoadingWrapper>
                                 ) : (
-                                    <NoSchema title={t('noData', { ns: 'alchemy' })} size="sm" />
+                                    <NoSchemaContainer>
+                                        <EmptyState icon={Columns} title={t('emptyState.title')} />
+                                    </NoSchemaContainer>
                                 )}
                             </SchemaScrollArea>
                         )}
