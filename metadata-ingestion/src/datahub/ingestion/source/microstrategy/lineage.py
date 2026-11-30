@@ -310,12 +310,16 @@ class ModelLineageIndex:
     def fact_field_urns(
         self, fact_ids: Iterable[str], unambiguous_only: bool = False
     ) -> List[str]:
-        lineages = [
-            lineage
+        # Uniqueness is per fact: a metric whose facts each map to one table
+        # still has lineage even when those tables differ.
+        return _dedupe_sorted(
+            field_urn
             for fact_id in fact_ids
-            for lineage in self.fact_upstreams.get(normalize_object_id(fact_id), [])
-        ]
-        return _field_urns(lineages, unambiguous_only)
+            for field_urn in _field_urns(
+                self.fact_upstreams.get(normalize_object_id(fact_id), []),
+                unambiguous_only,
+            )
+        )
 
     def attribute_field_urns(
         self,
@@ -1110,9 +1114,12 @@ def warehouse_context_from_datasource(
 def warehouse_context_with_connection(
     context: WarehouseLineageContext,
     connection: DatasourceConnection,
+    datasource: DatasourceReference,
     mapping: DatasourcePlatformMapping = None,
 ) -> WarehouseLineageContext:
     detail = _detail_for_names(mapping, connection.name)
+    # Names MicroStrategy gives win; then the connection-keyed defaults, which
+    # are more specific than the datasource-keyed ones already in the context.
     platform = (
         (detail.platform if detail and detail.platform else None)
         or datahub_platform_for_connection(connection)
@@ -1125,11 +1132,13 @@ def warehouse_context_with_connection(
             detail.platform_instance if detail else context.platform_instance
         ),
         database=connection.database_name
-        or context.database
-        or (detail.default_database if detail else None),
+        or datasource.database_name
+        or (detail.default_database if detail else None)
+        or context.database,
         schema=connection.schema_name
-        or context.schema
-        or (detail.default_schema if detail else None),
+        or datasource.schema_name
+        or (detail.default_schema if detail else None)
+        or context.schema,
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase
             if detail

@@ -15,6 +15,8 @@ from datahub.ingestion.source.microstrategy.constants import (
 )
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
+    ModelFieldLineage,
+    ModelLineageIndex,
     WarehouseLineageContext,
     bind_visualization_column_sets,
     bind_visualizations_by_derived_objects,
@@ -250,10 +252,41 @@ def test_connection_platform_mapping_default_schema_fills_connection_gap() -> No
     connection = DatasourceConnection.model_validate(
         {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
     )
-    result = warehouse_context_with_connection(context, connection, mapping)
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
 
     assert result.schema == "JCPRMS"
     assert result.database is None
+
+
+def test_connection_platform_mapping_defaults_beat_datasource_mapping_defaults() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+    )
+    mapping = {
+        "Oracle HPCM": ConnectionPlatformConfig(
+            default_database="DS_DB", default_schema="DS_SCHEMA"
+        ),
+        "Oracle HPCM Connection": ConnectionPlatformConfig(
+            platform_instance="hpcm",
+            default_database="CONN_DB",
+            default_schema="CONN_SCHEMA",
+        ),
+    }
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
+    )
+
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
+
+    assert (result.platform_instance, result.database, result.schema) == (
+        "hpcm",
+        "CONN_DB",
+        "CONN_SCHEMA",
+    )
 
 
 def test_connection_platform_mapping_default_yields_to_datasource_schema() -> None:
@@ -266,7 +299,9 @@ def test_connection_platform_mapping_default_yields_to_datasource_schema() -> No
         {"id": "conn-1", "name": "Sales Connection", "driverType": "odbc"}
     )
 
-    result = warehouse_context_with_connection(context, connection, mapping)
+    result = warehouse_context_with_connection(
+        context, connection, _snowflake_datasource(), mapping
+    )
 
     assert result.schema == "SALES"
     assert result.database == "SALES_DB"
@@ -2263,3 +2298,31 @@ def test_each_warehouse_gets_its_own_schema_resolver_closed_on_reset() -> None:
 
     assert not extractor._schema_resolvers
     assert all(resolver.closed for resolver in resolvers)
+
+
+def test_fact_uniqueness_is_checked_per_fact() -> None:
+    orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.orders,PROD)"
+    returns = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.returns,PROD)"
+    index = ModelLineageIndex(
+        fact_upstreams={
+            "FACT-SALES": [
+                ModelFieldLineage(orders, [f"urn:li:schemaField:({orders},amount)"])
+            ],
+            "FACT-RETURNS": [
+                ModelFieldLineage(returns, [f"urn:li:schemaField:({returns},amount)"])
+            ],
+            "FACT-SHARED": [
+                ModelFieldLineage(orders, [f"urn:li:schemaField:({orders},qty)"]),
+                ModelFieldLineage(returns, [f"urn:li:schemaField:({returns},qty)"]),
+            ],
+        },
+        attribute_upstreams={},
+        attribute_form_upstreams={},
+    )
+
+    assert index.fact_field_urns(
+        ["fact-sales", "fact-returns", "fact-shared"], unambiguous_only=True
+    ) == [
+        f"urn:li:schemaField:({orders},amount)",
+        f"urn:li:schemaField:({returns},amount)",
+    ]
