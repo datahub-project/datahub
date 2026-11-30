@@ -1052,16 +1052,18 @@ def test_model_document_failure_scope(
     source.client = FakeClient()  # type: ignore[assignment]
 
     with caplog.at_level(logging.WARNING):
-        assert source._model_document("project-1", "dash-1") is None
+        assert source._model_document("project-1", "dash-1", "Sales") is None
     second = source._model_document("project-1", "dash-2")
     assert second == (None if project_wide else {"id": "dash-2"})
-    assert len(source.report.warnings) == 1
-    # Per-document failures stay in the report without a log line each.
-    logged = any(
-        "Modeling document API unavailable" in record.getMessage()
-        for record in caplog.records
+    [warning] = source.report.warnings
+    assert warning.title == (
+        "Modeling document API unavailable"
+        if project_wide
+        else "MicroStrategy dossier model unreadable"
     )
-    assert logged == project_wide
+    assert any("dashboard_name='Sales'" in context for context in warning.context)
+    # Per-document failures stay in the report without a log line each.
+    assert bool(caplog.records) == project_wide
 
 
 @pytest.mark.parametrize(

@@ -2495,7 +2495,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         self.config.resolve_report_metrics_via_instance
                         and dashboard.datasets
                     ):
-                        self._model_document(project_id, dashboard.id)
+                        self._model_document(project_id, dashboard.id, dashboard.name)
                 if (
                     self.config.extract_reports
                     and not self.config.per_report
@@ -2790,7 +2790,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
         if not dashboard.datasets:
             return
-        model_document = self._model_document(project_id, dashboard.id)
+        model_document = self._model_document(project_id, dashboard.id, dashboard.name)
         if model_document is None:
             return
 
@@ -3556,7 +3556,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return dashboard
 
     def _model_document(
-        self, project_id: str, dashboard_id: str
+        self, project_id: str, dashboard_id: str, dashboard_name: str = ""
     ) -> Optional[Dict[str, object]]:
         """GET /api/model/documents/{id}, read at most once per dashboard. None
         once it has failed in the project: Modeling access is project-scoped,
@@ -3590,20 +3590,43 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         project_id not in self._model_document_unavailable_projects
                     )
                     self._model_document_unavailable_projects.add(project_id)
-            if not project_wide or first_in_project:
+            context = (
+                f"project_id={project_id}, dashboard_id={dashboard_id}, "
+                f"dashboard_name={dashboard_name!r}"
+            )
+            if project_wide and first_in_project:
                 self.report.warning(
                     title="Modeling document API unavailable",
                     message=(
-                        "GET /api/model/documents/{id} failed, so visualizations are "
-                        "bound to datasets by object and name inference only, and "
-                        "document-level derived metrics are not read"
-                        + (" for the rest of this project." if project_wide else ".")
+                        "GET /api/model/documents/{id} is not available to the "
+                        "ingestion user in this project (no Modeling access, or the "
+                        "server does not support it). For the rest of the project, "
+                        "visualizations are matched to datasets by object and name, "
+                        "and document-level derived metrics are not read."
                     ),
-                    context=f"project_id={project_id}, dashboard_id={dashboard_id}",
+                    context=context,
                     exc=error,
-                    # A per-document 500 repeats for the same dossiers every run;
-                    # the report lists them under one title without a log line each.
-                    log=project_wide,
+                )
+            elif not project_wide:
+                # Repeats for the same dossiers every run, so the report lists
+                # them under one title without a log line each.
+                self.report.warning(
+                    title="MicroStrategy dossier model unreadable",
+                    message=(
+                        "Strategy's Modeling service returned an error for this "
+                        "dossier or document (for example a 500 'Unknown value -1 "
+                        "for EnumDSSBaseFormType', usually from one derived "
+                        "attribute form). It is still ingested from its definition, "
+                        "but its document-level derived metrics and derived "
+                        "attributes are missing, and its visualizations are matched "
+                        "to datasets by object and name. The error is on the "
+                        "Strategy server and repeats every run until the dossier "
+                        "is fixed: raise it with Strategy support, or fix and "
+                        "re-save the dossier's derived attributes."
+                    ),
+                    context=context,
+                    exc=error,
+                    log=False,
                 )
         slot.key = key
         slot.value = model_document
@@ -3634,7 +3657,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         ]
         if len(dashboard.datasets) < 2 or not unbound:
             return
-        model_document = self._model_document(project_id, dashboard.id)
+        model_document = self._model_document(project_id, dashboard.id, dashboard.name)
         if model_document is None:
             return
 

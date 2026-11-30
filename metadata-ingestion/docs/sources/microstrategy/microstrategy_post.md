@@ -217,6 +217,10 @@ If charts do not show upstream datasets, the static dashboard definition may not
 
 Apart from the model tables 403 under `emit_semantic_model_entities` (see above), the connector does not fail ingestion on modeling API 403s — it records warnings and counters in the ingestion report and continues. Check the report counters to see which APIs were inaccessible, and grant the principal instance-creation and SQL-view access (for warehouse lineage) or modeling privileges (for `extract_metric_expressions` / `extract_model_lineage`) as needed.
 
+#### "MicroStrategy dossier model unreadable" warnings
+
+Strategy's Modeling service answers `GET /api/model/documents/{id}` with an error for some dossiers, most often a 500 with `Unknown value '-1' for class '...EnumDSSBaseFormType'`. The error comes from one of the dossier's derived attribute forms, and no request parameter or other endpoint avoids it. The dossier is still ingested from its definition, but its document-level derived metrics and derived attributes are missing, and its visualizations are matched to datasets by object and name. The warning lists each affected dossier, and `document_model_definition_failures` counts them. The error repeats every run until the dossier is fixed, so raise it with Strategy support or fix and re-save the dossier's derived attributes.
+
 #### Session invalidation mid-run
 
 MicroStrategy can invalidate the session token at any time (idle or absolute timeouts, concurrent-session limits, administrator action). The connector re-authenticates automatically and replays the failed request; the `sessions_reauthenticated` counter in the ingestion report shows when this happened. If re-login itself fails — or the server rejects a request immediately after a successful re-login — the run aborts with a single `MicroStrategy Authentication Lost` failure instead of failing every remaining project. Avoid signing in elsewhere with the ingestion service account while a run is in progress if your tenant enforces concurrent-session limits.
