@@ -121,6 +121,20 @@ public final class IncrementalReindexState {
    */
   public static final String BACKFILL_URNS_PROCESSED = "backfillUrnsProcessed";
 
+  /**
+   * {@link ReindexConfig#targetStateHash()} of the target this row was started for. Written at the
+   * start, not the completion: a fill can span runs, and the target by then may not be the one the
+   * index was built from.
+   */
+  public static final String TARGET_HASH = "targetHash";
+
+  /**
+   * {@link ReindexConfig#currentStateHash()} of the index read back once the row completed. With
+   * {@link #TARGET_HASH} it tells a difference that rebuilding cannot remove from a change made
+   * since: a completed row whose target and live index both still match is not rebuilt again.
+   */
+  public static final String LIVE_HASH = "liveHash";
+
   private static final List<String> TRACKED_PROPERTIES =
       List.of(
           NEXT_INDEX_NAME,
@@ -336,6 +350,25 @@ public final class IncrementalReindexState {
       @Nonnull EntityIndexVersion version) {
     Map<String, String> result = new HashMap<>(existing);
     result.put(key(indexName, INDEX_VERSION), version.name());
+    return result;
+  }
+
+  /**
+   * Records the target a row is started for and drops the live hash of any earlier completion,
+   * which described an index this row replaces.
+   */
+  public static Map<String, String> setTargetHash(
+      @Nonnull Map<String, String> existing, @Nonnull String indexName, @Nonnull String hash) {
+    Map<String, String> result = new HashMap<>(existing);
+    result.put(key(indexName, TARGET_HASH), hash);
+    result.remove(key(indexName, LIVE_HASH));
+    return result;
+  }
+
+  public static Map<String, String> setLiveHash(
+      @Nonnull Map<String, String> existing, @Nonnull String indexName, @Nonnull String hash) {
+    Map<String, String> result = new HashMap<>(existing);
+    result.put(key(indexName, LIVE_HASH), hash);
     return result;
   }
 

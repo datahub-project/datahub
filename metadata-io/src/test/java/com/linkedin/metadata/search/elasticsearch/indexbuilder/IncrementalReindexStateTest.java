@@ -26,6 +26,43 @@ public class IncrementalReindexStateTest {
       IndexConventionImpl.noPrefix("md5", SearchTestUtils.DEFAULT_ENTITY_INDEX_CONFIGURATION);
 
   @Test
+  public void testStartingARowForATargetDropsTheLiveHashOfTheIndexItReplaces() {
+    Map<String, String> completed =
+        IncrementalReindexState.setLiveHash(
+            IncrementalReindexState.setTargetHash(new HashMap<>(), ENTITY_INDEX, "old-target"),
+            ENTITY_INDEX,
+            "old-live");
+
+    Map<String, String> restarted =
+        IncrementalReindexState.setTargetHash(completed, ENTITY_INDEX, "new-target");
+
+    assertEquals(
+        IncrementalReindexState.get(restarted, ENTITY_INDEX, IncrementalReindexState.TARGET_HASH),
+        Optional.of("new-target"));
+    assertTrue(
+        IncrementalReindexState.get(restarted, ENTITY_INDEX, IncrementalReindexState.LIVE_HASH)
+            .isEmpty());
+  }
+
+  @Test
+  public void testStateHashesAreNotTrackedRowProperties() {
+    Map<String, String> state =
+        IncrementalReindexState.setLiveHash(
+            IncrementalReindexState.setTargetHash(
+                timeseriesPhase1State(1000L, 1000L, OLD_BACKING), TIMESERIES_INDEX, "target"),
+            TIMESERIES_INDEX,
+            "live");
+
+    Map<String, String> row =
+        IncrementalReindexState.getAllIndexStates(state).get(TIMESERIES_INDEX);
+
+    assertEquals(
+        IncrementalReindexState.getAllIndexStates(state).keySet(), Set.of(TIMESERIES_INDEX));
+    assertFalse(row.containsKey(IncrementalReindexState.TARGET_HASH));
+    assertFalse(row.containsKey(IncrementalReindexState.LIVE_HASH));
+  }
+
+  @Test
   public void testSetAndGetCatchUpStatus() {
     Map<String, String> state =
         IncrementalReindexState.setCatchUpStatus(
