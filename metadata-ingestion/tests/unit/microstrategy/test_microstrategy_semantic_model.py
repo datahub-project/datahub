@@ -28,6 +28,7 @@ from datahub.ingestion.source.microstrategy.models import MicroStrategyObject
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.spill_cache import SpillConnection
 from datahub.metadata.schema_classes import (
+    BrowsePathEntryClass,
     BrowsePathsV2Class,
     ContainerClass,
     DataPlatformInstanceClass,
@@ -238,7 +239,8 @@ def test_table_becomes_semantic_model_dataset_with_dimension_and_measure_fields(
     assert dataset_props.name == "SALES"
     browse_path = aspects[dataset_urn]["BrowsePathsV2Class"]
     assert isinstance(browse_path, BrowsePathsV2Class)
-    assert browse_path.path[-1].urn == model_urn
+    # A named folder, not the semanticModel urn the UI cannot name.
+    assert browse_path.path[-1] == BrowsePathEntryClass(id="Semantic Model")
     model_browse_path = aspects[model_urn]["BrowsePathsV2Class"]
     assert isinstance(model_browse_path, BrowsePathsV2Class)
     assert browse_path.path[:-1] == model_browse_path.path
