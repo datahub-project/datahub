@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Audit events search requires Get Analytics
+### Audit events search requires Get Analytics ([#21734](https://github.com/datahub-project/datahub/pull/21734))
 
 `POST /openapi/v1/events/audit/search` now requires the **Get Analytics** privilege
 (`GET_ANALYTICS_PRIVILEGE`) or **Manage System Operations**, the same as
