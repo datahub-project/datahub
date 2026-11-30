@@ -860,6 +860,86 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
     assertTrue(result.getPageSize() >= 0, "Page size should be non-negative");
   }
 
+  @Test
+  public void testScrollRelatedEntitiesRelatedToOneSource() throws Exception {
+    createTestDataForRelatedEntities();
+
+    // graph query centering around source
+    GraphFilters graphFilters = new GraphFilters(
+        newFilter(Collections.singletonMap("urn", domainMiddle.toString())),
+        EMPTY_FILTER,
+        Set.of("domain"),
+        Set.of("domain"),
+        Set.of(isPartOf),
+        newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING));
+
+    // fetch related entities
+    var result =
+        getGraphService()
+            .scrollRelatedEntities(
+                operationContext,
+                graphFilters,
+                Collections.emptyList(),
+                null,
+                null,
+                150,
+                null,
+                null);
+
+    // Verify result:
+    // - each child domain is a "destination" of returned relation
+    final var entities = result.getEntities();
+    assertEquals(entities.size(), 3);
+    entities.forEach(related -> {
+      assertTrue(related.getDestinationUrn().contains("urn:li:domain:sub-"));
+      assertEquals(domainMiddle.toString(), related.getSourceUrn());
+    });
+  }
+
+  @Test
+  public void testScrollRelatedEntitiesHavingSameDestiny() throws Exception {
+    /*
+     * Test case is the dual case of the previous one.
+     * - Previous one focuses on a center entity. It returns all related entities having incoming edges to it
+     * - This one scans through entities. It collects all entities which have outgoing edges to a specific entity
+     *
+     * Technically they are the same. But we need to ensure the meaning is reflected properly, so usage
+     * does not confuse which is source and which is destination.
+     */
+    createTestDataForRelatedEntities();
+
+    // graph query collecting destinations incoming to source
+    GraphFilters graphFilters = new GraphFilters(
+        EMPTY_FILTER,
+        newFilter(Collections.singletonMap("urn", domainMiddle.toString())),
+        Set.of("domain"),
+        Set.of("domain"),
+        Set.of(isPartOf),
+        newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.OUTGOING));
+
+    // fetch related entities
+    var result =
+        getGraphService()
+            .scrollRelatedEntities(
+                operationContext,
+                graphFilters,
+                Collections.emptyList(),
+                null,
+                null,
+                150,
+                null,
+                null);
+
+    // Verify result:
+    // - each child domain is a "source" of returned relation
+    final var entities = result.getEntities();
+    assertEquals(entities.size(), 3);
+    entities.forEach(related -> {
+      assertTrue(related.getSourceUrn().contains("urn:li:domain:sub-"));
+      assertEquals(domainMiddle.toString(), related.getDestinationUrn());
+    });
+  }
+
   // Helper method to create test data
   private void createTestData() {
     // Create some edges for the tests to find
@@ -874,6 +954,16 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
             new Edge(dataset5Urn, dataset4Urn, downstreamOf, null, null, null, null, null));
 
     // Add all edges to the graph
+    edges.forEach(edge -> getGraphService().addEdge(operationContext, edge));
+  }
+
+  private void createTestDataForRelatedEntities() throws Exception {
+    List<Edge> edges =
+        Arrays.asList(
+            new Edge(domainSub1, domainMiddle, isPartOf, null, null, null, null, null),
+            new Edge(domainSub2, domainMiddle, isPartOf, null, null, null, null, null),
+            new Edge(domainSub3, domainMiddle, isPartOf, null, null, null, null, null),
+            new Edge(domainMiddle, domainSuper, isPartOf, null, null, null, null, null));
     edges.forEach(edge -> getGraphService().addEdge(operationContext, edge));
   }
 
