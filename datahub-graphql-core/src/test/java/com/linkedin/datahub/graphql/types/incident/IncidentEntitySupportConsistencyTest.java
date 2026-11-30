@@ -1,12 +1,14 @@
 package com.linkedin.datahub.graphql.types.incident;
 
-import static com.linkedin.datahub.graphql.Constants.GMS_SCHEMA_FILE;
 import static com.linkedin.datahub.graphql.Constants.INCIDENTS_SCHEMA_FILE;
+import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
+import com.linkedin.datahub.graphql.Constants;
 import com.linkedin.datahub.graphql.GmsGraphQLEngine;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -17,7 +19,10 @@ import graphql.schema.idl.SchemaParser;
 import graphql.schema.idl.TypeDefinitionRegistry;
 import graphql.schema.idl.TypeUtil;
 import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -52,32 +57,31 @@ import org.testng.annotations.Test;
  *
  * <p>All three sets are derived from the sources themselves, so adding an entity to one layer and
  * forgetting the other two fails here rather than in production. The read set is also checked
- * against {@code entity.graphql}: the type that carries the field must exist there and implement
- * {@code Entity}, because an {@code extend type SchemaField} parses cleanly, binds to the struct
- * inside a schema aspect rather than to the {@code SchemaFieldEntity} entity, and resolves nothing
- * in production.
+ * against every schema file the engine loads: the type that carries the field must exist there and
+ * implement {@code Entity}, because an {@code extend type SchemaField} parses cleanly, binds to the
+ * struct inside a schema aspect rather than to the {@code SchemaFieldEntity} entity, and resolves
+ * nothing in production.
  *
- * <p>An entity with no GraphQL object type at all (service and aiAgent today) cannot take the read
- * layer, so for it only the write and summary layers have to agree. That is the dash in the #19322
- * tracker legend rather than a gap. {@link #describeGap} carries the swap if such entities should
- * count as gaps instead.
+ * <p>An entity with no GraphQL object type at all cannot take the read layer, so for it only the
+ * write and summary layers have to agree. That is the dash in the #19322 tracker legend rather than
+ * a gap, but it is granted only to the entities pinned in {@link #READ_LAYER_NOT_APPLICABLE}
+ * (service and aiAgent today). Any other entity without a GraphQL type fails here, and so does a
+ * pinned entry that has gained a type or dropped out of all three layers.
  *
  * <p>{@link #KNOWN_GAPS} excuses entities knowingly supported in one layer and not the others. It
  * is empty since #18911 and #19115 closed the ML catalog and schemaField gaps, and the #19322
  * tracker asks that this test not merge with a populated allowlist; any future entry pins the shape
- * it is excused in and fails as soon as that shape changes.
+ * it is excused in and fails as soon as that shape changes. The decision itself lives in {@link
+ * #findProblems}, which takes the derived sets as plain arguments so the failure paths, the
+ * allowlist ones included, are exercised by the negative cases below rather than only in principle.
  *
  * <p><b>Boundaries.</b> The tracker counts seven gates and this test derives the first three. Gate
- * 4, the resolver wiring list in {@code GmsGraphQLEngine}, and gate 7, the entity fragments in the
- * MCP server's {@code LIST_INCIDENTS_QUERY}, are deliberately not derived here yet. A type present
- * in the SDL but absent from the wiring list resolves through the default {@code
- * PropertyDataFetcher} and returns null with no error, so SDL agreement is necessary but not
- * sufficient. Both gates will be added once #19395 (resolvers wired from the SDL) and #19396 (MCP
- * query generated from the SDL) land, deriving from the SDL rather than from a hoisted constant or
- * a Python file read by repo path. Gates 5 and 6 are frontend surfaces, the per-entity badge alias
- * and the getEntityIncidents inline fragments, and out of reach of a Java test. #18685 derives the
- * same three backend layers at docs build time; this test is the stricter of the two and wins a
- * disagreement. Raised by @cnpierrepapi on #18999.
+ * 4, the resolver wiring, is checked by {@code EntityIncidentsWiringTest} since #19395 wired the
+ * resolvers from {@code HasIncidents}, and gate 7, the entity fragments in the MCP server's
+ * list_incidents query, by {@code ListEntityIncidentsQueryTest} since #19396. Gates 5 and 6 are
+ * frontend surfaces, the per-entity badge alias and the getEntityIncidents inline fragments, and
+ * out of reach of a Java test. #18685 derives the same three backend layers at docs build time;
+ * this test is the stricter of the two and wins a disagreement. Raised by @cnpierrepapi on #18999.
  */
 public class IncidentEntitySupportConsistencyTest {
 
@@ -89,6 +93,7 @@ public class IncidentEntitySupportConsistencyTest {
   private static final String INCIDENTS_RESULT_TYPE = "EntityIncidentsResult";
   private static final String ENTITY_INTERFACE = "Entity";
   private static final String ENTITY_REGISTRY_RESOURCE = "entity-registry.yml";
+  private static final String SCHEMA_FILE_CONSTANT_SUFFIX = "_SCHEMA_FILE";
 
   /**
    * A few entity types are suffixed in GraphQL to avoid colliding with a non-entity type of the
@@ -103,10 +108,17 @@ public class IncidentEntitySupportConsistencyTest {
 
   private static final String REGISTRY_PATH =
       "metadata-models/src/main/resources/entity-registry.yml";
-  private static final String GRAPHQL_PATH =
-      "datahub-graphql-core/src/main/resources/" + INCIDENTS_SCHEMA_FILE;
-  private static final String ENTITY_GRAPHQL_PATH =
-      "datahub-graphql-core/src/main/resources/" + GMS_SCHEMA_FILE;
+  private static final String GRAPHQL_RESOURCES = "datahub-graphql-core/src/main/resources/";
+  private static final String GRAPHQL_PATH = GRAPHQL_RESOURCES + INCIDENTS_SCHEMA_FILE;
+  private static final String ALL_GRAPHQL_PATHS =
+      "the GraphQL schema files under " + GRAPHQL_RESOURCES;
+
+  /**
+   * Entities that take part in incidents but have no GraphQL object type, so the read layer does
+   * not apply to them. Pinned rather than derived so that a new entity without a type has to be
+   * added here on purpose instead of being waived by default.
+   */
+  private static final Set<String> READ_LAYER_NOT_APPLICABLE = Set.of("aiAgent", "service");
 
   /**
    * The shape an entity is knowingly excused in: whether it is expected in each of the three
@@ -165,8 +177,7 @@ public class IncidentEntitySupportConsistencyTest {
     final List<String> unmapped = new ArrayList<>();
 
     final TypeDefinitionRegistry incidentSchema = parseSchema(INCIDENTS_SCHEMA_FILE);
-    final TypeDefinitionRegistry graphQlSchema = parseSchema(GMS_SCHEMA_FILE);
-    graphQlSchema.merge(incidentSchema);
+    final TypeDefinitionRegistry graphQlSchema = parseEngineSchema();
 
     final Set<String> writable = writeAllowlist(registry, entityNamesByLowerCase, unmapped);
     final Set<String> summarised = entitiesDeclaringIncidentsSummary(registry);
@@ -195,24 +206,200 @@ public class IncidentEntitySupportConsistencyTest {
     assertTrue(
         graphQlTyped.size() > 1,
         "derived an implausible set of GraphQL entity types from "
-            + ENTITY_GRAPHQL_PATH
+            + ALL_GRAPHQL_PATHS
             + ": "
             + graphQlTyped);
 
+    final List<String> problems =
+        findProblems(
+            writable, summarised, readable, graphQlTyped, READ_LAYER_NOT_APPLICABLE, KNOWN_GAPS);
+
+    assertTrue(
+        problems.isEmpty(),
+        "Incident entity support has drifted between its three sources of truth.\n"
+            + "These must be changed together, or raiseIncident accepts writes that nothing\n"
+            + "can read back.\n\n"
+            + "  write allowlist   "
+            + PDL_PATH
+            + " (IncidentOn entityTypes)\n"
+            + "  summary / health  "
+            + REGISTRY_PATH
+            + " (incidentsSummary aspect)\n"
+            + "  read API          "
+            + GRAPHQL_PATH
+            + " (incidents field typed EntityIncidentsResult)\n\n"
+            + String.join("\n", problems)
+            + "\n");
+  }
+
+  // Negative cases for findProblems: each proves one failure path fires, which the live schema,
+  // being consistent, never shows.
+
+  @Test
+  public void findProblemsPassesWhenEveryLayerAgrees() {
+    assertEquals(
+        findProblems(
+            Set.of("dataset", "service"),
+            Set.of("dataset", "service"),
+            Set.of("dataset"),
+            Set.of("dataset"),
+            Set.of("service"),
+            Map.of()),
+        List.of());
+  }
+
+  @Test
+  public void findProblemsNamesTheMissingSummaryLayer() {
+    final List<String> problems =
+        findProblems(
+            Set.of("dataset"), Set.of(), Set.of("dataset"), Set.of("dataset"), Set.of(), Map.of());
+    assertEquals(problems.size(), 1, problems.toString());
+    assertTrue(problems.get(0).contains("`dataset`"), problems.toString());
+    assertTrue(
+        problems.get(0).contains("missing the incidentsSummary aspect"), problems.toString());
+  }
+
+  @Test
+  public void findProblemsNamesTheMissingReadLayer() {
+    final List<String> problems =
+        findProblems(
+            Set.of("dataset"), Set.of("dataset"), Set.of(), Set.of("dataset"), Set.of(), Map.of());
+    assertEquals(problems.size(), 1, problems.toString());
+    assertTrue(
+        problems.get(0).contains("missing an incidents field on its GraphQL type"),
+        problems.toString());
+  }
+
+  @Test
+  public void findProblemsRejectsAnUnpinnedEntityWithoutAGraphQlType() {
+    final List<String> problems =
+        findProblems(
+            Set.of("newThing"), Set.of("newThing"), Set.of(), Set.of(), Set.of(), Map.of());
+    assertEquals(problems.size(), 1, problems.toString());
+    assertTrue(problems.get(0).contains("`newThing`"), problems.toString());
+    assertTrue(problems.get(0).contains("READ_LAYER_NOT_APPLICABLE"), problems.toString());
+  }
+
+  @Test
+  public void findProblemsRejectsAPinThatNoLongerApplies() {
+    final List<String> gainedType =
+        findProblems(
+            Set.of("service"),
+            Set.of("service"),
+            Set.of("service"),
+            Set.of("service"),
+            Set.of("service"),
+            Map.of());
+    assertEquals(gainedType.size(), 1, gainedType.toString());
+    assertTrue(gainedType.get(0).contains("now has a GraphQL object type"), gainedType.toString());
+
+    final List<String> dropped =
+        findProblems(Set.of(), Set.of(), Set.of(), Set.of(), Set.of("service"), Map.of());
+    assertEquals(dropped.size(), 1, dropped.toString());
+    assertTrue(dropped.get(0).contains("no longer referenced"), dropped.toString());
+  }
+
+  @Test
+  public void findProblemsRejectsAKnownGapWhoseShapeChanged() {
+    final List<String> problems =
+        findProblems(
+            Set.of("mlModel"),
+            Set.of(),
+            Set.of(),
+            Set.of("mlModel"),
+            Set.of(),
+            Map.of("mlModel", new KnownGap(true, true, false, "#1: no GraphQL read")));
+    assertEquals(problems.size(), 1, problems.toString());
+    assertTrue(problems.get(0).contains("is excused in KNOWN_GAPS as"), problems.toString());
+  }
+
+  @Test
+  public void findProblemsRejectsAKnownGapThatClosed() {
+    final List<String> problems =
+        findProblems(
+            Set.of("mlModel"),
+            Set.of("mlModel"),
+            Set.of("mlModel"),
+            Set.of("mlModel"),
+            Set.of(),
+            Map.of("mlModel", new KnownGap(true, true, true, "#1: stale entry")));
+    assertEquals(problems.size(), 1, problems.toString());
+    assertTrue(
+        problems.get(0).contains("is consistent across all applicable layers now"),
+        problems.toString());
+  }
+
+  @Test
+  public void findProblemsExcusesAKnownGapInItsPinnedShape() {
+    assertEquals(
+        findProblems(
+            Set.of("mlModel"),
+            Set.of(),
+            Set.of(),
+            Set.of("mlModel"),
+            Set.of(),
+            Map.of("mlModel", new KnownGap(true, false, false, "#1: writable only"))),
+        List.of());
+  }
+
+  /**
+   * Every inconsistency between the derived sets, one line each, worded as the fix. Pure: it reads
+   * nothing but its arguments, so the negative cases above can drive each branch directly.
+   */
+  private static List<String> findProblems(
+      final Set<String> writable,
+      final Set<String> summarised,
+      final Set<String> readable,
+      final Set<String> graphQlTyped,
+      final Set<String> readLayerNotApplicable,
+      final Map<String, KnownGap> knownGaps) {
     final Set<String> mentionedAnywhere = new TreeSet<>(writable);
     mentionedAnywhere.addAll(summarised);
     mentionedAnywhere.addAll(readable);
 
     final List<String> problems =
         mentionedAnywhere.stream()
-            .filter(entity -> !KNOWN_GAPS.containsKey(entity))
+            .filter(entity -> !knownGaps.containsKey(entity))
             .map(entity -> describeGap(entity, writable, summarised, readable, graphQlTyped))
             .filter(Objects::nonNull)
             .collect(Collectors.toCollection(ArrayList::new));
 
+    // The read layer is waived only for pinned entities; anything else without a GraphQL type is
+    // an entity whose incidents nothing can read back.
+    mentionedAnywhere.stream()
+        .filter(entity -> !graphQlTyped.contains(entity))
+        .filter(entity -> !readLayerNotApplicable.contains(entity))
+        .map(
+            entity ->
+                "  `"
+                    + entity
+                    + "` takes part in incidents but has no GraphQL object type in "
+                    + ALL_GRAPHQL_PATHS
+                    + ", so nothing can read its incidents back. Give it a type with an incidents"
+                    + " field, or add it to READ_LAYER_NOT_APPLICABLE if that is intended")
+        .forEach(problems::add);
+
+    new TreeSet<>(readLayerNotApplicable)
+        .forEach(
+            entity -> {
+              if (graphQlTyped.contains(entity)) {
+                problems.add(
+                    "  `"
+                        + entity
+                        + "` is in READ_LAYER_NOT_APPLICABLE but now has a GraphQL object type."
+                        + " Remove it from the list so the read layer applies to it");
+              } else if (!mentionedAnywhere.contains(entity)) {
+                problems.add(
+                    "  `"
+                        + entity
+                        + "` is in READ_LAYER_NOT_APPLICABLE but is no longer referenced by any of"
+                        + " the three layers. Remove it from the list");
+              }
+            });
+
     // An excused entity must still be in the shape it was excused in, and that shape must still be
     // a gap, or the allowlist stops meaning anything.
-    KNOWN_GAPS.forEach(
+    knownGaps.forEach(
         (entity, gap) -> {
           final boolean isWritable = writable.contains(entity);
           final boolean isSummarised = summarised.contains(entity);
@@ -245,22 +432,7 @@ public class IncidentEntitySupportConsistencyTest {
                   + gap.reason());
         });
 
-    assertTrue(
-        problems.isEmpty(),
-        "Incident entity support has drifted between its three sources of truth.\n"
-            + "These must be changed together, or raiseIncident accepts writes that nothing\n"
-            + "can read back.\n\n"
-            + "  write allowlist   "
-            + PDL_PATH
-            + " (IncidentOn entityTypes)\n"
-            + "  summary / health  "
-            + REGISTRY_PATH
-            + " (incidentsSummary aspect)\n"
-            + "  read API          "
-            + GRAPHQL_PATH
-            + " (incidents field typed EntityIncidentsResult)\n\n"
-            + String.join("\n", problems)
-            + "\n");
+    return problems;
   }
 
   /**
@@ -270,12 +442,10 @@ public class IncidentEntitySupportConsistencyTest {
    * different rejection wordings for this condition and none of them named the layer that was
    * missing, which is what sent all three digging through the registry by hand.
    *
-   * <p>An entity with no GraphQL object type cannot carry an incidents field, so the read layer
-   * does not apply to it and only the write and summary layers have to agree: the dash in the
-   * #19322 tracker legend rather than a gap. service and aiAgent are in that state today. To count
-   * such entities as gaps instead, drop {@code hasGraphQlType} from the short-circuit below, turn
-   * the closing note into a {@code missing} entry, and excuse each of them in {@link #KNOWN_GAPS}
-   * with the shape it is in.
+   * <p>An entity with no GraphQL object type cannot carry an incidents field, so the read layer is
+   * skipped for it here and only the write and summary layers have to agree. Whether it is allowed
+   * to have no type at all is decided separately in {@link #findProblems}, against {@link
+   * #READ_LAYER_NOT_APPLICABLE}.
    *
    * @return null when the entity is consistent across all layers that apply to it
    */
@@ -312,7 +482,7 @@ public class IncidentEntitySupportConsistencyTest {
     }
     String note = "";
     if (!hasGraphQlType) {
-      note = " (no GraphQL type in " + ENTITY_GRAPHQL_PATH + ", so the read layer does not apply)";
+      note = " (no GraphQL type in " + ALL_GRAPHQL_PATHS + ", so the read layer does not apply)";
     }
     return "  `"
         + entity
@@ -336,7 +506,17 @@ public class IncidentEntitySupportConsistencyTest {
       final Map<String, String> entityNamesByLowerCase,
       final List<String> unmapped) {
     final EntitySpec incident = registry.getEntitySpec(INCIDENT_ENTITY);
-    return incident.getAspectSpec(INCIDENT_INFO_ASPECT).getRelationshipFieldSpecs().stream()
+    final AspectSpec incidentInfo = incident.getAspectSpec(INCIDENT_INFO_ASPECT);
+    assertNotNull(
+        incidentInfo,
+        "the "
+            + INCIDENT_ENTITY
+            + " entity has no "
+            + INCIDENT_INFO_ASPECT
+            + " aspect in "
+            + REGISTRY_PATH
+            + "; this test derives the write allowlist from it");
+    return incidentInfo.getRelationshipFieldSpecs().stream()
         .filter(spec -> INCIDENT_ON_RELATIONSHIP.equals(spec.getRelationshipName()))
         .flatMap(spec -> spec.getValidDestinationTypes().stream())
         .map(
@@ -367,9 +547,9 @@ public class IncidentEntitySupportConsistencyTest {
    * Loads and parses one schema file through the same {@link GmsGraphQLEngine#fileBasedSchema} call
    * and the same {@link SchemaParser} the engine itself uses, so this reads the schema the way
    * production does rather than pattern-matching the file. It stops short of {@code
-   * makeExecutableSchema}: an assembled schema object needs every other SDL file plus the full
-   * runtime wiring (services and resolvers), which is a heavier fixture than a schema-consistency
-   * check should require, and it would not answer a different question.
+   * makeExecutableSchema}: an assembled schema object needs the full runtime wiring (services and
+   * resolvers), which is a heavier fixture than a schema-consistency check should require, and it
+   * would not answer a different question.
    *
    * <p>The resource is checked before the loader runs because the loader reports a missing file as
    * a bare NullPointerException out of IOUtils rather than as a message naming the file.
@@ -377,8 +557,49 @@ public class IncidentEntitySupportConsistencyTest {
   private static TypeDefinitionRegistry parseSchema(final String fileName) {
     assertNotNull(
         Thread.currentThread().getContextClassLoader().getResource(fileName),
-        fileName + " is not on the test classpath; this test derives its read set from it");
+        fileName + " is not on the test classpath; this test derives its sets from it");
     return new SchemaParser().parse(GmsGraphQLEngine.fileBasedSchema(fileName));
+  }
+
+  /**
+   * Every schema file the engine loads, merged the way {@code GraphQLEngine} merges them. Entity
+   * types live in many files (Document, Form, Metric and DataContract outside entity.graphql), so
+   * reading only entity.graphql would count those as having no GraphQL type and let them drift
+   * silently.
+   */
+  private static TypeDefinitionRegistry parseEngineSchema() {
+    final List<String> files = engineSchemaFiles();
+    assertTrue(
+        files.size() > 1, "found an implausible set of GraphQL schema files to load: " + files);
+    final TypeDefinitionRegistry merged = new TypeDefinitionRegistry();
+    files.forEach(file -> merged.merge(parseSchema(file)));
+    return merged;
+  }
+
+  /**
+   * Each {@code *_SCHEMA_FILE} constant in {@link Constants}, the set the engine adds one by one,
+   * plus the interface schema files it lists from the classpath. Read by reflection so a schema
+   * file added later is picked up without touching this test.
+   */
+  private static List<String> engineSchemaFiles() {
+    final List<String> files =
+        Arrays.stream(Constants.class.getFields())
+            .filter(field -> Modifier.isStatic(field.getModifiers()))
+            .filter(field -> field.getType() == String.class)
+            .filter(field -> field.getName().endsWith(SCHEMA_FILE_CONSTANT_SUFFIX))
+            .map(IncidentEntitySupportConsistencyTest::readConstant)
+            .sorted()
+            .collect(Collectors.toCollection(ArrayList::new));
+    files.addAll(GmsGraphQLEngine.interfaceSchemaFiles());
+    return files;
+  }
+
+  private static String readConstant(final Field field) {
+    try {
+      return (String) field.get(null);
+    } catch (IllegalAccessException e) {
+      throw new IllegalStateException("cannot read " + field.getName(), e);
+    }
   }
 
   /**
@@ -404,7 +625,7 @@ public class IncidentEntitySupportConsistencyTest {
    * <p>A type is a candidate only when its {@code incidents} field is typed {@code
    * EntityIncidentsResult}, wrappers aside, not merely because a field has that name. Two further
    * checks then apply and each failure is reported through {@code unmapped} rather than skipped:
-   * the type must be an object type that exists once entity.graphql is merged in, and it must list
+   * the type must be an object type declared in one of the engine's schema files, and it must list
    * {@code Entity} in its implements. An {@code extend type SchemaField} parses cleanly, binds to
    * the struct inside a schema aspect rather than to {@code SchemaFieldEntity}, and resolves
    * nothing in production, so it must not count as read support.
@@ -465,10 +686,7 @@ public class IncidentEntitySupportConsistencyTest {
               + "` carries the incidents field in "
               + GRAPHQL_PATH
               + " but is not an object type declared in "
-              + ENTITY_GRAPHQL_PATH
-              + " or "
-              + GRAPHQL_PATH
-              + "; if it is declared in another schema file, load that file here too");
+              + ALL_GRAPHQL_PATHS);
       return null;
     }
     if (!implementsEntity(type)) {
@@ -477,9 +695,8 @@ public class IncidentEntitySupportConsistencyTest {
               + typeName
               + "` carries the incidents field in "
               + GRAPHQL_PATH
-              + " but does not implement Entity in "
-              + ENTITY_GRAPHQL_PATH
-              + ", so the field sits on a non-entity type and nothing resolves it");
+              + " but does not implement Entity, so the field sits on a non-entity type and"
+              + " nothing resolves it");
       return null;
     }
     return resolveEntity(
