@@ -180,6 +180,9 @@ class MicroStrategySemanticModelMapper:
         # pass, and whether the pass read the whole metric scope.
         self.metric_urns: Dict[str, str] = {}
         self.metrics_complete = False
+        # A metric whose model failed and whose presence in DataHub is unknown
+        # may still be linked; rewriting links without it would drop that link.
+        self._metric_presence_unknown = False
 
     def emit(
         self,
@@ -737,7 +740,7 @@ class MicroStrategySemanticModelMapper:
             self.report.report_semantic_model_metrics_out_of_scope(
                 len(by_id) - len(queued)
             )
-        self.metrics_complete = True
+        self.metrics_complete = not self._metric_presence_unknown
 
     def _read_metric_wave(
         self,
@@ -841,6 +844,8 @@ class MicroStrategySemanticModelMapper:
                         self.metric_urns[normalize_object_id(metric_object.id)] = (
                             metric_urn
                         )
+                    elif presence == MetricPresence.UNKNOWN:
+                        self._metric_presence_unknown = True
                     # UNKNOWN fails the run, so stale removal keeps what it misses.
                     if presence != MetricPresence.ABSENT:
                         continue
