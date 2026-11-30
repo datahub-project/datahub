@@ -1322,6 +1322,29 @@ def test_get_dossier_visualization_retries_without_limit_on_bad_request(
     assert seen == [{"limit": 0}, None]
 
 
+def test_get_dossier_visualization_stops_sending_limit_once_rejected(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    seen: List[Optional[Dict[str, Any]]] = []
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        seen.append(params)
+        if params:
+            raise MicroStrategyAPIError("bad limit", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+    for key in ("K2", "K3"):
+        client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", key)
+
+    assert seen == [{"limit": 0}, None, None]
+
+
 def test_get_dossier_visualization_does_not_retry_other_errors(
     monkeypatch: MonkeyPatch,
 ) -> None:
