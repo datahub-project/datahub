@@ -1,5 +1,6 @@
 import hashlib
 import json
+import threading
 from typing import (
     Callable,
     Dict,
@@ -42,7 +43,6 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     StatusClass,
 )
-from datahub.metadata.urns import DatasetUrn
 from datahub.utilities.urns.urn import guess_entity_type
 
 # (project id, object id) -> the object's search/object-info record, or None.
@@ -203,12 +203,22 @@ class ProjectSalt(BaseModel):
 
 
 class ProjectFingerprinter:
-    def __init__(self, project_id: str, salt: ProjectSalt) -> None:
+    def __init__(self, project_id: str, salt: Callable[[], ProjectSalt]) -> None:
         self.project_id = project_id
-        self._salt = _canonical_json(salt)
+        self._salt_source = salt
+        self._salt: Optional[str] = None
+        self._lock = threading.Lock()
+
+    def _project_salt(self) -> str:
+        # Built on first use: a project whose objects need no fingerprint never
+        # pays for the project-wide model tables.
+        with self._lock:
+            if self._salt is None:
+                self._salt = _canonical_json(self._salt_source())
+            return self._salt
 
     def _digest(self, payload: BaseModel) -> str:
-        body = f"{self._salt}|{_canonical_json(payload)}"
+        body = f"{self._project_salt()}|{_canonical_json(payload)}"
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
     def object_fingerprint(
@@ -254,38 +264,54 @@ def _canonical_json(model: BaseModel) -> str:
     return json.dumps(model.model_dump(mode="json"), sort_keys=True)
 
 
-def entities_present(graph: DataHubGraph, urns: Sequence[str]) -> bool:
-    # Also catches entities the sink failed to write.
+class _Stamp(BaseModel):
+    urn: str
+    aspect_class: StampedAspect
+    fingerprint: str
+
+
+def stamped_and_present(
+    graph: DataHubGraph, urns: Sequence[str], stamp: _Stamp
+) -> bool:
+    """Whether DataHub holds the stamped fingerprint and every entity is live.
+
+    The stamp is read in the same request as its entity's status. Status also
+    catches entities the sink failed to write."""
     by_type: Dict[str, List[str]] = {}
-    for urn in urns:
+    for urn in [stamp.urn, *urns]:
         entity_type = guess_entity_type(urn)
         if entity_type not in SHARED_REFERENCE_ENTITY_TYPES:
-            by_type.setdefault(entity_type, []).append(urn)
+            typed = by_type.setdefault(entity_type, [])
+            if urn not in typed:
+                typed.append(urn)
+    stamp_type = guess_entity_type(stamp.urn)
     for entity_type, typed_urns in by_type.items():
+        aspects = [StatusClass.ASPECT_NAME]
+        if entity_type == stamp_type:
+            aspects.append(stamp.aspect_class.ASPECT_NAME)
         for start in range(0, len(typed_urns), ENTITY_CHECK_BATCH_SIZE):
             batch = typed_urns[start : start + ENTITY_CHECK_BATCH_SIZE]
-            entities = graph.get_entities(
-                entity_type, batch, aspects=[StatusClass.ASPECT_NAME]
-            )
+            entities = graph.get_entities(entity_type, batch, aspects=aspects)
             for urn in batch:
-                status = entities.get(urn, {}).get(StatusClass.ASPECT_NAME)
+                found = entities.get(urn, {})
+                status = found.get(StatusClass.ASPECT_NAME)
                 if (
                     status is None
                     or not isinstance(status[0], StatusClass)
                     or status[0].removed
                 ):
                     return False
+                if urn == stamp.urn and not _carries(found, stamp):
+                    return False
     return True
 
 
-def _stamped_in_datahub(
-    graph: DataHubGraph, urn: str, aspect_class: StampedAspect, fingerprint: str
-) -> bool:
-    aspect = graph.get_aspect(urn, aspect_class)
-    return (
-        aspect is not None
-        and (aspect.customProperties or {}).get(MSTR_PROP_FINGERPRINT) == fingerprint
-    )
+def _carries(found: Mapping[str, object], stamp: _Stamp) -> bool:
+    stamped = found.get(stamp.aspect_class.ASPECT_NAME)
+    if not isinstance(stamped, tuple) or not isinstance(stamped[0], stamp.aspect_class):
+        return False
+    properties = stamped[0].customProperties or {}
+    return properties.get(MSTR_PROP_FINGERPRINT) == stamp.fingerprint
 
 
 def _rows_digest(rows: Optional[Sequence[Mapping[str, object]]]) -> Optional[str]:
@@ -296,7 +322,7 @@ def _rows_digest(rows: Optional[Sequence[Mapping[str, object]]]) -> Optional[str
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-# The evaluate methods only read, so they are safe on worker threads.
+# Change checks run on worker threads; the evaluate methods only read.
 class MicroStrategyChangeDetector:
     def __init__(self, config: MicroStrategyConfig, report: MicroStrategyReport):
         self.config = config
@@ -307,11 +333,11 @@ class MicroStrategyChangeDetector:
         project_id: str,
         source_warehouses: Sequence[Datasource],
         predefined_folders: PredefinedFolderResolution,
-        model_tables: Optional[Sequence[Mapping[str, object]]],
+        model_tables: Callable[[], Optional[Sequence[Mapping[str, object]]]],
     ) -> ProjectFingerprinter:
         return ProjectFingerprinter(
             project_id,
-            ProjectSalt(
+            lambda: ProjectSalt(
                 version=__version__,
                 config=self.config.model_dump(
                     mode="json", exclude=set(FINGERPRINT_EXCLUDED_CONFIG_FIELDS)
@@ -328,7 +354,7 @@ class MicroStrategyChangeDetector:
                 ],
                 folder_labels=predefined_folders.labels,
                 hidden_folders=sorted(predefined_folders.hidden_ids),
-                model_tables=_rows_digest(model_tables),
+                model_tables=_rows_digest(model_tables()),
             ),
         )
 
@@ -357,15 +383,14 @@ class MicroStrategyChangeDetector:
                 mstr_object, folder_path, previous.dependency_ids, lookup
             )
             # Checkpoints are committed even when the sink failed.
-            return (
-                fingerprint == previous_fingerprint
-                and _stamped_in_datahub(
-                    graph,
-                    stamped_urn(fingerprinter.project_id, mstr_object.id),
-                    stamped_aspect,
-                    fingerprint,
-                )
-                and entities_present(graph, previous.urns)
+            return fingerprint == previous_fingerprint and stamped_and_present(
+                graph,
+                previous.urns,
+                _Stamp(
+                    urn=stamped_urn(fingerprinter.project_id, mstr_object.id),
+                    aspect_class=stamped_aspect,
+                    fingerprint=fingerprint,
+                ),
             )
 
         return self._checked(fingerprinter.project_id, mstr_object.id, unchanged)
@@ -379,20 +404,15 @@ class MicroStrategyChangeDetector:
         lookup_report_object: ObjectLookup,
         graph: Optional[DataHubGraph],
     ) -> bool:
-        if not previous.urns or previous.fingerprint is None or graph is None:
+        stamped_urn = previous.stamped_urn
+        if (
+            not previous.urns
+            or previous.fingerprint is None
+            or stamped_urn is None
+            or graph is None
+        ):
             return False
         previous_fingerprint = previous.fingerprint
-        dataset_urn = next(
-            (
-                urn
-                for urn in previous.urns
-                if guess_entity_type(urn) == DatasetUrn.ENTITY_TYPE
-            ),
-            None,
-        )
-        if dataset_urn is None:
-            return False
-        stamped_urn = dataset_urn
 
         def unchanged() -> bool:
             fingerprint = fingerprinter.report_dataset_fingerprint(
@@ -400,12 +420,14 @@ class MicroStrategyChangeDetector:
                 dashboard_fingerprints,
                 previous.from_report_pass,
             )
-            return (
-                fingerprint == previous_fingerprint
-                and _stamped_in_datahub(
-                    graph, stamped_urn, DatasetPropertiesClass, fingerprint
-                )
-                and entities_present(graph, previous.urns)
+            return fingerprint == previous_fingerprint and stamped_and_present(
+                graph,
+                previous.urns,
+                _Stamp(
+                    urn=stamped_urn,
+                    aspect_class=DatasetPropertiesClass,
+                    fingerprint=fingerprint,
+                ),
             )
 
         return self._checked(fingerprinter.project_id, report_id, unchanged)
