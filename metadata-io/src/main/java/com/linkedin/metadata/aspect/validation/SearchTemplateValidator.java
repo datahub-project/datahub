@@ -278,7 +278,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
    * inherited {@code combine}, similarity rejects an inherited {@code knn} or {@code next}, and a
    * keyword rung rejects inherited {@code profiles}. Every write, including a new parent or a
    * removed section, runs those rules on every inheriting child, so the parent cannot break a child
-   * that was valid. Other child checks are unchanged; the hole walk keeps its own stop rule.
+   * that was valid. A child with clauses also takes the full merged check, since a clauses minimum
+   * counts the should clauses of the body it inherits. The hole walk keeps its own stop rule.
    */
   private void validateInheritedSections(
       OperationFingerprint operationContext,
@@ -319,6 +320,20 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
               overrides);
       try {
         SearchTemplateChecks.checkInheritedSections(merged);
+        // A child's clauses can need should clauses from the body it inherits (a clauses minimum
+        // counts them), so a parent's query can leave it none. A child with clauses takes the full
+        // merged check, which reads the rendered clauses as JSON.
+        if (merged.getClauses() != null) {
+          SearchTemplateChecks.checkMerged(
+              merged,
+              maxLeafClauses,
+              maxRoutes,
+              maxRoutePatternLength,
+              operationContext,
+              retrieverContext.getAspectRetriever(),
+              entitySpecs.isEmpty() ? null : entitySpecs,
+              registry);
+        }
       } catch (SearchTemplateException e) {
         throw new SearchTemplateException(
             "Search template change makes child " + child + " invalid: " + e.getMessage(), e);

@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.Function;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import org.opensearch.common.lucene.search.Queries;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentType;
@@ -207,11 +208,40 @@ public final class SearchTemplateJson {
     // The template owns the merged bool's minimum_should_match. A should-only body needs one of
     // its should clauses until a must or filter arrives, so a template that adds one to such a
     // body sets 1 here. A value here replaces the body's; without one, the body's value stays.
-    JsonNode minimum = clauses.get("minimum_should_match");
-    if (minimum != null && !minimum.isNull()) {
-      bool.minimumShouldMatch(minimum.asText());
+    String minimum = clausesMinimum(clauses);
+    if (minimum != null) {
+      bool.minimumShouldMatch(minimum);
     }
     return bool;
+  }
+
+  /**
+   * The {@code minimum_should_match} a clauses object sets, or null when it sets none. The value is
+   * an integer or a spec string the engine accepts (a percentage, a negative or a combination), so
+   * an array, an object or a spec the engine cannot read is rejected here, where a template write
+   * renders it, and not on every search.
+   */
+  @Nullable
+  static String clausesMinimum(@Nonnull JsonNode clauses) {
+    JsonNode minimum = clauses.get("minimum_should_match");
+    if (minimum == null || minimum.isNull()) {
+      return null;
+    }
+    if (!minimum.isIntegralNumber() && !minimum.isTextual()) {
+      throw new SearchTemplateException(
+          "Search template clauses minimum_should_match must be an integer or a string");
+    }
+    String spec = minimum.asText();
+    try {
+      // A conditional spec stops at the first upper bound the count does not pass, so a second
+      // count above every bound reads each branch.
+      Queries.calculateMinShouldMatch(1, spec);
+      Queries.calculateMinShouldMatch(Integer.MAX_VALUE, spec);
+    } catch (RuntimeException e) {
+      throw new SearchTemplateException(
+          "Search template clauses minimum_should_match is not a valid value: " + spec, e);
+    }
+    return spec;
   }
 
   public record TermsBoost(@Nonnull String field, @Nonnull List<String> values, double weight) {}
@@ -683,7 +713,7 @@ public final class SearchTemplateJson {
   }
 
   @Nonnull
-  private static JsonNode read(@Nonnull String json) {
+  static JsonNode read(@Nonnull String json) {
     try {
       return SearchTemplateMappers.JSON.readTree(json);
     } catch (IOException e) {

@@ -3,8 +3,10 @@ package com.linkedin.metadata.search.elasticsearch.query.template;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
+import java.util.List;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
@@ -79,6 +81,21 @@ public class SearchTemplateMergeClausesTest {
                 SearchTemplateJson.mergeClauses(nulled, "{ \"minimum_should_match\": null }"))
             .minimumShouldMatch(),
         "2");
+  }
+
+  @Test
+  public void aClauseMinimumIsAnIntegerOrASpecTheEngineReads() {
+    for (String valid : List.of("1", "-1", "\"-1\"", "\"75%\"", "\"2<50%\"", "\"3<-1 5<-25%\"")) {
+      SearchTemplateJson.mergeClauses(shouldOnly(), "{ \"minimum_should_match\": " + valid + " }");
+    }
+    for (String invalid :
+        List.of("[]", "{}", "true", "1.5", "\"abc\"", "\"\"", "\"2<nope\"", "\"3<-1 5<nope\"")) {
+      assertThrows(
+          SearchTemplateException.class,
+          () ->
+              SearchTemplateJson.mergeClauses(
+                  shouldOnly(), "{ \"minimum_should_match\": " + invalid + " }"));
+    }
   }
 
   private static BoolQueryBuilder shouldOnly() {

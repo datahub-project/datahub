@@ -274,6 +274,128 @@ public class SearchTemplateRenderTest {
     assertTrue(bool.get("should").get(1).has("match_none"), bool.toString());
   }
 
+  /** A clauses minimum that needs a should clause the composed query lacks is rejected. */
+  @Test
+  public void testAClausesMinimumWithNoShouldToCountIsRejected() {
+    String clauses =
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }";
+    SearchTemplateProperties disMax =
+        template(
+            "NoShould",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    disMax.setClauses(clauses);
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(disMax, 1024));
+    SearchTemplateProperties shouldOnly =
+        template(
+            "ShouldToCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    shouldOnly.setClauses(clauses);
+    SearchTemplateChecks.check(shouldOnly, 1024);
+    SearchTemplateProperties percent =
+        template(
+            "PercentOfNone",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    percent.setClauses(
+        clauses.replace("\"minimum_should_match\": 1", "\"minimum_should_match\": \"50%\""));
+    SearchTemplateChecks.check(percent, 1024);
+  }
+
+  /**
+   * A child that sets only clauses inherits its parent's body, so its own check accepts the minimum
+   * and the merged check decides from the body it inherits.
+   */
+  @Test
+  public void testAnInheritedShouldBodyCountsForAChildsClausesMinimum() {
+    String clauses =
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }";
+    harness.store(
+        "urn:li:searchTemplate:shouldParent",
+        template(
+            "ShouldParent",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }"));
+    SearchTemplateProperties child = template("MinimumChild", null);
+    child.setParent(UrnUtils.getUrn("urn:li:searchTemplate:shouldParent"));
+    child.setClauses(clauses);
+    harness.store("urn:li:searchTemplate:minimumChild", child);
+    SearchTemplateChecks.check(child, 1024);
+    SearchTemplateChecks.checkMerged(
+        harness.loader.load(harness.opContext, "urn:li:searchTemplate:minimumChild"), 1024);
+
+    SearchTemplateProperties replaced =
+        template(
+            "MinimumChildDisMax",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    replaced.setParent(UrnUtils.getUrn("urn:li:searchTemplate:shouldParent"));
+    replaced.setClauses(clauses);
+    harness.store("urn:li:searchTemplate:minimumChildDisMax", replaced);
+    assertThrows(
+        SearchTemplateException.class,
+        () ->
+            SearchTemplateChecks.checkMerged(
+                harness.loader.load(harness.opContext, "urn:li:searchTemplate:minimumChildDisMax"),
+                1024));
+  }
+
+  /** With structured-property clauses, a clauses minimum replaces the property wrapper's 1. */
+  @Test
+  public void testAClausesMinimumReplacesThePropertyWrappersOne() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "PropertyMinimum",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:propertyMinimum", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:propertyMinimum", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "2");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertTrue(
+        bool.get("should")
+            .toString()
+            .contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
+  }
+
+  /** A clauses should on a removed field stays match_none through the merged query's pruning. */
+  @Test
+  public void testARemovedFieldsClausesShouldStaysMatchNone() throws Exception {
+    String certification = "urn:li:structuredProperty:certification.status";
+    SearchTemplateProperties properties =
+        template(
+            "RemovedClause",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        ("{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+                + " \"should\": [ { \"match\": { \"{{%s}}.text\": { \"query\": \"{{query}}\" } } } ] }")
+            .formatted(certification));
+    SearchFieldOverrides fields = new SearchFieldOverrides();
+    fields.setRemove(new StringArray(certification));
+    properties.setFields(fields);
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:removedClause", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:removedClause", "gold", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertTrue(bool.get("should").toString().contains("match_none"), bool.toString());
+    assertFalse(
+        bool.toString().contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
+  }
+
   @Test
   public void testBoostListRendersOneWeightAndCannotBeSpoofed() {
     SearchTemplateProperties weighted = template("Viewer", "{ \"match_all\": {} }");

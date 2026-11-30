@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import org.opensearch.common.lucene.search.Queries;
+import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 
@@ -530,7 +532,7 @@ public final class SearchTemplateChecks {
     if (renderedSort != null) {
       SearchTemplateJson.parseSort(renderedSort);
     }
-    int leaves = composedLeaves(renderedQuery, renderedClauses, renderedFunctionScore);
+    int leaves = composedLeaves(merged, renderedQuery, renderedClauses, renderedFunctionScore);
     leaves += SearchTemplateJson.rescoreLeaves(renderedRescore);
     if (leaves > maxLeafClauses) {
       throw new SearchTemplateException(
@@ -562,8 +564,32 @@ public final class SearchTemplateChecks {
     }
   }
 
+  /**
+   * A clauses minimum that requires a should clause when the composed bool has none matches no
+   * document: the engine does not cap the minimum at the should count. Structured-property clauses
+   * can add should clauses at search time, but only when such properties exist for the request, so
+   * the template is rejected rather than matching nothing wherever they do not.
+   */
+  private static void rejectMinimumWithoutShould(
+      @Nonnull QueryBuilder built, @Nonnull String clauses) {
+    String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(clauses));
+    if (minimum != null
+        && built instanceof BoolQueryBuilder bool
+        && bool.should().isEmpty()
+        && Queries.calculateMinShouldMatch(0, minimum) > 0) {
+      throw new SearchTemplateException(
+          "Search template clauses set minimum_should_match "
+              + minimum
+              + ", but the composed query has no should clause, so it would match no document."
+              + " Add a should clause or remove the minimum");
+    }
+  }
+
   private static int composedLeaves(
-      @Nullable String query, @Nullable String clauses, @Nullable String functionScore) {
+      boolean merged,
+      @Nullable String query,
+      @Nullable String clauses,
+      @Nullable String functionScore) {
     if (query == null && clauses == null && functionScore == null) {
       return 0;
     }
@@ -571,6 +597,10 @@ public final class SearchTemplateChecks {
         query == null ? QueryBuilders.matchAllQuery() : SearchTemplateJson.parseQuery(query);
     if (clauses != null) {
       built = SearchTemplateJson.mergeClauses(built, clauses);
+      // One aspect without its own query inherits the body, so only the merged check knows it.
+      if (merged || query != null) {
+        rejectMinimumWithoutShould(built, clauses);
+      }
     }
     if (functionScore != null) {
       built =

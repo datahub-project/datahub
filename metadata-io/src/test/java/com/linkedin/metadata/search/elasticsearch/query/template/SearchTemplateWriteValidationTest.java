@@ -462,6 +462,50 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
             .isEmpty());
   }
 
+  /**
+   * A child's clauses minimum counts the should clauses of the body it inherits, so a parent write
+   * that leaves none is rejected and one that keeps them passes.
+   */
+  @Test
+  public void testParentQueryKeepsTheShouldClauseAChildsMinimumNeeds() {
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    // The second spelling escapes the key, which JSON reads as the same key.
+    for (String key : List.of("minimum_should_match", "minimum\\u005fshould_match")) {
+      store(parent, body("Custom", shouldOnly, null));
+      SearchTemplateProperties child = parentOf("Child", parent);
+      child.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"" + key + "\": 1 }");
+      store("urn:li:searchTemplate:child", child);
+
+      SearchTemplateValidator validator = templateValidator();
+      RetrieverContext retrieverContext = holeContext();
+      assertFalse(
+          validate(
+                  validator,
+                  retrieverContext,
+                  item(
+                      UrnUtils.getUrn(parent),
+                      SYSTEM,
+                      ChangeType.UPSERT,
+                      body("Custom", "{ \"match_all\": {} }", null)))
+              .isEmpty(),
+          key);
+      assertTrue(
+          validate(
+                  validator,
+                  retrieverContext,
+                  item(
+                      UrnUtils.getUrn(parent),
+                      SYSTEM,
+                      ChangeType.UPSERT,
+                      body("Custom", shouldOnly, null)))
+              .isEmpty(),
+          key);
+    }
+  }
+
   @Test
   public void testChildThatSetsQueryStopsTheHoleWalk() {
     String parent = "urn:li:searchTemplate:custom";

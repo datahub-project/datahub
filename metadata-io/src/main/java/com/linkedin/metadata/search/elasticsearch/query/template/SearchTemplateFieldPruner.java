@@ -105,9 +105,10 @@ public final class SearchTemplateFieldPruner {
       return json;
     }
     // The minimum counts the merged bool's should clauses, which include the body's, so it is kept
-    // apart from these lists. Every should clause here keeps its place in that count: one that
-    // targeted an empty or removed field cannot match and stays as match_none, so the minimum, in
-    // any of its forms, counts the clauses the template wrote.
+    // apart from these lists. Every should clause of these clauses keeps its place in that count:
+    // one that targeted an empty or removed field cannot match and stays as match_none, so the
+    // minimum, in any of its forms, counts the clauses' should clauses the template wrote. The body
+    // is pruned on its own first, and a body should clause on such a field is dropped.
     ObjectNode clauses = (ObjectNode) parsed;
     JsonNode written = clauses.remove("minimum_should_match");
     // A null minimum is no minimum, as in SearchTemplateJson.mergeClauses.
@@ -305,8 +306,8 @@ public final class SearchTemplateFieldPruner {
         any = true;
       }
     }
-    // OpenSearch caps minimum_should_match at the number of should clauses, so a required should
-    // that lost every clause would otherwise turn into a filter that matches everything.
+    // A required should that lost every clause can match no document: the engine does not cap
+    // minimum_should_match at the number of should clauses. Null says so.
     if (shouldEmptied && requiresShould(inner.get("minimum_should_match"))) {
       return null;
     }
