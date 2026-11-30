@@ -5669,7 +5669,7 @@ class _ObjectInfoClient(_ReportSearchClient):
         return self.get_object_info(project_id, report_id, 3)
 
 
-def test_report_object_lookups_are_shared_across_datasets_links_and_search() -> None:
+def test_report_object_lookups_are_shared_and_search_results_serve_only_links() -> None:
     source = _report_scope_source({"extract_independent_reports": True})
     client = _ObjectInfoClient()
     install_client(source, client)
@@ -5684,12 +5684,14 @@ def test_report_object_lookups_are_shared_across_datasets_links_and_search() -> 
     searched_link = source._linked_report_object("project-1", "report-1")
     searched_dataset = source._dataset_object_info("project-1", "REPORT-2")
 
-    # One lookup for the dataset and its link; searched reports need none.
-    assert client.object_info_calls == ["report-9"]
+    # One lookup for the dataset and its link. A searched report serves its
+    # link, but a dataset still reads the object endpoint, whose subtype and
+    # ancestors a search result may not carry.
+    assert client.object_info_calls == ["report-9", "REPORT-2"]
     assert linked_object == dataset_object
     assert searched_link is not None and searched_link.name == "Linked Report"
-    assert searched_dataset is not None and searched_dataset.name == "Unlinked Report"
-    assert source.report.dataset_object_lookups == 1
+    assert searched_dataset is not None and searched_dataset.subtype == "768"
+    assert source.report.dataset_object_lookups == 2
 
 
 class _FailsFirstObjectInfoClient(_ObjectInfoClient):
@@ -5923,9 +5925,10 @@ def test_cached_only_dataset_emission_uses_a_stored_report_object() -> None:
         _SHARING_DASHBOARD,
         DatasetObject.model_validate({"id": "ds-shared", "name": "Shared Report"}),
     )
-    source._remember_searched_report(
-        "project-1",
-        MicroStrategyObject.model_validate(
+    with mock.patch.object(
+        source.client,
+        "get_object_info",
+        return_value=MicroStrategyObject.model_validate(
             {
                 "id": "DS-SHARED",
                 "name": "Shared Report",
@@ -5933,7 +5936,8 @@ def test_cached_only_dataset_emission_uses_a_stored_report_object() -> None:
                 "ancestors": [{"id": "f-1", "name": "Shared Reports"}],
             }
         ),
-    )
+    ):
+        source._dataset_object_info("project-1", "DS-SHARED")
 
     with mock.patch.object(
         source.client,
