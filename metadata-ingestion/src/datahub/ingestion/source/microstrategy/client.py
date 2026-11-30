@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 from http import HTTPStatus
 from typing import (
     Any,
@@ -76,6 +77,8 @@ _MODEL_READ_RETRYABLE_STATUS_CODES = _RETRYABLE_STATUS_CODES - {500}
 # Cap backoff so a hostile Retry-After header or large max_retries cannot
 # stall ingestion for minutes per request.
 _MAX_RETRY_DELAY_SECONDS = 60
+# How often a retry wait with a caller's stop event also checks for lost auth.
+_RETRY_WAIT_POLL_SECONDS = 0.5
 
 
 class MicroStrategyAPIError(RuntimeError):
@@ -1264,7 +1267,17 @@ class MicroStrategyClient:
         method: str,
         path: str,
     ) -> None:
-        (stop or self._auth_dead).wait(delay)
+        if stop is None:
+            self._auth_dead.wait(delay)
+        else:
+            # Threading has no wait-for-either, so wake for the stop event and
+            # check lost auth between short waits.
+            deadline = time.monotonic() + delay
+            while not stop.is_set() and not self._auth_dead.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                stop.wait(min(remaining, _RETRY_WAIT_POLL_SECONDS))
         self._raise_if_stopped(stop, method, path)
 
     @staticmethod

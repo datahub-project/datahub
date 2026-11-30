@@ -40,9 +40,16 @@ class SpillConnection(Closeable):
             wrapper.close()
 
 
+class _PendingLoad:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.owner = threading.get_ident()
+
+
 class SpillCache(Closeable, Generic[_V]):
-    # FileBackedDict is not thread-safe, so every access holds the connection's
-    # lock. A loader runs outside it; concurrent callers of the same key wait.
+    # The parallel extraction workers share these caches, and FileBackedDict is
+    # not thread-safe, so every access holds the connection's lock. A loader
+    # runs outside it; concurrent callers of the same key wait.
     def __init__(
         self,
         connection: SpillConnection,
@@ -56,12 +63,15 @@ class SpillCache(Closeable, Generic[_V]):
         self._compress = compress
         self._lock = connection.lock
         self._store: Optional[FileBackedDict[_V]] = None
-        self._loading: Dict[str, threading.Event] = {}
+        self._loading: Dict[str, _PendingLoad] = {}
         self._closed = False
 
     def get(self, key: str) -> Union[_V, Unset]:
         with self._lock:
             return self._lookup(key)
+
+    def __contains__(self, key: str) -> bool:
+        return not isinstance(self.get(key), Unset)
 
     def put(self, key: str, value: _V) -> None:
         with self._lock:
@@ -76,10 +86,15 @@ class SpillCache(Closeable, Generic[_V]):
                     return value
                 pending = self._loading.get(key)
                 if pending is None:
-                    pending = threading.Event()
+                    pending = _PendingLoad()
                     self._loading[key] = pending
                     break
-            pending.wait()
+                if pending.owner == threading.get_ident():
+                    # Waiting on our own load would never wake.
+                    raise RuntimeError(
+                        f"Spill cache {self._tablename} loader re-entered key {key}"
+                    )
+            pending.done.wait()
         try:
             loaded = loader()
             with self._lock:
@@ -92,7 +107,7 @@ class SpillCache(Closeable, Generic[_V]):
             with self._lock:
                 if self._loading.get(key) is pending:
                     del self._loading[key]
-            pending.set()
+            pending.done.set()
 
     def reset(self) -> None:
         with self._lock:
@@ -107,7 +122,7 @@ class SpillCache(Closeable, Generic[_V]):
     def _release(self) -> None:
         loading, self._loading = self._loading, {}
         for pending in loading.values():
-            pending.set()
+            pending.done.set()
         store, self._store = self._store, None
         if store is None or store.closed:
             return
