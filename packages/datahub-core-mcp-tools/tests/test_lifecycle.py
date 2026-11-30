@@ -71,6 +71,11 @@ def graph() -> Iterator[MagicMock]:
         ("document", "DOCUMENT"),
         ("DOCUMENT", "DOCUMENT"),
         ("aiAgent", "AI_AGENT"),
+        ("mlModel", "MLMODEL"),
+        ("mlModelGroup", "MLMODEL_GROUP"),
+        ("dataHubView", "DATAHUB_VIEW"),
+        ("corpuser", "CORP_USER"),
+        ("MLMODEL", "MLMODEL"),
     ],
 )
 def test_to_graphql_entity_type(entity_type: str, expected: str) -> None:

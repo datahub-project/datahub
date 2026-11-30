@@ -239,6 +239,20 @@ class TestGetColumnPath:
         )
         assert _get_column_path(assertion) == "name"
 
+    def test_custom_assertion_with_fields(self) -> None:
+        assertion = _make_assertion(
+            assertion_type="CUSTOM",
+            freshnessAssertion=None,
+            customAssertion={
+                "type": "custom_check",
+                "entityUrn": DATASET_URN,
+                "field": None,
+                "fields": [{"urn": "urn:li:schemaField:1", "path": "name"}],
+                "logic": "SELECT 1",
+            },
+        )
+        assert _get_column_path(assertion) == "name"
+
     def test_freshness_assertion_no_column(self) -> None:
         assert _get_column_path(_make_assertion(assertion_type="FRESHNESS")) is None
 
