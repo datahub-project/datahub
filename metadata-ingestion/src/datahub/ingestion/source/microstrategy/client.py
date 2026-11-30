@@ -1093,10 +1093,12 @@ class MicroStrategyClient:
                 # not consume a retry attempt: this is auth recovery, not a
                 # retry of a failing endpoint, and must work even for
                 # max_attempts=1 calls.
-                self._reauthenticate_or_die(
+                # Replaying with a token another worker refreshed costs no
+                # re-login of our own, so it keeps this request's one attempt.
+                if self._reauthenticate_or_die(
                     method, path, reauth_attempted, sent_token=sent_token
-                )
-                reauth_attempted = True
+                ):
+                    reauth_attempted = True
                 continue
             if response.status_code in retry_statuses and attempt < attempts - 1:
                 time.sleep(self._retry_delay(response, attempt))
@@ -1123,8 +1125,11 @@ class MicroStrategyClient:
         path: str,
         reauth_attempted: bool,
         sent_token: Optional[str] = None,
-    ) -> None:
-        """Re-login after a mid-run 401; a second 401 means auth is dead, so give up."""
+    ) -> bool:
+        """Re-login after a mid-run 401; a second 401 means auth is dead, so give up.
+
+        Returns whether this call logged in, rather than finding a token another
+        worker had already refreshed."""
         with self._auth_lock:
             self._raise_if_auth_dead(method, path)
             if reauth_attempted:
@@ -1137,7 +1142,7 @@ class MicroStrategyClient:
             current_token = self._session_auth_token()
             if current_token and current_token != sent_token:
                 # Another worker already refreshed the token while we waited.
-                return
+                return False
             logger.info(
                 "MicroStrategy session was rejected (401) on %s %s; "
                 "re-authenticating and replaying the request",
@@ -1154,6 +1159,7 @@ class MicroStrategyClient:
                     f"{method} {path}: {error}"
                 ) from error
             self.report.report_session_reauthenticated()
+            return True
 
     @staticmethod
     def _retry_delay(response: requests.Response, attempt: int) -> float:
