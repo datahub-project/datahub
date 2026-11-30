@@ -2182,3 +2182,42 @@ def test_model_lineage_skips_a_table_with_a_database_but_no_schema() -> None:
     index = extractor.model_lineage_index_from_tables([table], lambda _: context)
 
     assert index.fact_field_urns(["fact-1"]) == []
+
+
+@pytest.mark.parametrize(
+    "context, expected",
+    [
+        (
+            WarehouseLineageContext(
+                platform="oracle",
+                env="PROD",
+                schema="JCPRMS",
+                convert_urns_to_lowercase=False,
+            ),
+            "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.ORDERS,PROD)",
+        ),
+        (
+            WarehouseLineageContext(platform="snowflake", env="PROD", schema="SALES"),
+            None,
+        ),
+    ],
+    ids=["oracle_schema_table", "snowflake_without_database"],
+)
+def test_model_table_needs_a_database_only_where_native_urns_have_one(
+    context: WarehouseLineageContext, expected: Optional[str]
+) -> None:
+    extractor = _extractor()
+    table: Dict[str, object] = {
+        "physicalTable": {"tableName": "ORDERS"},
+        "facts": [
+            {"information": {"objectId": "fact-1"}, "expression": {"text": "AMOUNT"}}
+        ],
+        "attributes": [],
+    }
+
+    index = extractor.model_lineage_index_from_tables([table], lambda _: context)
+
+    upstreams = index.fact_upstreams.get("FACT-1", [])
+    assert [lineage.upstream_dataset_urn for lineage in upstreams] == (
+        [expected] if expected else []
+    )
