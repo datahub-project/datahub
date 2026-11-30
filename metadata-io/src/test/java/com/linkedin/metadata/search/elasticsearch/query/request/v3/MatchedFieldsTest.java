@@ -274,6 +274,34 @@ public class MatchedFieldsTest {
   }
 
   /**
+   * A word found only inside a camelCase word ranks below one the value holds as a word, so a key
+   * such as DataEngineering does not hide its display name. Across names, the whole word is
+   * reported first.
+   */
+  @Test
+  public void testWholeWordsWinOverCamelCaseParts() {
+    Map<String, Object> group = new HashMap<>();
+    group.put("name", "DataEngineering");
+    group.put("displayName", "Data Engineering");
+    List<MatchedField> perName =
+        new MatchedFields("data engineering", 3)
+            .firstPerName(group, Map.of("name", List.of("name", "displayName")), false)
+            .matched();
+    assertEquals(perName.size(), 1);
+    assertEquals(perName.get(0).getValue(), "Data Engineering");
+
+    Map<String, Object> source = new HashMap<>();
+    source.put("name", "salesOrders");
+    source.put("displayName", "Orders");
+    List<String> paths = List.of("name", "displayName");
+    MatchedFields orders = new MatchedFields("orders", 3);
+    List<MatchedField> perPath = orders.find(source, paths, Map.of("displayName", "name"));
+    assertEquals(perPath.size(), 1);
+    assertEquals(perPath.get(0).getValue(), "Orders");
+    assertEquals(names(orders.find(source, paths)), List.of("displayName", "name"));
+  }
+
+  /**
    * Words fold as the analyzers fold them: ASCII folding keeps the vowel signs of an Indic word and
    * turns ß into ss.
    */

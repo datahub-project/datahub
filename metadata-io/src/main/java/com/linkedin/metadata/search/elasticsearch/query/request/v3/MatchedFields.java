@@ -39,7 +39,8 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * the query, as the shared fields' {@code stemmed} subfields do, or starts with the last word of
  * the query, as their phrase prefix does; an identifier such as {@code customer_id} also matches by
  * its parts, and a stored word such as {@code stgOrders} by the words inside it at a change from
- * lower to upper case, as the index analyzers keep them. A one-word synonym of the query, of one of
+ * lower to upper case, as the index analyzers keep them, though a field reports such a part only
+ * when none of its values holds a typed word as a word. A one-word synonym of the query, of one of
  * its words, or of a phrase inside it such as {@code data platform}, from the equivalence lines of
  * the synonym files, matches a word with the same stem, but a field reports it only when no typed
  * word matched that field. This is best effort: multi-word synonyms and explicit synonym rules are
@@ -127,9 +128,10 @@ public final class MatchedFields {
   }
 
   /**
-   * Each fetched path stops at its first match, reported under {@code names}. A path whose value
-   * holds only a synonym is left out when another path of the same name holds a typed word. The
-   * explanation is filled only when {@code includeExplain} is set, from the same matches.
+   * Each fetched path stops at its first match, reported under {@code names}. A path is left out
+   * when another path of the same name matched better: a typed word the value holds as a word beats
+   * one found only inside a camelCase word, and any typed word beats a synonym. The explanation is
+   * filled only when {@code includeExplain} is set, from the same matches.
    */
   @Nonnull
   public SearchHitMatches matches(
@@ -146,7 +148,8 @@ public final class MatchedFields {
 
   /**
    * One value per name, from the paths listed for it in order: the first value that holds a typed
-   * word, else the first that holds only a synonym. A path can be listed under more than one name.
+   * word as a word, else the first that holds one inside a camelCase word, else the same two for a
+   * synonym. A path can be listed under more than one name.
    */
   @Nonnull
   public SearchHitMatches firstPerName(
@@ -157,9 +160,10 @@ public final class MatchedFields {
   }
 
   /**
-   * Typed words first, across every group of a name, then synonyms for the names that no typed word
-   * matched. Typed matches are reported ahead of synonym-only ones, so a caller that reads the
-   * first value of several names gets a typed one when there is one.
+   * Level by level, best first, across every group of a name. Each group of a name that matches at
+   * a level is reported, and a name that matched is left out of the levels below. Matches are
+   * reported in level order too, so a caller that reads the first value of several names gets the
+   * best one.
    */
   @Nonnull
   private SearchHitMatches scan(
@@ -169,50 +173,44 @@ public final class MatchedFields {
     if (!hasQueryWords()) {
       return SearchHitMatches.EMPTY;
     }
-    final List<ValueMatch> found = new ArrayList<>();
-    final Set<String> typed = new HashSet<>();
-    for (Map.Entry<String, List<String>> group : groups) {
-      final ValueMatch match = firstValue(source, group.getValue(), false);
-      found.add(match);
-      if (match != null) {
-        typed.add(group.getKey());
-      }
-    }
     final List<MatchedField> matchedFields = new ArrayList<>();
     final List<MatchEvidence> evidence = new ArrayList<>();
-    final List<MatchedField> synonymFields = new ArrayList<>();
-    final List<MatchEvidence> synonymEvidence = new ArrayList<>();
-    for (int i = 0; i < groups.size(); i++) {
-      final String name = groups.get(i).getKey();
-      ValueMatch match = found.get(i);
-      final boolean synonymOnly = match == null && !synonymStems.isEmpty() && !typed.contains(name);
-      if (synonymOnly) {
-        match = firstValue(source, groups.get(i).getValue(), true);
+    final Set<String> matchedNames = new HashSet<>();
+    for (Level level : Level.values()) {
+      if (level.synonym && synonymStems.isEmpty()) {
+        continue;
       }
-      if (match != null) {
-        (synonymOnly ? synonymFields : matchedFields)
-            .add(new MatchedField().setName(name).setValue(fragment(match.text(), match.start())));
-        if (includeExplain) {
-          (synonymOnly ? synonymEvidence : evidence)
-              .add(evidence(name, match.text(), match.start()));
+      final Set<String> levelNames = new HashSet<>();
+      for (Map.Entry<String, List<String>> group : groups) {
+        final String name = group.getKey();
+        if (matchedNames.contains(name)) {
+          continue;
+        }
+        final ValueMatch match = firstValue(source, group.getValue(), level);
+        if (match != null) {
+          levelNames.add(name);
+          matchedFields.add(
+              new MatchedField().setName(name).setValue(fragment(match.text(), match.start())));
+          if (includeExplain) {
+            evidence.add(evidence(name, match.text(), match.start()));
+          }
         }
       }
+      matchedNames.addAll(levelNames);
     }
-    matchedFields.addAll(synonymFields);
-    evidence.addAll(synonymEvidence);
     return new SearchHitMatches(matchedFields, evidence);
   }
 
-  /** The first value along {@code paths} that holds a typed word, or a synonym when asked. */
+  /** The first value along {@code paths} that matches at {@code level}. */
   @Nullable
   private ValueMatch firstValue(
       @Nonnull final Map<String, Object> source,
       @Nonnull final List<String> paths,
-      final boolean synonyms) {
+      @Nonnull final Level level) {
     for (String path : paths) {
       for (Object value : values(at(source, path))) {
         final String text = String.valueOf(value);
-        final int start = synonyms ? firstSynonymMatch(text) : firstMatch(text);
+        final int start = firstMatch(text, level);
         if (start >= 0) {
           return new ValueMatch(text, start);
         }
@@ -222,6 +220,27 @@ public final class MatchedFields {
   }
 
   private record ValueMatch(@Nonnull String text, int start) {}
+
+  /**
+   * How a value matched, best first. A camelCase word matches by its parts, as the index splits it,
+   * but a word the value holds as a word is better evidence of the name: a key such as
+   * DataEngineering must not hide the display name Data Engineering. Any typed word beats a
+   * synonym.
+   */
+  private enum Level {
+    TYPED_WORD(false, false),
+    TYPED_PART(false, true),
+    SYNONYM_WORD(true, false),
+    SYNONYM_PART(true, true);
+
+    private final boolean synonym;
+    private final boolean part;
+
+    Level(final boolean synonym, final boolean part) {
+      this.synonym = synonym;
+      this.part = part;
+    }
+  }
 
   /**
    * {@code names} reports a fetched path under another name. A nulled URN label is fetched from the
@@ -328,14 +347,15 @@ public final class MatchedFields {
   }
 
   /**
-   * Where the first word of a value that matches the query starts, or -1, read word by word so that
-   * a long value is scanned only up to its first match.
+   * Where the first word of a value that matches at {@code level} starts, or -1, read word by word
+   * so that a long value is scanned only up to its first match.
    */
-  private int firstMatch(@Nonnull final String text) {
+  private int firstMatch(@Nonnull final String text, @Nonnull final Level level) {
     final Matcher matcher = WORD.matcher(text);
     while (matcher.find()) {
-      for (String form : valueForms(matcher.group())) {
-        if (lastQueryForms.stream().anyMatch(form::startsWith) || queryStems.contains(stem(form))) {
+      final String word = matcher.group();
+      for (String form : level.part ? partForms(word) : forms(word)) {
+        if (level.synonym ? synonymStems.contains(stem(form)) : isTyped(form)) {
           return matcher.start();
         }
       }
@@ -343,17 +363,9 @@ public final class MatchedFields {
     return -1;
   }
 
-  /** Where the first word that is a synonym of a query word starts, or -1. */
-  private int firstSynonymMatch(@Nonnull final String text) {
-    final Matcher matcher = WORD.matcher(text);
-    while (matcher.find()) {
-      for (String form : valueForms(matcher.group())) {
-        if (synonymStems.contains(stem(form))) {
-          return matcher.start();
-        }
-      }
-    }
-    return -1;
+  /** Whether a form stems like a query word, or starts with the last one, as a phrase prefix. */
+  private boolean isTyped(@Nonnull final String form) {
+    return lastQueryForms.stream().anyMatch(form::startsWith) || queryStems.contains(stem(form));
   }
 
   /**
@@ -379,12 +391,22 @@ public final class MatchedFields {
 
   /**
    * The forms the index analyzers keep of one word of a stored value: those of the word and of each
-   * word inside it. The search analyzers do not split a word, so a query word has only {@link
-   * #forms}.
+   * word inside it.
    */
   @Nonnull
   private List<String> valueForms(@Nonnull final String word) {
     final List<String> forms = forms(word);
+    forms.addAll(partForms(word));
+    return forms;
+  }
+
+  /**
+   * The forms of the words inside one word of a stored value, as the index analyzers split it. The
+   * search analyzers do not split a word, so a query word has only {@link #forms}.
+   */
+  @Nonnull
+  private List<String> partForms(@Nonnull final String word) {
+    final List<String> forms = new ArrayList<>();
     for (String part : camelParts(word)) {
       for (String form : forms(part)) {
         if (!forms.contains(form)) {
