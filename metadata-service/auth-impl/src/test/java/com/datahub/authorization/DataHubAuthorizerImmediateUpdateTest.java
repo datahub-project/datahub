@@ -478,6 +478,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
 
     // Calls after close() do not throw; requests return a failed future.
     authorizer.invalidateCache();
+    authorizer.onPolicyChange(Set.of(urn("p1")));
     assertThrows(
         ExecutionException.class, () -> authorizer.requestLoad().get(10, TimeUnit.SECONDS));
     assertThrows(

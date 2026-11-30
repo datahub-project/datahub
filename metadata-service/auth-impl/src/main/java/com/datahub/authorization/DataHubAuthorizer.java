@@ -787,7 +787,7 @@ public class DataHubAuthorizer
    * recent-changes list. Never throws: the write it follows is already committed.
    */
   public void onPolicyChange(@Nonnull Collection<Urn> policyUrns) {
-    if (policyLoader == null || policyUrns.isEmpty()) {
+    if (policyLoader == null || policyUrns.isEmpty() || closed) {
       return;
     }
     if (policyChangeWaitMillis == 0) {
