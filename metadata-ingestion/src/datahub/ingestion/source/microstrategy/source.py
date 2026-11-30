@@ -72,6 +72,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_OBJECT_SUBTYPE_REPORT_GRID,
     MSTR_OBJECT_TYPE_FOLDER,
     MSTR_OBJECT_TYPE_REPORT,
+    MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES,
     MSTR_PERSONAL_FOLDER_NAMES,
     MSTR_PERSONAL_FOLDER_TYPES,
     MSTR_PREDEFINED_FOLDER_LABELS,
@@ -135,11 +136,12 @@ from datahub.ingestion.source.microstrategy.models import (
     is_personal_folder_object,
     metric_enrichment_from_expression,
     normalize_object_id,
+    object_cache_key,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.spill_cache import (
     SpillCache,
-    object_cache_key,
+    SpillConnection,
 )
 from datahub.ingestion.source.microstrategy.sqlglot_warnings import (
     suppress_sqlglot_warnings,
@@ -165,6 +167,7 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import ChartInfoClass, DashboardInfoClass
+from datahub.utilities.sentinels import Unset
 from datahub.utilities.urns.urn import guess_entity_type
 from datahub.utilities.urns.urn_iter import list_urns
 
@@ -185,6 +188,10 @@ _MODEL_TABLES_NON_RETRYABLE_STATUSES = frozenset({403, 501})
 
 class _ReportObjectUnavailable(Exception):
     pass
+
+
+def _searched_report_key(project_id: str, report_id: str) -> str:
+    return f"{object_cache_key(project_id, report_id)}:search"
 
 
 class _PredefinedFoldersUnavailable(Exception):
@@ -230,12 +237,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.config = config
         self.report = MicroStrategyReport()
         self.client = MicroStrategyClient(config, self.report)
-        self.mapper = MicroStrategyMapper(config, self.report)
+        # The caches of a project share one temporary SQLite file.
+        self._spill_connection = SpillConnection()
+        self.mapper = MicroStrategyMapper(config, self.report, self._spill_connection)
         self.lineage = self.mapper.lineage
-        memory_entries = MSTR_CACHE_MEMORY_ENTRIES
         # A failed fetch is cached as None and reused, except by the semantic model.
         self._metric_model_cache: SpillCache[Optional[Dict[str, object]]] = SpillCache(
-            memory_entries, compress=True
+            self._spill_connection,
+            str(MicroStrategyCache.METRIC_MODEL),
+            MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES,
+            compress=True,
         )
         self._model_document_unavailable_projects: Set[str] = set()
         self._model_tables_non_retryable_projects: Set[str] = set()
@@ -248,17 +259,27 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._personal_folder_cache: Dict[str, PersonalFolderResolution] = {}
         # Only found objects are shared; each lookup keeps its own failed keys,
         # because a dataset and a linked report fail and warn differently.
+        # Search results are kept under their own keys and only used for
+        # linked reports: their payload is not the object endpoint's.
         self._report_object_cache: SpillCache[MicroStrategyObject] = SpillCache(
-            memory_entries
+            self._spill_connection,
+            str(MicroStrategyCache.REPORT_OBJECT),
+            MSTR_CACHE_MEMORY_ENTRIES,
         )
         self._failed_dataset_object_keys: Set[str] = set()
         self._failed_linked_report_keys: Set[str] = set()
         # A failed read is cached, so a shared report is not executed again.
         self._report_sql_cache: SpillCache[Optional[str]] = SpillCache(
-            memory_entries, compress=True
+            self._spill_connection,
+            str(MicroStrategyCache.REPORT_SQL),
+            MSTR_CACHE_MEMORY_ENTRIES,
+            compress=True,
         )
         self._report_v2_payload_cache: SpillCache[Dict[str, object]] = SpillCache(
-            memory_entries, compress=True
+            self._spill_connection,
+            str(MicroStrategyCache.REPORT_DEFINITION),
+            MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES,
+            compress=True,
         )
         # Released twice per project; both must count as one reset.
         self._report_caches_released = False
@@ -267,7 +288,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # every definition endpoint failed for it.
         self._report_derived_metric_cache: SpillCache[
             Optional[List[ReportDerivedMetric]]
-        ] = SpillCache(memory_entries, compress=True)
+        ] = SpillCache(
+            self._spill_connection,
+            str(MicroStrategyCache.REPORT_DERIVED_METRIC),
+            MSTR_CACHE_MEMORY_ENTRIES,
+            compress=True,
+        )
         # Projects already warned about the Modeling report definition
         # endpoint failing (one structured warning per project, not per
         # report), and projects whose v2 payload shape was already logged.
@@ -469,6 +495,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._report_sql_cache,
             self._report_v2_payload_cache,
             self._report_derived_metric_cache,
+            self._spill_connection,
         ]
 
     def _release_report_caches(self) -> None:
@@ -476,16 +503,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if self._report_caches_released:
             return
         self._report_caches_released = True
-        self._report_sql_cache.reset(self.report, MicroStrategyCache.REPORT_SQL)
-        self._report_object_cache.reset(self.report, MicroStrategyCache.REPORT_OBJECT)
+        self._report_sql_cache.reset()
+        self._report_object_cache.reset()
         self._failed_dataset_object_keys.clear()
         self._failed_linked_report_keys.clear()
-        self._report_derived_metric_cache.reset(
-            self.report, MicroStrategyCache.REPORT_DERIVED_METRIC
-        )
-        self._report_v2_payload_cache.reset(
-            self.report, MicroStrategyCache.REPORT_DEFINITION
-        )
+        self._report_derived_metric_cache.reset()
+        self._report_v2_payload_cache.reset()
         self._report_datasets.clear()
         self.lineage.reset_project_caches()
 
@@ -495,7 +518,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
         self._project_caches_released = True
         self._release_report_caches()
-        self._metric_model_cache.reset(self.report, MicroStrategyCache.METRIC_MODEL)
+        self._metric_model_cache.reset()
+        self._spill_connection.close()
         self.report.cache_project_resets += 1
 
     def _emit_chapter_page_structured_property_definitions(
@@ -1813,9 +1837,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         dataset_object = entry.report_object
         if dataset_object is None and cached_only:
             # The session is gone, so a lookup would only fail again.
-            dataset_object = self._report_object_cache.get(
+            cached_object = self._report_object_cache.get(
                 object_cache_key(project_id, dataset.id)
             )
+            dataset_object = None if isinstance(cached_object, Unset) else cached_object
         elif dataset_object is None:
             dataset_object = self._dataset_object_info(project_id, dataset.id)
         fallback_key = (
@@ -2337,9 +2362,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _remember_searched_report(
         self, project_id: str, report_object: MicroStrategyObject
     ) -> None:
-        # A search result carries what an object lookup returns, so it also covers a failed one.
+        # A linked report needs only what a search result carries, so it can
+        # use one instead of a lookup, including a lookup that failed.
         self._report_object_cache.put(
-            object_cache_key(project_id, report_object.id), report_object
+            _searched_report_key(project_id, report_object.id), report_object
         )
 
     def _process_linked_reports(
@@ -2781,9 +2807,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return None
 
         # Last reader, so a miss is fetched without being cached.
-        response = self._report_v2_payload_cache.get(
+        cached = self._report_v2_payload_cache.get(
             object_cache_key(project_id, report_object.id)
         )
+        response = None if isinstance(cached, Unset) else cached
         try:
             if response is None:
                 response = self.client.get_report_definition(
@@ -3259,13 +3286,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 self.report.report_document_dataset_sql_view_reused()
                 continue
             cache_key = object_cache_key(project_id, dataset.id)
-            cached = self._report_sql_cache.get_entry(cache_key)
-            if cached.found:
+            cached = self._report_sql_cache.get(cache_key)
+            if not isinstance(cached, Unset):
                 # Dataset URNs are document-scoped but the report's SQL is
                 # not, so a report shared by many documents is read once and
                 # its lineage attached to each; a remembered failure is not
                 # retried and not counted again.
-                sql_statement = cached.value
+                sql_statement = cached
                 self.report.report_document_dataset_sql_view_reused()
             else:
                 if self._execution_limit_reached(project_id):
@@ -3411,10 +3438,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # A dashboard already settled this report's lineage.
             return True
         cache_key = object_cache_key(project_id, report_object.id)
-        cached = self._report_sql_cache.get_entry(cache_key)
-        if cached.found:
+        cached = self._report_sql_cache.get(cache_key)
+        if not isinstance(cached, Unset):
             # Already read this run as the dataset of a document.
-            sql_statement = cached.value
+            sql_statement = cached
         else:
             if self._execution_limit_reached(project_id):
                 return False
@@ -3647,6 +3674,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _linked_report_object(
         self, project_id: str, report_id: str
     ) -> Optional[MicroStrategyObject]:
+        searched = self._report_object_cache.get(
+            _searched_report_key(project_id, report_id)
+        )
+        if not isinstance(searched, Unset):
+            return searched
         return self._report_object(
             project_id,
             report_id,
@@ -3663,7 +3695,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Optional[MicroStrategyObject]:
         cache_key = object_cache_key(project_id, object_id)
         cached = self._report_object_cache.get(cache_key)
-        if cached is not None:
+        if not isinstance(cached, Unset):
             return cached
         if cache_key in failed_keys:
             return None
