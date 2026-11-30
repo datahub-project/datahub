@@ -3732,6 +3732,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 object_type=object_type,
             )
         except MicroStrategyAPIError as error:
+            self._note_failure(project_id, dashboard.id, error)
             self.report.warning(
                 title="Failed to Fetch Dashboard Dependencies",
                 message=(
@@ -5099,6 +5100,24 @@ class _LazyProjectLineage:
         )
 
 
+def _enrichment_ids(dataset: DatasetObject) -> List[str]:
+    # The dataset's report definition and its metrics' models.
+    return [
+        dataset.id,
+        *(
+            str(metric.get("id") or "")
+            for metric in _metric_items(dataset.available_objects)
+        ),
+    ]
+
+
+def _is_transient_failure(error: Optional[Exception]) -> bool:
+    # A timeout or dropped connection reaches callers without a status code.
+    return isinstance(error, MicroStrategyAPIError) and (
+        error.status_code is None or error.status_code in _TRANSIENT_FAILURE_STATUSES
+    )
+
+
 def _metric_items(available_objects: Dict[str, object]) -> Iterable[Dict[str, object]]:
     metrics = available_objects.get("metrics")
     if isinstance(metrics, list):
@@ -5134,24 +5153,6 @@ def _recording_urns(
 def _mark_incomplete(checkpoint: Optional[CheckpointDraft]) -> None:
     if checkpoint is not None:
         checkpoint.mark_incomplete()
-
-
-def _enrichment_ids(dataset: DatasetObject) -> List[str]:
-    # The dataset's report definition and its metrics' models.
-    return [
-        dataset.id,
-        *(
-            str(metric.get("id") or "")
-            for metric in _metric_items(dataset.available_objects)
-        ),
-    ]
-
-
-def _is_transient_failure(error: Optional[Exception]) -> bool:
-    # A timeout or dropped connection reaches callers without a status code.
-    return isinstance(error, MicroStrategyAPIError) and (
-        error.status_code is None or error.status_code in _TRANSIENT_FAILURE_STATUSES
-    )
 
 
 def _checkpoint_urns(workunit: MetadataWorkUnit) -> Iterable[str]:
