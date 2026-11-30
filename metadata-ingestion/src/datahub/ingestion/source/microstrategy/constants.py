@@ -131,6 +131,8 @@ MSTR_AVAILABLE_OBJECTS_ATTRIBUTES = "attributes"
 # Stamped on emitted properties so a skip is trusted only if DataHub still has it.
 MSTR_PROP_FINGERPRINT = "microstrategyFingerprint"
 ENTITY_CHECK_BATCH_SIZE = 100
+# Headroom for bz2 framing when estimating a checkpoint's encoded size.
+MSTR_STATE_SIZE_PROBE_MARGIN_BYTES = 64 * 1024
 MSTR_UNCHANGED_OBJECTS_JOB_ID = "microstrategy_unchanged_objects"
 # Config fields that change how a run reads, not what it emits.
 FINGERPRINT_EXCLUDED_CONFIG_FIELDS: FrozenSet[str] = frozenset(

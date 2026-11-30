@@ -1,4 +1,3 @@
-import threading
 from typing import Callable, Dict, List, Optional, TypeVar, Union
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -6,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_STATE_SIZE_PROBE_MARGIN_BYTES,
     MSTR_UNCHANGED_OBJECTS_JOB_ID,
     MicroStrategyReadOutcome,
     UsageTargetKind,
@@ -47,6 +47,8 @@ class ObjectCheckpoint(BaseModel):
 
 class ReportDatasetCheckpoint(BaseModel):
     fingerprint: Optional[str] = None
+    # The dataset whose properties carry the fingerprint.
+    stamped_urn: Optional[str] = None
     urns: List[str] = Field(default_factory=list)
     usage_targets: List[RecordedUsageTarget] = Field(default_factory=list)
     # Normalized ids of the dashboards whose definitions built the dataset.
@@ -110,8 +112,6 @@ class MicroStrategyStateHandler(
         self.pipeline_name = pipeline_name
         self.run_id = run_id
         self._job_id = JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
-        # Change checks may run on worker threads.
-        self._lock = threading.RLock()
         self.state_provider.register_stateful_ingestion_usecase_handler(self)
 
     @property
@@ -119,21 +119,27 @@ class MicroStrategyStateHandler(
         return self._job_id
 
     def is_checkpointing_enabled(self) -> bool:
-        # Also kept for stale removal, so a failed read keeps its last entities.
         return (
-            self.stale_job_id is not None or self.config.skip_unchanged_objects
-        ) and self.state_provider.is_stateful_ingestion_configured()
+            self.config.skip_unchanged_objects
+            and self.state_provider.is_stateful_ingestion_configured()
+        )
 
     def is_too_large(self) -> bool:
         stateful = self.state_provider.stateful_ingestion_config
         current = self._current()
         if current is None or stateful is None:
             return False
+        # bz2 never grows JSON by more than a little and base85 adds a quarter,
+        # so a state well under the cap skips the level-9 compression probe.
+        json_size = len(current.state.model_dump_json())
+        if json_size * 5 // 4 + MSTR_STATE_SIZE_PROBE_MARGIN_BYTES < (
+            stateful.max_checkpoint_state_size
+        ):
+            return False
         try:
-            with self._lock:
-                current.state.to_bytes(
-                    max_allowed_state_size=stateful.max_checkpoint_state_size
-                )
+            current.state.to_bytes(
+                max_allowed_state_size=stateful.max_checkpoint_state_size
+            )
         except ValueError:
             return True
         return False
@@ -196,13 +202,12 @@ class MicroStrategyStateHandler(
         last = self._trusted_last()
         if current is None or last is None:
             return
-        with self._lock:
-            for key, entry in last.dashboards.items():
-                current.state.dashboards.setdefault(key, entry)
-            for key, entry in last.reports.items():
-                current.state.reports.setdefault(key, entry)
-            for key, dataset in last.report_datasets.items():
-                current.state.report_datasets.setdefault(key, dataset)
+        for key, entry in last.dashboards.items():
+            current.state.dashboards.setdefault(key, entry)
+        for key, entry in last.reports.items():
+            current.state.reports.setdefault(key, entry)
+        for key, dataset in last.report_datasets.items():
+            current.state.report_datasets.setdefault(key, dataset)
 
     def _previous(
         self, section: _Section[_Entry], project_id: str, object_id: str
@@ -227,31 +232,26 @@ class MicroStrategyStateHandler(
     ) -> None:
         current = self._current()
         if current is not None:
-            with self._lock:
-                section(current.state)[object_cache_key(project_id, object_id)] = (
-                    checkpoint
-                )
+            section(current.state)[object_cache_key(project_id, object_id)] = checkpoint
 
     def _current(self) -> Optional[Checkpoint[MicroStrategyCheckpointState]]:
         if not self.is_checkpointing_enabled():
             return None
-        with self._lock:
-            return self.state_provider.get_current_checkpoint(self.job_id)
+        return self.state_provider.get_current_checkpoint(self.job_id)
 
     def _trusted_last(self) -> Optional[MicroStrategyCheckpointState]:
         if not self.is_checkpointing_enabled():
             return None
-        with self._lock:
-            last = self.state_provider.get_last_checkpoint(
-                self.job_id, MicroStrategyCheckpointState
+        last = self.state_provider.get_last_checkpoint(
+            self.job_id, MicroStrategyCheckpointState
+        )
+        stale = (
+            self.state_provider.get_last_checkpoint(
+                self.stale_job_id, GenericCheckpointState
             )
-            stale = (
-                self.state_provider.get_last_checkpoint(
-                    self.stale_job_id, GenericCheckpointState
-                )
-                if self.stale_job_id
-                else None
-            )
+            if self.stale_job_id
+            else None
+        )
         return self._trusted(last, stale)
 
     def _trusted(

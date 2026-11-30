@@ -9,7 +9,6 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy.checkpoint_state import (
-    MicroStrategyCheckpointState,
     MicroStrategyStateHandler,
 )
 from datahub.ingestion.source.microstrategy.client import (
@@ -435,15 +434,20 @@ class _DataHub:
     def get_entities(
         self, _entity_name: str, urns: List[str], aspects: List[str]
     ) -> Dict[str, Dict[str, Tuple[_Aspect, None]]]:
-        assert aspects == [StatusClass.ASPECT_NAME]
+        assert aspects[0] == StatusClass.ASPECT_NAME
         found: Dict[str, Dict[str, Tuple[_Aspect, None]]] = {}
         for urn in urns:
             status = self.aspects.get((urn, StatusClass.ASPECT_NAME))
             if isinstance(status, StatusClass):
                 removed = status.removed or urn in self.soft_deleted
-                found[urn] = {
+                entity: Dict[str, Tuple[_Aspect, None]] = {
                     StatusClass.ASPECT_NAME: (StatusClass(removed=removed), None)
                 }
+                for name in aspects[1:]:
+                    aspect = self.aspects.get((urn, name))
+                    if aspect is not None:
+                        entity[name] = (aspect, None)
+                found[urn] = entity
         return found
 
     def write(self, workunits: List[MetadataWorkUnit]) -> None:
@@ -537,6 +541,28 @@ def _first_run(graph: MagicMock, **overrides: object) -> _FirstRun:
     server.definition_reads.clear()
     server.report_definition_reads.clear()
     return _FirstRun(server=server, datahub=datahub, source=first.source)
+
+
+@pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
+def test_unchanged_reports_are_skipped_without_report_definitions(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    dataset_identity: str,
+) -> None:
+    options: Dict[str, object] = {
+        "extract_report_definitions": False,
+        "dataset_identity": dataset_identity,
+    }
+    first = _first_run(mock_datahub_graph, **options)
+
+    second = _run(mock_datahub_graph, first.server, "run-2", **options)
+
+    report = second.source.report
+    assert first.server.report_definition_reads == []
+    if dataset_identity == "per_report":
+        assert report.report_datasets_skipped_unchanged > 0
+    else:
+        assert report.reports_skipped_unchanged == 1
+    assert _stale_urns(second.source) == _stale_urns(first.source)
 
 
 def test_unchanged_objects_are_skipped_and_kept(
@@ -969,7 +995,7 @@ def test_default_run_does_not_stamp_or_checkpoint() -> None:
 
 
 @pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
-def test_stale_removal_without_skipping_does_not_stamp(
+def test_stale_removal_without_skipping_writes_no_object_state(
     mock_datahub_graph: MagicMock,  # noqa: F811
     dataset_identity: str,
 ) -> None:
@@ -984,13 +1010,12 @@ def test_stale_removal_without_skipping_does_not_stamp(
     )
 
     assert _stamped_urns(run.workunits) == []
-    # Still checkpointed, so a failed read keeps its last entities.
-    current = run.source.state_provider.get_current_checkpoint(
-        run.source._object_state.job_id
+    assert (
+        run.source.state_provider.get_current_checkpoint(
+            run.source._object_state.job_id
+        )
+        is None
     )
-    assert current is not None
-    assert isinstance(current.state, MicroStrategyCheckpointState)
-    assert current.state.dashboards
 
 
 def test_fingerprint_excluded_fields_are_config_fields() -> None:

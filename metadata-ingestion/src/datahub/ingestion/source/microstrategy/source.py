@@ -351,6 +351,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._change_detector = MicroStrategyChangeDetector(self.config)
         # Per-project skip_unchanged_objects state, keyed by normalized id.
         self._dashboard_candidates: Dict[str, MicroStrategyObject] = {}
+        # Normalized dashboard id -> its position in the search results.
+        self._dashboard_search_order: Dict[str, int] = {}
         self._read_dashboards: Set[str] = set()
         self._dashboard_fingerprints: Dict[str, str] = {}
         self._report_plan: Optional[ReportDatasetPlan] = None
@@ -858,10 +860,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _order_by_search(self, entry: "_ReportDatasetEntry") -> "_ReportDatasetEntry":
         # Restore search order so the fallback dashboard matches a full run.
-        order = {
-            dashboard_id: index
-            for index, dashboard_id in enumerate(self._dashboard_candidates)
-        }
+        order = self._dashboard_search_order
         dashboard_ids = sorted(
             entry.dashboard_ids,
             key=lambda dashboard_id: order.get(
@@ -884,6 +883,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._report_caches_released = False
         self._project_caches_released = False
         self._dashboard_candidates = {}
+        self._dashboard_search_order = {}
         self._read_dashboards = set()
         self._dashboard_fingerprints = {}
         self._report_plan = None
@@ -912,14 +912,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> None:
         if not self._skips_unchanged():
             return
+        model_lineage = (
+            self.config.extract_lineage and self.config.extract_model_lineage
+        )
         self._change_detector.init_project(
             project_id,
             source_warehouses,
             self._predefined_folders(project_id),
-            # Model lineage of every object comes from these project-wide rows.
-            lineage_context.model_tables
-            if self.config.extract_lineage and self.config.extract_model_lineage
-            else None,
+            # Model lineage of every object comes from these project-wide rows,
+            # read when the first fingerprint is computed.
+            lambda: lineage_context.model_tables if model_lineage else None,
         )
         if self.config.per_report and not self.config.extract_dashboards:
             self._report_plan = self._start_report_plan(project_id, [], {})
@@ -1233,22 +1235,32 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             normalize_object_id(dashboard_object.id): dashboard_object
             for dashboard_object in candidates
         }
+        self._dashboard_search_order = {
+            dashboard_id: index
+            for index, dashboard_id in enumerate(self._dashboard_candidates)
+        }
         previous_checkpoints = {
             dashboard_id: self._object_state.previous_dashboard(
                 project.id, dashboard_object.id
             )
             for dashboard_id, dashboard_object in self._dashboard_candidates.items()
         }
-        decisions = {
-            dashboard_id: self._evaluate_object(
+        decisions: Dict[str, ChangeCheckResult] = {}
+        for dashboard_id, dashboard_object in self._dashboard_candidates.items():
+            decisions[dashboard_id] = self._evaluate_object(
                 project,
                 dashboard_object,
                 previous_checkpoints[dashboard_id],
                 self.mapper.dashboard_urn,
                 DashboardInfoClass,
             )
-            for dashboard_id, dashboard_object in self._dashboard_candidates.items()
-        }
+            if len(decisions) % MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS == 0:
+                logger.info(
+                    "MicroStrategy change checks: %d/%d dashboards in project %s",
+                    len(decisions),
+                    len(self._dashboard_candidates),
+                    project.id,
+                )
         to_read = {
             dashboard_id
             for dashboard_id, decision in decisions.items()
@@ -1861,6 +1873,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     self._object_state.previous_report_dataset(project_id, dataset.id),
                 )
             elif self._skips_unchanged():
+                checkpoint.stamped_urn = self.lineage.report_dataset_urn(
+                    project_id, dataset
+                )
                 checkpoint.fingerprint = (
                     self._change_detector.report_dataset_fingerprint(
                         project_id,
@@ -2508,7 +2523,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         report_definition = self._fetch_report_definition(project_id, report_object)
         if report_definition is None:
-            _mark_incomplete(checkpoint)
+            # Not requested is a complete read; a failed fetch is not.
+            if self.config.extract_report_definitions:
+                _mark_incomplete(checkpoint)
             report_definition = ReportDefinition.from_search_result(report_object)
         source_dataset = self._report_source_dataset(
             report_object,
@@ -2572,7 +2589,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # Only a definition the API returned: the search-result fallback carries
         # prompt and filter values that were never read.
         report_definition = self._fetch_report_definition(project_id, report_object)
-        complete = report_definition is not None
+        complete = (
+            report_definition is not None or not self.config.extract_report_definitions
+        )
         entry = self._register_report_dataset(
             project_id, report_object, report_definition
         )

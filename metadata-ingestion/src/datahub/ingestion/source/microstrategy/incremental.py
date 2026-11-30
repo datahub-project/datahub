@@ -13,7 +13,7 @@ from typing import (
     Union,
 )
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from datahub._version import __version__
 from datahub.ingestion.graph.client import DataHubGraph
@@ -42,7 +42,6 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     StatusClass,
 )
-from datahub.metadata.urns import DatasetUrn
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
@@ -73,20 +72,24 @@ class ReportDatasetPlan(BaseModel):
     unchanged: Set[str]
     dirty: Set[str] = Field(default_factory=set)
     reports_in_pass: Set[str] = Field(default_factory=set)
+    # Report id -> allowed dashboards that embedded it last run.
+    _embedders: Dict[str, Set[str]] = PrivateAttr(default_factory=dict)
+
+    def model_post_init(self, __context: object) -> None:
+        candidates = set(self.candidates)
+        for dashboard_id, previous in self.previous_dashboards.items():
+            if dashboard_id in candidates:
+                for dependency_id in previous.dependency_ids:
+                    self._embedders.setdefault(
+                        normalize_object_id(dependency_id), set()
+                    ).add(dashboard_id)
+        for report_id, previous_report in self.previous_reports.items():
+            self._embedders.setdefault(report_id, set()).update(
+                candidates.intersection(previous_report.dashboard_ids)
+            )
 
     def embedders(self, report_id: str) -> Set[str]:
-        candidates = set(self.candidates)
-        found = {
-            dashboard_id
-            for dashboard_id, previous in self.previous_dashboards.items()
-            if dashboard_id in candidates
-            and report_id
-            in {normalize_object_id(dep) for dep in previous.dependency_ids}
-        }
-        previous_report = self.previous_reports.get(report_id)
-        if previous_report is not None:
-            found.update(candidates.intersection(previous_report.dashboard_ids))
-        return found
+        return self._embedders.get(report_id, set())
 
     def mark_reports_of_changed_dashboards(self) -> None:
         for report_id, previous in self.previous_reports.items():
@@ -155,38 +158,54 @@ def object_signature(
     }
 
 
-def entities_present(graph: DataHubGraph, urns: Sequence[str]) -> bool:
-    # Also catches entities the sink failed to write.
+class _Stamp(BaseModel):
+    urn: str
+    aspect_class: StampedAspect
+    fingerprint: str
+
+
+def stamped_and_present(
+    graph: DataHubGraph, urns: Sequence[str], stamp: _Stamp
+) -> bool:
+    """Whether DataHub holds the stamped fingerprint and every entity is live.
+
+    The stamp is read in the same request as its entity's status. Status also
+    catches entities the sink failed to write."""
     by_type: Dict[str, List[str]] = {}
-    for urn in urns:
+    for urn in [stamp.urn, *urns]:
         entity_type = guess_entity_type(urn)
         if entity_type not in SHARED_REFERENCE_ENTITY_TYPES:
-            by_type.setdefault(entity_type, []).append(urn)
+            typed = by_type.setdefault(entity_type, [])
+            if urn not in typed:
+                typed.append(urn)
+    stamp_type = guess_entity_type(stamp.urn)
     for entity_type, typed_urns in by_type.items():
+        aspects = [StatusClass.ASPECT_NAME]
+        if entity_type == stamp_type:
+            aspects.append(stamp.aspect_class.ASPECT_NAME)
         for start in range(0, len(typed_urns), ENTITY_CHECK_BATCH_SIZE):
             batch = typed_urns[start : start + ENTITY_CHECK_BATCH_SIZE]
-            entities = graph.get_entities(
-                entity_type, batch, aspects=[StatusClass.ASPECT_NAME]
-            )
+            entities = graph.get_entities(entity_type, batch, aspects=aspects)
             for urn in batch:
-                status = entities.get(urn, {}).get(StatusClass.ASPECT_NAME)
+                found = entities.get(urn, {})
+                status = found.get(StatusClass.ASPECT_NAME)
                 if (
                     status is None
                     or not isinstance(status[0], StatusClass)
                     or status[0].removed
                 ):
                     return False
+                if urn == stamp.urn and not _carries(found, stamp):
+                    return False
     return True
 
 
-def _stamped_in_datahub(
-    graph: DataHubGraph, urn: str, aspect_class: StampedAspect, fingerprint: str
-) -> bool:
-    aspect = graph.get_aspect(urn, aspect_class)
-    return (
-        aspect is not None
-        and (aspect.customProperties or {}).get(MSTR_PROP_FINGERPRINT) == fingerprint
-    )
+def _carries(found: Mapping[str, object], stamp: _Stamp) -> bool:
+    stamped = found.get(stamp.aspect_class.ASPECT_NAME)
+    if not isinstance(stamped, tuple) or not isinstance(stamped[0], stamp.aspect_class):
+        return False
+    properties = stamped[0].customProperties or {}
+    return properties.get(MSTR_PROP_FINGERPRINT) == stamp.fingerprint
 
 
 def _rows_digest(rows: Optional[Sequence[Mapping[str, object]]]) -> Optional[str]:
@@ -199,21 +218,32 @@ def _rows_digest(rows: Optional[Sequence[Mapping[str, object]]]) -> Optional[str
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-# The evaluate methods only read, so they are safe on worker threads.
 class MicroStrategyChangeDetector:
     def __init__(self, config: MicroStrategyConfig) -> None:
         self.config = config
         self._salts: Dict[str, str] = {}
+        self._salt_inputs: Dict[str, Callable[[], str]] = {}
 
     def init_project(
         self,
         project_id: str,
         source_warehouses: Sequence[Datasource],
         predefined_folders: PredefinedFolderResolution,
-        model_tables: Optional[Sequence[Mapping[str, object]]],
+        model_tables: Callable[[], Optional[Sequence[Mapping[str, object]]]],
     ) -> None:
+        self._salts.pop(project_id, None)
+        self._salt_inputs[project_id] = lambda: self._salt(
+            source_warehouses, predefined_folders, model_tables()
+        )
+
+    def _salt(
+        self,
+        source_warehouses: Sequence[Datasource],
+        predefined_folders: PredefinedFolderResolution,
+        model_tables: Optional[Sequence[Mapping[str, object]]],
+    ) -> str:
         # Anything shaping every object's output re-reads the whole project.
-        self._salts[project_id] = json.dumps(
+        return json.dumps(
             {
                 "version": __version__,
                 "config": self.config.model_dump(
@@ -238,7 +268,12 @@ class MicroStrategyChangeDetector:
         )
 
     def _fingerprint(self, project_id: str, payload: Mapping[str, object]) -> str:
-        salt = self._salts[project_id]
+        # Computed on first use: a project whose objects need no fingerprint
+        # never pays for the project-wide model tables.
+        salt = self._salts.get(project_id)
+        if salt is None:
+            salt = self._salt_inputs[project_id]()
+            self._salts[project_id] = salt
         body = json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha256(f"{salt}|{body}".encode("utf-8")).hexdigest()
 
@@ -306,15 +341,14 @@ class MicroStrategyChangeDetector:
                 project_id, mstr_object, folder_path, previous.dependency_ids, lookup
             )
             # Checkpoints are committed even when the sink failed.
-            return (
-                fingerprint == previous_fingerprint
-                and _stamped_in_datahub(
-                    graph,
-                    stamped_urn(project_id, mstr_object.id),
-                    stamped_aspect,
-                    fingerprint,
-                )
-                and entities_present(graph, previous.urns)
+            return fingerprint == previous_fingerprint and stamped_and_present(
+                graph,
+                previous.urns,
+                _Stamp(
+                    urn=stamped_urn(project_id, mstr_object.id),
+                    aspect_class=stamped_aspect,
+                    fingerprint=fingerprint,
+                ),
             )
 
         return _checked(project_id, mstr_object.id, unchanged)
@@ -328,20 +362,15 @@ class MicroStrategyChangeDetector:
         lookup_report_object: ObjectLookup,
         graph: Optional[DataHubGraph],
     ) -> ChangeCheckResult:
-        if not previous.urns or previous.fingerprint is None or graph is None:
+        stamped_urn = previous.stamped_urn
+        if (
+            not previous.urns
+            or previous.fingerprint is None
+            or stamped_urn is None
+            or graph is None
+        ):
             return ChangeCheckResult(unchanged=False)
         previous_fingerprint = previous.fingerprint
-        dataset_urn = next(
-            (
-                urn
-                for urn in previous.urns
-                if guess_entity_type(urn) == DatasetUrn.ENTITY_TYPE
-            ),
-            None,
-        )
-        if dataset_urn is None:
-            return ChangeCheckResult(unchanged=False)
-        stamped_urn = dataset_urn
 
         def unchanged() -> bool:
             fingerprint = self.report_dataset_fingerprint(
@@ -350,12 +379,14 @@ class MicroStrategyChangeDetector:
                 dashboard_fingerprints,
                 previous.from_report_pass,
             )
-            return (
-                fingerprint == previous_fingerprint
-                and _stamped_in_datahub(
-                    graph, stamped_urn, DatasetPropertiesClass, fingerprint
-                )
-                and entities_present(graph, previous.urns)
+            return fingerprint == previous_fingerprint and stamped_and_present(
+                graph,
+                previous.urns,
+                _Stamp(
+                    urn=stamped_urn,
+                    aspect_class=DatasetPropertiesClass,
+                    fingerprint=fingerprint,
+                ),
             )
 
         return _checked(project_id, report_id, unchanged)
