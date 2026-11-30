@@ -1455,3 +1455,20 @@ def test_relogin_does_not_hold_the_auth_lock(monkeypatch: MonkeyPatch) -> None:
 
     assert client._reauthenticate_or_die("GET", "/api/projects", False, None)
     assert lock_free_during_login == [True]
+
+
+def test_second_401_waits_for_a_relogin_still_storing_its_token() -> None:
+    client, _ = _make_client()
+    client.session.headers["X-MSTR-AuthToken"] = "token-1"
+    # Another worker is mid re-login: it has a new session but not stored it.
+    client._relogin_lock.acquire()
+
+    def finish_relogin() -> None:
+        client.session.headers["X-MSTR-AuthToken"] = "token-2"
+        client._relogin_lock.release()
+
+    threading.Timer(0.1, finish_relogin).start()
+
+    # Already re-logged in once, but the 401 was for the token being replaced.
+    assert not client._reauthenticate_or_die("GET", "/a", True, "token-1")
+    assert not client._auth_dead.is_set()
