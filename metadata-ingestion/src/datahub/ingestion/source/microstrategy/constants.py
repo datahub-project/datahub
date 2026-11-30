@@ -344,9 +344,9 @@ MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE = re.compile(
 # The same commentary glued to the end of the last SQL pass (the statement
 # splitter only breaks before a new SQL keyword), where it makes sqlglot read
 # the whole statement as unparseable and return no tables. The closing bracket
-# ends a line, either on its own or after the last step.
+# ends a line, either on its own or after the last step, with any line ending.
 MSTR_ENGINE_COMMENTARY_RE = re.compile(
-    r"^[ \t]*\[Analytical engine calculation steps:.*?\][ \t]*$",
+    r"^[ \t]*\[Analytical engine calculation steps:.*?\][ \t]*(?=\r|\n|\Z)",
     re.IGNORECASE | re.DOTALL | re.MULTILINE,
 )
 # Captures the target name of a CREATE ... TABLE statement, tolerating any

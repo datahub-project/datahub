@@ -480,8 +480,13 @@ def test_warehouse_lineage_reports_error_carried_in_parse_result() -> None:
 
 @pytest.mark.parametrize(
     "closer",
-    ["\t1.  Perform cross-tabbing\n]\n", "\t1.  Perform cross-tabbing]\n"],
-    ids=["own_line", "after_last_step"],
+    [
+        "\t1.  Perform cross-tabbing\n]\n",
+        "\t1.  Perform cross-tabbing]\n",
+        "\t1.  Perform cross-tabbing\r\n]\r\n",
+        "\t1.  Perform cross-tabbing]\r",
+    ],
+    ids=["own_line", "after_last_step", "crlf", "cr"],
 )
 def test_engine_commentary_after_the_last_pass_does_not_hide_its_tables(
     closer: str,
