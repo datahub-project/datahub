@@ -1432,3 +1432,21 @@ def test_get_dossier_visualization_keeps_the_limit_when_the_retry_also_fails(
     client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
 
     assert calls == [{"limit": 0}, None, {"limit": 0}]
+
+
+def test_retry_backoff_wakes_when_another_worker_loses_auth(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda **_: StatusResponse(503, headers={"Retry-After": "60"}),
+    )
+    threading.Timer(0.1, client._auth_dead.set).start()
+
+    started = time.monotonic()
+    with pytest.raises(MicroStrategyAuthError):
+        client._request("GET", "/api/projects")
+
+    assert time.monotonic() - started < 5
