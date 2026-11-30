@@ -21,6 +21,7 @@ from datahub.ingestion.source.unity.proxy_types import (
 )
 from datahub.ingestion.source.unity.source import UnityCatalogSource
 from datahub.metadata.schema_classes import (
+    BrowsePathsV2Class,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
     SemanticModelInfoClass,
@@ -254,6 +255,43 @@ def test_joins_become_relationships_with_key_fields(
         ("source", ("customer_id",), "customer", ("id",)),
         ("customer", ("nation_key",), "nation", ("nation_key",)),
     }
+
+
+def test_compound_join_condition_becomes_one_relationship(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id AND customer.region = source.region
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+    )
+    (model_info,) = _aspects(workunits, SemanticModelInfoClass).values()
+    assert isinstance(model_info, SemanticModelInfoClass)
+    assert [
+        (r.from_, r.fromColumns, r.to, r.toColumns)
+        for r in model_info.relationships or []
+    ] == [("source", ["customer_id", "region"], "customer", ["id", "region"])]
+
+
+def test_logical_dataset_browse_path_stops_at_semantic_model(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(source, STAR_SCHEMA)
+    browse_paths = _aspects(workunits, BrowsePathsV2Class)
+    (model_urn,) = _aspects(workunits, SemanticModelInfoClass)
+    for alias in ("source", "customer", "nation"):
+        aspect = browse_paths[_dataset(alias)]
+        assert isinstance(aspect, BrowsePathsV2Class)
+        assert aspect.path[-1].urn == model_urn
 
 
 def test_unqualified_join_condition_is_not_guessed(

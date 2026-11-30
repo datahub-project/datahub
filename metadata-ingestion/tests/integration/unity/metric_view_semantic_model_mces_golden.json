@@ -634,10 +634,6 @@
                 {
                     "id": "revenue_metrics",
                     "urn": "urn:li:semanticModel:(urn:li:dataPlatform:databricks,metric_catalog.analytics,revenue_metrics)"
-                },
-                {
-                    "id": "source",
-                    "urn": "urn:li:dataset:(urn:li:dataPlatform:databricks,metric_catalog.analytics.revenue_metrics.source,PROD)"
                 }
             ]
         }
@@ -845,10 +841,6 @@
                 {
                     "id": "revenue_metrics",
                     "urn": "urn:li:semanticModel:(urn:li:dataPlatform:databricks,metric_catalog.analytics,revenue_metrics)"
-                },
-                {
-                    "id": "customer",
-                    "urn": "urn:li:dataset:(urn:li:dataPlatform:databricks,metric_catalog.analytics.revenue_metrics.customer,PROD)"
                 }
             ]
         }

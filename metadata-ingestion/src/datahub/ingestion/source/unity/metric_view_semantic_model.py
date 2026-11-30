@@ -720,17 +720,7 @@ class UnityMetricViewSemanticModelMapper:
             domain=context.domain_urn,
             extra_aspects=[
                 ContainerClass(container=context.schema_container_urn),
-                BrowsePathsV2Class(
-                    path=browse_path
-                    + [
-                        BrowsePathEntryClass(
-                            id=logical_table.alias,
-                            urn=self._logical_dataset_urn(
-                                view_ref, logical_table.alias
-                            ),
-                        )
-                    ]
-                ),
+                BrowsePathsV2Class(path=browse_path),
             ],
         )
 
