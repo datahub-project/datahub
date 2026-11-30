@@ -1,14 +1,12 @@
-import { useDraggable, useDroppable } from '@dnd-kit/core';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { DocumentSourceLogo } from '@app/document/DocumentSourceLogo';
-import { useDocumentTree } from '@app/document/DocumentTreeContext';
-import { canDropDocument } from '@app/document/utils/documentDragDrop.utils';
 import { pickTreeIcon } from '@app/document/utils/documentUtils';
 import { DocumentActionsMenu } from '@app/homeV2/layout/sidebar/documents/DocumentActionsMenu';
+import { DraggableDocumentRow } from '@app/homeV2/layout/sidebar/documents/DocumentTreeItem.components';
 import Loading from '@app/sharedV2/Loading';
 import HierarchicalBrowseTreeRow from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/HierarchicalBrowseTreeRow';
 import { TREE_ROW_ENTITY_ICON_SIZE } from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/constants';
@@ -54,18 +52,6 @@ const CheckboxSlot = styled.div`
     align-items: center;
     margin-left: 8px;
     flex-shrink: 0;
-`;
-
-// Drop highlight uses an inset outline so the row's height and indent don't shift mid-drag.
-const DragDropWrap = styled.div<{ $isDragging: boolean; $isDropTarget: boolean }>`
-    border-radius: 6px;
-    opacity: ${(props) => (props.$isDragging ? 0.4 : 1)};
-    ${(props) =>
-        props.$isDropTarget &&
-        `
-        background-color: ${props.theme.colors.bgSelectedSubtle};
-        box-shadow: inset 0 0 0 1px ${props.theme.colors.borderBrand};
-    `}
 `;
 
 const ActionsWrap = styled.div`
@@ -141,34 +127,8 @@ export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
     const [forceShowActions, setForceShowActions] = useState(false);
     const rowRef = useRef<HTMLDivElement>(null);
     const didScrollForSelectionRef = useRef(false);
-    const { getNode } = useDocumentTree();
-
     // External (platform-sourced) docs can't be re-parented, matching the Move dialog.
     const canDrag = isDraggable && !isExternal;
-    const {
-        setNodeRef: setDragRef,
-        listeners: dragListeners,
-        isDragging,
-    } = useDraggable({ id: urn, disabled: !canDrag });
-    const { setNodeRef: setDropRef, isOver, active } = useDroppable({ id: urn, disabled: !canDrag });
-    const setDragDropRef = useCallback(
-        (element: HTMLDivElement | null) => {
-            setDragRef(element);
-            setDropRef(element);
-        },
-        [setDragRef, setDropRef],
-    );
-    const isDropTarget = isOver && !!active && canDropDocument(String(active.id), urn, getNode);
-
-    // React bubbles events from portals (the ⋮ menu's Move dialog, tooltips) through this row,
-    // so only start a drag for pointer-downs that happened inside the row's own DOM.
-    const handleDragPointerDown = useCallback(
-        (event: React.PointerEvent<HTMLDivElement>) => {
-            if (!event.currentTarget.contains(event.target as Node)) return;
-            dragListeners?.onPointerDown?.(event);
-        },
-        [dragListeners],
-    );
 
     // Deep links mount the selected row after ancestors expand — scroll once (auto).
     // Skipped after sort changes so Name / Last modified stay at the top of the list.
@@ -288,18 +248,5 @@ export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
     );
 
     if (!canDrag) return row;
-
-    // Only pointer listeners are attached: dnd-kit's attributes would make this wrapper a
-    // role="button" around the row's own buttons. Keyboard users move docs via the ⋮ menu.
-    return (
-        <DragDropWrap
-            ref={setDragDropRef}
-            $isDragging={isDragging}
-            $isDropTarget={isDropTarget}
-            data-testid={`document-tree-drag-${urn}`}
-            onPointerDown={handleDragPointerDown}
-        >
-            {row}
-        </DragDropWrap>
-    );
+    return <DraggableDocumentRow urn={urn}>{row}</DraggableDocumentRow>;
 };

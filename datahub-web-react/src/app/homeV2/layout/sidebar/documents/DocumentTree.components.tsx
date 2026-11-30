@@ -20,17 +20,25 @@ type RootDropZoneProps = {
     children: React.ReactNode;
 };
 
-/** Wraps the "DataHub" section header so a document dropped on it moves to the top level. */
-export function RootDropZone({ enabled, children }: RootDropZoneProps) {
+function ActiveRootDropZone({ children }: { children: React.ReactNode }) {
     const { getNode } = useDocumentTree();
-    const { setNodeRef, isOver, active } = useDroppable({ id: DOCUMENT_ROOT_DROP_ID, disabled: !enabled });
-    const isDropTarget = enabled && isOver && !!active && canDropDocument(String(active.id), null, getNode);
-
-    if (!enabled) return <>{children}</>;
+    const { setNodeRef, isOver, active } = useDroppable({ id: DOCUMENT_ROOT_DROP_ID });
+    const isDropTarget = isOver && !!active && canDropDocument(String(active.id), null, getNode);
 
     return (
         <DropZone ref={setNodeRef} $isDropTarget={isDropTarget} data-testid="document-tree-root-drop-zone">
             {children}
         </DropZone>
     );
+}
+
+/**
+ * Wraps the "DataHub" section header so a document dropped on it moves to the top level.
+ * The droppable only mounts when enabled: picker trees (e.g. the Move dialog) sit inside the
+ * sidebar's DndContext via their portal, and a second registration of the same id would
+ * replace the sidebar's and remove it on unmount.
+ */
+export function RootDropZone({ enabled, children }: RootDropZoneProps) {
+    if (!enabled) return <>{children}</>;
+    return <ActiveRootDropZone>{children}</ActiveRootDropZone>;
 }

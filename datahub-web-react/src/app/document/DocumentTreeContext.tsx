@@ -63,6 +63,12 @@ export type MoveNodeOptions = {
      * move puts the document back where it was. Omitted = insert at the top.
      */
     index?: number;
+    /**
+     * Rollbacks only: the `hasChildren` the node's current parent had before the failed move.
+     * Used when that parent's children were never loaded, so the move can't be undone by
+     * filtering its child list.
+     */
+    previousParentHasChildren?: boolean;
 };
 
 function insertAt<T>(list: T[], item: T, index: number | undefined): T[] {
@@ -199,6 +205,8 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
                         children: oldParent.children.filter((c) => c.urn !== urn),
                         hasChildren: oldParent.children.filter((c) => c.urn !== urn).length > 0,
                     });
+                } else if (oldParent && options?.previousParentHasChildren !== undefined) {
+                    updated.set(oldParentUrn, { ...oldParent, hasChildren: options.previousParentHasChildren });
                 }
             }
 
