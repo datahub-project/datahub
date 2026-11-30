@@ -118,6 +118,8 @@ class UnityCatalogReport(SQLSourceReport):
     num_metric_view_synonyms_truncated: int = 0
     num_metric_view_synonyms_dropped_invalid: int = 0
     num_metric_view_format_unknown_subkeys: int = 0
+    # Metric view columns whose type_json / semantic_metadata was not valid JSON.
+    num_metric_view_column_metadata_invalid: int = 0
 
     # Server-aware resolution of emit_semantic_model_entities.
     semantic_model_emission_effective: Optional[bool] = None
@@ -128,6 +130,7 @@ class UnityCatalogReport(SQLSourceReport):
     num_metric_views_semantic_model_fallback: int = 0
     num_metric_view_dimensions_on_source_multi_alias: int = 0
     num_metric_view_relationships_skipped: int = 0
+    num_metric_view_join_cardinality_unrecognized: int = 0
     num_metric_view_datasets_without_upstreams: int = 0
     num_metric_view_lineage_redirected: int = 0
 

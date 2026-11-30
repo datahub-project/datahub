@@ -1,7 +1,9 @@
+import json
 import uuid
 from collections import namedtuple
 from datetime import datetime, timezone
-from typing import Iterable
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Tuple
 from unittest import mock
 from unittest.mock import patch
 
@@ -20,6 +22,7 @@ from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.unity.hive_metastore_proxy import HiveMetastoreProxy
 from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
 from datahub.ingestion.source.unity.proxy_types import Query
+from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.testing import mce_helpers
 
 FROZEN_TIME = "2021-12-07 07:00:00"
@@ -1859,3 +1862,273 @@ def test_metric_view_ingestion_semantic_model(pytestconfig, tmp_path, requests_m
             output_path=f"/{tmp_path}/{output_file_name}",
             golden_path=f"{test_resources_dir}/metric_view_semantic_model_mces_golden.json",
         )
+
+
+# A metric view as the Unity Catalog tables API really returns it: the YAML in
+# view_definition is normalized, and each field's comment, display_name,
+# synonyms, format and window live on the matching column's type_json.
+_EXPOSURE_PAYLOAD = "exposure_metrics_uc_table_api.json"
+_EXPOSURE_SCHEMA = "main.obda_metric_test"
+_EXPOSURE_AUDIT = {
+    "owner": "abc@acryl.io",
+    "metastore_id": "22222222-2222-2222-2222-222222222222",
+    "created_at": 1700000000000,
+    "created_by": "abc@acryl.io",
+    "updated_at": 1700000010000,
+    "updated_by": "abc@acryl.io",
+}
+
+
+def _exposure_physical_table(
+    name: str, columns: List[Tuple[str, str, str]]
+) -> Dict[str, Any]:
+    return {
+        "name": name,
+        "catalog_name": "main",
+        "schema_name": "obda_metric_test",
+        "table_type": "MANAGED",
+        "data_source_format": "DELTA",
+        "columns": [
+            {
+                "name": col,
+                "type_text": type_text,
+                "type_name": type_name,
+                "type_precision": 0,
+                "type_scale": 0,
+                "position": position,
+                "nullable": True,
+            }
+            for position, (col, type_text, type_name) in enumerate(columns)
+        ],
+        "full_name": f"{_EXPOSURE_SCHEMA}.{name}",
+        "table_id": f"{name}-id",
+        **_EXPOSURE_AUDIT,
+    }
+
+
+def register_exposure_metric_view_mock_data(
+    workspace_client: mock.MagicMock, metric_view: Dict[str, Any]
+) -> None:
+    workspace_client.metastores.summary.return_value = (
+        GetMetastoreSummaryResponse.from_dict(
+            {
+                "name": "exposure_metastore",
+                "metastore_id": _EXPOSURE_AUDIT["metastore_id"],
+                "owner": "abc@acryl.io",
+            }
+        )
+    )
+    catalog_dict = {
+        "name": "main",
+        "comment": "",
+        "catalog_type": "MANAGED_CATALOG",
+        **_EXPOSURE_AUDIT,
+    }
+    workspace_client.catalogs.list.return_value = [CatalogInfo.from_dict(catalog_dict)]
+    workspace_client.catalogs.get.return_value = CatalogInfo.from_dict(catalog_dict)
+    workspace_client.schemas.list.return_value = [
+        SchemaInfo.from_dict(
+            {
+                "name": "obda_metric_test",
+                "catalog_name": "main",
+                "comment": "",
+                "full_name": _EXPOSURE_SCHEMA,
+                "catalog_type": "MANAGED_CATALOG",
+                **_EXPOSURE_AUDIT,
+            }
+        )
+    ]
+    s, d, dt = ("string", "STRING"), ("double", "DOUBLE"), ("date", "DATE")
+    tables = [
+        _exposure_physical_table(
+            "pos_eod",
+            [
+                ("pos_id", *s),
+                ("book_cd", *s),
+                ("cpty_id", *s),
+                ("instr_id", *s),
+                ("ntnl_amt", *d),
+                ("mv_usd", *d),
+                ("cob_dt", *dt),
+            ],
+        ),
+        _exposure_physical_table(
+            "cpty_mstr",
+            [("cpty_id", *s), ("legal_nm", *s), ("ctry_cd", *s)],
+        ),
+        _exposure_physical_table(
+            "instr_ref",
+            [
+                ("instr_id", *s),
+                ("asset_cls_cd", *s),
+                ("issuer_cpty_id", *s),
+            ],
+        ),
+    ]
+    workspace_client.tables.list = lambda *args, **kwargs: [
+        databricks.sdk.service.catalog.TableInfo.from_dict(t)
+        for t in [*tables, metric_view]
+    ]
+    workspace_client.tables.get = lambda *args, **kwargs: (
+        databricks.sdk.service.catalog.TableInfo.from_dict(metric_view)
+    )
+    workspace_client.service_principals.list.return_value = []
+    workspace_client.groups.list.return_value = []
+    workspace_client.workspace.list.return_value = []
+    workspace_client.registered_models.list.return_value = []
+    workspace_client.model_versions.list.return_value = []
+
+
+def _run_exposure_metric_view(
+    pytestconfig: pytest.Config,
+    tmp_path: Path,
+    requests_mock: Any,
+    emit_semantic_model_entities: bool,
+) -> Tuple[Path, List[Dict[str, Any]], UnityCatalogReport]:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    payload = json.loads(
+        (
+            pytestconfig.rootpath / "tests/integration/unity" / _EXPOSURE_PAYLOAD
+        ).read_text()
+    )
+    register_mock_api(request_mock=requests_mock)
+    output_path = tmp_path / "unity_catalog_exposure_metric_view_mcps.json"
+    with patch(
+        "datahub.ingestion.source.unity.connection.WorkspaceClient"
+    ) as mock_client:
+        workspace_client: mock.MagicMock = mock.MagicMock()
+        mock_client.return_value = workspace_client
+        register_exposure_metric_view_mock_data(workspace_client, payload)
+        pipeline = Pipeline.create(
+            {
+                "run_id": "unity-catalog-exposure-metric-view",
+                "pipeline_name": "unity-catalog-exposure-metric-view-pipeline",
+                "source": {
+                    "type": "unity-catalog",
+                    "config": {
+                        "workspace_url": "https://dummy.cloud.databricks.com",
+                        "token": "fake",
+                        "include_metric_views": True,
+                        "emit_semantic_model_entities": emit_semantic_model_entities,
+                        "include_hive_metastore": False,
+                        "include_ownership": False,
+                        "include_notebooks": False,
+                        "include_usage_statistics": False,
+                        "include_tags": False,
+                        "include_table_lineage": False,
+                        "include_column_lineage": True,
+                    },
+                },
+                "sink": {"type": "file", "config": {"filename": str(output_path)}},
+            }
+        )
+        pipeline.run()
+        pipeline.raise_from_status()
+    report = pipeline.source.get_report()
+    assert isinstance(report, UnityCatalogReport)
+    return output_path, json.loads(output_path.read_text()), report
+
+
+def _aspects(mcps: List[Dict[str, Any]], aspect_name: str) -> Dict[str, Any]:
+    return {
+        m["entityUrn"]: m["aspect"]["json"]
+        for m in mcps
+        if m.get("aspectName") == aspect_name
+    }
+
+
+def _exposure_logical(alias: str) -> str:
+    return (
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,"
+        f"{_EXPOSURE_SCHEMA}.exposure_metrics.{alias},PROD)"
+    )
+
+
+def _exposure_metric(name: str) -> str:
+    return (
+        "urn:li:metric:(urn:li:dataPlatform:databricks,"
+        f"{_EXPOSURE_SCHEMA}.exposure_metrics,{name})"
+    )
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_exposure_metric_view_real_payload_semantic_model(
+    pytestconfig, tmp_path, requests_mock
+):
+    """The normalized YAML has no comment, display_name, synonyms or format;
+    they come from the columns."""
+    output_path, mcps, report = _run_exposure_metric_view(
+        pytestconfig, tmp_path, requests_mock, emit_semantic_model_entities=True
+    )
+    mce_helpers.check_golden_file(
+        pytestconfig,
+        output_path=str(output_path),
+        golden_path=str(
+            pytestconfig.rootpath
+            / "tests/integration/unity/exposure_metric_view_real_payload_mces_golden.json"
+        ),
+    )
+    metric_info = _aspects(mcps, "metricInfo")
+    assert len(metric_info) == 5
+    market_value = metric_info[_exposure_metric("market_value")]
+    assert market_value["name"] == "Market value (USD)"
+    assert market_value["description"] == "Mark-to-market value in USD."
+    assert metric_info[_exposure_metric("position_count")]["name"] == "Positions"
+    # The `metric_view.where` table property stands in for the YAML filter.
+    assert "/* filter: mv_usd IS NOT NULL */" in str(market_value)
+    ai_context = _aspects(mcps, "aiContext")
+    assert ai_context[_exposure_metric("market_value")]["synonyms"] == [
+        "exposure",
+        "MTM",
+    ]
+    assert ai_context[f"urn:li:schemaField:({_exposure_logical('cpty')},jurisdiction)"][
+        "synonyms"
+    ] == ["country", "domicile"]
+    descriptions = {
+        f["fieldPath"]: f.get("description")
+        for schema in _aspects(mcps, "schemaMetadata").values()
+        for f in schema["fields"]
+    }
+    assert descriptions["jurisdiction"] == (
+        "Country whose law the counterparty is organized under."
+    )
+    # The YAML's joins carry no `cardinality:`, so each is many-to-one.
+    model = next(iter(_aspects(mcps, "semanticModelInfo").values()))
+    assert {r["cardinality"] for r in model["relationships"]} == {"N_ONE"}
+    assert len(model["relationships"]) == 3
+    assert report.num_metric_view_column_metadata_invalid == 0
+    assert report.num_metric_views_semantic_model_fallback == 0
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_exposure_metric_view_real_payload_legacy(
+    pytestconfig, tmp_path, requests_mock
+):
+    """The same payload on the legacy `Metric View` dataset path."""
+    _, mcps, report = _run_exposure_metric_view(
+        pytestconfig, tmp_path, requests_mock, emit_semantic_model_entities=False
+    )
+    dataset = (
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,"
+        f"{_EXPOSURE_SCHEMA}.exposure_metrics,PROD)"
+    )
+    props = _aspects(mcps, "datasetProperties")[dataset]["customProperties"]
+    assert props["metric_view.field.market_value.display_name"] == "Market value (USD)"
+    assert props["metric_view.field.market_value.synonyms"] == "exposure,MTM"
+    # semantic_metadata's {"currency": {...}} reshaped to the YAML form.
+    assert props["metric_view.field.market_value.format.type"] == "currency"
+    assert props["metric_view.field.market_value.format.currency_code"] == "USD"
+    assert props["metric_view.field.market_value_trailing_5d.window.order"] == (
+        "cob_date"
+    )
+    assert props["metric_view.field.book.display_name"] == "Trading book"
+    assert props["metric_view.filter"] == "mv_usd IS NOT NULL"
+    assert report.num_metric_view_column_metadata_invalid == 0

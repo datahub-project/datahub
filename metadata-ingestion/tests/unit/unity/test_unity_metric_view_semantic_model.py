@@ -592,3 +592,270 @@ def test_semantic_model_setting_without_metric_views_warns() -> None:
         assert instance._metric_view_semantic_model_mapper is None
         assert instance.report.semantic_model_emission_effective is False
         assert "emit_semantic_model_entities has no effect" in _report_titles(instance)
+
+
+def _emit_table(
+    source: UnityCatalogSource, table: Table, schema: Schema
+) -> List[MetadataWorkUnit]:
+    proxy = Mock()
+    proxy.tables.return_value = [table]
+    source.unity_catalog_api_proxy = proxy
+    return list(source.process_tables(schema))
+
+
+def _set_column_metadata(
+    table: Table,
+    name: str,
+    *,
+    comment: Optional[str] = None,
+    metadata: Optional[Dict[str, object]] = None,
+    type_json: Optional[str] = None,
+) -> None:
+    column = next(c for c in table.columns if c.name == name)
+    column.comment = comment
+    if type_json is None and metadata is not None:
+        type_json = json.dumps(
+            {"name": name, "type": "string", "nullable": True, "metadata": metadata}
+        )
+    column.type_json = type_json
+
+
+# As Unity Catalog returns it: field metadata dropped from the YAML.
+NORMALIZED_YAML = """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id
+dimensions:
+  - name: region
+    expr: customer.region
+measures:
+  - name: revenue
+    expr: SUM(amount)
+"""
+
+
+def _field_metadata_view() -> Tuple[Table, Schema]:
+    table, schema = _metric_view(NORMALIZED_YAML, columns=("region", "revenue"))
+    _set_column_metadata(
+        table,
+        "region",
+        comment="Customer sales region.",
+        metadata={
+            "semantic_metadata": json.dumps(
+                {"display_name": "Region", "synonyms": ["area", "territory"]}
+            )
+        },
+    )
+    _set_column_metadata(
+        table,
+        "revenue",
+        # No column comment: the type_json `comment` stands in.
+        metadata={
+            "comment": "Booked revenue.",
+            "semantic_metadata": json.dumps(
+                {
+                    "display_name": "Revenue (USD)",
+                    "synonyms": ["sales"],
+                    "format": {"currency": {"currency_code": "USD"}},
+                }
+            ),
+        },
+    )
+    return table, schema
+
+
+def _field_description(
+    workunits: List[MetadataWorkUnit], dataset_urn: str, field_path: str
+) -> Optional[str]:
+    from datahub.metadata.schema_classes import SchemaMetadataClass
+
+    schema_metadata = _aspects(workunits, SchemaMetadataClass)[dataset_urn]
+    assert isinstance(schema_metadata, SchemaMetadataClass)
+    (field,) = [f for f in schema_metadata.fields if f.fieldPath == field_path]
+    return field.description
+
+
+def test_column_field_metadata_reaches_metric_and_dimension(
+    source: UnityCatalogSource,
+) -> None:
+    from datahub.metadata.schema_classes import AiContextClass, MetricInfoClass
+
+    table, schema = _field_metadata_view()
+    workunits = _emit_table(source, table, schema)
+
+    info = _aspects(workunits, MetricInfoClass)[_metric("revenue")]
+    assert isinstance(info, MetricInfoClass)
+    assert info.name == "Revenue (USD)"
+    assert info.description == "Booked revenue."
+    ai_context = _aspects(workunits, AiContextClass)
+    metric_context = ai_context[_metric("revenue")]
+    assert isinstance(metric_context, AiContextClass)
+    assert metric_context.synonyms == ["sales"]
+
+    region = f"urn:li:schemaField:({_dataset('customer')},region)"
+    region_context = ai_context[region]
+    assert isinstance(region_context, AiContextClass)
+    assert region_context.synonyms == ["area", "territory"]
+    assert (
+        _field_description(workunits, _dataset("customer"), "region")
+        == "Customer sales region."
+    )
+    assert source.report.num_metric_view_column_metadata_invalid == 0
+
+
+def test_column_field_metadata_merged_into_spec() -> None:
+    from datahub.ingestion.source.unity.metric_view_semantic_model import (
+        merge_column_metadata,
+    )
+
+    table, _ = _field_metadata_view()
+    table.properties["metric_view.where"] = "amount > 0"
+    spec = {
+        "source": "c.s.orders",
+        "dimensions": [{"name": "region", "expr": "customer.region"}],
+        "measures": [{"name": "REVENUE", "expr": "SUM(amount)"}],
+    }
+    merge = merge_column_metadata(spec, table)
+
+    assert merge.invalid_columns == []
+    assert merge.spec["filter"] == "amount > 0"
+    (region,) = merge.spec["dimensions"]
+    assert region["display_name"] == "Region"
+    assert region["comment"] == "Customer sales region."
+    (revenue,) = merge.spec["measures"]
+    assert revenue["display_name"] == "Revenue (USD)"
+    # semantic_metadata's {"currency": {...}} reshaped to the YAML form.
+    assert revenue["format"] == {"type": "currency", "currency_code": "USD"}
+    # The input spec is left as it was.
+    assert "display_name" not in spec["measures"][0]
+    assert "filter" not in spec
+
+
+def test_column_field_metadata_reaches_legacy_dataset_properties() -> None:
+    from datahub.metadata.schema_classes import DatasetPropertiesClass
+
+    for instance in _source(emit_semantic_model_entities=False):
+        table, schema = _field_metadata_view()
+        workunits = _emit_table(instance, table, schema)
+        props = _aspects(workunits, DatasetPropertiesClass)[_physical(VIEW)]
+        assert isinstance(props, DatasetPropertiesClass)
+        custom = props.customProperties
+        assert custom["metric_view.field.revenue.display_name"] == "Revenue (USD)"
+        assert custom["metric_view.field.revenue.synonyms"] == "sales"
+        assert custom["metric_view.field.revenue.format.type"] == "currency"
+        assert custom["metric_view.field.revenue.format.currency_code"] == "USD"
+        assert custom["metric_view.field.region.display_name"] == "Region"
+
+
+def test_yaml_field_metadata_wins_over_column(source: UnityCatalogSource) -> None:
+    from datahub.ingestion.source.unity.metric_view_semantic_model import (
+        merge_column_metadata,
+    )
+    from datahub.metadata.schema_classes import AiContextClass, MetricInfoClass
+
+    yaml_body = """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id
+dimensions:
+  - name: region
+    expr: customer.region
+    comment: Region from the YAML.
+    synonyms: [zone]
+measures:
+  - name: revenue
+    expr: SUM(amount)
+    comment: Revenue from the YAML.
+    display_name: YAML Revenue
+    synonyms: [turnover]
+    format:
+      type: number
+      decimal_places: {type: exact, places: 2}
+"""
+    table, schema = _field_metadata_view()
+    table.view_definition = yaml_body
+    workunits = _emit_table(source, table, schema)
+
+    info = _aspects(workunits, MetricInfoClass)[_metric("revenue")]
+    assert isinstance(info, MetricInfoClass)
+    assert info.name == "YAML Revenue"
+    assert info.description == "Revenue from the YAML."
+    ai_context = _aspects(workunits, AiContextClass)
+    metric_context = ai_context[_metric("revenue")]
+    assert isinstance(metric_context, AiContextClass)
+    assert metric_context.synonyms == ["turnover"]
+    region_context = ai_context[f"urn:li:schemaField:({_dataset('customer')},region)"]
+    assert isinstance(region_context, AiContextClass)
+    assert region_context.synonyms == ["zone"]
+    assert (
+        _field_description(workunits, _dataset("customer"), "region")
+        == "Region from the YAML."
+    )
+
+    merged = merge_column_metadata(
+        {"measures": [{"name": "revenue", "format": {"type": "number"}}]}, table
+    ).spec
+    assert merged["measures"][0]["format"] == {"type": "number"}
+
+
+def test_invalid_column_type_json_is_counted(source: UnityCatalogSource) -> None:
+    from datahub.metadata.schema_classes import MetricInfoClass
+
+    table, schema = _metric_view(NORMALIZED_YAML, columns=("region", "revenue"))
+    _set_column_metadata(table, "region", type_json="{not json")
+    _set_column_metadata(
+        table, "revenue", metadata={"semantic_metadata": "[not, an, object"}
+    )
+    workunits = _emit_table(source, table, schema)
+
+    # The view is still emitted as a semantic model, from the YAML alone.
+    info = _aspects(workunits, MetricInfoClass)[_metric("revenue")]
+    assert isinstance(info, MetricInfoClass)
+    assert info.name == "revenue"
+    assert source.report.num_metric_view_column_metadata_invalid == 2
+    assert "Unreadable metric view column metadata" in _report_titles(source)
+
+
+def test_join_cardinality(source: UnityCatalogSource) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id
+  - name: line
+    source: c.s.lines
+    on: source.order_id = line.order_id
+    cardinality: one_to_many
+  - name: nation
+    source: c.s.nations
+    on: source.nation_key = nation.nation_key
+    cardinality: Many_To_One
+  - name: shipment
+    source: c.s.shipments
+    on: source.order_id = shipment.order_id
+    cardinality: many_to_many
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+    )
+    (model_info,) = _aspects(workunits, SemanticModelInfoClass).values()
+    assert isinstance(model_info, SemanticModelInfoClass)
+    assert {r.to: r.cardinality for r in model_info.relationships or []} == {
+        "customer": "N_ONE",
+        "line": "ONE_N",
+        "nation": "N_ONE",
+        "shipment": None,
+    }
+    assert source.report.num_metric_view_join_cardinality_unrecognized == 1
+    assert "Unrecognized metric view join cardinality" in _report_titles(source)
