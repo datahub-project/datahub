@@ -438,6 +438,9 @@ class DatasetObject(MicroStrategyBaseModel):
         alias="sourceWarehouse",
     )
     warehouse_upstream_urns: List[str] = Field(default_factory=list)
+    # Built without its definition, so an empty object list says nothing about
+    # the metrics it uses.
+    definition_unread: bool = False
     field_warehouse_upstreams: Dict[str, List[str]] = Field(default_factory=dict)
     # Keyed by normalized (upper-cased) metric object ID.
     metric_enrichments: Dict[str, MetricEnrichment] = Field(default_factory=dict)

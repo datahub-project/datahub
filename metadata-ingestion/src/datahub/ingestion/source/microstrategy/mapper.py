@@ -699,10 +699,6 @@ class MicroStrategyMapper:
         if not self.tracks_metric_consumers:
             return
         normalized = {normalize_object_id(object_id) for object_id in object_ids}
-        if not normalized:
-            # No objects means the definition was not read, not that the object
-            # uses no metric; a full write would clear its existing links.
-            return
         with self._metric_consumers_lock:
             self._metric_consumers.setdefault(urn, set()).update(normalized)
 
@@ -723,7 +719,9 @@ class MicroStrategyMapper:
         sub_type: str,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_dataset_scanned()
-        self.record_metric_consumer(dataset_urn, dataset.object_ids)
+        # An unread definition would clear the dataset's links with a full write.
+        if dataset.object_ids or not dataset.definition_unread:
+            self.record_metric_consumer(dataset_urn, dataset.object_ids)
 
         yield self._platform_instance_workunit(dataset_urn)
         yield MetadataChangeProposalWrapper(

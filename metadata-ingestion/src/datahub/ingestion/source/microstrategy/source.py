@@ -2121,6 +2121,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         fresh = DatasetObject.from_available_objects(
             report_object.id, report_object.name, description, available_objects
         )
+        fresh.definition_unread = report_definition is None
         with self._cache_lock:
             entry = self._report_datasets.get(cache_key)
             if entry is None:
@@ -3192,6 +3193,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 None,
                 report_definition.available_objects if report_definition else {},
             )
+            preview_dataset.definition_unread = report_definition is None
             sql_fetch_skipped = self._prefetch_report_dataset_enrichment(
                 project_id, report_object.id, preview_dataset, lineage_context
             )
@@ -3211,6 +3213,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             report_object,
             report_definition or ReportDefinition.from_search_result(report_object),
         )
+        if source_dataset is not None:
+            source_dataset.definition_unread = report_definition is None
         dataset_object: Optional[MicroStrategyObject] = None
         sql_fetch_skipped = False
         if source_dataset is not None:
