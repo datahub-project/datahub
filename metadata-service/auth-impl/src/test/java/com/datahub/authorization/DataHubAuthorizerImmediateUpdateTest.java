@@ -303,6 +303,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
 
     loader.add(policy("p2", 2L), false);
     authorizer.requestUpdate(List.of(urn("p2"))).get(10, TimeUnit.SECONDS);
+    assertEquals(allNames(authorizer), List.of("p2", "p1"));
 
     // After the window, a full load follows the index again and drops p2.
     waitFor(
@@ -434,6 +435,43 @@ public class DataHubAuthorizerImmediateUpdateTest {
     int retries = loader.fullLoads.get() - before;
     assertTrue(retries <= 15, "retries in 1 s: " + retries);
     loader.failuresLeft = 0;
+  }
+
+  @Test
+  public void testCloseStopsAFailedFirstLoadFromRetrying() throws Exception {
+    FakeLoader loader = new FakeLoader();
+    loader.failuresLeft = Integer.MAX_VALUE;
+    loader.entered = new CountDownLatch(1);
+    loader.release = new CountDownLatch(1);
+    DataHubAuthorizer authorizer = authorizer(loader, 1);
+    authorizer.setFirstLoadRetryMillis(50);
+
+    CompletableFuture<Void> load = authorizer.startInitialLoad();
+    assertTrue(loader.entered.await(10, TimeUnit.SECONDS), "load did not start");
+    // A request queued behind the running load: close() must not leave its future pending.
+    CompletableFuture<Void> queued = authorizer.requestLoad();
+    authorizer.close();
+    loader.release.countDown();
+
+    // The running load fails after close(), as when the services it reads shut down with the
+    // application context.
+    assertThrows(ExecutionException.class, () -> load.get(10, TimeUnit.SECONDS));
+    assertThrows(ExecutionException.class, () -> queued.get(10, TimeUnit.SECONDS));
+    int calls = loader.fullLoads.get();
+    // Proves that no retry and no timer tick runs, so there is no condition to poll for: a fixed
+    // wait of six retry delays is long enough to see a retry that should not happen.
+    Thread.sleep(300);
+    assertEquals(loader.fullLoads.get(), calls, "no retries after close");
+
+    // Calls after close() do not throw; requests return a failed future.
+    authorizer.invalidateCache();
+    assertThrows(
+        ExecutionException.class, () -> authorizer.requestLoad().get(10, TimeUnit.SECONDS));
+    assertThrows(
+        ExecutionException.class,
+        () -> authorizer.requestUpdate(List.of(urn("p1"))).get(10, TimeUnit.SECONDS));
+    authorizer.close();
+    assertEquals(allNames(authorizer), List.of());
   }
 
   @Test

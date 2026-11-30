@@ -485,6 +485,8 @@ Policy definitions are cached in each GMS and refreshed periodically. By default
 
 With `POLICY_CACHE_IMMEDIATE_UPDATE_ENABLED=true`, GMS loads all policies in the background at startup and does not wait for that load. Until it finishes, the policy cache is empty, so requests that need a policy are denied. A failed load is retried every 10 s until one succeeds. When a policy changes, GMS reads only that policy by its key from the primary store, so the change does not wait for the search index. A changed policy stays on a recent-changes list for `POLICY_CACHE_RECENT_CHANGE_WINDOW_SECONDS` (default 600). Each full reload reads the policies on that list by key, so a search index that does not list a new policy yet cannot remove it from the cache. Other GMS replicas still pick up the change on the refresh interval.
 
+During a rolling deploy, a new GMS pod can pass its readiness check before its first policy load finishes. Until then, it denies requests that need a policy. If a load hangs, the counter `com.datahub.authorization.DataHubAuthorizer.policyCache.load.stuck` rises once for each refresh interval while it runs.
+
 See [environment variables](../deploy/environment-vars.md) for configuration.
 
 ## Reference

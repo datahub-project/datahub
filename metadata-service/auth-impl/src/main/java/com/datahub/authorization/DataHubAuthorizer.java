@@ -30,6 +30,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -54,7 +55,10 @@ import lombok.extern.slf4j.Slf4j;
 // TODO: Decouple this from all Rest.li objects if possible.
 @Slf4j
 public class DataHubAuthorizer
-    implements Authorizer, ResourceSpecCachingAuthorizer, OperationContextAuthorizer {
+    implements Authorizer,
+        ResourceSpecCachingAuthorizer,
+        OperationContextAuthorizer,
+        AutoCloseable {
 
   public enum AuthorizationMode {
     /** Default mode simply means that authorization is enforced, with a DENY result returned */
@@ -103,6 +107,8 @@ public class DataHubAuthorizer
   // refresh interval: the cache is empty until then.
   private long firstLoadRetryMillis = TimeUnit.SECONDS.toMillis(10);
   private volatile boolean loadedOnce;
+  // Set by close(). A load that fails after this is not retried and not logged as an error.
+  private volatile boolean closed;
   // At most one retry is scheduled at a time, so failed loads do not start parallel retry chains.
   private final AtomicBoolean firstLoadRetryScheduled = new AtomicBoolean();
   // Consecutive failed loads: only the first one logs a stack trace.
@@ -142,9 +148,8 @@ public class DataHubAuthorizer
                 t.setDaemon(true);
                 return t;
               });
-      // The caller starts the first load (startInitialLoad), so the timer starts one interval
-      // later.
-      // An interval <= 0 only turns off the timer; requested loads still run.
+      // The caller starts the first load (startInitialLoad), so the first timer tick comes one
+      // interval later. An interval <= 0 only turns off the timer; requested loads still run.
       if (refreshIntervalSeconds > 0) {
         refreshExecutorService.scheduleAtFixedRate(
             this::onRefreshTimer, refreshIntervalSeconds, refreshIntervalSeconds, TimeUnit.SECONDS);
@@ -475,6 +480,9 @@ public class DataHubAuthorizer
    * created, modified, or deleted.
    */
   public void invalidateCache() {
+    if (closed) {
+      return;
+    }
     if (policyLoader != null) {
       requestLoad();
     } else if (policyRefreshRunnable != null) {
@@ -526,6 +534,10 @@ public class DataHubAuthorizer
   private CompletableFuture<Void> enqueue(boolean full, @Nonnull Collection<Urn> urns) {
     if (policyLoader == null || loadExecutor == null) {
       return CompletableFuture.completedFuture(null);
+    }
+    if (closed) {
+      return CompletableFuture.failedFuture(
+          new RejectedExecutionException("The policy authorizer is closed."));
     }
     increment(full ? "policyCache.load.requested" : "policyCache.update.requested");
     synchronized (loadQueueLock) {
@@ -607,6 +619,12 @@ public class DataHubAuthorizer
       if (job.done.isDone()) {
         // Only the metrics failed, after the policies were published.
         log.warn("Failed to record policy cache metrics.", t);
+        return;
+      }
+      if (closed) {
+        // close() interrupted this job, or the services it reads are already shut down.
+        log.info("Policy {} stopped: the authorizer is closed.", kind);
+        job.done.completeExceptionally(t);
         return;
       }
       increment("policyCache." + kind + ".failed");
@@ -693,7 +711,7 @@ public class DataHubAuthorizer
   }
 
   private void scheduleFirstLoadRetry() {
-    if (!firstLoadRetryScheduled.compareAndSet(false, true)) {
+    if (closed || !firstLoadRetryScheduled.compareAndSet(false, true)) {
       return;
     }
     try {
@@ -735,14 +753,42 @@ public class DataHubAuthorizer
                 "policy cache loaded, policies={}, load={} ms",
                 snapshot.size(),
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
-          } else {
+          } else if (!closed) {
+            // The future is a copy, so it wraps the load's error in a CompletionException.
+            final Throwable cause =
+                error instanceof CompletionException && error.getCause() != null
+                    ? error.getCause()
+                    : error;
             // The load thread already logged the stack trace.
             log.error(
                 "Initial policy load failed; no policies apply until a retry succeeds: {}",
-                String.valueOf(error));
+                String.valueOf(cause));
           }
         });
     return load;
+  }
+
+  /**
+   * Stops the refresh timer, the first-load retries and the load thread. A running load is
+   * interrupted, and a queued load fails. Later requests return a failed future and do not throw.
+   * Spring calls this when the application context closes, so a load that outlives the context does
+   * not keep retrying for the life of the JVM.
+   */
+  @Override
+  public void close() {
+    closed = true;
+    refreshExecutorService.shutdownNow();
+    if (loadExecutor != null) {
+      loadExecutor.shutdownNow();
+    }
+    // shutdownNow drops a queued job without running it, so fail its future here.
+    synchronized (loadQueueLock) {
+      if (queuedJob != null) {
+        queuedJob.done.completeExceptionally(
+            new RejectedExecutionException("The policy authorizer is closed."));
+        queuedJob = null;
+      }
+    }
   }
 
   @VisibleForTesting
