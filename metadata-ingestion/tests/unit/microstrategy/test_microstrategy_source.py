@@ -1544,7 +1544,9 @@ def test_project_caches_are_reset_when_project_content_raises() -> None:
             return [_PROJECT]
 
     def failing_content(
-        project: Project, lineage_context: _LazyProjectLineage
+        project: Project,
+        lineage_context: _LazyProjectLineage,
+        source_warehouses: List[Datasource],
     ) -> Iterator[MetadataWorkUnit]:
         raise RuntimeError("project failed")
         yield
@@ -6038,6 +6040,7 @@ def test_failed_connection_lookup_keeps_unenriched_context_and_is_cached(
     ]
     assert client.connection_requests == ["conn-ora"]
     assert source.report.warehouse_lineage_api_failures == 1
+    assert lineage_context.model_lineage_degraded
     assert [
         w
         for w in source.report.warnings
