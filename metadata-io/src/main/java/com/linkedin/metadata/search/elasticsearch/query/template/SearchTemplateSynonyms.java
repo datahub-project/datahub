@@ -7,13 +7,14 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.StringJoiner;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
@@ -22,7 +23,7 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 /**
  * Equivalence lines from the synonym files the analyzers already load. Explicit {@code a => x, y}
- * rules are skipped: as whole-term synonyms they scored {@code cac} as an exact name match for
+ * rules add no synonyms: as whole-term synonyms they scored {@code cac} as an exact name match for
  * {@code customer}.
  */
 public final class SearchTemplateSynonyms {
@@ -35,11 +36,89 @@ public final class SearchTemplateSynonyms {
    * Two views of the synonym files. {@code templates} keeps the last line that lists a term, as
    * template lists always have: the shipped exact-name terms loop over {@code synonyms}, so giving
    * a term the members of all its lines would also give those members the exact-name boost. {@code
-   * merged} takes every line of a term, as the analyzers' synonym map does, and only the
-   * matched-field scan reads it. The two differ only for a term that a file lists on several lines.
+   * graph} is the synonym map the analyzers build, with every line of a term, and only the
+   * matched-field scan reads it.
    */
   private record Catalog(
-      @Nonnull Map<String, List<String>> templates, @Nonnull Map<String, List<String>> merged) {}
+      @Nonnull Map<String, List<String>> templates, @Nonnull SynonymGraph graph) {}
+
+  /**
+   * The synonym map the analyzers build from the files. {@code members} holds the other members of
+   * every equivalence line that lists an input, keyed by the input's words, so {@code multi-factor
+   * authentication} is found as {@code multi factor authentication}. {@code explicit} holds the
+   * inputs of explicit rules, which cover words but add nothing here. {@code longest} is the most
+   * words in one input.
+   */
+  @VisibleForTesting
+  record SynonymGraph(
+      @Nonnull Map<String, List<String>> members, @Nonnull Set<String> explicit, int longest) {
+
+    @Nonnull
+    static SynonymGraph of(@Nonnull List<String> lines) {
+      Map<String, Set<String>> members = new HashMap<>();
+      parse(lines)
+          .forEach(
+              (term, others) -> {
+                String input = String.join(" ", words(term));
+                if (!input.isEmpty()) {
+                  members.computeIfAbsent(input, ignored -> new LinkedHashSet<>()).addAll(others);
+                }
+              });
+      Set<String> explicit = new HashSet<>();
+      for (String line : lines) {
+        String trimmed = line.trim().toLowerCase(Locale.ROOT);
+        int arrow = trimmed.indexOf("=>");
+        if (arrow < 0 || trimmed.startsWith("#")) {
+          continue;
+        }
+        for (String term : trimmed.substring(0, arrow).split(",")) {
+          String input = String.join(" ", words(term));
+          if (!input.isEmpty()) {
+            explicit.add(input);
+          }
+        }
+      }
+      int longest = 0;
+      for (String input : members.keySet()) {
+        longest = Math.max(longest, input.split(" ").length);
+      }
+      for (String input : explicit) {
+        longest = Math.max(longest, input.split(" ").length);
+      }
+      Map<String, List<String>> lists = new HashMap<>();
+      members.forEach((input, others) -> lists.put(input, List.copyOf(others)));
+      return new SynonymGraph(Map.copyOf(lists), Set.copyOf(explicit), longest);
+    }
+
+    /**
+     * The synonyms the analyzers' synonym graph applies to the query. It reads the words left to
+     * right and, at each word, takes the longest input that starts there, adds its members and
+     * moves past the words it covers, so a word inside a longer input gets no synonyms of its own.
+     */
+    @Nonnull
+    List<String> expand(@Nonnull String query) {
+      List<String> words = words(query.toLowerCase(Locale.ROOT));
+      Set<String> found = new LinkedHashSet<>();
+      int start = 0;
+      while (start < words.size()) {
+        int length = Math.min(longest, words.size() - start);
+        for (; length > 0; length--) {
+          String input = String.join(" ", words.subList(start, start + length));
+          List<String> others = members.get(input);
+          if (others != null) {
+            found.addAll(others);
+            break;
+          }
+          if (explicit.contains(input)) {
+            break;
+          }
+        }
+        // A word that no input starts at is passed over alone
+        start += Math.max(length, 1);
+      }
+      return List.copyOf(found);
+    }
+  }
 
   private SearchTemplateSynonyms() {}
 
@@ -97,61 +176,24 @@ public final class SearchTemplateSynonyms {
   }
 
   /**
-   * Synonyms the analyzers apply to the query, for the matched-field scan: the members of the whole
-   * query, of each word and of each phrase in the query, from every line that lists them.
+   * Synonyms the analyzers apply to the query, for the matched-field scan: at each word, the
+   * members of the longest input that starts there, from every line that lists it. A word inside a
+   * longer input gets no synonyms of its own.
    */
   @Nonnull
   public static List<String> matchExpansions(@Nonnull String query) {
-    String text = normalize(query);
-    if (text.isEmpty()) {
-      return List.of();
-    }
-    Map<String, List<String>> merged = current().merged();
-    Set<String> found = new LinkedHashSet<>();
-    addOthers(found, merged, text);
-    for (String token : text.split("\\s+")) {
-      addOthers(found, merged, token);
-    }
-    found.addAll(phrases(merged, text));
-    found.remove(text);
-    return List.copyOf(found);
+    return current().graph().expand(query);
   }
 
-  /**
-   * Other members of the equivalence class of each term of two or more words that the query holds
-   * as consecutive words, as the analyzers' synonym graph matches {@code data platform} inside
-   * {@code data platform team}. Each such term is looked for in the query, rather than each run of
-   * the query's words in the catalog, so a long query costs one scan per term.
-   */
+  /** The words of a text, as MatchedFields splits a query. */
   @Nonnull
-  /**
-   * The other members of each multi-word term whose words appear in order in the query. Both sides
-   * are compared as words, so {@code multi-factor authentication} is found in {@code multi factor
-   * authentication}, as the analyzers find it.
-   */
-  @VisibleForTesting
-  static List<String> phrases(
-      @Nonnull Map<String, List<String>> catalog, @Nonnull String normalized) {
-    String text = " " + words(normalized) + " ";
-    Set<String> found = new LinkedHashSet<>();
-    catalog.forEach(
-        (term, others) -> {
-          String phrase = words(term);
-          if (phrase.indexOf(' ') > 0 && text.contains(" " + phrase + " ")) {
-            found.addAll(others);
-          }
-        });
-    return List.copyOf(found);
-  }
-
-  @Nonnull
-  private static String words(@Nonnull String text) {
-    StringJoiner joined = new StringJoiner(" ");
+  private static List<String> words(@Nonnull String text) {
+    List<String> words = new ArrayList<>();
     Matcher matcher = WORD.matcher(text);
     while (matcher.find()) {
-      joined.add(matcher.group());
+      words.add(matcher.group());
     }
-    return joined.toString();
+    return words;
   }
 
   /** Lower case, with each run of whitespace one space, as the analyzers split the words. */
@@ -187,7 +229,7 @@ public final class SearchTemplateSynonyms {
     } catch (IOException e) {
       throw new SearchTemplateException("Failed to read search synonym files", e);
     }
-    return new Catalog(lastLines(lines), parse(lines));
+    return new Catalog(lastLines(lines), SynonymGraph.of(lines));
   }
 
   /** Each term's members from the last line that lists it, as the template lists read them. */

@@ -40,10 +40,11 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * the query, as their phrase prefix does; an identifier such as {@code customer_id} also matches by
  * its parts, and a stored word such as {@code stgOrders} by the words inside it at a change from
  * lower to upper case, as the index analyzers keep them, though a field reports such a part only
- * when none of its values holds a typed word as a word. A one-word synonym of the query, of one of
- * its words, or of a phrase inside it such as {@code data platform}, from the equivalence lines of
- * the synonym files, matches a word with the same stem, but a field reports it only when no typed
- * word matched that field. This is best effort: multi-word synonyms and explicit synonym rules are
+ * when none of its values holds a typed word as a word. A one-word synonym of a word or phrase of
+ * the query, from the equivalence lines of the synonym files, matches a word with the same stem,
+ * but a field reports it only when no typed word matched that field. As in the analyzers' synonym
+ * graph, the longest phrase at each word wins, such as {@code data platform}, and its words get no
+ * synonyms of their own. This is best effort: multi-word synonyms and explicit synonym rules are
  * not applied, words are split on what is not a letter, a digit or an underscore even when a main
  * tokenizer is configured, and as on V2 only the first matching value of a field is reported.
  *
@@ -66,7 +67,7 @@ public final class MatchedFields {
   private final int minWordLength;
   private final EnglishStemmer stemmer = new EnglishStemmer();
   private final Set<String> queryStems;
-  // Stems of one-word synonyms of the query or of its words, matched after the typed words
+  // Stems of one-word synonyms of the query's words and phrases, matched after the typed words
   private final Set<String> synonymStems;
   // The forms of the query's last word, which match as a prefix
   private final List<String> lastQueryForms;
@@ -97,9 +98,9 @@ public final class MatchedFields {
     this.queryStems =
         queryWords.stream().flatMap(List::stream).map(this::stem).collect(Collectors.toSet());
     // The analyzers expand synonyms, so a document that holds a synonym matched the query. Their
-    // synonym graph also matches a phrase inside a longer query. A multi-word synonym matches only
-    // as a phrase, which this word scan cannot check, so it is left out rather than matching each
-    // of its words alone.
+    // synonym graph takes the longest phrase at each word, and matchExpansions reads the query the
+    // same way. A multi-word synonym matches only as a phrase, which this word scan cannot check,
+    // so it is left out rather than matching each of its words alone.
     final String foldedQuery = String.join(" ", foldedWords);
     final List<String> synonyms = SearchTemplateSynonyms.matchExpansions(foldedQuery);
     final Set<String> synonymStems = new HashSet<>();

@@ -49,22 +49,47 @@ public class SearchTemplateSynonymTest {
     assertNull(catalog.get("cac"));
   }
 
+  @Test
+  public void hyphenatedPhrasesAreFoundByTheirWords() {
+    SearchTemplateSynonyms.SynonymGraph graph =
+        SearchTemplateSynonyms.SynonymGraph.of(List.of("mfa, multi-factor authentication, 2fa"));
+    assertTrue(graph.expand("multi factor authentication").contains("mfa"));
+    assertTrue(graph.expand("enable multi-factor authentication now").contains("2fa"));
+    assertTrue(graph.expand("multi factor").isEmpty());
+  }
+
+  /**
+   * Matched fields take synonyms as the analyzers' synonym graph applies them: at each word the
+   * longest input that starts there wins and covers its words, which get no synonyms of their own.
+   * The input of an explicit rule covers its words too, though it adds nothing here.
+   */
+  @Test
+  public void matchExpansionsTakeTheLongestInputAtEachWord() {
+    SearchTemplateSynonyms.SynonymGraph platform =
+        SearchTemplateSynonyms.SynonymGraph.of(
+            List.of("data platform, dataplatform", "platform, pltfm"));
+    assertEquals(platform.expand("data platform"), List.of("dataplatform"));
+    assertEquals(platform.expand("platform team"), List.of("pltfm"));
+    SearchTemplateSynonyms.SynonymGraph mfa =
+        SearchTemplateSynonyms.SynonymGraph.of(
+            List.of(
+                "mfa, multi-factor authentication, 2fa",
+                "auth, authentication, authorize, authorization"));
+    assertEquals(mfa.expand("multi-factor authentication"), List.of("mfa", "2fa"));
+    assertEquals(mfa.expand("authentication"), List.of("auth", "authorize", "authorization"));
+    SearchTemplateSynonyms.SynonymGraph explicit =
+        SearchTemplateSynonyms.SynonymGraph.of(
+            List.of(
+                "cac, customer acquisition cost => cac, customer, acquisition, cost",
+                "customer, client"));
+    assertEquals(explicit.expand("customer acquisition cost"), List.of());
+    assertEquals(explicit.expand("customer churn"), List.of("client"));
+  }
+
   /**
    * Template lists keep the last line that lists a term, as they always have; the matched-field
    * view takes every line.
    */
-  @Test
-  public void hyphenatedPhrasesAreFoundByTheirWords() {
-    Map<String, List<String>> catalog =
-        SearchTemplateSynonyms.parse(List.of("mfa, multi-factor authentication, 2fa"));
-    assertTrue(
-        SearchTemplateSynonyms.phrases(catalog, "multi factor authentication").contains("mfa"));
-    assertTrue(
-        SearchTemplateSynonyms.phrases(catalog, "enable multi factor authentication now")
-            .contains("2fa"));
-    assertTrue(SearchTemplateSynonyms.phrases(catalog, "multi factor").isEmpty());
-  }
-
   @Test
   public void templateListsKeepATermsLastLine() {
     List<String> lines = List.of("org, organization", "organization, organisation");
