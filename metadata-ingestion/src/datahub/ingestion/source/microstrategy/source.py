@@ -186,6 +186,10 @@ _MODEL_DOCUMENT_PROJECT_WIDE_STATUSES = frozenset({403, 501})
 _MODEL_TABLES_NON_RETRYABLE_STATUSES = frozenset({403, 501})
 
 
+# Statuses a later run may not get again; other failures repeat every run.
+_TRANSIENT_FAILURE_STATUSES = frozenset({429, 502, 503, 504})
+
+
 class _ReportObjectUnavailable(Exception):
     pass
 
@@ -357,6 +361,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._dashboard_fingerprints: Dict[str, str] = {}
         # Normalized ids of dashboards whose read failed this project.
         self._failed_dashboards: Set[str] = set()
+        # object_cache_key of enrichment reads that failed transiently, so the
+        # objects using them are read again rather than skipped next run.
+        self._transient_failure_keys: Set[str] = set()
         self._report_plan: Optional[ReportDatasetPlan] = None
         if self.config.skip_unchanged_objects and not self._skips_unchanged():
             self.report.warning(
@@ -2037,6 +2044,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._enrich_document_derived_metrics(
                 project_id, dashboard_object, dashboard
             )
+        if self._dashboard_failed_transiently(project_id, dashboard):
+            _mark_incomplete(checkpoint)
         report_dependency_ids = [
             dependency.id
             for dependency in dashboard.dependencies
@@ -2257,6 +2266,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         result: Optional[List[ReportDerivedMetric]] = definitions
         if model_error is not None and v2_error is not None:
             result = None
+            self._note_failure(project_id, report_id, model_error, v2_error)
             self.report.report_report_definition_failure()
             self.report.warning(
                 title="Report definition unavailable for derived metrics",
@@ -2673,7 +2683,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         model_lineage_index = lineage_context.model_lineage_index
         if model_lineage_index:
             self.mapper.attach_dataset_model_lineage(dataset, model_lineage_index)
-        return complete and not lineage_context.model_lineage_degraded
+        return (
+            complete
+            and not lineage_context.model_lineage_degraded
+            and not self._failed_transiently(project_id, _enrichment_ids(dataset))
+        )
 
     def _enrich_report_dataset_sql_lineage(
         self,
@@ -2796,6 +2810,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAuthError:
             raise
         except Exception as error:
+            self._note_failure(project_id, dashboard_id, error)
             self.report.report_document_model_definition_failure()
             # Missing privilege or an unsupported endpoint applies to the whole
             # project; other failures (the endpoint answers 500 for some
@@ -3029,6 +3044,26 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             table_context_resolver=table_context_resolver,
         )
 
+    def _note_failure(
+        self, project_id: str, object_id: str, *errors: Optional[Exception]
+    ) -> None:
+        if any(_is_transient_failure(error) for error in errors):
+            self._transient_failure_keys.add(object_cache_key(project_id, object_id))
+
+    def _failed_transiently(self, project_id: str, object_ids: Iterable[str]) -> bool:
+        return any(
+            object_cache_key(project_id, object_id) in self._transient_failure_keys
+            for object_id in object_ids
+        )
+
+    def _dashboard_failed_transiently(
+        self, project_id: str, dashboard: DashboardDefinition
+    ) -> bool:
+        object_ids = [dashboard.id]
+        for dataset in dashboard.datasets:
+            object_ids.extend(_enrichment_ids(dataset))
+        return self._failed_transiently(project_id, object_ids)
+
     def _enrich_dashboard_dependencies(
         self,
         project_id: str,
@@ -3045,6 +3080,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 object_type=object_type,
             )
         except MicroStrategyAPIError as error:
+            self._note_failure(project_id, dashboard.id, error)
             self.report.warning(
                 title="Failed to Fetch Dashboard Dependencies",
                 message=(
@@ -3107,6 +3143,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         try:
             model = self.client.get_metric_model(project_id, metric_id)
         except MicroStrategyAPIError as error:
+            self._note_failure(project_id, metric_id, error)
             self.report.report_metric_expression_api_failure()
             self.report.report_failed_metric_model(
                 f"{metric_id} (HTTP {getattr(error, 'status_code', None)})"
@@ -4104,6 +4141,24 @@ class _LazyProjectLineage:
         return self._table_connection_unavailable or bool(
             context and context.connection_unavailable
         )
+
+
+def _enrichment_ids(dataset: DatasetObject) -> List[str]:
+    # The dataset's report definition and its metrics' models.
+    return [
+        dataset.id,
+        *(
+            str(metric.get("id") or "")
+            for metric in _metric_items(dataset.available_objects)
+        ),
+    ]
+
+
+def _is_transient_failure(error: Optional[Exception]) -> bool:
+    # A timeout or dropped connection reaches callers without a status code.
+    return isinstance(error, MicroStrategyAPIError) and (
+        error.status_code is None or error.status_code in _TRANSIENT_FAILURE_STATUSES
+    )
 
 
 def _metric_items(available_objects: Dict[str, object]) -> Iterable[Dict[str, object]]:
