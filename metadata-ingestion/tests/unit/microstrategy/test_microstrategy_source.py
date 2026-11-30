@@ -6957,7 +6957,6 @@ def test_object_without_a_read_definition_keeps_its_metric_links() -> None:
         {"id": "report-1", "name": "Report"}
     )
 
-    source.mapper.record_metric_consumer(_DATASET_URN, [])
     list(
         source.mapper.gen_report_workunits(
             "project-1",
@@ -6970,6 +6969,29 @@ def test_object_without_a_read_definition_keeps_its_metric_links() -> None:
     )
 
     assert source.mapper.take_metric_consumers() == {}
+
+
+@pytest.mark.parametrize("definition_unread", [True, False])
+def test_dataset_without_objects_clears_links_only_when_its_definition_was_read(
+    definition_unread: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    dataset = DatasetObject(id="ds-1", name="Dataset")
+    dataset.definition_unread = definition_unread
+
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            "project-1",
+            dataset,
+            source.mapper.project_key("project-1"),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    consumers = source.mapper.take_metric_consumers()
+    # A read definition with no objects is recorded, so its links are cleared.
+    assert consumers == ({} if definition_unread else {_DATASET_URN: set()})
 
 
 def test_metric_consumers_are_not_recorded_without_semantic_model_entities() -> None:
