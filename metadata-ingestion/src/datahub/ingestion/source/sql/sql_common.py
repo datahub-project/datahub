@@ -581,7 +581,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         inspector: Inspector,
         schema: str,
         database: str,
-    ) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         yield from self.gen_schema_containers(schema=schema, database=database)
 
         if self.config.include_tables:
@@ -608,7 +608,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                     exc=e,
                 )
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         sql_config = self.config
         if logger.isEnabledFor(logging.DEBUG):
             # If debug logging is enabled, we also want to echo each SQL query issued.
@@ -775,12 +775,12 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         inspector: Inspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         tables_seen: Set[str] = set()
         data_reader = self.make_data_reader(inspector)
         with data_reader or contextlib.nullcontext():
             try:
-                for table in inspector.get_table_names(schema):
+                for table in self._get_table_names(inspector, schema):
                     dataset_name = self.get_identifier(
                         schema=schema, entity=table, inspector=inspector
                     )
@@ -843,7 +843,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         table: str,
         sql_config: SQLCommonConfig,
         data_reader: Optional[DataReader],
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         columns = self._get_columns(dataset_name, inspector, schema, table)
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
@@ -1191,7 +1191,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         inspector: Inspector,
         schema: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         try:
             for view in self._get_view_names(inspector, schema):
                 dataset_name = self.get_identifier(
@@ -1225,6 +1225,12 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                 context=schema,
                 exc=e,
             )
+
+    def _get_table_names(self, inspector: Inspector, schema: str) -> List[str]:
+        """Names of the tables loop_tables ingests and loop_profiler_requests
+        profiles. Override to drop table-like objects the dialect lists but the
+        source should skip (e.g. partitions of a partitioned table)."""
+        return inspector.get_table_names(schema)
 
     def _get_view_names(self, inspector: Inspector, schema: str) -> List[str]:
         """Names of the views loop_views ingests. Override to add view-like
@@ -1285,7 +1291,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         schema: str,
         view: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         dataset_urn = make_dataset_urn_with_platform_instance(
             self.platform,
             dataset_name,
@@ -1492,7 +1498,7 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             except NotImplementedError:
                 logger.debug("Source does not support generating profile candidates.")
 
-        for table in inspector.get_table_names(schema):
+        for table in self._get_table_names(inspector, schema):
             dataset_name = self.get_identifier(
                 schema=schema, entity=table, inspector=inspector
             )
