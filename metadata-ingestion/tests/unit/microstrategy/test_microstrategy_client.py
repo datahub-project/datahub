@@ -1405,3 +1405,53 @@ def test_retry_backoff_wakes_when_another_worker_loses_auth(
         client._request("GET", "/api/projects")
 
     assert time.monotonic() - started < 5
+
+
+def test_session_keeps_the_requests_default_headers() -> None:
+    client, _ = _make_client()
+
+    assert "User-Agent" in client.session.headers
+    assert "gzip" in client.session.headers["Accept-Encoding"]
+    assert client.session.headers["Accept"] == "application/json"
+
+
+def test_dependency_search_reruns_after_a_relogin_mid_search(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    client.session.headers["X-MSTR-AuthToken"] = "token-1"
+    calls: List[str] = []
+
+    def search(project_id: str, object_id: str, object_type: str) -> Dict[str, Any]:
+        calls.append(str(client.session.headers["X-MSTR-AuthToken"]))
+        if len(calls) == 1:
+            client.session.headers["X-MSTR-AuthToken"] = "token-2"
+            raise MicroStrategyAPIError("search not found", status_code=404)
+        return {"result": []}
+
+    monkeypatch.setattr(client, "_dependency_search", search)
+
+    assert client.get_object_dependencies("project-1", "dash-1", "55") == []
+    assert calls == ["token-1", "token-2"]
+
+
+def test_relogin_does_not_hold_the_auth_lock(monkeypatch: MonkeyPatch) -> None:
+    client, _ = _make_client()
+    lock_free_during_login: List[bool] = []
+
+    def login() -> None:
+        def probe() -> None:
+            acquired = client._auth_lock.acquire(timeout=1)
+            lock_free_during_login.append(acquired)
+            if acquired:
+                client._auth_lock.release()
+
+        worker = threading.Thread(target=probe)
+        worker.start()
+        worker.join()
+        client.session.headers["X-MSTR-AuthToken"] = "token-2"
+
+    monkeypatch.setattr(client, "login", login)
+
+    assert client._reauthenticate_or_die("GET", "/api/projects", False, None)
+    assert lock_free_during_login == [True]
