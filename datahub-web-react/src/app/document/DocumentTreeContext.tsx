@@ -199,12 +199,9 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
                             hasChildren: true,
                         });
                     } else if (newParent) {
-                        // Parent's children not loaded yet - initialize with this node
-                        updated.set(newParentUrn, {
-                            ...newParent,
-                            children: [{ ...node, parentUrn: newParentUrn }],
-                            hasChildren: true,
-                        });
+                        // Children not loaded yet: leave them unloaded so expanding fetches the full list.
+                        // Seeding [node] here would hide the parent's existing children on expand.
+                        updated.set(newParentUrn, { ...newParent, hasChildren: true });
                     }
                 }
 

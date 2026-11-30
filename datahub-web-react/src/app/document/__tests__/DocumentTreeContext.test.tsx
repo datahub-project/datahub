@@ -52,6 +52,22 @@ describe('DocumentTreeContext root replacement', () => {
         expect(result.current.getRootNodes().map((node) => node.urn)).toEqual(['child', 'parent']);
     });
 
+    it('leaves an unloaded target unloaded so expanding fetches its existing children', () => {
+        const { result } = renderHook(() => useDocumentTree(), { wrapper });
+
+        act(() => {
+            result.current.initializeTree([{ ...makeNode('target'), hasChildren: true }, makeNode('moved')]);
+        });
+        act(() => {
+            result.current.moveNode('moved', 'target');
+        });
+
+        const target = result.current.getNode('target');
+        expect(target?.hasChildren).toBe(true);
+        expect(target?.children).toBeUndefined();
+        expect(result.current.getRootNodes().map((node) => node.urn)).toEqual(['target']);
+    });
+
     it('keeps a local root pin when a platform prefetch appends that urn', () => {
         const { result } = renderHook(() => useDocumentTree(), { wrapper });
 
