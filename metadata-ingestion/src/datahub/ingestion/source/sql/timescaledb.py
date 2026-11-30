@@ -2,7 +2,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import text
@@ -35,7 +35,6 @@ from datahub.ingestion.source.common.subtypes import (
     JobContainerSubTypes,
 )
 from datahub.ingestion.source.sql.postgres import PostgresConfig, PostgresSource
-from datahub.ingestion.source.sql.sql_common import SqlWorkUnit
 from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
 from datahub.ingestion.source.sql.sql_utils import gen_database_key, gen_schema_key
 from datahub.ingestion.source.sql.stored_procedures.models import BaseProcedure
@@ -557,6 +556,10 @@ class TimescaleDBConfig(PostgresConfig):
     SourceCapability.LINEAGE_FINE,
     "Enabled for continuous aggregates via column-level lineage",
 )
+@capability(
+    SourceCapability.PROBE,
+    "Check what a recipe would ingest before running it, with `datahub recipe probe`",
+)
 class TimescaleDBSource(PostgresSource):
     config: TimescaleDBConfig
     _timescaledb_metadata_cache: Dict[str, _SchemaMetadata]
@@ -652,7 +655,7 @@ class TimescaleDBSource(PostgresSource):
         inspector: Inspector,
         schema: str,
         database: str,
-    ) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         yield from super().get_schema_level_workunits(
             inspector=inspector,
             schema=schema,
@@ -748,7 +751,10 @@ class TimescaleDBSource(PostgresSource):
         try:
             with inspector.engine.connect() as conn:
                 result = conn.execute(text(query), params)
-                return list(result)
+                # .mappings() yields dict-like rows so downstream string-key
+                # access (safe_get_from_row, row["job_id"], from_db_row) works
+                # on SQLAlchemy 2.0, where Row dropped __getitem__-by-name.
+                return list(result.mappings())
         except DatabaseError as e:
             error_msg = str(e).lower()
 
@@ -883,7 +889,7 @@ class TimescaleDBSource(PostgresSource):
         table: str,
         sql_config: SQLCommonConfig,
         data_reader: Optional[DataReader],
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         yield from super()._process_table(
             dataset_name, inspector, schema, table, sql_config, data_reader
         )
@@ -927,7 +933,7 @@ class TimescaleDBSource(PostgresSource):
         schema: str,
         view: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         # The parent's _process_view already emits a single DatasetPropertiesClass
         # built from the overridden get_table_properties (which merges the
         # continuous-aggregate keys via _enrich_continuous_aggregate_properties).

@@ -19,7 +19,7 @@ import yaml
 
 from datahub.masking.bootstrap import initialize_secret_masking
 from datahub.masking.masking_filter import SecretMaskingFilter
-from datahub.masking.secret_registry import SecretRegistry
+from datahub.masking.secret_registry import SecretRegistry, is_masking_enabled
 
 
 def parse_bool_env(env_var: str, default: bool = True) -> bool:
@@ -69,12 +69,37 @@ def activate_venv(venv_path: str) -> None:
 
 
 def register_secrets_for_masking(secrets: dict[str, str]) -> None:
-    """Register secrets with DataHub masking framework if enabled."""
-    masking_enabled = parse_bool_env("DATAHUB_ENABLE_SECRET_MASKING", default=True)
+    """Register secrets with DataHub masking framework if enabled.
 
-    if not masking_enabled:
+    Two switches govern masking, and they are not the same one:
+
+      DATAHUB_ENABLE_SECRET_MASKING   read only here, by the wrapper
+      DATAHUB_DISABLE_SECRET_MASKING  read by the library -- env_vars,
+                                      secret_registry, bootstrap
+
+    Opposite polarity, different scope, and each used to ignore the other.
+    An operator who set DATAHUB_DISABLE_SECRET_MASKING=true to debug turned
+    the library's masking off while the wrapper went on registering every
+    secret into a registry that no longer masked; one who set
+    DATAHUB_ENABLE_SECRET_MASKING=false silenced the wrapper while the
+    library kept masking whatever else reached it. Either way, what the
+    operator asked for and what they got were different things.
+
+    Both are honoured, so the wrapper never feeds a registry the library
+    has been told not to use. The library's switch still decides whether
+    masking APPLIES; this only decides whether the wrapper feeds it.
+    """
+    if not parse_bool_env("DATAHUB_ENABLE_SECRET_MASKING", default=True):
         print(
             "Secret masking is DISABLED via DATAHUB_ENABLE_SECRET_MASKING=false",
+            file=sys.stderr,
+        )
+        return
+
+    if not is_masking_enabled():
+        print(
+            "Secret masking is DISABLED via DATAHUB_DISABLE_SECRET_MASKING; "
+            "not registering secrets either",
             file=sys.stderr,
         )
         return
@@ -83,7 +108,7 @@ def register_secrets_for_masking(secrets: dict[str, str]) -> None:
         return
 
     try:
-        initialize_secret_masking(force=True)
+        initialize_secret_masking()
         registry = SecretRegistry.get_instance()
         for name, value in secrets.items():
             if value:
@@ -98,6 +123,42 @@ def register_secrets_for_masking(secrets: dict[str, str]) -> None:
             f"Warning: Failed to initialize secret masking: {e}. Continuing without masking.",
             file=sys.stderr,
         )
+
+
+ENVELOPE_MIN_CLI_VERSION = (1, 5, 0, 15)
+
+
+def get_venv_datahub_version(venv_python: Path) -> Optional[tuple[int, ...]]:
+    """Installed acryl-datahub version in the venv, None if undeterminable.
+
+    Asks the venv's package metadata rather than the CLI's self-reported
+    version string, which is unreliable (dev installs report "unavailable")."""
+    try:
+        result = subprocess.run(
+            [
+                str(venv_python),
+                "-c",
+                "from importlib.metadata import version; print(version('acryl-datahub'))",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        match = re.match(r"(?:\d+!)?(\d+(?:\.\d+)+)", result.stdout.strip())
+        if match is None:
+            return None
+        return tuple(int(part) for part in match.group(1).split("."))
+    except Exception as e:
+        print(
+            f"Warning: Failed to determine venv datahub version: {e}", file=sys.stderr
+        )
+        return None
+
+
+def supports_stdin_envelope(venv_python: Path) -> bool:
+    """Whether the venv's `datahub ingest -c -` understands the JSON secrets
+    envelope (acryl-datahub >= 1.5.0.15); older CLIs parse it as a recipe."""
+    version = get_venv_datahub_version(venv_python)
+    return version is not None and version >= ENVELOPE_MIN_CLI_VERSION
 
 
 def check_cli_flag_support(datahub_binary: Path, flag: str) -> bool:
@@ -174,8 +235,14 @@ def run_datahub_subprocess(cmd: list[str], stdin_data: str) -> int:
     """Launch datahub CLI, pipe stdin_data, stream masked output. Returns exit code."""
     print(f"Executing: {' '.join(cmd)}", file=sys.stderr)
 
-    registry = SecretRegistry.get_instance()
-    masking_filter = SecretMaskingFilter(secret_registry=registry)
+    # No registry named, for the reason bootstrap does not name one: a
+    # filter given one captures it for life, and this one outlives the call.
+    # Harmless here today -- this runs in the short-lived wrapper subprocess
+    # (see the module docstring), where there is one task and no masking
+    # scope to capture the wrong one -- but it is the same shape that pinned
+    # the first task's scope onto every process-wide handler in the
+    # executor. Left resolving per call so it cannot become that.
+    masking_filter = SecretMaskingFilter()
 
     process: Optional[subprocess.Popen] = None
 
