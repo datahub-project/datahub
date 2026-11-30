@@ -1370,9 +1370,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             project_id, dashboard_object.id
         )
         if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
+            # Its entities stay, but without the fingerprint it is read again:
+            # the failed read may already have emitted a new stamp.
             if previous is not None:
                 self._keep_dashboard(
-                    project_id, dashboard_object.id, previous, linked_report_ids
+                    project_id,
+                    dashboard_object.id,
+                    _without_fingerprint(previous),
+                    linked_report_ids,
                 )
             return
         if checkpoint.outcome == MicroStrategyReadOutcome.INCOMPLETE:
@@ -1821,9 +1826,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     and self._failed_dashboards.intersection(previous.dashboard_ids)
                 ):
                     self._keep_report_dataset(
-                        project_id,
-                        report_id,
-                        previous.model_copy(update={"fingerprint": None}),
+                        project_id, report_id, _without_fingerprint(previous)
                     )
 
     def _keep_report_dataset(
@@ -2545,7 +2548,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         previous = self._object_state.previous_report(project_id, report_object.id)
         if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
             if previous is not None:
-                self._keep_report(project_id, report_object.id, previous)
+                self._keep_report(
+                    project_id, report_object.id, _without_fingerprint(previous)
+                )
             return
         if checkpoint.outcome == MicroStrategyReadOutcome.INCOMPLETE:
             self._keep_previous_urns(checkpoint, previous)
@@ -2661,6 +2666,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             if definitions:
                 self.mapper.attach_report_derived_metrics(entry.dataset, definitions)
+            if self._failed_transiently(project_id, [report_object.id]):
+                complete = False
         if not complete:
             key = _report_dataset_key(project_id, report_object.id)
             self._report_datasets[key] = self._report_datasets[key].model_copy(
@@ -4141,6 +4148,13 @@ class _LazyProjectLineage:
         return self._table_connection_unavailable or bool(
             context and context.connection_unavailable
         )
+
+
+_Checkpoint = TypeVar("_Checkpoint", ObjectCheckpoint, ReportDatasetCheckpoint)
+
+
+def _without_fingerprint(previous: _Checkpoint) -> _Checkpoint:
+    return previous.model_copy(update={"fingerprint": None})
 
 
 def _enrichment_ids(dataset: DatasetObject) -> List[str]:
