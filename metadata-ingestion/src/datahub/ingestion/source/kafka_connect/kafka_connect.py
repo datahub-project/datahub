@@ -107,6 +107,22 @@ class CatalogLineageResult:
     lineages: List[KafkaConnectLineage] = field(default_factory=list)
 
 
+def start_jvm_for_java_regex() -> None:
+    """Start the JVM that Java-regex matching (topics.regex, Debezium include/exclude
+    lists, RegexRouter transforms) runs on, if it is not running yet. Nothing starts
+    it at import time, so callers that evaluate those regexes must call this first."""
+    if jpype.isJVMStarted():
+        return
+    try:
+        jpype.startJVM(*prepare_jvm_settings())
+    except (RuntimeError, ValueError) as e:
+        # Degrade like transform_plugins does on first use instead of failing the
+        # source. ValueError covers jpype's JVMNotFoundException.
+        logger.warning(
+            f"Could not start a JVM: {e}. Java-regex matching will be skipped."
+        )
+
+
 @platform_name("Kafka Connect")
 @config_class(KafkaConnectSourceConfig)
 @support_status(SupportStatus.GA)
@@ -190,16 +206,7 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
 
         self._catalog = self._create_catalog()
 
-        if not jpype.isJVMStarted():
-            try:
-                jpype.startJVM(*prepare_jvm_settings())
-            except (RuntimeError, ValueError) as e:
-                # The JVM only powers Java-regex transform evaluation; degrade
-                # like transform_plugins does at import instead of failing the
-                # source. ValueError covers jpype's JVMNotFoundException.
-                logger.warning(
-                    f"Could not start a JVM: {e}. RegexRouter transforms will be skipped."
-                )
+        start_jvm_for_java_regex()
 
     def _create_catalog(self) -> Optional[ConnectorCatalog]:
         if not self.config.confluent_catalog.enabled:
