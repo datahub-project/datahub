@@ -309,12 +309,16 @@ class ModelLineageIndex:
     def fact_field_urns(
         self, fact_ids: Iterable[str], unambiguous_only: bool = False
     ) -> List[str]:
-        lineages = [
-            lineage
+        # Uniqueness is per fact: a metric whose facts each map to one table
+        # still has lineage even when those tables differ.
+        return _dedupe_sorted(
+            field_urn
             for fact_id in fact_ids
-            for lineage in self.fact_upstreams.get(normalize_object_id(fact_id), [])
-        ]
-        return _field_urns(lineages, unambiguous_only)
+            for field_urn in _field_urns(
+                self.fact_upstreams.get(normalize_object_id(fact_id), []),
+                unambiguous_only,
+            )
+        )
 
     def attribute_field_urns(
         self,
