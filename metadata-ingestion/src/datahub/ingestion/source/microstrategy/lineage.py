@@ -1,6 +1,8 @@
 import contextlib
 import hashlib
+import itertools
 import logging
+import threading
 from dataclasses import dataclass, field, replace
 from typing import (
     Callable,
@@ -49,6 +51,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SQL_EXPRESSION_KEYWORDS,
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
+    MSTR_URN_CASING_SEARCH_LIMIT,
     MSTR_WHITESPACE_RE,
 )
 from datahub.ingestion.source.microstrategy.models import (
@@ -77,7 +80,7 @@ from datahub.sql_parsing.schema_resolver import (
 from datahub.sql_parsing.split_statements import split_statements
 from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 from datahub.sql_parsing.sqlglot_lineage import (
-    column_refs_to_schema_field_urns,
+    ColumnRef,
     create_lineage_from_sql_statements,
 )
 from datahub.utilities.sentinels import Unset
@@ -372,6 +375,10 @@ class MicroStrategyLineageExtractor:
         )
         # One resolver per warehouse, so each table schema is fetched once per project.
         self._schema_resolvers: Dict[_WarehouseKey, _EvictingSchemaResolver] = {}
+        # Built warehouse urn -> the DataHub urn it matches ignoring case, or
+        # itself; one search per distinct table per run.
+        self._urn_casing: Dict[str, str] = {}
+        self._urn_casing_lock = threading.Lock()
 
     def reset_project_caches(self) -> None:
         self._parsed_sql_views.reset()
@@ -684,14 +691,29 @@ class MicroStrategyLineageExtractor:
         table_upstreams, dropped = self._joinable_upstreams(
             result.in_tables, context, label
         )
+
+        unreachable = set(failed_lookups)
+
+        def known(urn: str) -> bool:
+            # Found with its schema already, so its casing is DataHub's; or
+            # DataHub just failed to answer for it, so a search would too.
+            return urn in unreachable or (
+                schema_resolver is not None and schema_resolver.has_urn(urn)
+            )
+
+        table_upstreams = [
+            self.match_urn_casing(urn, graph, known(urn)) for urn in table_upstreams
+        ]
         column_upstreams: Dict[str, List[str]] = {}
         if want_columns:
             skipped = set(failed_lookups) | dropped
             for column_lineage in result.column_lineage or []:
                 # Without the upstream schema the column casing is a guess.
-                upstream_urns = column_refs_to_schema_field_urns(
-                    ref for ref in column_lineage.upstreams if ref.table not in skipped
-                )
+                upstream_urns = [
+                    self._column_urn(ref, context, graph, known(ref.table))
+                    for ref in column_lineage.upstreams
+                    if ref.table not in skipped and ref.column
+                ]
                 if upstream_urns:
                     column_upstreams.setdefault(
                         column_lineage.downstream.column.lower(), []
@@ -703,6 +725,23 @@ class MicroStrategyLineageExtractor:
             column_upstreams=column_upstreams,
             failed_lookup_urns=failed_lookups,
         )
+
+    def _column_urn(
+        self,
+        ref: ColumnRef,
+        context: WarehouseLineageContext,
+        graph: Optional[DataHubGraph],
+        known: bool,
+    ) -> str:
+        table = self.match_urn_casing(ref.table, graph, known)
+        if table == ref.table:
+            return builder.make_schema_field_urn(ref.table, ref.column)
+        # Matched ignoring case, so its columns take that dataset's casing too.
+        field_by_name = self._warehouse_schema(table, graph).field_by_name or {}
+        column = field_by_name.get(ref.column.lower()) or (
+            ref.column.lower() if context.lowercase_columns else ref.column
+        )
+        return builder.make_schema_field_urn(table, column)
 
     def _joinable_upstreams(
         self, in_tables: List[str], context: WarehouseLineageContext, label: str
@@ -808,8 +847,7 @@ class MicroStrategyLineageExtractor:
             if not physical_table_name:
                 continue
             upstream_dataset_urn = self.warehouse_dataset_urn(
-                table_context,
-                physical_table_name,
+                table_context, physical_table_name, graph
             )
 
             for fact in _coerce_dicts(table.get("facts")):
@@ -869,6 +907,7 @@ class MicroStrategyLineageExtractor:
         self,
         context: WarehouseLineageContext,
         table_name: str,
+        graph: Optional[DataHubGraph] = None,
     ) -> str:
         qualified_name = qualify_table_name(
             table_name,
@@ -876,7 +915,7 @@ class MicroStrategyLineageExtractor:
             schema=context.schema,
             name_parts=_platform_name_parts(context.platform),
         )
-        return make_dataset_urn_with_platform_instance(
+        urn = make_dataset_urn_with_platform_instance(
             platform=context.platform,
             platform_instance=context.platform_instance,
             env=context.env,
@@ -884,6 +923,64 @@ class MicroStrategyLineageExtractor:
             if context.convert_urns_to_lowercase
             else qualified_name,
         )
+        return self.match_urn_casing(urn, graph)
+
+    def match_urn_casing(
+        self, urn: str, graph: Optional[DataHubGraph], known: bool = False
+    ) -> str:
+        """The DataHub dataset urn that matches `urn` ignoring case, when exactly
+        one does; otherwise `urn` with the casing its mapping configured."""
+        if known or graph is None or not self.config.match_warehouse_urn_casing:
+            return urn
+        with self._urn_casing_lock:
+            cached = self._urn_casing.get(urn)
+        if cached is not None:
+            return cached
+        matched = self._search_urn_casing(urn, graph)
+        if matched is not None:
+            with self._urn_casing_lock:
+                self._urn_casing[urn] = matched
+        return matched or urn
+
+    def _search_urn_casing(self, urn: str, graph: DataHubGraph) -> Optional[str]:
+        # None when the search failed, so the next use of the table retries it.
+        dataset = DatasetUrn.from_string(urn)
+        name = dataset.name.lower()
+        try:
+            hits = itertools.islice(
+                graph.get_urns_by_filter(
+                    entity_types=[DatasetUrn.ENTITY_TYPE],
+                    platform=dataset.get_data_platform_urn().platform_name,
+                    env=dataset.env,
+                    query=dataset.name.rsplit(".", 1)[-1],
+                ),
+                MSTR_URN_CASING_SEARCH_LIMIT,
+            )
+            matches = {
+                hit
+                for hit in hits
+                if DatasetUrn.from_string(hit).name.lower() == name
+                and DatasetUrn.from_string(hit).env == dataset.env
+            }
+        except Exception as error:
+            self.report.warning(
+                title="Failed to match warehouse table casing in DataHub",
+                message=(
+                    "Lineage to this table uses the casing its mapping configures; "
+                    "the lookup is retried the next time the table is used."
+                ),
+                context=urn,
+                exc=error,
+                log=False,
+            )
+            return None
+        if urn in matches or not matches:
+            return urn
+        if len(matches) > 1:
+            self.report.report_warehouse_urn_casing_ambiguous()
+            return urn
+        self.report.report_warehouse_urn_casing_matched()
+        return matches.pop()
 
     def _upstream_field_urns(
         self,

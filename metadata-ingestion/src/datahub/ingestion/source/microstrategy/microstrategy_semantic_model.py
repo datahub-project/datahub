@@ -386,7 +386,11 @@ class MicroStrategySemanticModelMapper:
         if table_context is None:
             return []
         if warehouse_name:
-            return [self.lineage.warehouse_dataset_urn(table_context, warehouse_name)]
+            return [
+                self.lineage.warehouse_dataset_urn(
+                    table_context, warehouse_name, self.graph
+                )
+            ]
         # The fallback alias is only a logical identity; a warehouse URN built
         # from it would be a guess that never joins.
         if physical_table.get("type") != MSTR_LOGICAL_VIEW_TABLE_TYPE:

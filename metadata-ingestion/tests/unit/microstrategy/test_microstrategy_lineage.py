@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, List, NoReturn, Optional
+from typing import Any, Dict, List, NoReturn, Optional, Sequence
 from unittest import mock
 
 import pytest
@@ -73,9 +73,9 @@ _FACT_SALES = (
 )
 
 
-def _extractor() -> MicroStrategyLineageExtractor:
+def _extractor(**overrides: object) -> MicroStrategyLineageExtractor:
     config = MicroStrategyConfig.model_validate(
-        {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
+        {"base_url": "https://mstr.example.com/MicroStrategyLibrary", **overrides}
     )
     return MicroStrategyLineageExtractor(
         config, MicroStrategyReport(), SpillConnection()
@@ -2414,3 +2414,92 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
     assert [lineage.upstream_dataset_urn for lineage in upstreams] == (
         [expected] if expected else []
     )
+
+
+_ORACLE = WarehouseLineageContext(
+    platform="oracle", env="PROD", convert_urns_to_lowercase=False
+)
+_AIRFLOW_ORDERS = (
+    "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.orders_snapshot,PROD)"
+)
+
+
+def _graph_with_datasets(*urns: str, fields: Sequence[str] = ()) -> mock.MagicMock:
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+    graph.get_urns_by_filter.side_effect = lambda **_: iter(urns)
+    graph.get_schema_metadata.return_value = SchemaMetadataClass(
+        schemaName="orders",
+        platform="urn:li:dataPlatform:oracle",
+        version=0,
+        hash="",
+        platformSchema=OtherSchemaClass(rawSchema=""),
+        fields=[
+            SchemaFieldClass(
+                fieldPath=field,
+                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+                nativeDataType="NUMBER",
+            )
+            for field in fields
+        ],
+    )
+    return graph
+
+
+def test_warehouse_table_takes_the_casing_of_its_one_datahub_match() -> None:
+    extractor = _extractor()
+    graph = _graph_with_datasets(_AIRFLOW_ORDERS, fields=["Amount"])
+
+    lineage = extractor.warehouse_lineage_from_sql(
+        "select AMOUNT from JCPRMS.ORDERS_SNAPSHOT", _ORACLE, ["AMOUNT"], graph=graph
+    )
+
+    assert lineage.upstream_urns == [_AIRFLOW_ORDERS]
+    assert lineage.field_upstreams == {
+        "AMOUNT": [f"urn:li:schemaField:({_AIRFLOW_ORDERS},Amount)"]
+    }
+    assert extractor.report.warehouse_urns_matched_ignoring_case == 1
+
+
+def test_model_table_takes_the_casing_of_its_one_datahub_match() -> None:
+    extractor = _extractor()
+    graph = _graph_with_datasets(_AIRFLOW_ORDERS)
+    context = WarehouseLineageContext(
+        platform="oracle", env="PROD", schema="JCPRMS", convert_urns_to_lowercase=True
+    )
+
+    assert extractor.warehouse_dataset_urn(context, "ORDERS_SNAPSHOT", graph) == (
+        _AIRFLOW_ORDERS
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides, datasets, ambiguous",
+    [
+        (
+            {},
+            [
+                _AIRFLOW_ORDERS,
+                "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.Orders_Snapshot,PROD)",
+            ],
+            1,
+        ),
+        ({"match_warehouse_urn_casing": False}, [_AIRFLOW_ORDERS], 0),
+    ],
+    ids=["two_casings", "disabled"],
+)
+def test_warehouse_table_keeps_its_fallback_casing_without_one_match(
+    overrides: Dict[str, object], datasets: List[str], ambiguous: int
+) -> None:
+    extractor = _extractor(**overrides)
+    graph = _graph_with_datasets(*datasets)
+
+    lineage = extractor.warehouse_lineage_from_sql(
+        "select AMOUNT from JCPRMS.ORDERS_SNAPSHOT", _ORACLE, [], graph=graph
+    )
+
+    # The SQL parser's own fallback for a table DataHub has no schema for.
+    assert lineage.upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,jcprms.orders_snapshot,PROD)"
+    ]
+    assert extractor.report.warehouse_urns_ambiguous_case == ambiguous

@@ -594,6 +594,17 @@ class MicroStrategyConfig(
         ),
     )
 
+    match_warehouse_urn_casing: bool = Field(
+        default=True,
+        description=(
+            "Look up each warehouse table MicroStrategy reads in DataHub ignoring "
+            "case, and use the casing of the one dataset that matches, so lineage "
+            "joins datasets ingested with any casing. A table with no match, or "
+            "with several that differ only in case, keeps the casing set by "
+            "`convert_urns_to_lowercase`. Needs a DataHub connection."
+        ),
+    )
+
     metric_glossary_term_mapping: Dict[str, str] = Field(
         default_factory=dict,
         description=(

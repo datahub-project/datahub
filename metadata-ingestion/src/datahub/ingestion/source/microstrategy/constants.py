@@ -683,6 +683,9 @@ MSTR_PROGRESS_LOG_INTERVAL_METRICS = 1000
 # temporary local file. Full JSON payloads (report v2 definitions, metric
 # models) can be large, so those caches keep fewer.
 MSTR_CACHE_MEMORY_ENTRIES = 2000
+# Search hits read per warehouse table when matching its name ignoring case. A
+# common leaf name (ORDERS) matches many datasets; only same-named ones count.
+MSTR_URN_CASING_SEARCH_LIMIT = 1000
 MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES = 200
 
 MSTR_SQLGLOT_LOGGER = "sqlglot"
