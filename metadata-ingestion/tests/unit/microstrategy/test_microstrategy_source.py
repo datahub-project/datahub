@@ -39,6 +39,8 @@ from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     DatasetObject,
     Datasource,
+    DatasourceConnection,
+    MetricEnrichment,
     MicroStrategyObject,
     ModelTablesResponse,
     PredefinedFolder,
@@ -128,9 +130,13 @@ def test_unmapped_dataset_warehouse_does_not_borrow_project_context() -> None:
     ).datasets[0]
     project_context = WarehouseLineageContext(platform="snowflake", env="PROD")
 
-    assert source._dataset_warehouse_context(dataset, project_context) is None
     assert (
-        source._dataset_warehouse_context(_dashboard().datasets[0], project_context)
+        source._dataset_warehouse_context("project-1", dataset, project_context) is None
+    )
+    assert (
+        source._dataset_warehouse_context(
+            "project-1", _dashboard().datasets[0], project_context
+        )
         == project_context
     )
 
@@ -158,6 +164,7 @@ def test_attach_dataset_warehouse_upstreams_uses_dataset_source_warehouse() -> N
         ],
         dashboard,
         context=None,
+        project_id="project-1",
         entries={},
     )
 
@@ -179,6 +186,7 @@ def test_attach_dataset_warehouse_upstreams_skips_without_context() -> None:
         ],
         dashboard,
         context=None,
+        project_id="project-1",
         entries={},
     )
 
@@ -2453,6 +2461,7 @@ def test_every_sql_view_failing_raises_one_loud_warning(
         ],
         _warehouse_dashboard(),
         None,
+        project_id="project-1",
         entries={},
     )
     assert source.report.sql_views_parsed == 2
@@ -2481,6 +2490,7 @@ def test_all_failed_warning_counts_reused_failed_sql_views(
             [{"id": "ds-1", "sqlStatement": "select a from DB.S.T"}],
             _warehouse_dashboard(),
             None,
+            project_id="project-1",
             entries={},
         )
     assert source.report.sql_views_parsed == 2
@@ -2507,6 +2517,7 @@ def test_all_failed_warning_is_silent_when_any_sql_view_parses(
         ],
         _warehouse_dashboard(),
         None,
+        project_id="project-1",
         entries={},
     )
     assert source.report.sql_views_parsed == 2
@@ -5405,3 +5416,337 @@ def test_run_installs_the_sqlglot_filter_only_while_running() -> None:
 
     assert seen_during_run == [len(filters_before) + 1]
     assert sqlglot_logger.filters == filters_before
+
+
+def _model_table(
+    name: str, fact_id: str, datasource_id: Optional[str]
+) -> Dict[str, object]:
+    table: Dict[str, object] = {
+        "information": {"objectId": f"logical-{fact_id}", "name": name},
+        "physicalTable": {"tableName": name},
+        "facts": [
+            {"information": {"objectId": fact_id}, "expression": {"text": "AMOUNT"}}
+        ],
+        "attributes": [],
+    }
+    if datasource_id:
+        table["primaryDataSource"] = {"objectId": datasource_id, "name": "ignored"}
+    return table
+
+
+class _ModelTablesClient:
+    def __init__(self, tables: List[Dict[str, object]]) -> None:
+        self.tables = tables
+        self.fields_requested: List[str] = []
+
+    def list_model_tables(self, *args: Any, **kwargs: Any) -> ModelTablesResponse:
+        self.fields_requested.append(kwargs.get("fields", ""))
+        return ModelTablesResponse(tables=self.tables, total=len(self.tables))
+
+
+def test_mixed_warehouse_project_resolves_model_lineage_per_table(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = _ModelTablesClient(
+        [
+            _model_table("ora_orders", "fact-1", "aaa111"),
+            _model_table("snow_orders", "fact-2", "BBB222"),
+            _model_table("unlinked_orders", "fact-3", None),
+            _model_table("unknown_orders", "fact-4", "ZZZ999"),
+        ]
+    )
+    source.client = client  # type: ignore[assignment]
+    lineage_context = _LazyProjectLineage(source, "project-1", mixed_datasources)
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert lineage_context.warehouse_context is None
+    assert "primaryDataSource" in client.fields_requested[0]
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:oracle,"
+        "ora_db.ora.ora_orders,PROD),amount)"
+    ]
+    assert index.fact_field_urns(["fact-2"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "snow_db.snow.snow_orders,PROD),amount)"
+    ]
+    assert index.fact_field_urns(["fact-3", "fact-4"]) == []
+    assert source.report.model_tables_resolved_by_datasource == 2
+    assert source.report.model_tables_without_warehouse_context == 2
+
+
+def test_mixed_warehouse_project_warning_names_platforms_and_mapping(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    source.client = _ModelTablesClient([])  # type: ignore[assignment]
+    lineage_context = _LazyProjectLineage(source, "project-1", mixed_datasources)
+
+    assert lineage_context.warehouse_context is None
+
+    warning = next(
+        w for w in source.report.warnings if "Several Source Warehouses" in str(w.title)
+    )
+    context = str(warning.context)
+    assert "project_id=project-1" in context
+    assert "oracle:1" in context
+    assert "snow_flake:1" in context
+    assert "datasource_platform_mapping" in str(warning.message)
+
+
+@pytest.mark.parametrize(
+    "datasources, expected_title",
+    [
+        (
+            [{"id": "CCC333", "name": "legacy_ds", "database": {"type": "unknown_db"}}],
+            "MicroStrategy Project Has No Supported Source Warehouse",
+        ),
+        ([], "MicroStrategy Model Lineage Unavailable"),
+    ],
+)
+def test_project_without_warehouse_context_warns_once(
+    datasources: List[Dict[str, object]], expected_title: str
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    source.client = _ModelTablesClient([])  # type: ignore[assignment]
+    lineage_context = _LazyProjectLineage(
+        source,
+        "project-1",
+        [Datasource.model_validate(datasource) for datasource in datasources],
+    )
+
+    assert lineage_context.model_lineage_index is None
+    assert [str(w.title) for w in source.report.warnings] == [expected_title]
+
+
+def test_unmapped_second_datasource_resolves_model_lineage_per_table(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = _ModelTablesClient(
+        [
+            _model_table("ora_orders", "fact-1", "AAA111"),
+            _model_table("legacy_orders", "fact-2", "CCC333"),
+            _model_table("unlinked_orders", "fact-3", None),
+        ]
+    )
+    source.client = client  # type: ignore[assignment]
+    unmapped = Datasource.model_validate(
+        {"id": "CCC333", "name": "legacy_ds", "database": {"type": "unknown_db"}}
+    )
+    lineage_context = _LazyProjectLineage(
+        source, "project-1", [mixed_datasources[0], unmapped]
+    )
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert lineage_context.warehouse_context is None
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:oracle,"
+        "ora_db.ora.ora_orders,PROD),amount)"
+    ]
+    assert index.fact_field_urns(["fact-2", "fact-3"]) == []
+    assert source.report.model_tables_resolved_by_datasource == 1
+    assert source.report.model_tables_without_warehouse_context == 2
+
+
+def test_single_warehouse_project_keeps_project_level_context(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = _ModelTablesClient([_model_table("orders", "fact-1", None)])
+    source.client = client  # type: ignore[assignment]
+    lineage_context = _LazyProjectLineage(source, "project-1", mixed_datasources[:1])
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert lineage_context.table_context_resolver is None
+    assert client.fields_requested == ["information,physicalTable,attributes,facts"]
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:oracle,"
+        "ora_db.ora.orders,PROD),amount)"
+    ]
+    assert source.report.model_tables_without_warehouse_context == 0
+
+
+class _ConnectionModelTablesClient(_ModelTablesClient):
+    def __init__(
+        self, tables: List[Dict[str, object]], fail_connection: bool = False
+    ) -> None:
+        super().__init__(tables)
+        self.fail_connection = fail_connection
+        self.connection_requests: List[str] = []
+
+    def get_datasource_connection(
+        self, connection_id: str, project_id: Optional[str] = None
+    ) -> DatasourceConnection:
+        self.connection_requests.append(connection_id)
+        if self.fail_connection:
+            raise MicroStrategyAPIError("connection lookup failed")
+        return DatasourceConnection.model_validate(
+            {
+                "id": connection_id,
+                "name": "oracle_connection",
+                "database": {"type": "oracle"},
+                "connectionString": "SCHEMA=CONN_SCHEMA",
+            }
+        )
+
+
+def _connected_oracle_warehouse(schema: Optional[str] = None) -> Dict[str, object]:
+    database: Dict[str, object] = {"type": "oracle", "name": "ORA_DB"}
+    if schema:
+        database["schema"] = schema
+    return {
+        "id": "AAA111",
+        "name": "oracle_ds",
+        "database": database,
+        "connection": {"id": "conn-ora", "name": "oracle_connection"},
+    }
+
+
+def _connected_oracle_datasources(
+    mixed_datasources: List[Datasource], schema: Optional[str] = None
+) -> List[Datasource]:
+    return [
+        Datasource.model_validate(_connected_oracle_warehouse(schema)),
+        *mixed_datasources[1:],
+    ]
+
+
+def _dashboard_with_fact_metric(schema: Optional[str] = None) -> DashboardDefinition:
+    dashboard = _dashboard(_connected_oracle_warehouse(schema))
+    dashboard.datasets[0].metric_enrichments["METRIC-1"] = MetricEnrichment(
+        fact_ids=["fact-1"]
+    )
+    return dashboard
+
+
+def test_dataset_sql_view_lineage_uses_connection_enriched_model_urns(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = _ConnectionModelTablesClient([_model_table("orders", "fact-1", "AAA111")])
+    source.client = client  # type: ignore[assignment]
+    lineage_context = _LazyProjectLineage(
+        source, "project-1", _connected_oracle_datasources(mixed_datasources)
+    )
+    index = lineage_context.model_lineage_index
+    assert index is not None
+    model_table_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,ora_db.conn_schema.orders,PROD)"
+    )
+    assert index.fact_field_urns(["fact-1"]) == [
+        f"urn:li:schemaField:({model_table_urn},amount)"
+    ]
+    dashboard = _dashboard_with_fact_metric()
+
+    source._attach_dataset_warehouse_upstreams(
+        [{"id": "ds-1", "sqlStatement": "select amount from orders"}],
+        dashboard,
+        lineage_context.warehouse_context,
+        project_id="project-1",
+        entries={},
+    )
+    dataset = dashboard.datasets[0]
+    source.mapper.attach_dataset_model_lineage(dataset, index)
+
+    assert dataset.warehouse_upstream_urns == [model_table_urn]
+    assert f"urn:li:schemaField:({model_table_urn},amount)" in [
+        urn for urns in dataset.field_warehouse_upstreams.values() for urn in urns
+    ]
+    assert client.connection_requests == ["conn-ora"]
+
+
+class _ReportSqlModelTablesClient(_ConnectionModelTablesClient):
+    def create_report_instance(self, project_id: str, report_id: str) -> str:
+        return f"ri-{report_id}"
+
+    def get_report_sql_view(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> SqlView:
+        return SqlView(sql_statement="select amount from orders")
+
+    def delete_report_instance(self, *args: Any) -> bool:
+        return True
+
+
+def test_report_dataset_in_mixed_project_uses_its_own_warehouse_context(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _per_report_source(
+        {
+            "extract_lineage": True,
+            "extract_report_sql_lineage": True,
+            "extract_model_lineage": True,
+            "extract_report_definitions": False,
+        }
+    )
+    source.client = _ReportSqlModelTablesClient(  # type: ignore[assignment]
+        [_model_table("orders", "fact-1", "AAA111")]
+    )
+    lineage_context = _LazyProjectLineage(
+        source, "project-1", _connected_oracle_datasources(mixed_datasources)
+    )
+    dataset = source._shared_report_dataset(
+        "project-1", _dashboard_with_fact_metric().datasets[0]
+    )
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "ds-1", "name": "Sales Cube", "type": "3"}
+    )
+
+    source._process_report_as_dataset("project-1", report_object, lineage_context)
+
+    assert lineage_context.warehouse_context is None
+    table_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,ora_db.conn_schema.orders,PROD)"
+    )
+    assert dataset.warehouse_upstream_urns == [table_urn]
+    assert f"urn:li:schemaField:({table_urn},amount)" in [
+        urn for urns in dataset.field_warehouse_upstreams.values() for urn in urns
+    ]
+
+
+def test_failed_connection_lookup_keeps_unenriched_context_and_is_cached(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = _ConnectionModelTablesClient(
+        [_model_table("orders", "fact-1", "AAA111")], fail_connection=True
+    )
+    source.client = client  # type: ignore[assignment]
+    lineage_context = _LazyProjectLineage(
+        source, "project-1", _connected_oracle_datasources(mixed_datasources, "ORA")
+    )
+    index = lineage_context.model_lineage_index
+    assert index is not None
+    dashboard = _dashboard_with_fact_metric(schema="ORA")
+
+    source._attach_dataset_warehouse_upstreams(
+        [{"id": "ds-1", "sqlStatement": "select amount from orders"}],
+        dashboard,
+        lineage_context.warehouse_context,
+        project_id="project-1",
+        entries={},
+    )
+    dataset = dashboard.datasets[0]
+    source.mapper.attach_dataset_model_lineage(dataset, index)
+
+    table_urn = "urn:li:dataset:(urn:li:dataPlatform:oracle,ora_db.ora.orders,PROD)"
+    field_urn = f"urn:li:schemaField:({table_urn},amount)"
+    assert dataset.warehouse_upstream_urns == [table_urn]
+    assert index.fact_field_urns(["fact-1"]) == [field_urn]
+    assert field_urn in [
+        urn for urns in dataset.field_warehouse_upstreams.values() for urn in urns
+    ]
+    assert client.connection_requests == ["conn-ora"]
+    assert source.report.warehouse_lineage_api_failures == 1
+    assert [
+        w
+        for w in source.report.warnings
+        if w.title == "Failed to Fetch Datasource Connection"
+    ]

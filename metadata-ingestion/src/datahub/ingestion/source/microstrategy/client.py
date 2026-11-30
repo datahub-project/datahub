@@ -103,6 +103,7 @@ class MicroStrategyClient:
         self.report = report
         self.base_url = config.base_url
         self._auth_dead = False
+        self._visualization_limit_rejected = False
         self.session = requests.Session()
         self.session.headers.update(
             {
@@ -700,13 +701,22 @@ class MicroStrategyClient:
         chapter_key: str,
         visualization_key: str,
     ) -> Dict[str, object]:
-        return self._get_json(
-            (
-                f"/api/v2/dossiers/{dossier_id}/instances/{instance_id}"
-                f"/chapters/{chapter_key}/visualizations/{visualization_key}"
-            ),
-            project_id=project_id,
+        path = (
+            f"/api/v2/dossiers/{dossier_id}/instances/{instance_id}"
+            f"/chapters/{chapter_key}/visualizations/{visualization_key}"
         )
+        if self._visualization_limit_rejected:
+            return self._get_json(path, project_id=project_id)
+        # Without a limit the response carries result rows lineage never reads.
+        try:
+            return self._get_json(path, project_id=project_id, params={"limit": 0})
+        except MicroStrategyAPIError as error:
+            if error.status_code != 400:
+                raise
+        # Some server versions reject limit=0; remember it so the rest of the
+        # run does not pay for a failed call per visualization.
+        self._visualization_limit_rejected = True
+        return self._get_json(path, project_id=project_id)
 
     def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
         """Raw cube definition JSON with availableObjects (attributes with

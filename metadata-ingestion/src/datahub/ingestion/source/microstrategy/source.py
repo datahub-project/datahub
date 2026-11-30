@@ -1,4 +1,5 @@
 import logging
+from collections import Counter
 from typing import (
     Callable,
     Dict,
@@ -45,11 +46,14 @@ from datahub.ingestion.source.microstrategy.constants import (
     MICROSTRATEGY_PLATFORM,
     MSTR_CACHE_MEMORY_ENTRIES,
     MSTR_CUBE_SUBTYPES,
+    MSTR_DATASOURCE_MAPPING_HINT,
     MSTR_DEFINITION_ENDPOINT_METRIC_MODEL,
     MSTR_DEFINITION_ENDPOINT_MODEL,
     MSTR_DEFINITION_ENDPOINT_V2,
     MSTR_FOLDER_TYPE_PROFILE_OBJECTS,
     MSTR_FOLDER_TYPE_PROFILE_REPORTS,
+    MSTR_MODEL_TABLE_DATASOURCE_FIELD,
+    MSTR_MODEL_TABLE_FIELDS,
     MSTR_OBJECT_SUBTYPE_DOCUMENT,
     MSTR_OBJECT_SUBTYPE_REPORT_GRID,
     MSTR_OBJECT_TYPE_FOLDER,
@@ -59,13 +63,17 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PREDEFINED_FOLDER_LABELS,
     MSTR_PREDEFINED_HIDDEN_FOLDER_TYPES,
     MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS,
+    MSTR_UNKNOWN_DATASOURCE_TYPE,
     UsageTargetKind,
 )
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelLineageIndex,
     SqlViewLineage,
+    TableContextResolver,
     WarehouseLineageContext,
     bind_visualizations_by_derived_objects,
+    datasource_for_model_table,
+    distinct_warehouse_contexts,
     matching_datasource_for_context,
     metric_fact_ids_from_model,
     metric_metric_ids_from_model,
@@ -85,6 +93,8 @@ from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     DatasetObject,
     Datasource,
+    DatasourceConnection,
+    DatasourceReference,
     MetricEnrichment,
     MicroStrategyObject,
     PersonalFolderResolution,
@@ -236,6 +246,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # Object GUID (upper) -> usage target for entities ingested this run;
         # usage buckets only attach to these.
         self._usage_targets: Dict[str, UsageTarget] = {}
+        # Normalized connection id -> connection, or None once a fetch failed.
+        # Connections are environment-level objects, so this spans projects.
+        self._datasource_connections: Dict[str, Optional[DatasourceConnection]] = {}
         self._dashboards_processed = 0
 
     @classmethod
@@ -549,6 +562,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             model_tables=model_tables,
             warehouse_context=lineage_context.warehouse_context,
             project_container_key=self.mapper.project_key(project.id),
+            table_context_resolver=lineage_context.table_context_resolver,
         )
 
     def _get_project_source_warehouses(self, project_id: str) -> List[Datasource]:
@@ -584,18 +598,88 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.report.report_source_warehouses_scanned(len(source_warehouses))
         return source_warehouses
 
+    def _warehouse_lineage_enabled(self) -> bool:
+        return self.config.extract_lineage and (
+            self.config.extract_warehouse_lineage
+            or self.config.extract_model_lineage
+            or self.config.extract_report_sql_lineage
+        )
+
+    def _project_has_several_warehouse_contexts(
+        self, source_warehouses: List[Datasource]
+    ) -> bool:
+        return (
+            self._warehouse_lineage_enabled()
+            and len(
+                distinct_warehouse_contexts(
+                    source_warehouses,
+                    self.config.env,
+                    self.config.datasource_platform_mapping,
+                )
+            )
+            > 1
+        )
+
+    @staticmethod
+    def _source_platform_summary(source_warehouses: List[Datasource]) -> str:
+        types = Counter(
+            datasource.database_type
+            or datasource.datasource_type
+            or datasource.dbms_name
+            or MSTR_UNKNOWN_DATASOURCE_TYPE
+            for datasource in source_warehouses
+        )
+        return "datasource_types=" + ", ".join(
+            f"{name}:{count}" for name, count in sorted(types.items())
+        )
+
+    def _warn_unresolved_project_warehouse(
+        self, project_id: str, source_warehouses: List[Datasource]
+    ) -> None:
+        if not source_warehouses:
+            if self.config.extract_model_lineage:
+                self.report.warning(
+                    title="MicroStrategy Model Lineage Unavailable",
+                    message=(
+                        "Skipping logical table lineage because no source "
+                        "warehouse was listed for this project. It needs "
+                        "extract_source_warehouses and access to the project's "
+                        "datasources."
+                    ),
+                    context=f"project_id={project_id}",
+                )
+            return
+        several = self._project_has_several_warehouse_contexts(source_warehouses)
+        self.report.warning(
+            title=(
+                "MicroStrategy Project Has Several Source Warehouses"
+                if several
+                else "MicroStrategy Project Has No Supported Source Warehouse"
+            ),
+            message=(
+                "No single project-level warehouse can be chosen, so warehouse "
+                "lineage only covers datasets that name their own source "
+                "warehouse and logical tables whose primary datasource maps "
+                "to a platform. A report's dataset names one only when a "
+                "dashboard embeds it, so other reports get no warehouse "
+                f"lineage. {MSTR_DATASOURCE_MAPPING_HINT}"
+                if several
+                else "None of the project's datasources maps to a supported "
+                "platform, so warehouse lineage is skipped. "
+                f"{MSTR_DATASOURCE_MAPPING_HINT}"
+            ),
+            context=(
+                f"project_id={project_id}, "
+                f"{self._source_platform_summary(source_warehouses)}"
+            ),
+        )
+
     def _get_project_warehouse_context(
         self,
         project_id: str,
         source_warehouses: List[Datasource],
     ) -> Optional[WarehouseLineageContext]:
-        if not self.config.extract_lineage:
-            return None
-        if not (
-            self.config.extract_warehouse_lineage
-            or self.config.extract_model_lineage
-            or self.config.extract_report_sql_lineage
-        ):
+        if not self._warehouse_lineage_enabled():
             return None
 
         context = warehouse_context_from_datasources(
@@ -604,6 +688,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.config.datasource_platform_mapping,
         )
         if not context:
+            self._warn_unresolved_project_warehouse(project_id, source_warehouses)
             return None
 
         datasource = matching_datasource_for_context(
@@ -611,33 +696,68 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             context,
             self.config.datasource_platform_mapping,
         )
-        if datasource and datasource.connection_id:
-            try:
-                connection = self.client.get_datasource_connection(
-                    datasource.connection_id,
-                    project_id=project_id,
-                )
-            except MicroStrategyAPIError as error:
-                self.report.report_warehouse_lineage_api_failure()
-                self.report.warning(
-                    title="Failed to Fetch Datasource Connection",
-                    message=(
-                        "Continuing without connection-level database/schema "
-                        "context; warehouse lineage may be less precise."
-                    ),
-                    context=(
-                        f"project_id={project_id}, "
-                        f"connection_id={datasource.connection_id}"
-                    ),
-                    exc=error,
-                )
-            else:
-                context = warehouse_context_with_connection(
-                    context,
-                    connection,
-                    self.config.datasource_platform_mapping,
-                )
+        if datasource:
+            context = self._context_with_connection(project_id, context, datasource)
         return context
+
+    def _datasource_warehouse_context(
+        self,
+        project_id: str,
+        datasource: DatasourceReference,
+    ) -> Optional[WarehouseLineageContext]:
+        # Shared by SQL-view and model-table lineage: both must build the same
+        # table URNs or model field edges are filtered out of SQL upstreams.
+        context = warehouse_context_from_datasource(
+            datasource,
+            self.config.env,
+            self.config.datasource_platform_mapping,
+        )
+        if context is None:
+            return None
+        return self._context_with_connection(project_id, context, datasource)
+
+    def _context_with_connection(
+        self,
+        project_id: str,
+        context: WarehouseLineageContext,
+        datasource: DatasourceReference,
+    ) -> WarehouseLineageContext:
+        if not datasource.connection_id:
+            return context
+        connection = self._datasource_connection(project_id, datasource.connection_id)
+        if connection is None:
+            return context
+        return warehouse_context_with_connection(
+            context,
+            connection,
+            self.config.datasource_platform_mapping,
+        )
+
+    def _datasource_connection(
+        self, project_id: str, connection_id: str
+    ) -> Optional[DatasourceConnection]:
+        key = normalize_object_id(connection_id)
+        if key in self._datasource_connections:
+            return self._datasource_connections[key]
+        connection: Optional[DatasourceConnection] = None
+        try:
+            connection = self.client.get_datasource_connection(
+                connection_id,
+                project_id=project_id,
+            )
+        except MicroStrategyAPIError as error:
+            self.report.report_warehouse_lineage_api_failure()
+            self.report.warning(
+                title="Failed to Fetch Datasource Connection",
+                message=(
+                    "Continuing without connection-level database/schema "
+                    "context; warehouse lineage may be less precise."
+                ),
+                context=f"project_id={project_id}, connection_id={connection_id}",
+                exc=error,
+            )
+        self._datasource_connections[key] = connection
+        return connection
 
     def _process_project_dashboards(
         self,
@@ -1736,20 +1856,34 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> None:
         if self.config.extract_metric_expressions:
             self._enrich_dataset_metric_expressions(project_id, dataset)
-        warehouse_context = self._dataset_warehouse_context(
-            dataset, lineage_context.warehouse_context
+        self._enrich_report_dataset_sql_lineage(
+            project_id, report_object, dataset, lineage_context, entry
         )
-        if self.config.extract_report_sql_lineage and warehouse_context:
+        model_lineage_index = lineage_context.model_lineage_index
+        if model_lineage_index:
+            self.mapper.attach_dataset_model_lineage(dataset, model_lineage_index)
+
+    def _enrich_report_dataset_sql_lineage(
+        self,
+        project_id: str,
+        report_object: MicroStrategyObject,
+        dataset: DatasetObject,
+        lineage_context: "_LazyProjectLineage",
+        entry: Optional["_ReportDatasetEntry"] = None,
+    ) -> None:
+        if not self.config.extract_report_sql_lineage:
+            return
+        context = self._dataset_warehouse_context(
+            project_id, dataset, lineage_context.warehouse_context
+        )
+        if context:
             self._enrich_report_sql_lineage(
                 project_id=project_id,
                 report_object=report_object,
                 dataset=dataset,
-                context=warehouse_context,
+                context=context,
                 entry=entry,
             )
-        model_lineage_index = lineage_context.model_lineage_index
-        if model_lineage_index:
-            self.mapper.attach_dataset_model_lineage(dataset, model_lineage_index)
 
     def _get_dashboard_definition(
         self,
@@ -1948,7 +2082,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _fetch_project_model_tables(
-        self, project_id: str
+        self, project_id: str, include_datasource: bool = False
     ) -> Optional[List[Dict[str, object]]]:
         """Paginate /api/model/tables for a project.
 
@@ -1960,13 +2094,18 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         """
         model_tables: List[Dict[str, object]] = []
         offset = 0
+        fields = (
+            f"{MSTR_MODEL_TABLE_FIELDS},{MSTR_MODEL_TABLE_DATASOURCE_FIELD}"
+            if include_datasource
+            else MSTR_MODEL_TABLE_FIELDS
+        )
         while True:
             try:
                 response = self.client.list_model_tables(
                     project_id,
                     limit=self.config.page_size,
                     offset=offset,
-                    fields="information,physicalTable,attributes,facts",
+                    fields=fields,
                 )
             except MicroStrategyAPIError as error:
                 if error.status_code in _MODEL_TABLES_NON_RETRYABLE_STATUSES:
@@ -2040,18 +2179,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project_id: str,
         warehouse_context: Optional[WarehouseLineageContext],
         model_tables_provider: Callable[[], Optional[List[Dict[str, object]]]],
+        table_context_resolver: Optional[TableContextResolver] = None,
     ) -> Optional[ModelLineageIndex]:
         if not self.config.extract_lineage or not self.config.extract_model_lineage:
             return None
-        if warehouse_context is None:
-            self.report.warning(
-                title="MicroStrategy Model Lineage Unavailable",
-                message=(
-                    "Skipping logical table lineage because no supported source "
-                    "warehouse context was discovered for this project."
-                ),
-                context=f"project_id={project_id}",
-            )
+        if warehouse_context is None and table_context_resolver is None:
+            # Warned once when the project warehouse context was resolved.
             return None
 
         # Deferred until here (not called unconditionally by the caller) so the
@@ -2063,6 +2196,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             model_tables,
             warehouse_context,
             graph=self.ctx.graph,
+            table_context_resolver=table_context_resolver,
         )
 
     def _enrich_dashboard_dependencies(
@@ -2326,7 +2460,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             for dataset in dashboard.datasets
         }
         self._attach_dataset_warehouse_upstreams(
-            sql_view_rows, dashboard, context, entries
+            sql_view_rows, dashboard, context, project_id, entries
         )
 
     def _enrich_document_warehouse_lineage(
@@ -2354,7 +2488,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     dashboard.id,
                 )
                 continue
-            dataset_context = self._dataset_warehouse_context(dataset, context)
+            dataset_context = self._dataset_warehouse_context(
+                project_id, dataset, context
+            )
             if dataset_context is None:
                 self.report.report_sql_view_row_without_context()
                 continue
@@ -2397,6 +2533,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _dataset_warehouse_context(
         self,
+        project_id: str,
         dataset: DatasetObject,
         context: Optional[WarehouseLineageContext],
     ) -> Optional[WarehouseLineageContext]:
@@ -2405,10 +2542,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         to a platform gives None: the project's warehouse may be a different
         platform and database, and its URNs would not be this dataset's."""
         if dataset.source_warehouse:
-            return warehouse_context_from_datasource(
-                dataset.source_warehouse,
-                self.config.env,
-                self.config.datasource_platform_mapping,
+            return self._datasource_warehouse_context(
+                project_id, dataset.source_warehouse
             )
         return context
 
@@ -2417,6 +2552,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         sql_view_rows: List[Dict[str, object]],
         dashboard: DashboardDefinition,
         context: Optional[WarehouseLineageContext],
+        project_id: str,
         entries: Mapping[str, Optional["_ReportDatasetEntry"]],
     ) -> None:
         dataset_by_id = {
@@ -2444,7 +2580,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 )
                 continue
 
-            dataset_context = self._dataset_warehouse_context(dataset, context)
+            dataset_context = self._dataset_warehouse_context(
+                project_id, dataset, context
+            )
             if dataset_context is None:
                 self.report.report_sql_view_row_without_context()
                 continue
@@ -2907,6 +3045,10 @@ class _LazyProjectLineage:
         self._index_resolved = False
         self._model_tables: Optional[List[Dict[str, object]]] = None
         self._model_tables_resolved = False
+        self._table_context_resolver: Optional[TableContextResolver] = None
+        self._table_context_resolver_resolved = False
+        # Object identity: the cached table list is shared by both passes.
+        self._counted_tables: Set[int] = set()
 
     def _resolve(self, part: str, fetch: Callable[[], _T]) -> Optional[_T]:
         """Run a project-level lookup once. An unexpected error is reported
@@ -2942,6 +3084,53 @@ class _LazyProjectLineage:
         return self._context
 
     @property
+    def table_context_resolver(self) -> Optional[TableContextResolver]:
+        # Only for a project whose several datasources give no single context.
+        if not self._table_context_resolver_resolved:
+            self._table_context_resolver_resolved = True
+            if (
+                self.warehouse_context is None
+                and self._source._project_has_several_warehouse_contexts(
+                    self._source_warehouses
+                )
+            ):
+                self._table_context_resolver = self._table_context
+        return self._table_context_resolver
+
+    def _table_context(
+        self, table: Dict[str, object]
+    ) -> Optional[WarehouseLineageContext]:
+        datasource = datasource_for_model_table(table, self._source_warehouses)
+        context = (
+            self._source._datasource_warehouse_context(self._project_id, datasource)
+            if datasource
+            else None
+        )
+        if id(table) not in self._counted_tables:
+            self._counted_tables.add(id(table))
+            if context is not None:
+                self._source.report.report_model_table_resolved_by_datasource()
+            else:
+                self._report_unresolved_table()
+        return context
+
+    def _report_unresolved_table(self) -> None:
+        if not self._source.report.model_tables_without_warehouse_context:
+            self._source.report.warning(
+                title="MicroStrategy Logical Tables Without Source Warehouse",
+                message=(
+                    "This project has several source warehouses and some "
+                    "logical tables name no matching primary datasource, or "
+                    "one with no supported platform, so they are emitted "
+                    "without warehouse lineage. The run report counts them in "
+                    "model_tables_without_warehouse_context. "
+                    f"{MSTR_DATASOURCE_MAPPING_HINT}"
+                ),
+                context=f"project_id={self._project_id}",
+            )
+        self._source.report.report_model_table_without_warehouse_context()
+
+    @property
     def model_tables(self) -> Optional[List[Dict[str, object]]]:
         """Raw /api/model/tables rows, fetched at most once per project.
 
@@ -2952,7 +3141,10 @@ class _LazyProjectLineage:
             self._model_tables_resolved = True
             self._model_tables = self._resolve(
                 "model_tables",
-                lambda: self._source._fetch_project_model_tables(self._project_id),
+                lambda: self._source._fetch_project_model_tables(
+                    self._project_id,
+                    include_datasource=self.table_context_resolver is not None,
+                ),
             )
         return self._model_tables
 
@@ -2983,6 +3175,7 @@ class _LazyProjectLineage:
                     self._project_id,
                     self.warehouse_context,
                     lambda: self.model_tables,
+                    self.table_context_resolver,
                 ),
             )
         return self._index

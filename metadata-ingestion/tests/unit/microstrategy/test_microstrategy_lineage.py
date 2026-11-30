@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, List, NoReturn
+from typing import Any, Dict, List, NoReturn, Optional
 from unittest import mock
 
 import pytest
@@ -20,6 +20,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     bind_visualizations_by_derived_objects,
     consolidation_attribute_ids,
     datahub_platform_for_source_type,
+    datasource_for_model_table,
     extract_field_names_from_expression,
     metric_attribute_ids_from_model,
     metric_consolidation_ids_from_model,
@@ -220,6 +221,21 @@ def test_warehouse_context_from_datasources_requires_unique_context() -> None:
     ]
 
     assert warehouse_context_from_datasources(datasources, "PROD") is None
+
+
+def test_warehouse_context_from_datasources_rejects_an_unmapped_second_datasource() -> (
+    None
+):
+    mapped = Datasource.model_validate(
+        {"id": "source-1", "name": "Sales Warehouse", "database": {"type": "oracle"}}
+    )
+    unmapped = Datasource.model_validate(
+        {"id": "source-2", "name": "Legacy DB", "database": {"type": "unknown_db"}}
+    )
+
+    assert warehouse_context_from_datasources([mapped], "PROD") is not None
+    assert warehouse_context_from_datasources([mapped, unmapped], "PROD") is None
+    assert warehouse_context_from_datasources([unmapped], "PROD") is None
 
 
 def test_qualify_table_name_uses_connection_database_and_schema() -> None:
@@ -1664,6 +1680,100 @@ def test_page_name_without_match_falls_back_to_all_datasets() -> None:
     binding = bind_visualization_column_sets(dashboard, visualization)
 
     assert binding.dataset_id_by_column_set == {"cs-store": "ds-store-wtd"}
+
+
+def test_datasource_for_model_table_matches_exact_id_then_unique_name(
+    mixed_datasources: List[Datasource],
+) -> None:
+    datasources = mixed_datasources
+
+    by_id: Dict[str, object] = {
+        "primaryDataSource": {"objectId": "bbb222", "name": "other"}
+    }
+    by_name: Dict[str, object] = {
+        "primaryDataSource": {"objectId": "ZZZ999", "name": "oracle_ds"}
+    }
+    unknown: Dict[str, object] = {
+        "primaryDataSource": {"objectId": "ZZZ999", "name": "missing_ds"}
+    }
+
+    assert datasource_for_model_table(by_id, datasources) == datasources[1]
+    assert datasource_for_model_table(by_name, datasources) == datasources[0]
+    assert datasource_for_model_table(unknown, datasources) is None
+    assert datasource_for_model_table({}, datasources) is None
+
+
+def test_datasource_for_model_table_rejects_duplicate_names(
+    mixed_datasources: List[Datasource],
+) -> None:
+    twin = Datasource.model_validate(
+        {"id": "CCC333", "name": "oracle_ds", "database": {"type": "oracle"}}
+    )
+    table: Dict[str, object] = {"primaryDataSource": {"name": "oracle_ds"}}
+
+    assert datasource_for_model_table(table, [*mixed_datasources, twin]) is None
+
+
+def test_model_lineage_skips_tables_that_cannot_be_qualified() -> None:
+    extractor = _extractor()
+    unqualified = WarehouseLineageContext(platform="snowflake", env="PROD")
+    table: Dict[str, object] = {
+        "physicalTable": {"tableName": "orders"},
+        "facts": [
+            {"information": {"objectId": "fact-1"}, "expression": {"text": "AMOUNT"}}
+        ],
+        "attributes": [],
+    }
+
+    index = extractor.model_lineage_index_from_tables([table], unqualified)
+
+    assert index.fact_field_urns(["fact-1"]) == []
+    assert extractor.report.model_tables_without_schema_skipped == 1
+
+
+def test_model_lineage_index_resolves_each_table_from_its_own_context() -> None:
+    contexts = {
+        "oracle_table": WarehouseLineageContext(
+            platform="oracle", env="PROD", database="ora_db", schema="ora"
+        ),
+        "snowflake_table": WarehouseLineageContext(
+            platform="snowflake", env="PROD", database="snow_db", schema="snow"
+        ),
+    }
+
+    def table(name: str, fact_id: str) -> Dict[str, object]:
+        return {
+            "physicalTable": {"tableName": name},
+            "facts": [
+                {"information": {"objectId": fact_id}, "expression": {"text": "AMOUNT"}}
+            ],
+            "attributes": [],
+        }
+
+    def resolver(table: Dict[str, object]) -> Optional[WarehouseLineageContext]:
+        physical = table["physicalTable"]
+        assert isinstance(physical, dict)
+        return contexts.get(str(physical["tableName"]))
+
+    index = _extractor().model_lineage_index_from_tables(
+        [
+            table("oracle_table", "fact-1"),
+            table("snowflake_table", "fact-2"),
+            table("unmapped_table", "fact-3"),
+        ],
+        None,
+        table_context_resolver=resolver,
+    )
+
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:oracle,"
+        "ora_db.ora.oracle_table,PROD),amount)"
+    ]
+    assert index.fact_field_urns(["fact-2"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "snow_db.snow.snowflake_table,PROD),amount)"
+    ]
+    assert index.fact_field_urns(["fact-3"]) == []
 
 
 def _generate_volatile_ctas() -> str:
