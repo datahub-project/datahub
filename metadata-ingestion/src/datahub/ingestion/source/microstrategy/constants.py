@@ -436,6 +436,8 @@ MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
 # Fewest parts a warehouse table name needs to be able to join a native
 # dataset: Teradata and Athena name tables database.table, and the Oracle
 # source defaults to schema.table, so two parts are complete there.
+# Browse folder that holds a project's semantic model logical datasets.
+MSTR_SEMANTIC_MODEL_BROWSE_FOLDER = "Semantic Model"
 MSTR_PLATFORM_MIN_NAME_PARTS = {
     "athena": 2,
     "mariadb": 2,
