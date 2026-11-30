@@ -68,6 +68,40 @@ describe('DocumentTreeContext root replacement', () => {
         expect(result.current.getRootNodes().map((node) => node.urn)).toEqual(['target']);
     });
 
+    // The move mutation rolls back with the moveNode it captured before the optimistic move.
+    it('restores a root document to its original position when a move is rolled back', () => {
+        const { result } = renderHook(() => useDocumentTree(), { wrapper });
+
+        act(() => {
+            result.current.initializeTree([makeNode('a'), makeNode('b'), { ...makeNode('folder'), hasChildren: true }]);
+        });
+        const { moveNode } = result.current;
+        act(() => moveNode('b', 'folder'));
+        act(() => moveNode('b', null, { index: 1 }));
+
+        expect(result.current.getRootNodes().map((node) => node.urn)).toEqual(['a', 'b', 'folder']);
+        expect(result.current.getNode('b')?.parentUrn).toBeNull();
+    });
+
+    it('restores a nested document to its original position when a move to root is rolled back', () => {
+        const { result } = renderHook(() => useDocumentTree(), { wrapper });
+
+        act(() => {
+            result.current.initializeTree([{ ...makeNode('folder'), hasChildren: true }]);
+            result.current.setNodeChildren('folder', [
+                makeNode('c1', 'folder'),
+                makeNode('c2', 'folder'),
+                makeNode('c3', 'folder'),
+            ]);
+        });
+        const { moveNode } = result.current;
+        act(() => moveNode('c2', null));
+        act(() => moveNode('c2', 'folder', { index: 1 }));
+
+        expect(result.current.getRootNodes().map((node) => node.urn)).toEqual(['folder']);
+        expect(result.current.getNode('folder')?.children?.map((node) => node.urn)).toEqual(['c1', 'c2', 'c3']);
+    });
+
     it('keeps a local root pin when a platform prefetch appends that urn', () => {
         const { result } = renderHook(() => useDocumentTree(), { wrapper });
 

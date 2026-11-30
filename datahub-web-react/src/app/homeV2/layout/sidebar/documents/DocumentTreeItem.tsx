@@ -160,6 +160,16 @@ export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
     );
     const isDropTarget = isOver && !!active && canDropDocument(String(active.id), urn, getNode);
 
+    // React bubbles events from portals (the ⋮ menu's Move dialog, tooltips) through this row,
+    // so only start a drag for pointer-downs that happened inside the row's own DOM.
+    const handleDragPointerDown = useCallback(
+        (event: React.PointerEvent<HTMLDivElement>) => {
+            if (!event.currentTarget.contains(event.target as Node)) return;
+            dragListeners?.onPointerDown?.(event);
+        },
+        [dragListeners],
+    );
+
     // Deep links mount the selected row after ancestors expand — scroll once (auto).
     // Skipped after sort changes so Name / Last modified stay at the top of the list.
     useEffect(() => {
@@ -287,7 +297,7 @@ export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
             $isDragging={isDragging}
             $isDropTarget={isDropTarget}
             data-testid={`document-tree-drag-${urn}`}
-            {...dragListeners}
+            onPointerDown={handleDragPointerDown}
         >
             {row}
         </DragDropWrap>
