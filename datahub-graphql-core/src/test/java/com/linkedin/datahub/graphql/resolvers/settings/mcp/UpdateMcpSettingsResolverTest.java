@@ -275,6 +275,34 @@ public class UpdateMcpSettingsResolverTest {
     assertEquals(written.get(2).data().get("refType"), "FUTURE_TYPE");
   }
 
+  @Test
+  public void testAllToolsSaveClearsHiddenToolRefs() throws Exception {
+    final AIAgentToolRef plugin =
+        new AIAgentToolRef()
+            .setRefType(com.linkedin.agent.ToolRefType.PLUGIN)
+            .setToolId("github")
+            .setEnabled(true);
+    final AIAgentToolRef group =
+        new AIAgentToolRef()
+            .setRefType(com.linkedin.agent.ToolRefType.GROUP)
+            .setToolId("read_metadata")
+            .setEnabled(true);
+    final McpServerConfig stored =
+        storedServer("finance").setTools(new AIAgentToolRefArray(group, plugin));
+    final SettingsService settingsService =
+        settingsService(
+            new com.linkedin.settings.global.McpSettings()
+                .setServers(new McpServerConfigArray(stored)));
+
+    // No tools in the input means all tools, not "only the refs the client could not see".
+    final UpdateMcpSettingsInput input = new UpdateMcpSettingsInput();
+    input.setServers(List.of(serverInput("finance")));
+
+    assertTrue(update(settingsService, flags(false), getMockAllowContext(), input).get());
+
+    assertFalse(captureWrite(settingsService).getMcpSettings().getServers().get(0).hasTools());
+  }
+
   private static void assertRejected(
       final SettingsService settingsService,
       final FeatureFlags flags,

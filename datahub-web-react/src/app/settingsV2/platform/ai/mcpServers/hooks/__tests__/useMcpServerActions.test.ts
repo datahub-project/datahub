@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useMcpServerActions } from '@app/settingsV2/platform/ai/mcpServers/hooks/useMcpServerActions';
+import { transformServersToRows } from '@app/settingsV2/platform/ai/mcpServers/utils/mcpServerDataUtils';
 import { renderHook } from '@utils/test-utils/renderHook';
 
 import type { McpServerConfigFieldsFragment } from '@graphql/mcpServers.generated';
@@ -50,5 +51,19 @@ describe('useMcpServerActions.handleToggleSingleServer', () => {
         await result.current.handleToggleSingleServer(false, { ...DISABLED_DEFAULT, enabled: true });
 
         expect(mockUpdate).toHaveBeenCalledWith({ variables: { input: { enabled: false } } });
+    });
+});
+
+describe('useMcpServerActions.handleToggleEnabled', () => {
+    beforeEach(() => mockUpdate.mockClear());
+
+    it('does not save the default server\'s "Default" label as its name', async () => {
+        const [defaultRow] = transformServersToRows([], { ...DISABLED_DEFAULT, name: '' });
+        const { result } = renderHook(() => useMcpServerActions());
+        await result.current.handleToggleEnabled(defaultRow);
+
+        expect(mockUpdate).toHaveBeenCalledWith({
+            variables: { input: { defaultMcpServerOverrides: expect.objectContaining({ name: '', enabled: true }) } },
+        });
     });
 });

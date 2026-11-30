@@ -60,4 +60,27 @@ describe('McpServerModal', () => {
             },
         });
     });
+
+    it('saves a default server without a name of its own with a blank name, not its "Default" label', async () => {
+        mockUpdate.mockClear();
+        const [defaultRow] = transformServersToRows([], null);
+        const onClose = vi.fn();
+        render(
+            <CustomThemeProvider>
+                <McpServerModal
+                    editing={defaultRow}
+                    existingSlugs={[]}
+                    scopedServersEnabled={false}
+                    onClose={onClose}
+                />
+            </CustomThemeProvider>,
+        );
+
+        fireEvent.click(screen.getByTestId('mcp-server-save'));
+
+        await waitFor(() => expect(onClose).toHaveBeenCalled());
+        expect(mockUpdate).toHaveBeenCalledWith({
+            variables: { input: { defaultMcpServerOverrides: expect.objectContaining({ name: '' }) } },
+        });
+    });
 });

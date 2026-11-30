@@ -67,7 +67,9 @@ export const McpServerModal: React.FC<McpServerModalProps> = ({
     const isDefault = editing?.isDefault ?? false;
 
     const [slug, setSlug] = useState(editing?.slug ?? '');
-    const [name, setName] = useState(editing?.name ?? '');
+    // The default server's row shows "Default" when it has no name of its own; the form starts from
+    // the stored name so saving without one keeps the default server unnamed.
+    const [name, setName] = useState((isDefault ? editing?.config?.name : editing?.name) ?? '');
     const [description, setDescription] = useState(editing?.description ?? '');
     const [instructions, setInstructions] = useState(editing?.config?.customInstructions ?? '');
     const [instructionSize, setInstructionSize] = useState<McpInstructionSize>(
@@ -93,7 +95,8 @@ export const McpServerModal: React.FC<McpServerModalProps> = ({
     }, [slug, existingSlugs, isEdit, t]);
 
     const connectionUrl = buildConnectionUrl(isDefault ? undefined : slug || undefined);
-    const canSave = !!name.trim() && (isDefault || (!!slug && !slugError));
+    // The default server needs no name: a blank one shows as "Default".
+    const canSave = isDefault || (!!name.trim() && !!slug && !slugError);
 
     const handleCopyUrl = useCallback(() => {
         navigator.clipboard?.writeText(connectionUrl);

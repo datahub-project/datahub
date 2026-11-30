@@ -44,8 +44,10 @@ export function useMcpServerActions({ onSuccess }: UseMcpServerActionsOptions = 
     const handleToggleEnabled = useCallback(
         async (row: McpServerRow) => {
             const nextEnabled = !row.enabled;
+            // The default server's display name ("Default") is not stored: sending it would save it as
+            // a name, and an override that only re-enables the server would no longer clear.
             const serverInput = configToInput(row.config, {
-                name: row.config?.name || row.name,
+                ...(row.isDefault ? {} : { name: row.config?.name || row.name }),
                 enabled: nextEnabled,
             });
             try {

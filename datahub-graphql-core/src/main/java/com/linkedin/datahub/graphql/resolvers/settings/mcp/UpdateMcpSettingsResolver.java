@@ -2,7 +2,6 @@ package com.linkedin.datahub.graphql.resolvers.settings.mcp;
 
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 
-import com.linkedin.agent.AIAgentToolRef;
 import com.linkedin.agent.AIAgentToolRefArray;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
@@ -26,7 +25,6 @@ import com.linkedin.settings.global.McpSettings;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -183,13 +181,11 @@ public class UpdateMcpSettingsResolver implements DataFetcher<CompletableFuture<
   }
 
   /**
-   * Skills, a domain scope, and tool refs of a type the GraphQL enum lacks are kept on update (see
-   * {@link #toServerConfig}), so an override holding them still matters.
+   * Skills and a domain scope are kept on update (see {@link #toServerConfig}), so an override
+   * holding them still matters.
    */
   private static boolean holdsValuesThisApiCannotSet(@Nonnull final McpServerConfig existing) {
-    return (existing.hasSkills() && !existing.getSkills().isEmpty())
-        || existing.hasDomainUrn()
-        || !AgentToolRefMapper.unrepresentable(existing.getTools()).isEmpty();
+    return (existing.hasSkills() && !existing.getSkills().isEmpty()) || existing.hasDomainUrn();
   }
 
   private static boolean isBlank(@Nullable final String s) {
@@ -244,19 +240,18 @@ public class UpdateMcpSettingsResolver implements DataFetcher<CompletableFuture<
    * The input's tool refs plus the stored refs whose type GraphQL cannot represent (e.g. PLUGIN, or
    * a type from a newer schema). Those are left out of reads, so a client saving what it loaded
    * cannot see them; keeping them stops a load-and-save from dropping or retyping them.
+   *
+   * <p>No input refs means all tools, so nothing is stored: keeping the hidden refs alone would
+   * turn "all tools" into a restriction to just those.
    */
   @Nullable
   private static AIAgentToolRefArray mergeTools(
       @Nonnull final McpServerConfigInput input, @Nullable final AIAgentToolRefArray stored) {
-    final List<AIAgentToolRef> kept = AgentToolRefMapper.unrepresentable(stored);
-    if (input.getTools() == null && kept.isEmpty()) {
+    if (input.getTools() == null || input.getTools().isEmpty()) {
       return null;
     }
-    final AIAgentToolRefArray tools =
-        input.getTools() != null
-            ? AgentToolRefMapper.toGms(input.getTools())
-            : new AIAgentToolRefArray();
-    tools.addAll(kept);
+    final AIAgentToolRefArray tools = AgentToolRefMapper.toGms(input.getTools());
+    tools.addAll(AgentToolRefMapper.unrepresentable(stored));
     return tools;
   }
 
