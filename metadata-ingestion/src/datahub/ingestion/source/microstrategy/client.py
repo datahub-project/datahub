@@ -57,6 +57,7 @@ from datahub.ingestion.source.microstrategy.models import (
     Project,
     SqlView,
 )
+from datahub.ingestion.source.microstrategy.parallel import SingleFlight
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 
 logger = logging.getLogger(__name__)
@@ -120,12 +121,19 @@ class MicroStrategyClient:
         self.report = report
         self.base_url = config.base_url
         self._auth_lock = threading.RLock()
+        # Metadata search state lives on the server session, so concurrent
+        # searches on one session can 404 or read another search's results.
+        self._metadata_search_lock = threading.Lock()
+        # Workers rejected with the same token share one re-login.
+        self._relogin_flight: SingleFlight[Optional[str], None] = SingleFlight()
         # An event, so retry backoff on every worker wakes as soon as auth dies.
         self._auth_dead = threading.Event()
         self._visualization_limit_rejected = False
         self.session = requests.Session()
         ensure_session_pool_size(self.session, max(16, config.max_workers * 2))
-        self.session.headers = CaseInsensitiveDict(
+        # update(), not replace: requests' defaults (User-Agent, gzip
+        # Accept-Encoding, keep-alive) must still be sent.
+        self.session.headers.update(
             {
                 MSTR_HEADER_ACCEPT: MSTR_CONTENT_TYPE_JSON,
                 MSTR_HEADER_CONTENT_TYPE: MSTR_CONTENT_TYPE_JSON,
@@ -378,6 +386,25 @@ class MicroStrategyClient:
         object_id: str,
         object_type: str,
     ) -> List[MicroStrategyObject]:
+        with self._metadata_search_lock:
+            token = self._session_auth_token()
+            try:
+                result = self._dependency_search(project_id, object_id, object_type)
+            except MicroStrategyAPIError:
+                # Another worker re-logged in mid-search: the new session does
+                # not know the search id, so run the search again in it.
+                if self._session_auth_token() == token:
+                    raise
+                result = self._dependency_search(project_id, object_id, object_type)
+        return self._parse_models(
+            MicroStrategyObject,
+            self._extract_search_results(result),
+            f"object dependencies object_id={object_id}",
+        )
+
+    def _dependency_search(
+        self, project_id: str, object_id: str, object_type: str
+    ) -> Dict[str, object]:
         create_response = self._get_json(
             MSTR_API_METADATA_SEARCHES,
             project_id=project_id,
@@ -394,15 +421,10 @@ class MicroStrategyClient:
                 "MicroStrategy metadata search response did not include search id "
                 f"for object_id={object_id}, object_type={object_type}"
             )
-        result = self._get_json(
+        return self._get_json(
             MSTR_API_METADATA_SEARCHES,
             project_id=project_id,
             params={"searchId": search_id, "offset": 0, "limit": -1},
-        )
-        return self._parse_models(
-            MicroStrategyObject,
-            self._extract_search_results(result),
-            f"object dependencies object_id={object_id}",
         )
 
     def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, object]:
@@ -1146,23 +1168,28 @@ class MicroStrategyClient:
             if current_token and current_token != sent_token:
                 # Another worker already refreshed the token while we waited.
                 return False
-            logger.info(
-                "MicroStrategy session was rejected (401) on %s %s; "
-                "re-authenticating and replaying the request",
-                method,
-                path,
-            )
-            try:
-                self.login()
-            except Exception as error:
-                self._auth_dead.set()
-                self.report.report_api_error()
-                raise MicroStrategyAuthError(
-                    "MicroStrategy session was invalidated and re-login failed: "
-                    f"{method} {path}: {error}"
-                ) from error
-            self.report.report_session_reauthenticated()
-            return True
+        # Outside the auth lock: the login's own retries can back off, and
+        # holding the lock would stall every other worker meanwhile.
+        self._relogin_flight.do(sent_token, lambda: self._relogin(method, path))
+        return True
+
+    def _relogin(self, method: str, path: str) -> None:
+        logger.info(
+            "MicroStrategy session was rejected (401) on %s %s; "
+            "re-authenticating and replaying the request",
+            method,
+            path,
+        )
+        try:
+            self.login()
+        except Exception as error:
+            self._auth_dead.set()
+            self.report.report_api_error()
+            raise MicroStrategyAuthError(
+                "MicroStrategy session was invalidated and re-login failed: "
+                f"{method} {path}: {error}"
+            ) from error
+        self.report.report_session_reauthenticated()
 
     @staticmethod
     def _retry_delay(response: requests.Response, attempt: int) -> float:
