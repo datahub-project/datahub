@@ -1283,10 +1283,8 @@ def _physical_table_name(
     if not table_name:
         return None
     # MicroStrategy's table "namespace" is a logical namespace (e.g.
-    # "SALES_DM_1" with a dedup suffix), not the warehouse database, so a
-    # context without a database gives no name rather than a guessed one.
-    if not context.database:
-        return None
+    # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
+    # the warehouse context supplies one.
     name = qualify_table_name(
         table_name,
         database=context.database,
@@ -1294,7 +1292,9 @@ def _physical_table_name(
         or context.schema,
         name_parts=_platform_name_parts(context.platform),
     )
-    # A database with no schema leaves a bare table name on 3-part platforms.
+    # A name missing a part the platform's native URNs carry (no database on
+    # Snowflake, no schema anywhere) would never join. Oracle's are
+    # schema.table, so it needs no database.
     return name if len(name.split(".")) >= _min_name_parts(context.platform) else None
 
 
