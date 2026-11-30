@@ -832,6 +832,45 @@ def test_mid_run_401_triggers_relogin_and_replay(monkeypatch: MonkeyPatch) -> No
     assert report.api_errors == 0
 
 
+def test_borrowed_token_rejected_still_gets_its_own_relogin(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, report = _make_client(
+        {"auth": {"type": "password", "username": "svc", "password": "secret"}}
+    )
+    client.session.headers["X-MSTR-AuthToken"] = "token-1"
+    calls: List[str] = []
+    responses = {
+        "/api/projects": [
+            StatusResponse(401),
+            StatusResponse(401),
+            StatusResponse(200, payload={"projects": []}),
+        ],
+        "/api/auth/login": [
+            StatusResponse(204, headers={"X-MSTR-AuthToken": "token-3"})
+        ],
+    }
+
+    def fake_request(**kwargs: Any) -> StatusResponse:
+        path = kwargs["url"].replace(client.base_url, "")
+        calls.append(path)
+        if len(calls) == 1:
+            # Another worker refreshed the token while this request was out.
+            client.session.headers["X-MSTR-AuthToken"] = "token-2"
+        return responses[path].pop(0)
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+
+    assert client._get_json("/api/projects") == {"projects": []}
+    assert calls == [
+        "/api/projects",
+        "/api/projects",
+        "/api/auth/login",
+        "/api/projects",
+    ]
+    assert report.sessions_reauthenticated == 1
+
+
 def test_second_401_after_relogin_kills_auth(monkeypatch: MonkeyPatch) -> None:
     client, _report, calls = _reauth_client(
         monkeypatch,
