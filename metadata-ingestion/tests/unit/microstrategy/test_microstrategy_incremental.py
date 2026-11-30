@@ -39,6 +39,7 @@ from datahub.ingestion.source.microstrategy.models import (
     ModelTablesResponse,
     Project,
     SqlView,
+    normalize_object_id,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import MicroStrategySource
@@ -1878,3 +1879,55 @@ def test_transient_enrichment_failure_is_read_again(
     _run(mock_datahub_graph, first.server, "run-3")
 
     assert ("dash-1" in first.server.definition_reads) is read_again
+
+
+def test_failed_read_keeps_its_entities_without_the_fingerprint(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    first.server.bump("dash-2")
+    first.server.failing_definitions.add("dash-2")
+
+    failed = _run(mock_datahub_graph, first.server, "run-2")
+
+    current = failed.source.state_provider.get_current_checkpoint(
+        failed.source._object_state.job_id
+    )
+    assert current is not None
+    assert isinstance(current.state, MicroStrategyCheckpointState)
+    kept = current.state.dashboards[normalize_object_id(PROJECT_ID)][
+        normalize_object_id("dash-2")
+    ]
+    # A failed read may already have written a new stamp, so it is never skipped.
+    assert kept.fingerprint is None
+    assert kept.urns
+
+
+def test_per_report_transient_derived_metric_failure_is_read_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    options: Dict[str, object] = {
+        "dataset_identity": "per_report",
+        "extract_dashboards": False,
+        "extract_derived_metrics": True,
+    }
+    first = _first_run(mock_datahub_graph, **options)
+    first.server.bump("report-1")
+
+    def unavailable(self: MicroStrategySource, project_id: str, report_id: str) -> None:
+        self._note_failure(
+            project_id,
+            report_id,
+            MicroStrategyAPIError("unavailable", status_code=503),
+        )
+
+    with patch.object(
+        MicroStrategySource, "_report_derived_metric_definitions", unavailable
+    ):
+        failed = _run(mock_datahub_graph, first.server, "run-2", **options)
+    first.datahub.write(failed.workunits)
+    first.server.report_definition_reads.clear()
+
+    rerun = _run(mock_datahub_graph, first.server, "run-3", **options)
+
+    assert rerun.source.report.report_datasets_skipped_unchanged == 0
