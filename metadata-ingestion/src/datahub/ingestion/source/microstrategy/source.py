@@ -1326,8 +1326,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 ),
                 context=f"project_id={project.id}",
             )
-            # The project has no metrics now, so links to earlier ones are cleared.
-            yield from self._gen_metric_consumer_workunits(metric_consumers, {})
+            # The project has no metrics now, so links to earlier ones are
+            # cleared, unless earlier metrics are kept for unknown references.
+            if not self._metric_references_unknown:
+                yield from self._gen_metric_consumer_workunits(metric_consumers, {})
             return
         semantic_model_mapper = MicroStrategySemanticModelMapper(
             config=self.config,
