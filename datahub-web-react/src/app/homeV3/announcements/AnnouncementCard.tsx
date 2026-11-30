@@ -26,6 +26,16 @@ const DescriptionEditor = styled(Editor)`
             h6 {
                 color: inherit;
             }
+
+            /* Links match the brand alert's text color, so underline them */
+            a {
+                text-decoration: underline;
+                text-underline-offset: 2px;
+
+                &:hover {
+                    text-decoration-thickness: 2px;
+                }
+            }
         }
     }
 `;
