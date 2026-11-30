@@ -37,7 +37,7 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /**
- * Tests for immediate policy updates: synchronous first load, key reads, the recent-changes list,
+ * Tests for immediate policy updates: background first load, key reads, the recent-changes list,
  * and ordered, joined jobs.
  */
 public class DataHubAuthorizerImmediateUpdateTest {
@@ -166,21 +166,42 @@ public class DataHubAuthorizerImmediateUpdateTest {
     return names;
   }
 
+  /** Polls until the condition holds; fails the test if it does not hold within 10 s. */
   private static void waitFor(java.util.function.BooleanSupplier condition) throws Exception {
-    long deadline = System.currentTimeMillis() + 10_000;
-    while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!condition.getAsBoolean()) {
+      if (System.nanoTime() - deadline > 0) {
+        fail("condition not met within 10 s");
+      }
       Thread.sleep(20);
     }
   }
 
+  private static void loadFirst(DataHubAuthorizer authorizer) throws Exception {
+    authorizer.startInitialLoad().get(10, TimeUnit.SECONDS);
+  }
+
   @Test
-  public void testInitialLoadIsSynchronous() {
+  public void testInitialLoadRunsInTheBackground() throws Exception {
     FakeLoader loader = new FakeLoader();
     loader.add(policy("p1", 1L), true);
+    loader.entered = new CountDownLatch(1);
+    loader.release = new CountDownLatch(1);
     DataHubAuthorizer authorizer = authorizer(loader, 120);
 
-    assertTrue(authorizer.initialLoad(1, 0));
+    CompletableFuture<Void> load;
+    try {
+      // Returns while the load is still blocked: startup does not wait for it.
+      load = authorizer.startInitialLoad();
+      assertTrue(loader.entered.await(10, TimeUnit.SECONDS), "load did not start");
+      assertFalse(load.isDone());
+      // No policies until the load finishes, so requests are denied by default.
+      assertEquals(allNames(authorizer), List.of());
+    } finally {
+      loader.release.countDown();
+    }
 
+    load.get(10, TimeUnit.SECONDS);
     assertEquals(allNames(authorizer), List.of("p1"));
     assertTrue(authorizer.isImmediateUpdateEnabled());
   }
@@ -190,7 +211,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     FakeLoader loader = new FakeLoader();
     loader.add(policy("p1", 1L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     // Committed, but the search index does not list it yet.
     loader.add(policy("p2", 2L), false);
@@ -206,7 +227,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     loader.add(policy("p1", 1L), true);
     loader.add(policy("p2", 2L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     loader.store.remove(urn("p2"));
     authorizer.requestUpdate(List.of(urn("p2"))).get(10, TimeUnit.SECONDS);
@@ -219,7 +240,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     FakeLoader loader = new FakeLoader();
     loader.add(policy("p1", 1L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     loader.add(policy("p2", 2L), false);
     authorizer.requestUpdate(List.of(urn("p2"))).get(10, TimeUnit.SECONDS);
@@ -234,7 +255,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     FakeLoader loader = new FakeLoader();
     loader.add(policy("p1", 1L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     // p1 is updated; the full load still returns the old value (for example from a cache).
     loader.staleListing.put(urn("p1"), loader.store.get(urn("p1")));
@@ -251,7 +272,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     loader.add(policy("p1", 1L), true);
     loader.add(policy("p2", 2L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     // Deleted, but the full load still returns it.
     loader.staleListing.put(urn("p2"), loader.store.remove(urn("p2")));
@@ -267,7 +288,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     loader.add(policy("p1", 1L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
     authorizer.setRecentChangeWindow(Duration.ZERO);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     loader.entered = new CountDownLatch(1);
     loader.release = new CountDownLatch(1);
     CompletableFuture<Void> running = authorizer.requestLoad();
@@ -291,15 +312,17 @@ public class DataHubAuthorizerImmediateUpdateTest {
     loader.add(policy("p1", 1L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
     authorizer.setRecentChangeWindow(Duration.ofMillis(50));
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     loader.add(policy("p2", 2L), false);
     authorizer.requestUpdate(List.of(urn("p2"))).get(10, TimeUnit.SECONDS);
-    Thread.sleep(100);
-    authorizer.requestLoad().get(10, TimeUnit.SECONDS);
 
-    // After the window, the cache follows the index again.
-    assertEquals(allNames(authorizer), List.of("p1"));
+    // After the window, a full load follows the index again and drops p2.
+    waitFor(
+        () -> {
+          authorizer.requestLoad().join();
+          return allNames(authorizer).equals(List.of("p1"));
+        });
   }
 
   @Test
@@ -351,7 +374,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     FakeLoader loader = new FakeLoader();
     loader.add(policy("p1", 1L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     loader.store.clear();
     loader.failuresLeft = 1;
@@ -362,14 +385,14 @@ public class DataHubAuthorizerImmediateUpdateTest {
   }
 
   @Test
-  public void testInitialLoadRetriesThenContinuesWithoutPolicies() throws Exception {
+  public void testFailedInitialLoadLeavesNoPoliciesUntilALoadSucceeds() throws Exception {
     FakeLoader loader = new FakeLoader();
     loader.add(policy("p1", 1L), true);
     loader.failuresLeft = 10;
     DataHubAuthorizer authorizer = authorizer(loader, 120);
 
-    assertFalse(authorizer.initialLoad(3, 0));
-    assertEquals(loader.fullLoads.get(), 3);
+    CompletableFuture<Void> load = authorizer.startInitialLoad();
+    assertThrows(ExecutionException.class, () -> load.get(10, TimeUnit.SECONDS));
     assertEquals(allNames(authorizer), List.of());
 
     // Search recovers; the next requested load succeeds.
@@ -386,12 +409,15 @@ public class DataHubAuthorizerImmediateUpdateTest {
     DataHubAuthorizer authorizer = authorizer(loader, 120);
     authorizer.setFirstLoadRetryMillis(50);
 
-    assertFalse(authorizer.initialLoad(1, 0));
+    CompletableFuture<Void> load = authorizer.startInitialLoad();
+    assertThrows(ExecutionException.class, () -> load.get(10, TimeUnit.SECONDS));
 
     // No request and no timer tick: the retry after a failed first load loads p1.
     waitFor(() -> !allNames(authorizer).isEmpty());
     assertEquals(allNames(authorizer), List.of("p1"));
     int calls = loader.fullLoads.get();
+    // Proves that no more retries run, so there is no condition to poll for: a fixed wait of six
+    // retry delays is long enough to see a retry that should not happen.
     Thread.sleep(300);
     assertEquals(loader.fullLoads.get(), calls, "retries stop after the first success");
   }
@@ -403,7 +429,8 @@ public class DataHubAuthorizerImmediateUpdateTest {
     DataHubAuthorizer authorizer = authorizer(loader, 0);
     authorizer.setFirstLoadRetryMillis(100);
 
-    assertFalse(authorizer.initialLoad(1, 0));
+    CompletableFuture<Void> load = authorizer.startInitialLoad();
+    assertThrows(ExecutionException.class, () -> load.get(10, TimeUnit.SECONDS));
     // More failed loads from other paths while search is down.
     for (int i = 0; i < 4; i++) {
       try {
@@ -413,6 +440,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
       }
     }
     int before = loader.fullLoads.get();
+    // Measures the retry rate over a fixed time, so this wait cannot poll for a condition.
     Thread.sleep(1_000);
 
     // One chain retries about 10 times per second; five chains would retry about 50 times.
@@ -422,13 +450,13 @@ public class DataHubAuthorizerImmediateUpdateTest {
   }
 
   @Test
-  public void testUrnBreaksTimestampTies() {
+  public void testUrnBreaksTimestampTies() throws Exception {
     FakeLoader loader = new FakeLoader();
     loader.add(policy("b", 5L), true);
     loader.add(policy("a", 5L), true);
     DataHubAuthorizer authorizer = authorizer(loader, 0);
 
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     assertEquals(allNames(authorizer), List.of("a", "b"));
   }
@@ -437,7 +465,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
   public void testInvalidateCacheRequestsALoad() throws Exception {
     FakeLoader loader = new FakeLoader();
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     loader.add(policy("p1", 1L), true);
 
     authorizer.invalidateCache();
@@ -451,7 +479,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
   public void testTimerLoadsWithoutARequest() throws Exception {
     FakeLoader loader = new FakeLoader();
     DataHubAuthorizer authorizer = authorizer(loader, 1);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     loader.add(policy("p1", 1L), true);
 
     // No request and no invalidateCache: only the 1 s timer can load p1.
@@ -482,7 +510,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
     FakeLoader loader = new FakeLoader();
     DataHubAuthorizer authorizer = authorizer(context, loader, 1);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     loader.entered = new CountDownLatch(1);
     loader.release = new CountDownLatch(1);
     try {
@@ -503,7 +531,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
     loader.add(policy("p1", 1L), true);
     DataHubAuthorizer authorizer = authorizer(context, loader, 0);
 
-    assertTrue(authorizer.initialLoad(1, 0));
+    loadFirst(authorizer);
     // A job completes before its metrics are recorded, so wait for them.
     verify(metrics, timeout(5_000))
         .increment(DataHubAuthorizer.class, "policyCache.load.requested", 1);
@@ -540,10 +568,10 @@ public class DataHubAuthorizerImmediateUpdateTest {
   }
 
   @Test
-  public void testPolicyChangeWaitsForTheKeyRead() {
+  public void testPolicyChangeWaitsForTheKeyRead() throws Exception {
     FakeLoader loader = new FakeLoader();
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     loader.add(policy("p1", 1L), false);
 
     authorizer.onPolicyChange(Set.of(urn("p1")));
@@ -556,7 +584,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
   public void testPolicyChangeStopsWaitingAfterTheLimit() throws Exception {
     FakeLoader loader = new FakeLoader();
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     authorizer.setPolicyChangeWaitMillis(50);
     loader.add(policy("p1", 1L), false);
     loader.release = new CountDownLatch(1);
@@ -573,10 +601,10 @@ public class DataHubAuthorizerImmediateUpdateTest {
   }
 
   @Test
-  public void testInterruptStopsTheWaitWithoutKeepingTheInterrupt() {
+  public void testInterruptStopsTheWaitWithoutKeepingTheInterrupt() throws Exception {
     FakeLoader loader = new FakeLoader();
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     loader.release = new CountDownLatch(1);
 
     Thread.currentThread().interrupt();
@@ -594,7 +622,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
   public void testInvalidateCacheLoadsOnlyWithoutTheObserver() throws Exception {
     FakeLoader loader = new FakeLoader();
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
 
     authorizer.setPolicyWritesObserved(true);
     authorizer.invalidateCache();
@@ -612,7 +640,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
   public void testFailedObservedReadRequestsOneMore() throws Exception {
     FakeLoader loader = new FakeLoader();
     DataHubAuthorizer authorizer = authorizer(loader, 0);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     loader.add(policy("p1", 1L), false);
     loader.keyReadFailuresLeft = 1;
 
@@ -621,6 +649,8 @@ public class DataHubAuthorizerImmediateUpdateTest {
     // The failed read is followed by one more, so the change applies without the timer.
     waitFor(() -> !allNames(authorizer).isEmpty());
     assertEquals(allNames(authorizer), List.of("p1"));
+    // Proves that no further reads run, so there is no condition to poll for: wait a short, fixed
+    // time in which a retry loop would show up.
     Thread.sleep(300);
     // The failed read and exactly one more: no retry loop, and no full load.
     assertEquals(loader.keyReads.get(), 2);
@@ -648,7 +678,7 @@ public class DataHubAuthorizerImmediateUpdateTest {
             DataHubAuthorizer.AuthorizationMode.DEFAULT,
             1000,
             loader);
-    authorizer.initialLoad(1, 0);
+    loadFirst(authorizer);
     authorizer.setPolicyChangeWaitMillis(waitMillis);
     loader.add(policy("p1", 1L), false);
     loader.release = new CountDownLatch(1);
