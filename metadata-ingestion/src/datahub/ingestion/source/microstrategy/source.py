@@ -3610,7 +3610,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=context,
                     exc=error,
                 )
-            elif not project_wide:
+            elif isinstance(error, MicroStrategyAPIError) and error.status_code == 500:
                 # Repeats for the same dossiers every run, so the report lists
                 # them under one title without a log line each.
                 self.report.warning(
@@ -3630,6 +3630,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=context,
                     exc=error,
                     log=False,
+                )
+            elif not project_wide:
+                # A 404, an exhausted retry or a timeout: not the persistent
+                # server error above, and a transient one is retried next run.
+                self.report.warning(
+                    title="MicroStrategy dossier model not read",
+                    message=(
+                        "GET /api/model/documents/{id} failed for this dossier or "
+                        "document, so its document-level derived metrics and "
+                        "derived attributes are missing this run, and its "
+                        "visualizations are matched to datasets by object and name."
+                    ),
+                    context=context,
+                    exc=error,
                 )
         slot.key = key
         slot.value = model_document

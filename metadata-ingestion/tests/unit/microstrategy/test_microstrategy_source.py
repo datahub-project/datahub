@@ -1060,10 +1060,12 @@ def test_model_document_failure_scope(
         "Modeling document API unavailable"
         if project_wide
         else "MicroStrategy dossier model unreadable"
+        if status == 500
+        else "MicroStrategy dossier model not read"
     )
     assert any("dashboard_name='Sales'" in context for context in warning.context)
-    # Per-document failures stay in the report without a log line each.
-    assert bool(caplog.records) == project_wide
+    # The persistent per-document 500 stays in the report without a log line each.
+    assert bool(caplog.records) == (status != 500)
 
 
 @pytest.mark.parametrize(
