@@ -2936,6 +2936,9 @@ class OdbcLineage(AbstractLineage):
         # ...), so navigation decides the tier count: keep every level it exposed
         # rather than drop one and risk merging distinct tables. The mapping only
         # backfills the database; it never splices in a schema navigation lacked.
+        # The default dataset_type_mapping filters these platforms out; they are
+        # emitted only when a recipe maps their PowerBI name (e.g. "SAP Sybase")
+        # explicitly, which keeps master's database.schema.table for them.
         database = database_name or config_database
         if database is None:
             skip_missing_level()

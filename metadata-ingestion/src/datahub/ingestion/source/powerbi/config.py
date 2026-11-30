@@ -1416,9 +1416,10 @@ class PowerBiDashboardSourceConfig(
         # ODBC upstreams carry the driver's platform name (e.g. "SQL Server",
         # "IBM DB2", "Teradata"), which is not a dataset_type_mapping key. A
         # platform with a SupportedDataPlatform member follows that member's key
-        # ("Sql" for SQL Server); one without can never be added to
-        # dataset_type_mapping, so if OdbcLineage models its URN shape it follows
-        # the Odbc entry, for both the lineage filter and the platform instance.
+        # ("Sql" for SQL Server); one without has no default key, so if
+        # OdbcLineage models its URN shape it follows the Odbc entry, for both the
+        # lineage filter and the platform instance. Any other platform is emitted
+        # only when the recipe maps its PowerBI name explicitly (caught above).
         native_keys = DATAHUB_PLATFORM_TO_POWERBI_TYPES.get(
             platform_pair.datahub_data_platform_name
         )

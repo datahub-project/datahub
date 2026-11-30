@@ -558,6 +558,29 @@ def test_extract_lineage_skips_odbc_only_platform_with_unmodeled_urn(
     )
 
 
+def test_extract_lineage_emits_unmodeled_odbc_platform_mapped_explicitly() -> None:
+    """A recipe that maps an unmodeled platform's PowerBI name explicitly gets its
+    ODBC navigation lineage, keeping every navigation level as on master."""
+    config = powerbi_config(
+        dataset_type_mapping={"SAP Sybase": "sybase"},
+        extract_column_level_lineage=False,
+    )
+    workspace = make_workspace()
+    mapper = make_mapper(config, workspace)
+    dataset = _dataset(
+        expression=_odbc_navigation_m_query(
+            "Sybase ASE ODBC Driver", _DATABASE_SCHEMA_TABLE
+        )
+    )
+
+    mcps = mapper.extract_lineage(dataset.tables[0], "urn:li:dataset:x", workspace)
+
+    lineage = _aspects(mcps, UpstreamLineageClass)
+    assert [u.dataset for item in lineage for u in item.upstreams] == [
+        "urn:li:dataset:(urn:li:dataPlatform:sybase,salesdb.dbo.orders,PROD)"
+    ]
+
+
 @pytest.mark.parametrize(
     "dataset_type_mapping, expected_upstreams",
     [
