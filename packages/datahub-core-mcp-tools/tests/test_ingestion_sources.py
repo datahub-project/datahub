@@ -238,6 +238,19 @@ def test_update_merges_into_the_stored_recipe_and_keeps_its_settings(
     }
 
 
+def test_update_drops_stored_run_options(graph: MagicMock, backend: _Sources) -> None:
+    backend.sources[SOURCE_URN] = _stored(
+        {"source": {"type": "postgres"}, "__run_options__": {"dry_run": True}}
+    )
+    graph.execute_graphql.return_value = {"updateIngestionSource": SOURCE_URN}
+
+    result = update_ingestion_source(SOURCE_URN, name="renamed")
+
+    recipe = _write(graph, "updateIngestionSource")["input"]["config"]["recipe"]
+    assert json.loads(recipe) == {"source": {"type": "postgres", "config": {}}}
+    assert result["dropped_keys"] == ["__run_options__"]
+
+
 def test_update_refuses_literal_credentials_and_unknown_sources(
     graph: MagicMock, backend: _Sources
 ) -> None:

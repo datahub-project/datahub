@@ -32,6 +32,10 @@ DEFAULT_EXECUTOR_ID = "default"
 # The executor applies this recipe key to every run of a source, so a saved
 # recipe must never carry it: each scheduled run would become a dry run.
 RUN_OPTIONS_RECIPE_KEY = "__run_options__"
+_RUN_OPTIONS_DROPPED = (
+    f"Dropped `{RUN_OPTIONS_RECIPE_KEY}` from the saved recipe: every "
+    "scheduled run of the source would have applied it."
+)
 _MASKED = "********"
 _FIND_SOURCES = "Call list_ingestion_sources to find its URN."
 
@@ -185,10 +189,7 @@ def create_ingestion_source(
     out: dict = {"urn": urn, "name": name.strip(), "type": source_type}
     if dropped:
         out["dropped_keys"] = [RUN_OPTIONS_RECIPE_KEY]
-        out["message"] = (
-            f"Dropped `{RUN_OPTIONS_RECIPE_KEY}` from the saved recipe: every "
-            "scheduled run of the source would have applied it."
-        )
+        out["message"] = _RUN_OPTIONS_DROPPED
     return out
 
 
@@ -247,6 +248,9 @@ def update_ingestion_source(
     source = existing_source(source_urn)
     urn = str(source.get("urn") or source_urn.strip())
     recipe = copy.deepcopy(stored_recipe(source))
+    # A source saved elsewhere may carry it; writing it back would keep every
+    # scheduled run applying it, as create_ingestion_source prevents.
+    dropped = recipe.pop(RUN_OPTIONS_RECIPE_KEY, None) is not None
     recipe_source = recipe.setdefault("source", {})
     if not isinstance(recipe_source, dict):
         raise ToolError(f"The stored recipe of {urn} has no `source` mapping.")
@@ -311,9 +315,13 @@ def update_ingestion_source(
             "whether the change applied; sending the same change again is safe."
         ),
     )
-    return {
+    out: dict = {
         "urn": urn,
         "applied": applied,
         "removed": removed,
         "not_found": not_found,
     }
+    if dropped:
+        out["dropped_keys"] = [RUN_OPTIONS_RECIPE_KEY]
+        out["message"] = _RUN_OPTIONS_DROPPED
+    return out
