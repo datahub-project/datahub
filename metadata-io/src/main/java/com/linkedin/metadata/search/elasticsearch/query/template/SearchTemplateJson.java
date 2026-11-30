@@ -200,19 +200,17 @@ public final class SearchTemplateJson {
       query = QueryBuilders.boolQuery().must(query);
     }
     BoolQueryBuilder bool = (BoolQueryBuilder) query;
-    // A bool whose should clauses decide its matches (no must, filter or minimum_should_match)
-    // needs one of them to match. A must or filter from the clauses would make them optional, and
-    // the query would match everything in scope.
-    if (!bool.should().isEmpty()
-        && bool.must().isEmpty()
-        && bool.filter().isEmpty()
-        && bool.minimumShouldMatch() == null) {
-      bool.minimumShouldMatch(1);
-    }
     add(bool, "must", clauses.get("must"), bool::must);
     add(bool, "must_not", clauses.get("must_not"), bool::mustNot);
     add(bool, "filter", clauses.get("filter"), bool::filter);
     add(bool, "should", clauses.get("should"), bool::should);
+    // The template owns the merged bool's minimum_should_match. A should-only body needs one of
+    // its should clauses until a must or filter arrives, so a template that adds one to such a
+    // body sets 1 here. A value here replaces the body's; without one, the body's value stays.
+    JsonNode minimum = clauses.get("minimum_should_match");
+    if (minimum != null && !minimum.isNull()) {
+      bool.minimumShouldMatch(minimum.asText());
+    }
     return bool;
   }
 

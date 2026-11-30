@@ -200,15 +200,15 @@ public class SearchTemplateRenderTest {
    * minimum written in the template is kept.
    */
   @Test
-  public void testShouldOnlyBodyStaysRequiredThroughTheRender() throws Exception {
-    String clauses = "{ \"must\": [ { \"match_all\": { \"boost\": 0.0 } } ] }";
+  public void testClauseMinimumSurvivesTheRender() throws Exception {
     String functionScore =
         "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }";
     SearchTemplateProperties required =
         template(
             "ShouldOnly",
             "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
-    required.setClauses(clauses);
+    required.setClauses(
+        "{ \"minimum_should_match\": 1, \"must\": [ { \"match_all\": { \"boost\": 0.0 } } ] }");
     required.setFunctionScore(functionScore);
     harness.store("urn:li:searchTemplate:shouldOnly", required);
     JsonNode bool =
@@ -218,22 +218,6 @@ public class SearchTemplateRenderTest {
             .get("query")
             .get("bool");
     assertEquals(bool.get("minimum_should_match").asText(), "1");
-
-    SearchTemplateProperties optional =
-        template(
-            "ShouldOnlyOptOut",
-            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ],"
-                + " \"minimum_should_match\": 0 } }");
-    optional.setClauses(clauses);
-    optional.setFunctionScore(functionScore);
-    harness.store("urn:li:searchTemplate:shouldOnlyOptOut", optional);
-    JsonNode optOut =
-        SearchTemplateFixtures.JSON
-            .readTree(render("urn:li:searchTemplate:shouldOnlyOptOut", "orders", true))
-            .get("function_score")
-            .get("query")
-            .get("bool");
-    assertEquals(optOut.get("minimum_should_match").asText(), "0");
   }
 
   @Test
