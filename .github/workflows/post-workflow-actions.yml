@@ -212,69 +212,21 @@ jobs:
       thread_ts_file: ${{ github.event.workflow_run.event != 'schedule' && '.slack-thread-ts.json' || '' }}
       channel: ${{ vars.BUILD_STATUS_NOTIFICATION_SLACK_CHANNEL }}
 
-  # Whether the Docker lane of an E2E Tests push run passed. The run also holds
-  # the Docker-free lane, so its conclusion can't say that. A run that fails only
-  # in the Docker-free lane still reports the Docker build as successful.
-  docker-lane-result:
-    name: Docker lane result
+  # Notify Slack when an E2E Tests post-commit push run passes, on its first
+  # attempt or on retry-on-failure's rerun. A run whose retry also fails sends
+  # only the failure notifications above.
+  notify-slack-e2e-success:
+    name: Notify Slack on E2E Tests success
     if: >-
       github.event_name == 'workflow_run'
       && github.event.workflow_run.name == 'E2E Tests'
       && github.event.workflow_run.event == 'push'
-      && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-    outputs:
-      success: ${{ steps.check.outputs.success }}
-    steps:
-      - name: Check the run's docker / * jobs
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: |
-          conclusions=$(gh api --paginate \
-            "repos/$REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
-            --jq '.jobs[] | select(.name | startswith("docker / ")) | .conclusion')
-          total=$(grep -c . <<<"$conclusions" || true)
-          bad=$(grep -cvxE 'success|skipped' <<<"$conclusions" || true)
-          echo "docker / * jobs: $total, not success or skipped: $bad"
-          success=false
-          if (( total > 0 && bad == 0 )); then
-            success=true
-          fi
-          echo "success=$success" >> "$GITHUB_OUTPUT"
-
-  # Notify Slack when the Docker build succeeds: the Docker lane of an E2E Tests
-  # post-commit push, or Docker Build, Scan, Test on a release (or a push from a
-  # release branch cut before E2E Tests existed).
-  # Posts a standalone message (not threaded) so it's visible as a positive signal
-  # separate from any failure thread on the same commit.
-  notify-slack-docker-success:
-    name: Notify Slack on Docker build success
-    needs: [docker-lane-result]
-    # An E2E Tests run that failed on attempt 1 waits for retry-on-failure's
-    # rerun, so a Docker-free failure does not notify twice.
-    if: >-
-      always()
-      && github.event_name == 'workflow_run'
-      && ((github.event.workflow_run.name == 'E2E Tests'
-           && github.event.workflow_run.event == 'push'
-           && needs.docker-lane-result.outputs.success == 'true'
-           && (github.event.workflow_run.conclusion == 'success'
-               || github.event.workflow_run.run_attempt > 1))
-          || (github.event.workflow_run.name == 'Docker Build, Scan, Test'
-              && github.event.workflow_run.conclusion == 'success'
-              && contains(fromJSON('["push","release"]'), github.event.workflow_run.event)))
+      && github.event.workflow_run.conclusion == 'success'
     uses: ./.github/workflows/notify-slack-status.yml
     secrets: inherit
     with:
       run_id: ${{ github.event.workflow_run.id }}
       attempt: ${{ github.event.workflow_run.run_attempt }}
-      conclusion: success
       channel: ${{ vars.BUILD_STATUS_NOTIFICATION_SLACK_CHANNEL }}
 
   # Smart selection escape check: did the merged PR's last run run the pytest
