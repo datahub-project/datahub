@@ -16,6 +16,7 @@ import com.linkedin.dataset.IcebergCatalogInfo;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.search.client.CacheEvictionService;
 import com.linkedin.platformresource.PlatformResourceInfo;
@@ -42,6 +43,8 @@ public class DataHubIcebergWarehouse {
   public static final String ICEBERG_PROPERTY_PREFIX = "TBLPROPERTIES:";
   private final EntityService entityService;
 
+  private final HardDeleteService hardDeleteService;
+
   private final SecretService secretService;
 
   private final OperationContext operationContext;
@@ -61,12 +64,14 @@ public class DataHubIcebergWarehouse {
       String platformInstance,
       IcebergWarehouseInfo icebergWarehouse,
       EntityService entityService,
+      HardDeleteService hardDeleteService,
       SecretService secretService,
       CacheEvictionService cacheEvictionService,
       OperationContext operationContext) {
     this.platformInstance = platformInstance;
     this.icebergWarehouse = icebergWarehouse;
     this.entityService = entityService;
+    this.hardDeleteService = hardDeleteService;
     this.secretService = secretService;
     this.cacheEvictionService = cacheEvictionService;
     this.operationContext = operationContext;
@@ -77,6 +82,7 @@ public class DataHubIcebergWarehouse {
   public static DataHubIcebergWarehouse of(
       String platformInstance,
       EntityService entityService,
+      HardDeleteService hardDeleteService,
       SecretService secretService,
       CacheEvictionService cacheEvictionService,
       OperationContext operationContext) {
@@ -96,6 +102,7 @@ public class DataHubIcebergWarehouse {
         platformInstance,
         icebergWarehouse,
         entityService,
+        hardDeleteService,
         secretService,
         cacheEvictionService,
         operationContext);
@@ -301,7 +308,7 @@ public class DataHubIcebergWarehouse {
     }
 
     entityService.deleteUrn(operationContext, resourceUrn);
-    entityService.deleteUrn(operationContext, datasetUrn.get());
+    hardDeleteService.deleteEntity(operationContext, datasetUrn.get());
     invalidateCacheEntries(List.of(datasetUrn.get()));
     return result;
   }

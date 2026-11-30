@@ -654,7 +654,8 @@ public class HardDeleteServiceTest {
                 new ReliableHardDelete(entityService, true),
                 null,
                 -1,
-                GraphReferenceOverLimit.SKIP));
+                GraphReferenceOverLimit.SKIP,
+                List::of));
   }
 
   // ---- deleteEntityAndTimeseries(op, urn, aspects, start, end)
@@ -1041,7 +1042,8 @@ public class HardDeleteServiceTest {
         new ReliableHardDelete(entityService, reliableHardDelete),
         hardDeleteDispatcher,
         graphReferenceCleanupLimit,
-        overLimit);
+        overLimit,
+        List::of);
   }
 
   private static OperationContext contextWith(final SimpleMeterRegistry registry) {

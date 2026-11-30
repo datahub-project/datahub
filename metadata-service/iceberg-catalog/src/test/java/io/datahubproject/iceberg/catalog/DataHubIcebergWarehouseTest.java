@@ -23,6 +23,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.search.client.CacheEvictionService;
 import com.linkedin.platformresource.PlatformResourceInfo;
 import com.linkedin.secret.DataHubSecretValue;
@@ -43,6 +44,7 @@ import org.testng.annotations.Test;
 public class DataHubIcebergWarehouseTest {
 
   @Mock private EntityService entityService;
+  @Mock private HardDeleteService hardDeleteService;
 
   @Mock private SecretService secretService;
 
@@ -117,7 +119,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     CredentialProvider.StorageProviderCredentials credentials =
         warehouse.getStorageProviderCredentials();
@@ -144,7 +151,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     assertNotNull(warehouse);
     assertEquals(warehouse.getPlatformInstance(), platformInstance);
@@ -162,7 +174,12 @@ public class DataHubIcebergWarehouseTest {
         .thenReturn(null);
 
     DataHubIcebergWarehouse.of(
-        platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+        platformInstance,
+        entityService,
+        hardDeleteService,
+        secretService,
+        cacheEvictionService,
+        operationContext);
   }
 
   @Test(expectedExceptions = BadRequestException.class)
@@ -195,7 +212,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -234,7 +256,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -277,7 +304,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -312,7 +344,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -354,7 +391,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     warehouse.getStorageProviderCredentials();
   }
@@ -374,7 +416,12 @@ public class DataHubIcebergWarehouseTest {
 
     DataHubIcebergWarehouse warehouse =
         DataHubIcebergWarehouse.of(
-            platformInstance, entityService, secretService, cacheEvictionService, operationContext);
+            platformInstance,
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
 
     String result = warehouse.getDataRoot();
 
@@ -408,6 +455,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -461,6 +509,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -514,6 +563,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -572,6 +622,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -632,6 +683,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -678,6 +730,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -693,6 +746,9 @@ public class DataHubIcebergWarehouseTest {
     verify(mockIcebergBatch).softDeleteEntity(eq(resourceUrn), eq(PLATFORM_RESOURCE_ENTITY_NAME));
     verify(mockIcebergBatch).softDeleteEntity(eq(datasetUrn), eq(DATASET_ENTITY_NAME));
     verify(entityService).ingestProposal(same(operationContext), same(mockAspectsBatch), eq(false));
+    verify(hardDeleteService).deleteEntity(eq(operationContext), eq(datasetUrn));
+    verify(entityService).deleteUrn(eq(operationContext), eq(resourceUrn));
+    verify(entityService, never()).deleteUrn(eq(operationContext), eq(datasetUrn));
   }
 
   @Test
@@ -705,6 +761,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo().setEnv(FabricType.PROD),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -786,6 +843,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {
@@ -870,6 +928,7 @@ public class DataHubIcebergWarehouseTest {
             platformInstance,
             new IcebergWarehouseInfo(),
             entityService,
+            hardDeleteService,
             secretService,
             cacheEvictionService,
             operationContext) {

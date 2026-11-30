@@ -22,6 +22,7 @@ import io.datahubproject.metadata.context.SearchContext;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.index.reindex.BulkByScrollResponse;
@@ -265,6 +266,44 @@ public class FixImplementationsTest {
     assertFalse(result.isSuccess());
     assertNotNull(result.getDetails()); // Partial success details
     assertNotNull(result.getErrorMessage()); // Failure info
+  }
+
+  @Test
+  public void testHardDeleteFixSkipsWhenRequiredAbsentUrnExistsAgain() {
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    // The target was re-created between the check and the fix.
+    when(mockEntityService.exists(mockOpContext, target, true)).thenReturn(true);
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertTrue(result.isSuccess());
+    assertTrue(result.getDetails().contains("Skipped"));
+    verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
+  }
+
+  @Test
+  public void testHardDeleteFixDeletesWhenRequiredAbsentUrnStillAbsent() {
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    when(mockEntityService.exists(mockOpContext, target, true)).thenReturn(false);
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertTrue(result.isSuccess());
+    verify(mockEntityService).deleteUrn(mockOpContext, TEST_URN);
+  }
+
+  private static ConsistencyIssue requireAbsentIssue(Urn target) {
+    return ConsistencyIssue.builder()
+        .entityUrn(TEST_URN)
+        .entityType("assertion")
+        .checkId("test-check")
+        .fixType(ConsistencyFixType.HARD_DELETE)
+        .description("Test issue")
+        .hardDeleteUrns(List.of(TEST_URN))
+        .metadata(Map.of(HardDeleteEntityFix.REQUIRE_ABSENT_URN, target.toString()))
+        .build();
   }
 
   // ============================================================================

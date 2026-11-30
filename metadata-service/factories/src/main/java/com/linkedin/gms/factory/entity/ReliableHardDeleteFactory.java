@@ -2,6 +2,7 @@ package com.linkedin.gms.factory.entity;
 
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.entity.DeleteEntityService;
+import com.linkedin.metadata.entity.DependentEntityCleanup;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.GraphReferenceOverLimit;
 import com.linkedin.metadata.entity.HardDeleteService;
@@ -51,7 +52,8 @@ public class ReliableHardDeleteFactory {
       @Value("${hardDelete.graph-reference-cleanup-limit:100}")
           final int graphReferenceCleanupLimit,
       @Value("${hardDelete.graph-reference-over-limit:SKIP}")
-          final String graphReferenceOverLimit) {
+          final String graphReferenceOverLimit,
+      final ObjectProvider<DependentEntityCleanup> dependentCleanups) {
     final HardDeleteDispatcher resolvedDispatcher = dispatcher.getIfAvailable();
     if (resolvedDispatcher != null) {
       log.info(
@@ -71,6 +73,8 @@ public class ReliableHardDeleteFactory {
         reliableHardDelete,
         resolvedDispatcher,
         graphReferenceCleanupLimit,
-        GraphReferenceOverLimit.parse(graphReferenceOverLimit));
+        GraphReferenceOverLimit.parse(graphReferenceOverLimit),
+        // Resolved at each delete, so a cleanup bean may itself depend on this service.
+        () -> dependentCleanups.orderedStream().toList());
   }
 }
