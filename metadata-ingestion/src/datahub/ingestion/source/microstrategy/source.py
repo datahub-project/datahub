@@ -1117,7 +1117,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _order_by_search(self, entry: "_ReportDatasetEntry") -> None:
         # Restore search order so the fallback dashboard matches a full run.
         candidates = self._changes.candidates
-        order = {dashboard_id: index for index, dashboard_id in enumerate(candidates)}
+        order = self._changes.search_order
         entry.dashboard_ids.sort(
             key=lambda dashboard_id: order.get(
                 normalize_object_id(dashboard_id), len(order)
@@ -1156,14 +1156,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> None:
         if not self._skips_unchanged():
             return
+        model_lineage = (
+            self.config.extract_lineage and self.config.extract_model_lineage
+        )
         fingerprinter = self._change_detector.init_project(
             project_id,
             source_warehouses,
             self._predefined_folders(project_id),
-            # Model lineage of every object comes from these project-wide rows.
-            lineage_context.model_tables
-            if self.config.extract_lineage and self.config.extract_model_lineage
-            else None,
+            # Model lineage of every object comes from these project-wide rows,
+            # read when the first fingerprint is computed.
+            lambda: lineage_context.model_tables if model_lineage else None,
         )
         self._changes.fingerprinter = fingerprinter
         if self.config.per_report and not self.config.extract_dashboards:
@@ -1510,6 +1512,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             normalize_object_id(dashboard_object.id): dashboard_object
             for dashboard_object in candidates
         }
+        self._changes.search_order = {
+            dashboard_id: index
+            for index, dashboard_id in enumerate(self._changes.candidates)
+        }
         previous_checkpoints = {
             dashboard_id: self._object_state.previous_dashboard(
                 project.id, dashboard_object.id
@@ -1528,9 +1534,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             list(self._changes.candidates.values()),
             max_workers=self.config.max_workers,
         ) as check_outcomes:
-            for check_outcome in check_outcomes:
+            for checked, check_outcome in enumerate(check_outcomes, start=1):
                 if check_outcome.unwrap():
                     unchanged.add(normalize_object_id(check_outcome.item.id))
+                if checked % MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS == 0:
+                    logger.info(
+                        "MicroStrategy change checks: %d/%d dashboards in project %s",
+                        checked,
+                        len(self._changes.candidates),
+                        project.id,
+                    )
         to_read = set(self._changes.candidates) - unchanged
         fingerprinter = self._changes.fingerprinter
         if self.config.per_report and fingerprinter is not None:
@@ -2233,6 +2246,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if cached_only or self._report_dataset_incomplete(entry, previous):
                 checkpoint.mark_incomplete()
             elif self._skips_unchanged() and fingerprinter is not None:
+                checkpoint.stamped_urn = self.lineage.report_dataset_urn(
+                    project_id, dataset
+                )
                 checkpoint.fingerprint = fingerprinter.report_dataset_fingerprint(
                     self._fingerprint_object_info(project_id, dataset.id),
                     {
@@ -2934,9 +2950,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _remember_searched_report(
         self, project_id: str, report_object: MicroStrategyObject
     ) -> None:
-        # A search result carries what an object lookup returns, so it replaces a failed one.
+        # A linked report needs only what a search result carries, so it can
+        # use one instead of a lookup, including a lookup that failed. Datasets
+        # still read the object endpoint, whose subtype and ancestors a search
+        # result may not carry.
         self._type3_objects.put(
-            object_cache_key(project_id, report_object.id),
+            _searched_report_key(project_id, report_object.id),
             _ReportObjectLookup(report_object=report_object),
         )
 
@@ -4615,6 +4634,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _linked_report_object(
         self, project_id: str, report_id: str
     ) -> Optional[MicroStrategyObject]:
+        searched = self._type3_objects.get(_searched_report_key(project_id, report_id))
+        if not isinstance(searched, Unset) and searched.report_object is not None:
+            return searched.report_object
         return self._report_object(
             project_id,
             report_id,
@@ -4775,6 +4797,8 @@ class _ProjectChangeState(BaseModel):
 
     fingerprinter: Optional[ProjectFingerprinter] = None
     candidates: Dict[str, MicroStrategyObject] = Field(default_factory=dict)
+    # Candidate id -> its position in the search results.
+    search_order: Dict[str, int] = Field(default_factory=dict)
     read_dashboards: Set[str] = Field(default_factory=set)
     dashboard_fingerprints: Dict[str, str] = Field(default_factory=dict)
     failed_dashboards: Set[str] = Field(default_factory=set)
@@ -4822,6 +4846,10 @@ def _report_dataset_key(project_id: str, dataset_id: str) -> _ReportDatasetKey:
     return _ReportDatasetKey(
         project_id=project_id, report_id=normalize_object_id(dataset_id)
     )
+
+
+def _searched_report_key(project_id: str, report_id: str) -> str:
+    return f"{object_cache_key(project_id, report_id)}:search"
 
 
 class _ReportObjectLookup(BaseModel):

@@ -1,3 +1,5 @@
+import threading
+import time
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from unittest import mock
 
@@ -1353,3 +1355,14 @@ def test_get_dossier_visualization_does_not_retry_other_errors(
     )
 
     assert seen == [{"limit": 0}]
+
+
+def test_retry_wait_with_a_stop_event_wakes_when_auth_is_lost() -> None:
+    client, _ = _make_client()
+    stop = threading.Event()
+    threading.Timer(0.1, client._auth_dead.set).start()
+
+    started = time.monotonic()
+    client._wait_before_retry(60.0, stop, "GET", "/api/model/metrics/m-1")
+
+    assert time.monotonic() - started < 5
