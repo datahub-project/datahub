@@ -230,6 +230,14 @@ _ODBC_ATHENA_QUERY_DOTTED_TABLE_WITH_CATALOG = (
     "in\n    Source"
 )
 
+# The same dotted table without a catalog in the SQL (only valid when the
+# connection's default catalog is the federated one).
+_ODBC_ATHENA_QUERY_DOTTED_TABLE_NO_CATALOG = (
+    'let\n    Source = Odbc.Query("driver={Simba Amazon Athena ODBC Driver};'
+    'dsn=athena_prod", "SELECT * FROM ""default"".""orders.v2""")\n'
+    "in\n    Source"
+)
+
 # The same query without the catalog: nothing to strip, but the instance casing
 # must still be restored.
 _ODBC_ATHENA_QUERY_DATABASE_TABLE = (
@@ -555,6 +563,22 @@ _ODBC_NAV_SUCCESS_CASES = [
         {},
         "urn:li:dataset:(urn:li:dataPlatform:athena,default.orders.v2,PROD)",
         id="athena-odbc-query-dotted-table-with-catalog",
+    ),
+    pytest.param(
+        _ODBC_ATHENA_QUERY_DOTTED_TABLE_NO_CATALOG,
+        "orders.v2",
+        "default.orders.v2",
+        {},
+        "urn:li:dataset:(urn:li:dataPlatform:athena,default.orders.v2,PROD)",
+        id="athena-odbc-query-dotted-table-without-catalog",
+        marks=pytest.mark.xfail(
+            strict=True,
+            reason=(
+                "Known limitation, unchanged from master: the catalog strip sees "
+                "only the parsed URN name, so default.orders.v2 (no catalog) looks "
+                "like catalog.database.table and loses its database (orders.v2)."
+            ),
+        ),
     ),
     pytest.param(
         _ODBC_DB2_NAV_DATABASE_NO_SCHEMA,

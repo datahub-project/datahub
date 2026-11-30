@@ -2656,6 +2656,9 @@ class OdbcLineage(AbstractLineage):
             parts = split_name.table_name.split(".")
             # Strip the catalog from catalog.database.table. A name without a
             # catalog is still rebuilt so the instance gets its configured casing.
+            # Known limitation (as on master): only the URN name is visible here,
+            # so a catalog-less federated "database"."dotted.table" also has 3+
+            # parts and loses its database. Fully qualified SQL is unaffected.
             stripped_name = ".".join(parts[1:] if len(parts) >= 3 else parts)
             if instance_prefix:
                 stripped_name = f"{instance_prefix}.{stripped_name}"
