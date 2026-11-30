@@ -251,6 +251,7 @@ class _MicroStrategy:
         }
         self.dashboard_visualizations = dict(DASHBOARD_VISUALIZATIONS)
         self.dependencies: Dict[str, List[str]] = {"dash-1": ["report-1"]}
+        self.dependency_status: Optional[int] = None
         self.failing_search = False
         self.failing_report_definitions: Set[str] = set()
         self.warehouses: List[Dict[str, object]] = [WAREHOUSE]
@@ -365,6 +366,10 @@ class _MicroStrategy:
     ) -> List[MicroStrategyObject]:
         if self.failing_dependencies:
             raise MicroStrategyAPIError("dependencies unavailable")
+        if self.dependency_status is not None:
+            raise MicroStrategyAPIError(
+                "dependencies unavailable", status_code=self.dependency_status
+            )
         return [
             MicroStrategyObject.model_validate(self.objects[dependency_id])
             for dependency_id in self.dependencies.get(object_id, [])
@@ -2082,3 +2087,25 @@ def test_failed_model_lineage_index_is_not_stamped(
 
     # Read without model lineage, so not skipped once the index builds again.
     assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
+
+
+# Missing dependencies leave the linked reports unknown, so any failure reads
+# the dashboard again, not only a transient one.
+@pytest.mark.parametrize("status, read_again", [(503, True), (403, True)])
+def test_transient_enrichment_failure_is_read_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    status: int,
+    read_again: bool,
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    first.server.bump("dash-1")
+    first.server.dependency_status = status
+
+    failed = _run(mock_datahub_graph, first.server, "run-2")
+    first.datahub.write(failed.workunits)
+    first.server.dependency_status = None
+    first.server.definition_reads.clear()
+
+    _run(mock_datahub_graph, first.server, "run-3")
+
+    assert ("dash-1" in first.server.definition_reads) is read_again
