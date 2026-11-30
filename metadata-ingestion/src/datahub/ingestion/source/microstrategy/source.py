@@ -2834,6 +2834,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
 
         by_dataset = extract_document_derived_metric_definitions(model_document)
+        for dataset_definitions in by_dataset.values():
+            self._note_embedded_metrics(dataset_definitions)
         found = sum(len(definitions) for definitions in by_dataset.values())
         with_expression = sum(
             1
@@ -2954,11 +2956,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         exactly as catalog metrics are enriched; the fetch is cached per
         metric and a refusal is aggregated into the existing metric-model
         warning and failed_metric_model_ids, never fatal."""
+        self._note_embedded_metrics(definitions)
         for definition in definitions:
             if definition.has_expression:
                 continue
-            with self._metric_model_lock:
-                self._embedded_metric_ids.add(definition.id.upper())
             model = self._get_metric_model(project_id, definition.id)
             if not model:
                 continue
@@ -3985,6 +3986,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return None
         self.report.report_metric_expression_scanned()
         return model
+
+    def _note_embedded_metrics(
+        self, definitions: Iterable[ReportDerivedMetric]
+    ) -> None:
+        # Every report or document derived metric, with or without an
+        # expression: none has a standalone model, whichever path asks for it.
+        with self._metric_model_lock:
+            self._embedded_metric_ids.update(
+                definition.id.upper() for definition in definitions
+            )
 
     def _report_missing_metric_models(self, project_id: str) -> None:
         # Most report-level derived metrics have no standalone model object,

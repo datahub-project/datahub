@@ -7031,3 +7031,24 @@ def test_turning_the_semantic_model_off_clears_metric_links(
         }
     else:
         assert links == {}
+
+
+def test_derived_metric_with_an_expression_still_404s_quietly() -> None:
+    # Fetched by another path first (dataset enrichment), but known to be a
+    # report-level derived metric, so its 404 is expected.
+    source = _embedded_metric_source()
+    install_client(source, _ModelEmbeddedClient(metric_model_fails=True))
+
+    assert source._get_metric_model(_PROJECT.id, "d-sales") == {}
+    source._resolve_embedded_metric_formulas(
+        _PROJECT.id,
+        [
+            ReportDerivedMetric(
+                id="D-SALES", name="New Metric", expression_text="[Sales] - 1"
+            )
+        ],
+    )
+    source._report_missing_metric_models(_PROJECT.id)
+
+    assert source.report.report_derived_metric_models_absent == 1
+    assert source.report.metric_expression_api_failures == 0
