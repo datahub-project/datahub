@@ -604,10 +604,9 @@ class Visualization(MicroStrategyBaseModel):
     def normalize(cls, data: Any) -> MicroStrategyDict:
         if isinstance(data, dict):
             result = dict(data)
-            key = _first_str(result, MSTR_KEYS_VISUALIZATION_KEY)
-            if not key:
-                seed = json.dumps(data, sort_keys=True, default=str)
-                key = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+            key = _first_str(result, MSTR_KEYS_VISUALIZATION_KEY) or (
+                _visualization_fallback_key(data)
+            )
             result["key"] = key
             result["name"] = (
                 _first_str(result, MSTR_KEYS_DISPLAY_NAME) or f"Visualization {key}"
@@ -927,6 +926,11 @@ def _extract_datasource_reference(
     return None
 
 
+def _visualization_fallback_key(data: MicroStrategyDict) -> str:
+    seed = json.dumps(data, sort_keys=True, default=str)
+    return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+
+
 def _visualizations_under(node: object) -> List[MicroStrategyDict]:
     """Every visualization in a page subtree: those listed on the page itself
     and those inside its panel stacks, which nest panels (and further panel
@@ -966,6 +970,10 @@ def _page_visualizations(chapters: List[object]) -> List[MicroStrategyDict]:
             page_name = _first_str(page, MSTR_KEYS_NAME)
             for visualization in _visualizations_under(page):
                 annotated = dict(visualization)
+                # Keyed as the unannotated copy the definition walk also finds,
+                # so a visualization without a native key collapses into one.
+                if not _first_str(annotated, MSTR_KEYS_VISUALIZATION_KEY):
+                    annotated["key"] = _visualization_fallback_key(visualization)
                 if chapter_key:
                     annotated["chapterKey"] = chapter_key
                 if chapter_name:
