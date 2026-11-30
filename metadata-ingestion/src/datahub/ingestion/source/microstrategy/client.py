@@ -127,6 +127,7 @@ class MicroStrategyClient:
         self.base_url = config.base_url
         self._auth_lock = threading.RLock()
         self._metadata_search_lock = threading.Lock()
+        self._visualization_limit_rejected = threading.Event()
         # An event, not a flag, so workers backing off before a retry wake up
         # as soon as auth dies instead of holding up the pool's shutdown.
         self._auth_dead = threading.Event()
@@ -803,15 +804,17 @@ class MicroStrategyClient:
         # Lineage reads only the grid definition. The documented default limit
         # returns up to 1000 result rows, so ask for none; the documented
         # parameter range does not say what 0 returns, so a 400 retries as-is.
-        try:
-            return self._get_json(
-                path,
-                project_id=project_id,
-                params={"limit": MSTR_VISUALIZATION_RESULT_ROW_LIMIT},
-            )
-        except MicroStrategyAPIError as error:
-            if error.status_code != HTTPStatus.BAD_REQUEST:
-                raise
+        if not self._visualization_limit_rejected.is_set():
+            try:
+                return self._get_json(
+                    path,
+                    project_id=project_id,
+                    params={"limit": MSTR_VISUALIZATION_RESULT_ROW_LIMIT},
+                )
+            except MicroStrategyAPIError as error:
+                if error.status_code != HTTPStatus.BAD_REQUEST:
+                    raise
+                self._visualization_limit_rejected.set()
         return self._get_json(path, project_id=project_id)
 
     def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
