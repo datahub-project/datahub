@@ -718,6 +718,8 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "elasticsearch.buildIndices.allowDocCountMismatch",
           "elasticsearch.buildIndices.cloneIndices",
           "elasticsearch.buildIndices.reindexBatchSize",
+          "elasticsearch.buildIndices.reindexBatchTargetBytes",
+          "elasticsearch.buildIndices.reindexBatchMinSize",
           "elasticsearch.buildIndices.reindexMaxSlices",
           "elasticsearch.buildIndices.reindexNoProgressRetryMinutes",
           "elasticsearch.buildIndices.waitForUnresolvedReindexTask",
