@@ -887,11 +887,11 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
                 null);
 
     // Verify result:
-    // - each child domain is a "destination" of returned relation
+    // - each child domain is a "destination" of the returned relation
     final var entities = result.getEntities();
     assertEquals(entities.size(), 3);
     entities.forEach(related -> {
-      assertTrue(related.getDestinationUrn().contains("urn:li:domain:sub-"));
+      assertTrue(related.getDestinationUrn().startsWith("urn:li:domain:sub-"));
       assertEquals(domainMiddle.toString(), related.getSourceUrn());
     });
   }
@@ -899,12 +899,12 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
   @Test
   public void testScrollRelatedEntitiesHavingSameDestiny() throws Exception {
     /*
-     * Test case is the dual case of the previous one.
-     * - Previous one focuses on a center entity. It returns all related entities having incoming edges to it
-     * - This one scans through entities. It collects all entities which have outgoing edges to a specific entity
+     * This test case is the dual case of the previous one.
+     * - The query in the previous one focuses on an entity. It returns all related entities having incoming edges to it
+     * - The query in this one scans entities. It collects all entities which have outgoing edges to a specific entity
      *
-     * Technically they are the same. But we need to ensure the meaning is reflected properly, so usage
-     * does not confuse which is source and which is destination.
+     * Technically they are the same. But we need to ensure the meaning is reflected properly in the results,
+     * so usage code does not get confused about which is source and which is destination.
      */
     createTestDataForRelatedEntities();
 
@@ -931,11 +931,11 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
                 null);
 
     // Verify result:
-    // - each child domain is a "source" of returned relation
+    // - each child domain is a "source" of the returned relation
     final var entities = result.getEntities();
     assertEquals(entities.size(), 3);
     entities.forEach(related -> {
-      assertTrue(related.getSourceUrn().contains("urn:li:domain:sub-"));
+      assertTrue(related.getSourceUrn().startsWith("urn:li:domain:sub-"));
       assertEquals(domainMiddle.toString(), related.getDestinationUrn());
     });
   }
