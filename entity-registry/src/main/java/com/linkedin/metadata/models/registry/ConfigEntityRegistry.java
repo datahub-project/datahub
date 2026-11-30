@@ -62,6 +62,7 @@ public class ConfigEntityRegistry implements EntityRegistry {
   private final List<EntitySpec> entitySpecs;
   private final String identifier;
   private final Map<String, AspectSpec> _aspectNameToSpec;
+  private final List<DeclaredRelationshipExtension> relationshipExtensions;
 
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper(new YAMLFactory());
 
@@ -207,6 +208,7 @@ public class ConfigEntityRegistry implements EntityRegistry {
     } else {
       identifier = "Unknown";
     }
+    this.relationshipExtensions = DeclaredRelationshipExtension.read(entities.getEntities());
 
     // Build Entity Specs
     entityNameToSpec = new HashMap<>();
@@ -259,6 +261,12 @@ public class ConfigEntityRegistry implements EntityRegistry {
   @Override
   public String getIdentifier() {
     return this.identifier;
+  }
+
+  @Nonnull
+  @Override
+  public List<DeclaredRelationshipExtension> getRelationshipExtensions() {
+    return relationshipExtensions;
   }
 
   private AspectSpec buildAspectSpec(String aspectName, EntitySpecBuilder entitySpecBuilder) {

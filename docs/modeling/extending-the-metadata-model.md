@@ -741,6 +741,31 @@ It takes the following parameters:
 - **name**: string - A name used to identify the Relationship type.
 - **entityTypes**: array[string] (Optional) - A list of entity types that are valid values for the foreign-key
   relationship field.
+- **extensible**: boolean (Optional, default false) - When true, a plugin entity registry may add entity types that
+  the plugin itself defines to `entityTypes`. The field stays closed to core types and to types the plugin does not
+  define. Lineage relationships (`isLineage: true`) cannot be extensible.
+- **requiresAspects**: array[string] (Optional) - Aspects the plugin entity must declare before its type is accepted.
+  Only valid when `extensible` is true. Data product assets require `dataProducts` so membership can be mirrored onto
+  the asset.
+
+A plugin opts in from its `entity-registry.yml`. The entity type added is the name of the entity that declares the
+extension:
+
+```yaml
+entities:
+  - name: datasetMetadata
+    keyAspect: datasetMetadataKey
+    aspects:
+      - datasetMetadataKey
+      - dataProducts
+    extendsRelationships:
+      - entity: dataProduct
+        aspect: dataProductProperties
+        path: /assets/*/destinationUrn
+```
+
+That allows `urn:li:datasetMetadata:...` inside `dataProductProperties.assets` and nowhere else. `OwnedBy`, domains, and
+lineage stay limited to the `entityTypes` written in core PDL.
 
 ##### Example
 

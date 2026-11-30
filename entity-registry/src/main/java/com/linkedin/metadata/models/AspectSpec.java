@@ -235,6 +235,43 @@ public class AspectSpec {
     return list;
   }
 
+  /**
+   * Returns a copy of this aspect whose relationship field at {@code replacement}'s path uses
+   * {@code replacement}. Search and other field specs are shared with this instance.
+   */
+  @Nonnull
+  public AspectSpec withRelationshipField(@Nonnull final RelationshipFieldSpec replacement) {
+    List<RelationshipFieldSpec> updated = new ArrayList<>();
+    boolean replaced = false;
+    for (RelationshipFieldSpec spec : getRelationshipFieldSpecs()) {
+      if (spec.getPath().equals(replacement.getPath())) {
+        updated.add(replacement);
+        replaced = true;
+      } else {
+        updated.add(spec);
+      }
+    }
+    if (!replaced) {
+      throw new IllegalArgumentException(
+          "No relationship field at " + replacement.getPath() + " on aspect " + getName());
+    }
+    AspectSpec copy =
+        new AspectSpec(
+            _aspectAnnotation,
+            getSearchableFieldSpecs(),
+            getSearchScoreFieldSpecs(),
+            updated,
+            getTimeseriesFieldSpecs(),
+            getTimeseriesFieldCollectionSpecs(),
+            getSearchableRefFieldSpecs(),
+            new ArrayList<>(getUrnValidationFieldSpecMap().values()),
+            _schema,
+            _aspectClass);
+    copy.setRegistryName(registryName);
+    copy.setRegistryVersion(registryVersion);
+    return copy;
+  }
+
   public RecordDataSchema getPegasusSchema() {
     return _schema;
   }

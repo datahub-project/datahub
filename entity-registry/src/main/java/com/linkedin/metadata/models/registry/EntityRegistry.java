@@ -108,6 +108,16 @@ public interface EntityRegistry {
   AspectTemplateEngine getAspectTemplateEngine();
 
   /**
+   * Entity types this registry adds to extensible {@code @Relationship} fields. Empty when the
+   * registry does not extend relationships. The added type is always an entity the same registry
+   * defines.
+   */
+  @Nonnull
+  default List<DeclaredRelationshipExtension> getRelationshipExtensions() {
+    return List.of();
+  }
+
+  /**
    * Prefer {@link com.linkedin.metadata.aspect.batch.AspectsBatch} instead of using this method
    * directly.
    *

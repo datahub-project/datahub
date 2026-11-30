@@ -8,7 +8,7 @@ import com.linkedin.common.Urn
  */
 @Aspect = {
   "name": "dataProductProperties",
-  "schemaVersion": 4
+  "schemaVersion": 5
 }
 record DataProductProperties includes CustomProperties, ExternalReference  {
   /**
@@ -52,12 +52,17 @@ record DataProductProperties includes CustomProperties, ExternalReference  {
   description: optional string
 
   /**
-   * A list of assets that are part of this Data Product
+   * A list of assets that are part of this Data Product.
+   * Plugins may add entity types they define because this relationship is extensible. The plugin
+   * entity must declare every aspect in requiresAspects (dataProducts, so membership can be
+   * mirrored onto the asset). Lineage relationships are not extensible.
    */
   @Relationship = {
     "/*/destinationUrn": {
       "name": "DataProductContains",
       "entityTypes": [ "dataset", "dataJob", "dataFlow", "chart", "dashboard", "notebook", "container", "mlModel", "mlModelGroup", "mlFeatureTable", "mlFeature", "mlPrimaryKey", "document", "api", "service", "application", "repository", "aiAgent", "agentSkill" ],
+      "extensible": true,
+      "requiresAspects": [ "dataProducts" ]
     }
   }
   assets: optional array[DataProductAssociation]

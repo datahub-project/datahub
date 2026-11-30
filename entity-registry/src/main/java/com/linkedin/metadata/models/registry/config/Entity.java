@@ -21,4 +21,7 @@ public class Entity {
   @Nullable String category;
   @Nullable String searchGroup;
   @Nullable Boolean viewUnrestricted;
+
+  /** Extensible core relationships this entity may be added to. The added type is {@link #name}. */
+  @Nullable List<RelationshipExtension> extendsRelationships;
 }

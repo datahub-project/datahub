@@ -149,8 +149,9 @@ public class PluginEntityRegistryLoader {
                     x.getName(rootDepth).toString(),
                     x.getName(rootDepth + 1).toString(),
                     x.toString());
-              } catch (RelationshipEdgeUniquenessException e) {
-                // Always fail hard: conflicting edge ownership must not be soft-ignored.
+              } catch (RelationshipEdgeUniquenessException | RelationshipExtensionException e) {
+                // Always fail hard: conflicting edge ownership and invalid relationship
+                // extensions must not be soft-ignored.
                 initFailure.compareAndSet(null, e);
               } catch (Exception | EntityRegistryException e) {
                 if (!ignoreFailureWhenLoadingRegistry) {
@@ -184,6 +185,7 @@ public class PluginEntityRegistryLoader {
       Throwable failure = initFailure.get();
       if (failure != null
           && (failure instanceof RelationshipEdgeUniquenessException
+              || failure instanceof RelationshipExtensionException
               || !ignoreFailureWhenLoadingRegistry)) {
         throw new RuntimeException("Failed to initialize plugin registry.", failure);
       }
@@ -231,9 +233,9 @@ public class PluginEntityRegistryLoader {
       loadResultBuilder.plugins(entityRegistry.getPluginFactory().getPluginLoadResult());
 
       log.info("Loaded registry {} successfully", entityRegistry);
-    } catch (RelationshipEdgeUniquenessException e) {
+    } catch (RelationshipEdgeUniquenessException | RelationshipExtensionException e) {
       log.error(
-          "{}: Failed to load registry {} due to relationship edge uniqueness violation: {}",
+          "{}: Failed to load registry {} due to relationship registry constraint: {}",
           this,
           registryName,
           e.getMessage(),
@@ -242,7 +244,7 @@ public class PluginEntityRegistryLoader {
       PrintWriter pw = new PrintWriter(sw);
       e.printStackTrace(pw);
       loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
-      // Always rethrow — soft-ignore must not swallow edge ownership conflicts
+      // Always rethrow — soft-ignore must not swallow edge ownership or extension conflicts
       throw e;
     } catch (Exception | EntityRegistryException e) {
       log.error("{}: Failed to load registry {} with {}", this, registryName, e.getMessage(), e);

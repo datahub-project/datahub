@@ -27,6 +27,8 @@ public class RelationshipAnnotation {
   private static final String PROPERTIES = "properties";
 
   private static final String VIA = "via";
+  private static final String EXTENSIBLE_FIELD = "extensible";
+  private static final String REQUIRES_ASPECTS_FIELD = "requiresAspects";
 
   String name;
   List<String> validDestinationTypes;
@@ -45,6 +47,18 @@ public class RelationshipAnnotation {
    * field that names the source's single target.
    */
   boolean deleteWithDestination;
+
+  /**
+   * When true, a plugin registry may add entity types it defines to {@link #validDestinationTypes}.
+   * Lineage relationships cannot be extensible.
+   */
+  boolean extensible;
+
+  /**
+   * Aspects the plugin entity must declare before it may be added as a destination. Empty when
+   * {@link #extensible} is false.
+   */
+  List<String> requiresAspects;
 
   @Nonnull
   public static RelationshipAnnotation fromPegasusAnnotationObject(
@@ -94,19 +108,90 @@ public class RelationshipAnnotation {
     final Optional<String> via = AnnotationUtils.getField(map, VIA, String.class);
     final Optional<Boolean> deleteWithDestination =
         AnnotationUtils.getField(map, DELETE_WITH_DESTINATION_FIELD, Boolean.class);
+    final boolean extensible =
+        AnnotationUtils.getField(map, EXTENSIBLE_FIELD, Boolean.class).orElse(false);
+    final List<String> requiresAspects = readStringList(map, REQUIRES_ASPECTS_FIELD, context);
+    final boolean lineage = isLineage.orElse(false);
+    if (lineage && extensible) {
+      throw new ModelValidationException(
+          String.format(
+              "Failed to validate @%s annotation at %s: lineage relationships cannot be extensible",
+              ANNOTATION_NAME, context));
+    }
+    if (!extensible && !requiresAspects.isEmpty()) {
+      throw new ModelValidationException(
+          String.format(
+              "Failed to validate @%s annotation at %s: '%s' requires '%s' to be true",
+              ANNOTATION_NAME, context, REQUIRES_ASPECTS_FIELD, EXTENSIBLE_FIELD));
+    }
 
     return new RelationshipAnnotation(
         name.get(),
         entityTypes,
         isUpstream.orElse(true),
-        isLineage.orElse(false),
+        lineage,
         createdOn.orElse(null),
         createdActor.orElse(null),
         updatedOn.orElse(null),
         updatedActor.orElse(null),
         properties.orElse(null),
         via.orElse(null),
-        deleteWithDestination.orElse(false));
+        deleteWithDestination.orElse(false),
+        extensible,
+        requiresAspects);
+  }
+
+  /**
+   * Returns a copy that also accepts {@code entityType}. The existing destination types stay. When
+   * {@code entityType} is already allowed, returns this annotation.
+   */
+  @Nonnull
+  public RelationshipAnnotation withAdditionalDestinationType(@Nonnull final String entityType) {
+    if (validDestinationTypes.contains(entityType)) {
+      return this;
+    }
+    List<String> updated = new ArrayList<>(validDestinationTypes);
+    updated.add(entityType);
+    return new RelationshipAnnotation(
+        name,
+        List.copyOf(updated),
+        isUpstream,
+        isLineage,
+        createdOn,
+        createdActor,
+        updatedOn,
+        updatedActor,
+        properties,
+        via,
+        deleteWithDestination,
+        extensible,
+        requiresAspects);
+  }
+
+  @Nonnull
+  private static List<String> readStringList(
+      @Nonnull final Map map, @Nonnull final String field, @Nonnull final String context) {
+    if (!map.containsKey(field) || map.get(field) == null) {
+      return List.of();
+    }
+    Object value = map.get(field);
+    if (!(value instanceof List)) {
+      throw new ModelValidationException(
+          String.format(
+              "Failed to validate @%s annotation at %s: Invalid field '%s'. Expected type List<String>",
+              ANNOTATION_NAME, context, field));
+    }
+    List<String> result = new ArrayList<>();
+    for (Object item : (List<?>) value) {
+      if (!(item instanceof String) || ((String) item).isBlank()) {
+        throw new ModelValidationException(
+            String.format(
+                "Failed to validate @%s annotation at %s: Invalid field '%s'. Expected type List<String>",
+                ANNOTATION_NAME, context, field));
+      }
+      result.add((String) item);
+    }
+    return List.copyOf(result);
   }
 
   /**
@@ -144,5 +229,58 @@ public class RelationshipAnnotation {
         properties,
         null,
         false);
+  }
+
+  public RelationshipAnnotation(
+      String name,
+      List<String> validDestinationTypes,
+      boolean isUpstream,
+      boolean isLineage,
+      String createdOn,
+      String createdActor,
+      String updatedOn,
+      String updatedActor,
+      String properties,
+      String via) {
+    this(
+        name,
+        validDestinationTypes,
+        isUpstream,
+        isLineage,
+        createdOn,
+        createdActor,
+        updatedOn,
+        updatedActor,
+        properties,
+        via,
+        false);
+  }
+
+  public RelationshipAnnotation(
+      String name,
+      List<String> validDestinationTypes,
+      boolean isUpstream,
+      boolean isLineage,
+      String createdOn,
+      String createdActor,
+      String updatedOn,
+      String updatedActor,
+      String properties,
+      String via,
+      boolean deleteWithDestination) {
+    this(
+        name,
+        validDestinationTypes,
+        isUpstream,
+        isLineage,
+        createdOn,
+        createdActor,
+        updatedOn,
+        updatedActor,
+        properties,
+        via,
+        deleteWithDestination,
+        false,
+        List.of());
   }
 }
