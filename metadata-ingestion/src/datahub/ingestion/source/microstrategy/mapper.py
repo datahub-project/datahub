@@ -1026,6 +1026,22 @@ class MicroStrategyMapper:
             )
             else None
         )
+        if dashboard_dataset_edges and self.config.per_report:
+            # A document's report chart already reads its report's shared
+            # dataset, so a direct edge would show that dataset twice.
+            report_charts = set(extra_chart_urns)
+            charted = {
+                self.lineage.dataset_urn(project_id, dashboard.id, dataset)
+                for dataset in dashboard.datasets
+                if self.report_urn(project_id, dataset.id) in report_charts
+            }
+            dashboard_dataset_edges = [
+                urn for urn in dashboard_dataset_edges if urn not in charted
+            ]
+            if charted:
+                self.report.report_dashboard_dataset_edges_covered_by_charts(
+                    len(charted)
+                )
         if dashboard_dataset_edges:
             if is_document:
                 self.report.report_document_dataset_edges(len(dashboard_dataset_edges))

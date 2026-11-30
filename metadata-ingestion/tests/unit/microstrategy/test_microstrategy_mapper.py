@@ -3210,3 +3210,33 @@ def test_per_report_dashboard_dataset_edges_point_at_the_shared_dataset() -> Non
     assert [edge.destinationUrn for edge in dashboard_info.datasetEdges] == [
         mapper.lineage.report_dataset_urn("project-1", dashboard.datasets[0])
     ]
+
+
+@pytest.mark.parametrize("report_charted", [True, False])
+def test_document_drops_the_dataset_edge_its_report_chart_already_reads(
+    report_charted: bool,
+) -> None:
+    mapper = _mapper(dataset_identity="per_report")
+    dashboard = _definition()
+    document = MicroStrategyObject.model_validate(
+        {"id": dashboard.id, "name": dashboard.name, "subtype": "14081"}
+    )
+    dataset_urn = mapper.lineage.dataset_urn(
+        "project-1", dashboard.id, dashboard.datasets[0]
+    )
+    report_chart = mapper.report_urn("project-1", dashboard.datasets[0].id)
+
+    workunits = list(
+        mapper.gen_dashboard_workunits(
+            "project-1",
+            document,
+            dashboard,
+            mapper.project_key("project-1"),
+            extra_chart_urns=[report_chart] if report_charted else [],
+        )
+    )
+    dashboard_info = _aspect(workunits, DashboardInfoClass)
+
+    edges = [edge.destinationUrn for edge in dashboard_info.datasetEdges or []]
+    # Lineage then reads dataset -> report chart -> document, not both ways.
+    assert edges == ([] if report_charted else [dataset_urn])
