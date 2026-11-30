@@ -1,7 +1,9 @@
 import logging
+import threading
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
+from pydantic import BaseModel, ConfigDict
 from typing_extensions import LiteralString
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -40,6 +42,10 @@ from datahub.ingestion.source.microstrategy.lineage import (
 from datahub.ingestion.source.microstrategy.models import (
     MicroStrategyObject,
     normalize_object_id,
+)
+from datahub.ingestion.source.microstrategy.parallel import (
+    SingleFlight,
+    ordered_parallel_map,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.spill_cache import (
@@ -100,6 +106,20 @@ _METRIC_MODEL_FAILURE_MESSAGES: Dict[MetricPresence, str] = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+class _FetchedMetricModel(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    model: Dict[str, object]
+    consolidation_attributes: Dict[str, List[str]]
+
+
+class _AttributeRelationshipPair(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    parent_attribute_id: str
+    child_attribute_id: str
 
 
 @dataclass
@@ -486,43 +506,49 @@ class MicroStrategySemanticModelMapper:
         )
 
         relationships: List[SemanticModelRelationshipInput] = []
-        seen_pairs: Set[Tuple[str, str]] = set()
-        for attribute_id in shared_attribute_ids:
-            try:
-                response = self.client.get_attribute_relationships(
-                    project_id, attribute_id
-                )
-            except MicroStrategyAPIError as error:
-                self.report.report_semantic_model_attribute_relationship_api_failure()
-                self.report.warning(
-                    title="MicroStrategy Attribute Relationship Unavailable",
-                    message=(
-                        "Skipping this attribute's hierarchy relationships for "
-                        "the semantic model."
-                    ),
-                    context=f"project_id={project_id}, attribute_id={attribute_id}",
-                    exc=error,
-                )
-                continue
+        seen_pairs: Set[_AttributeRelationshipPair] = set()
+        with ordered_parallel_map(
+            lambda attr_id: self.client.get_attribute_relationships(
+                project_id, attr_id
+            ),
+            shared_attribute_ids,
+            max_workers=self.config.max_workers,
+        ) as outcomes:
+            for outcome in outcomes:
+                attribute_id = outcome.item
+                try:
+                    response = outcome.unwrap()
+                except MicroStrategyAPIError as error:
+                    self.report.report_semantic_model_attribute_relationship_api_failure()
+                    self.report.warning(
+                        title="MicroStrategy Attribute Relationship Unavailable",
+                        message=(
+                            "Skipping this attribute's hierarchy relationships for "
+                            "the semantic model."
+                        ),
+                        context=f"project_id={project_id}, attribute_id={attribute_id}",
+                        exc=error,
+                    )
+                    continue
 
-            for relationship in parse_attribute_relationships(response):
-                pair = (
-                    relationship.parent_attribute_id,
-                    relationship.child_attribute_id,
-                )
-                if pair in seen_pairs:
-                    continue
-                built = self._relationship_input(
-                    project_id,
-                    relationship,
-                    table_alias_by_logical_id,
-                    attribute_table_aliases,
-                    table_info_by_alias,
-                )
-                if built is None:
-                    continue
-                seen_pairs.add(pair)
-                relationships.append(built)
+                for relationship in parse_attribute_relationships(response):
+                    pair = _AttributeRelationshipPair(
+                        parent_attribute_id=relationship.parent_attribute_id,
+                        child_attribute_id=relationship.child_attribute_id,
+                    )
+                    if pair in seen_pairs:
+                        continue
+                    built = self._relationship_input(
+                        project_id,
+                        relationship,
+                        table_alias_by_logical_id,
+                        attribute_table_aliases,
+                        table_info_by_alias,
+                    )
+                    if built is None:
+                        continue
+                    seen_pairs.add(pair)
+                    relationships.append(built)
         return relationships
 
     def _relationship_input(
@@ -622,66 +648,98 @@ class MicroStrategySemanticModelMapper:
         if metric_objects is None:
             return
         consolidation_cache: Dict[str, List[str]] = {}
+        consolidation_lock = threading.RLock()
+        consolidation_flight: SingleFlight[str, List[str]] = SingleFlight()
+
+        def fetch_metric(metric_object: MicroStrategyObject) -> _FetchedMetricModel:
+            model = self._metric_model(project_id, metric_object.id)
+            consolidation_attributes = {
+                consolidation_id: self._resolve_consolidation_parallel(
+                    project_id,
+                    consolidation_id,
+                    consolidation_cache,
+                    consolidation_lock,
+                    consolidation_flight,
+                )
+                for consolidation_id in metric_consolidation_ids_from_model(model)
+            }
+            return _FetchedMetricModel(
+                model=model,
+                consolidation_attributes=consolidation_attributes,
+            )
+
         consecutive_failures = 0
         failed = 0
-        for read, metric_object in enumerate(metric_objects):
-            if read and read % MSTR_PROGRESS_LOG_INTERVAL_METRICS == 0:
-                logger.info(
-                    "Semantic model metrics: %d/%d read, %d failed (project=%s)",
-                    read,
-                    len(metric_objects),
-                    failed,
-                    project_id,
-                )
-            try:
-                model = self._metric_model(project_id, metric_object.id)
-                consecutive_failures = 0
-            except MicroStrategyAPIError as error:
-                failed += 1
-                consecutive_failures += 1
-                metric_urn = self._metric_urn(
-                    project_id, normalize_object_id(metric_object.id)
-                )
-                presence = self._metric_presence(metric_urn)
-                yield from self._on_metric_model_failure(
-                    project_id=project_id,
-                    metric_id=metric_object.id,
-                    metric_urn=metric_urn,
-                    presence=presence,
-                    error=error,
-                )
-                if consecutive_failures >= MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT:
-                    self.report.failure(
-                        title="MicroStrategy Metric Models Unavailable",
-                        message=(
-                            "Stopped reading metric models after repeated "
-                            "consecutive failures; the remaining metrics were "
-                            "not emitted. Stale-entity removal is skipped for "
-                            "this run."
-                        ),
-                        context=(
-                            f"project_id={project_id}, "
-                            f"consecutive_failures={consecutive_failures}, "
-                            f"metrics_not_read={len(metric_objects) - read - 1}"
-                        ),
+        with ordered_parallel_map(
+            fetch_metric,
+            metric_objects,
+            max_workers=self.config.max_workers,
+        ) as outcomes:
+            for read, outcome in enumerate(outcomes):
+                metric_object = outcome.item
+                if read and read % MSTR_PROGRESS_LOG_INTERVAL_METRICS == 0:
+                    logger.info(
+                        "Semantic model metrics: %d/%d read, %d failed (project=%s)",
+                        read,
+                        len(metric_objects),
+                        failed,
+                        project_id,
                     )
-                    return
-                if presence != MetricPresence.ABSENT:
-                    continue
-                model = {}
+                try:
+                    fetched = outcome.unwrap()
+                    model = fetched.model
+                    consolidation_attributes = fetched.consolidation_attributes
+                    consecutive_failures = 0
+                except MicroStrategyAPIError as error:
+                    failed += 1
+                    consecutive_failures += 1
+                    metric_urn = self._metric_urn(
+                        project_id, normalize_object_id(metric_object.id)
+                    )
+                    presence = self._metric_presence(metric_urn)
+                    yield from self._on_metric_model_failure(
+                        project_id=project_id,
+                        metric_id=metric_object.id,
+                        metric_urn=metric_urn,
+                        presence=presence,
+                        error=error,
+                    )
+                    if (
+                        consecutive_failures
+                        >= MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT
+                    ):
+                        self.report.failure(
+                            title="MicroStrategy Metric Models Unavailable",
+                            message=(
+                                "Stopped reading metric models after repeated "
+                                "consecutive failures; the remaining metrics were "
+                                "not emitted. Stale-entity removal is skipped for "
+                                "this run."
+                            ),
+                            context=(
+                                f"project_id={project_id}, "
+                                f"consecutive_failures={consecutive_failures}, "
+                                f"metrics_not_read={len(metric_objects) - read - 1}"
+                            ),
+                        )
+                        break
+                    if presence != MetricPresence.ABSENT:
+                        continue
+                    model = {}
+                    consolidation_attributes = {}
 
-            metric = self._build_metric(
-                project_id=project_id,
-                model_urn=model_urn,
-                metric_object=metric_object,
-                model=model,
-                fact_table_aliases=fact_table_aliases,
-                attribute_table_aliases=attribute_table_aliases,
-                alias_to_dataset=alias_to_dataset,
-                consolidation_cache=consolidation_cache,
-            )
-            yield from metric.as_workunits()
-            self.report.report_semantic_model_metrics_emitted(1)
+                metric = self._build_metric(
+                    project_id=project_id,
+                    model_urn=model_urn,
+                    metric_object=metric_object,
+                    model=model,
+                    fact_table_aliases=fact_table_aliases,
+                    attribute_table_aliases=attribute_table_aliases,
+                    alias_to_dataset=alias_to_dataset,
+                    consolidation_attributes=consolidation_attributes,
+                )
+                yield from metric.as_workunits()
+                self.report.report_semantic_model_metrics_emitted(1)
 
     def _search_metrics(self, project_id: str) -> Optional[List[MicroStrategyObject]]:
         try:
@@ -755,7 +813,7 @@ class MicroStrategySemanticModelMapper:
         fact_table_aliases: Dict[str, Set[str]],
         attribute_table_aliases: Dict[str, Set[str]],
         alias_to_dataset: Dict[str, SemanticModelDataset],
-        consolidation_cache: Dict[str, List[str]],
+        consolidation_attributes: Dict[str, List[str]],
     ) -> Metric:
         upstream_aliases: Set[str] = set()
         for fact_id in metric_fact_ids_from_model(model):
@@ -763,9 +821,7 @@ class MicroStrategySemanticModelMapper:
         for attribute_id in metric_attribute_ids_from_model(model):
             upstream_aliases |= attribute_table_aliases.get(attribute_id, set())
         for consolidation_id in metric_consolidation_ids_from_model(model):
-            for attribute_id in self._resolve_consolidation(
-                project_id, consolidation_id, consolidation_cache
-            ):
+            for attribute_id in consolidation_attributes.get(consolidation_id, []):
                 upstream_aliases |= attribute_table_aliases.get(attribute_id, set())
 
         model_expression = model.get("expression")
@@ -864,14 +920,26 @@ class MicroStrategySemanticModelMapper:
         stateful = self.config.stateful_ingestion
         return bool(stateful and stateful.enabled and stateful.remove_stale_metadata)
 
-    def _resolve_consolidation(
+    def _resolve_consolidation_parallel(
         self,
         project_id: str,
         consolidation_id: str,
         cache: Dict[str, List[str]],
+        lock: threading.RLock,
+        flight: SingleFlight[str, List[str]],
     ) -> List[str]:
-        if consolidation_id in cache:
-            return cache[consolidation_id]
+        return flight.get_or_load(
+            consolidation_id,
+            cache,
+            lock,
+            lambda: self._fetch_consolidation_attributes(project_id, consolidation_id),
+        )
+
+    def _fetch_consolidation_attributes(
+        self,
+        project_id: str,
+        consolidation_id: str,
+    ) -> List[str]:
         try:
             model = self.client.get_consolidation_model(project_id, consolidation_id)
         except MicroStrategyAPIError as error:
@@ -885,8 +953,5 @@ class MicroStrategySemanticModelMapper:
                 context=f"project_id={project_id}, consolidation_id={consolidation_id}",
                 exc=error,
             )
-            cache[consolidation_id] = []
             return []
-        attribute_ids = consolidation_attribute_ids(model)
-        cache[consolidation_id] = attribute_ids
-        return attribute_ids
+        return consolidation_attribute_ids(model)

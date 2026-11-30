@@ -845,7 +845,8 @@ def test_consecutive_metric_model_failures_stop_the_loop_and_fail_the_run() -> N
         ],
         metric_models_fail=True,
     )
-    mapper = _mapper(client)
+    # Serial, so the call count is exact; parallel workers read a few models ahead.
+    mapper = _mapper(client, max_workers=1)
 
     _emit_metrics(mapper)
 

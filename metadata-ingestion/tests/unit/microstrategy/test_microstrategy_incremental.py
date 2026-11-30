@@ -547,7 +547,7 @@ def test_unchanged_objects_are_skipped_and_kept(
 
     first = _run(mock_datahub_graph, server, "run-1")
     datahub.write(first.workunits)
-    assert server.definition_reads == ["dash-1", "dash-2"]
+    assert sorted(server.definition_reads) == ["dash-1", "dash-2"]
     assert server.report_definition_reads == ["report-1"]
     assert server.report_sql_views == 1
     (dashboard_info,) = _aspects(first.workunits, DASH_1_URN, DashboardInfoClass)
@@ -557,7 +557,7 @@ def test_unchanged_objects_are_skipped_and_kept(
 
     second = _run(mock_datahub_graph, server, "run-2")
 
-    assert server.definition_reads == ["dash-1", "dash-2"]
+    assert sorted(server.definition_reads) == ["dash-1", "dash-2"]
     assert server.dossier_instances == instances
     assert server.report_definition_reads == ["report-1"]
     assert server.report_sql_views == 1
@@ -674,7 +674,7 @@ def test_recipe_change_reads_everything(
 
     second = _run(mock_datahub_graph, first.server, "run-2", ingest_owner=False)
 
-    assert first.server.definition_reads == ["dash-1", "dash-2"]
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
     assert first.server.report_definition_reads == ["report-1"]
     assert second.source.report.dashboards_skipped_unchanged == 0
 
@@ -704,7 +704,7 @@ def test_untrusted_checkpoint_reads_everything(
 
     third = _run(mock_datahub_graph, first.server, "run-3")
 
-    assert first.server.definition_reads == ["dash-1", "dash-2"]
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
     assert third.source.report.dashboards_skipped_unchanged == 0
 
 
@@ -833,7 +833,7 @@ def test_per_report_shared_report_keeps_every_dashboard(
     changed = _run(mock_datahub_graph, server, "run-3", dataset_identity="per_report")
 
     # ds-2 is re-emitted from dash-2, so dash-1 is read too for its share.
-    assert server.definition_reads == ["dash-1", "dash-2"]
+    assert sorted(server.definition_reads) == ["dash-1", "dash-2"]
     assert changed.source.report.dashboards_skipped_unchanged == 0
     assert changed.source.report.report_datasets_skipped_unchanged == 2
     (properties,) = _aspects(
