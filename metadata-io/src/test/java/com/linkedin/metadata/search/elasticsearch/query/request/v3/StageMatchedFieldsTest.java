@@ -86,6 +86,38 @@ public class StageMatchedFieldsTest {
     assertEquals(names(hit), List.of("_aspects.doc.name"));
   }
 
+  /** stg and staging are one equivalence line: the copied path holds the typed word, so it wins. */
+  @Test
+  public void aTypedCopiedPathWinsOverASynonymOnTheKey() {
+    StageMatchedFields.stash(
+        URN,
+        Map.of("name", "stg_orders", "_aspects.doc.name", "Staging Orders"),
+        new MatchedFields("staging", 3),
+        Map.of("_aspects.doc.name", "name"));
+    SearchEntity hit = entity(URN);
+
+    StageMatchedFields.fill(List.of(hit), List.of("name"));
+
+    assertEquals(names(hit), List.of("name"));
+    assertEquals(hit.getMatchedFields().get(0).getValue(), "Staging Orders");
+  }
+
+  /** A key that holds the query only inside a camelCase word does not hide its display name. */
+  @Test
+  public void aWholeWordWinsOverACamelCasePart() {
+    StageMatchedFields.stash(
+        URN,
+        Map.of("name", "DataEngineering", "_aspects.doc.name", "Data Engineering"),
+        new MatchedFields("data engineering", 3),
+        Map.of("_aspects.doc.name", "name"));
+    SearchEntity hit = entity(URN);
+
+    StageMatchedFields.fill(List.of(hit), List.of("name"));
+
+    assertEquals(names(hit), List.of("name"));
+    assertEquals(hit.getMatchedFields().get(0).getValue(), "Data Engineering");
+  }
+
   @Test
   public void aHitWithoutStashedSourceKeepsItsMatches() {
     SearchEntity injected =
