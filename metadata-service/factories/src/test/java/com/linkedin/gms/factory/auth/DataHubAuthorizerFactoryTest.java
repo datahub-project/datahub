@@ -2,9 +2,9 @@ package com.linkedin.gms.factory.auth;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertFalse;
@@ -67,12 +67,14 @@ public class DataHubAuthorizerFactoryTest {
     DataHubAuthorizer authorizer = build(immediateUpdate, broadcast);
     if (expected) {
       assertTrue(authorizer.isImmediateUpdateEnabled());
-      // The factory ran the synchronous startup load, which listed policies from search.
-      verify(client, atLeastOnce())
+      assertTrue(authorizer.hasStartedInitialLoad());
+      // The factory started the first load in the background; it lists policies from search.
+      verify(client, timeout(10_000).atLeastOnce())
           .scrollAcrossEntities(
               any(OperationContext.class), anyList(), any(), any(), any(), any(), anyList(), any());
     } else {
       assertFalse(authorizer.isImmediateUpdateEnabled());
+      assertFalse(authorizer.hasStartedInitialLoad());
       // Without immediate updates, no startup load runs (the search refresh timer is off here).
       verify(client, never())
           .scrollAcrossEntities(

@@ -104,14 +104,12 @@ public class DataHubAuthorizer
   @Getter private final OperationContext systemOpContext;
 
   public static final String ALL = "ALL";
-  // Total time initialLoad waits, for all attempts together.
-  private static final long INITIAL_LOAD_TIMEOUT_SECONDS = 60;
   private static final long DEFAULT_POLICY_CHANGE_WAIT_MILLIS = 5000;
   // Until the first load succeeds, a failed load is retried after this delay, not after the
   // refresh interval: the cache is empty until then.
   private long firstLoadRetryMillis = TimeUnit.SECONDS.toMillis(10);
   private volatile boolean loadedOnce;
-  private volatile boolean initialLoadRan;
+  private volatile boolean initialLoadStarted;
   // At most one retry is scheduled at a time, so failed loads do not start parallel retry chains.
   private final AtomicBoolean firstLoadRetryScheduled = new AtomicBoolean();
   // Consecutive failed loads: only the first one logs a stack trace.
@@ -119,13 +117,13 @@ public class DataHubAuthorizer
 
   /**
    * @param delayIntervalSeconds delay before the first search-based refresh; not used with a {@code
-   *     policyLoader}, which loads first in {@link #initialLoad}
+   *     policyLoader}, which loads first in {@link #startInitialLoad}
    * @param refreshIntervalSeconds interval of the refresh timer; 0 or less turns the timer off
    * @param policyFetchSize page size of the search-based refresh; not used with a {@code
    *     policyLoader}, which has its own page size
    * @param policyLoader when not null, the cache loads with this loader and also updates single
-   *     policies by URN ({@link #requestUpdate}). The caller should then call {@link #initialLoad}
-   *     before the authorizer serves requests.
+   *     policies by URN ({@link #requestUpdate}). The caller should then call {@link
+   *     #startInitialLoad}.
    */
   public DataHubAuthorizer(
       @Nonnull final OperationContext systemOpContext,
@@ -151,7 +149,8 @@ public class DataHubAuthorizer
                 t.setDaemon(true);
                 return t;
               });
-      // The first load is synchronous (initialLoad), so the timer starts one interval later.
+      // The caller starts the first load (startInitialLoad), so the timer starts one interval
+      // later.
       // An interval <= 0 only turns off the timer; requested loads still run.
       if (refreshIntervalSeconds > 0) {
         refreshExecutorService.scheduleAtFixedRate(
@@ -499,11 +498,12 @@ public class DataHubAuthorizer
   }
 
   /**
-   * True once {@link #initialLoad} has run its startup load, whether or not that load succeeded.
-   * Always false without a policy loader: the search-based refresh has no startup load.
+   * True once {@link #startInitialLoad} has started the first load in the background, whether or
+   * not that load has finished or succeeded. Always false without a policy loader: the search-based
+   * refresh has no startup load.
    */
-  public boolean hasRunInitialLoad() {
-    return initialLoadRan;
+  public boolean hasStartedInitialLoad() {
+    return initialLoadStarted;
   }
 
   /**
@@ -733,62 +733,37 @@ public class DataHubAuthorizer
   }
 
   /**
-   * Loads the policies synchronously, trying up to {@code attempts} times within 60 s in total.
-   * Call this once at startup so the authorizer never serves requests with an empty cache.
+   * Starts the first full load in the background and returns at once, so startup does not wait for
+   * search or the database. Until a load succeeds, the cache holds no policies, so requests are
+   * denied by default, as with the search-based refresh. A failed load is retried every 10 s until
+   * one succeeds. Call this once at startup.
    *
-   * @return true if a load succeeded; false if every attempt failed, in which case a load is
-   *     retried every 10 s until one succeeds.
+   * @return a future that completes when the load has replaced the cached policies, or fails with
+   *     the load's error
    */
-  public boolean initialLoad(int attempts, long backoffMillis) {
+  public CompletableFuture<Void> startInitialLoad() {
     if (policyLoader == null) {
-      return false;
+      return CompletableFuture.completedFuture(null);
     }
-    initialLoadRan = true;
-    log.info("policy cache immediate updates on, loading policies");
+    initialLoadStarted = true;
+    log.info("policy cache immediate updates on, loading policies in the background");
     final long start = System.nanoTime();
-    final long deadline = start + TimeUnit.SECONDS.toNanos(INITIAL_LOAD_TIMEOUT_SECONDS);
-    for (int attempt = 1; attempt <= attempts; attempt++) {
-      final long remaining = deadline - System.nanoTime();
-      if (remaining <= 0) {
-        break;
-      }
-      try {
-        // A timed-out load keeps the single load thread busy, so later attempts would queue
-        // behind it: all attempts share one deadline.
-        requestLoad().get(remaining, TimeUnit.NANOSECONDS);
-        log.info(
-            "policy cache loaded, policies={}, load={} ms",
-            snapshot.size(),
-            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
-        return true;
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        break;
-      } catch (Exception e) {
-        // The load thread already logged the stack trace.
-        log.warn(
-            "Initial policy load attempt {} of {} failed: {}",
-            attempt,
-            attempts,
-            String.valueOf(e.getCause() != null ? e.getCause() : e));
-        if (attempt < attempts && backoffMillis > 0) {
-          try {
-            // Never sleep past the shared deadline.
-            Thread.sleep(
-                Math.min(
-                    backoffMillis,
-                    Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()))));
-          } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
-            break;
+    final CompletableFuture<Void> load = requestLoad();
+    load.whenComplete(
+        (ignored, error) -> {
+          if (error == null) {
+            log.info(
+                "policy cache loaded, policies={}, load={} ms",
+                snapshot.size(),
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start));
+          } else {
+            // The load thread already logged the stack trace.
+            log.error(
+                "Initial policy load failed; no policies apply until a retry succeeds: {}",
+                String.valueOf(error));
           }
-        }
-      }
-    }
-    log.error(
-        "Could not load policies at startup. Continuing with no policies until a later load"
-            + " succeeds.");
-    return false;
+        });
+    return load;
   }
 
   /**
