@@ -58,6 +58,7 @@ export const IncidentList = () => {
     // Fetch filtered incidents.
     const {
         loading,
+        error,
         data,
         refetch: refetchIncidents,
     } = useGetEntityIncidentsQuery({
@@ -130,7 +131,8 @@ export const IncidentList = () => {
 
     // With no incidents at all, the empty state stands in for the header and carries the Create action.
     // Read from the query result rather than state, which only updates after an effect and would flash this.
-    const hasNoIncidents = !loading && incidentsFromQuery.length === 0;
+    // A failed query also yields an empty list, so keep the header and list then rather than claim there are none.
+    const hasNoIncidents = !loading && !error && incidentsFromQuery.length === 0;
 
     return (
         <>
