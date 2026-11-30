@@ -38,6 +38,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_NON_ALNUM_RE,
     MSTR_PARSE_LABEL_HASH_CHARS,
     MSTR_PARSE_LABEL_PREFIX,
+    MSTR_PLATFORM_MIN_NAME_PARTS,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
@@ -766,15 +767,17 @@ class MicroStrategyLineageExtractor:
     def model_table_dataset_urn(
         self, context: WarehouseLineageContext, table_name: str
     ) -> Optional[str]:
-        # A bare table name (no schema or database to qualify it with) would
-        # become a URN no ingested dataset has, so emit no lineage instead.
+        # A name missing its database or schema (schema.table on Snowflake)
+        # would become a URN no ingested dataset has, so emit no lineage instead.
         qualified = qualify_table_name(
             table_name,
             database=context.database,
             schema=context.schema,
             name_parts=_platform_name_parts(context.platform),
         )
-        if "." not in qualified.strip("."):
+        if len([part for part in qualified.split(".") if part]) < _min_name_parts(
+            context.platform
+        ):
             self.report.report_model_table_without_schema_skipped()
             return None
         return self.warehouse_dataset_urn(context, table_name)
@@ -1177,6 +1180,10 @@ def _platform_name_parts(platform: str) -> int:
     return MSTR_PLATFORM_QUALIFIED_NAME_PARTS.get(
         platform, MSTR_DEFAULT_QUALIFIED_NAME_PARTS
     )
+
+
+def _min_name_parts(platform: str) -> int:
+    return MSTR_PLATFORM_MIN_NAME_PARTS.get(platform, _platform_name_parts(platform))
 
 
 def _physical_table_name(
