@@ -443,12 +443,18 @@ def test_warehouse_lineage_reports_error_carried_in_parse_result() -> None:
     assert len(extractor.report.sql_parse_failures) == 1
 
 
-def test_engine_commentary_after_the_last_pass_does_not_hide_its_tables() -> None:
+@pytest.mark.parametrize(
+    "closer",
+    ["\t1.  Perform cross-tabbing\n]\n", "\t1.  Perform cross-tabbing]\n"],
+    ids=["own_line", "after_last_step"],
+)
+def test_engine_commentary_after_the_last_pass_does_not_hide_its_tables(
+    closer: str,
+) -> None:
     sql = (
         "select region_number as region from SALES.fact_sales\n"
         "ORDER BY 1\n\n"
-        "[Analytical engine calculation steps:\n"
-        "\t1.  Perform cross-tabbing\n]\n"
+        "[Analytical engine calculation steps:\n" + closer
     )
 
     result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
