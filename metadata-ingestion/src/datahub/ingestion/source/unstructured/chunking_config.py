@@ -1,14 +1,36 @@
 """Configuration for Document Chunking and Embedding Source."""
 
+import logging
 import re
-from typing import Any, Literal, Optional
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal, Optional, Tuple
 
 from pydantic import Field, field_validator
 
 from datahub.configuration import env_vars
 from datahub.configuration.common import ConfigModel, TransparentSecretStr
 
+if TYPE_CHECKING:
+    from datahub.ingestion.graph.config import DatahubClientConfig
+
+logger = logging.getLogger(__name__)
 _LOCAL_EMBEDDING_DEFAULT_ENDPOINT = "http://localhost:11434/v1/embeddings"
+
+# Default per-document chunk cap. Shared with the staleness fingerprint so the cap is
+# only fingerprinted when it deviates from this value (see get_processing_config_fingerprint).
+DEFAULT_MAX_CHUNKS_PER_DOCUMENT = 100
+
+
+@dataclass(frozen=True)
+class ResolvedEmbeddingTarget:
+    transport: Literal["datahub", "direct"]
+    model_provider: str
+    model_id: str
+    model_embedding_key: str
+    semantic_model_version: str
+    endpoint_path: Optional[str] = None
+    # The server does not advertise ONNX pooling, so transport equivalence is unknown.
+    onnx_pooling: Optional[str] = None
 
 
 class ServerEmbeddingConfig(ConfigModel):
@@ -28,6 +50,7 @@ class ServerSemanticSearchConfig(ConfigModel):
     enabled: bool
     enabled_entities: list[str]
     embedding_config: Optional[ServerEmbeddingConfig] = None
+    entity_index_v3_enabled: Optional[bool] = None
 
 
 class ChunkingConfig(ConfigModel):
@@ -41,6 +64,14 @@ class ChunkingConfig(ConfigModel):
     combine_text_under_n_chars: int = Field(
         default=100, description="Combine chunks smaller than this size"
     )
+    max_chunks_per_document: int = Field(
+        default=DEFAULT_MAX_CHUNKS_PER_DOCUMENT,
+        ge=1,
+        description="Maximum number of chunks embedded per document. A document that "
+        "produces more chunks is truncated to the first N so its semanticContent aspect "
+        "stays under the Kafka producer size limit; the dropped chunks are reported as a "
+        "warning, not a failure.",
+    )
 
 
 class EmbeddingConfig(ConfigModel):
@@ -52,10 +83,19 @@ class EmbeddingConfig(ConfigModel):
 
     # Core configuration (Optional - loaded from server if not set)
     provider: Optional[
-        Literal["bedrock", "cohere", "openai", "local", "vertex_ai", "onnx"]
+        Literal[
+            "bedrock",
+            "cohere",
+            "openai",
+            "local",
+            "vertex_ai",
+            "onnx",
+            "classical",
+            "datahub",
+        ]
     ] = Field(
         default=None,
-        description="Embedding provider. 'local' calls a locally-running OpenAI-compatible server (e.g. Ollama). 'vertex_ai' uses GCP. 'onnx' runs a local ONNX model in-process (matches the GMS built-in provider). If not set, loads from server.",
+        description="Embedding provider. 'datahub' uses the server's advertised embedding service and DataHub credentials. 'local' calls a locally-running OpenAI-compatible server (e.g. Ollama). 'vertex_ai' uses GCP. 'onnx' runs a local ONNX model in-process (matches the GMS built-in provider). 'classical' is a deterministic hashed-feature embedding with no external service (matches the GMS built-in provider). If not set, loads from server.",
     )
     endpoint: Optional[str] = Field(
         default=None,
@@ -106,7 +146,7 @@ class EmbeddingConfig(ConfigModel):
 
     # Processing configuration (not from server)
     batch_size: int = Field(
-        default=25, description="Batch size for embedding API calls"
+        default=25, gt=0, description="Batch size for embedding API calls"
     )
     request_timeout: float = Field(
         default=60.0,
@@ -137,6 +177,7 @@ class EmbeddingConfig(ConfigModel):
 
     # Internal: cached server config after loading/validation
     _server_config: Optional[ServerEmbeddingConfig] = None
+    _resolved_target: Optional[ResolvedEmbeddingTarget] = None
 
     @field_validator("model_embedding_key")
     @classmethod
@@ -311,12 +352,16 @@ class EmbeddingConfig(ConfigModel):
             return "vertex_ai"
         if "onnx" in provider_lower:
             return "onnx"
+        if "classical" in provider_lower:
+            return "classical"
         return provider_lower
 
     @staticmethod
     def _normalize_provider_from_server(
         server_provider: str,
-    ) -> Literal["bedrock", "cohere", "openai", "local", "vertex_ai", "onnx"]:  # type: ignore
+    ) -> Literal[
+        "bedrock", "cohere", "openai", "local", "vertex_ai", "onnx", "classical"
+    ]:  # type: ignore
         """Convert server provider format to local config format."""
         normalized = EmbeddingConfig._normalize_provider(server_provider)
         if normalized == "bedrock":
@@ -331,6 +376,8 @@ class EmbeddingConfig(ConfigModel):
             return "vertex_ai"
         elif normalized == "onnx":
             return "onnx"
+        elif normalized == "classical":
+            return "classical"
         else:
             raise ValueError(f"Unsupported provider from server: {server_provider}")
 
@@ -354,75 +401,43 @@ class EmbeddingConfig(ConfigModel):
         )
 
 
-def _get_default_gms_server() -> str:
-    """Get default GMS server URL with fallback to ~/.datahubenv.
+_LOCAL_GMS_SERVER = "http://localhost:8080"
 
-    Priority:
-    1. DATAHUB_GMS_URL environment variable
-    2. ~/.datahubenv file (via load_client_config)
-    3. http://localhost:8080 (hardcoded default)
 
-    Returns:
-        GMS server URL
+def _default_connection() -> Tuple[str, Optional[str]]:
+    """The server and token from the shared CLI resolver, as one pair.
+
+    Reading DATAHUB_GMS_URL/DATAHUB_GMS_TOKEN here independently would pair a
+    selected profile's server with an unrelated exported token and send that
+    bearer token to the wrong instance.
     """
-    # First try env var directly
-    url = env_vars.get_gms_url()
-    if url:
-        return url
+    from datahub.cli import config_utils
 
-    # Fall back to load_client_config which reads from ~/.datahubenv
     try:
-        from datahub.cli import config_utils
+        client_config: "DatahubClientConfig" = config_utils.load_client_config()
+        return client_config.server, client_config.token
+    except config_utils.MissingConfigError:
+        if config_utils.explicit_profile_selected():
+            # A named profile that is missing must fail, not fall back to localhost.
+            raise
+    except Exception as e:
+        if config_utils.explicit_profile_selected():
+            raise
+        logger.debug(f"Could not load DataHub client config: {e}")
+    # Nothing is configured: a local instance, with a token only if one is exported.
+    return _LOCAL_GMS_SERVER, env_vars.get_gms_token()
 
-        # Don't fail if config file doesn't exist - just use localhost
-        if not env_vars.get_skip_config():
-            try:
-                client_config = config_utils.load_client_config()
-                return client_config.server
-            except config_utils.MissingConfigError:
-                # Config file doesn't exist, use default
-                pass
-    except Exception:
-        # If anything goes wrong, fall back to default
-        pass
 
-    return "http://localhost:8080"
+def _get_default_gms_server() -> str:
+    """Default GMS server: the resolved CLI connection (DATAHUB_GMS_URL, a
+    selected profile, or ~/.datahubenv), else http://localhost:8080."""
+    return _default_connection()[0]
 
 
 def _get_default_gms_token() -> Optional[TransparentSecretStr]:
-    """Get default GMS token with fallback to ~/.datahubenv.
-
-    Priority:
-    1. DATAHUB_GMS_TOKEN environment variable
-    2. ~/.datahubenv file (via load_client_config)
-    3. None (no token)
-
-    Returns:
-        GMS token or None
-    """
-    # First try env var directly
-    token = env_vars.get_gms_token()
-    if token:
-        return TransparentSecretStr(token)
-
-    # Fall back to load_client_config which reads from ~/.datahubenv
-    try:
-        from datahub.cli import config_utils
-
-        # Don't fail if config file doesn't exist - just return None
-        if not env_vars.get_skip_config():
-            try:
-                client_config = config_utils.load_client_config()
-                if client_config.token:
-                    return TransparentSecretStr(client_config.token)
-            except config_utils.MissingConfigError:
-                # Config file doesn't exist, no token
-                pass
-    except Exception:
-        # If anything goes wrong, return None
-        pass
-
-    return None
+    """Default GMS token, paired with the server from `_get_default_gms_server`."""
+    token = _default_connection()[1]
+    return TransparentSecretStr(token) if token else None
 
 
 class DataHubConnectionConfig(ConfigModel):
@@ -430,9 +445,11 @@ class DataHubConnectionConfig(ConfigModel):
 
     Defaults are loaded in this priority:
     1. Explicitly configured values in the recipe
-    2. Environment variables (DATAHUB_GMS_URL, DATAHUB_GMS_TOKEN)
-    3. ~/.datahubenv file (created by `datahub init`)
-    4. Hardcoded defaults (http://localhost:8080, no token)
+    2. The DataHub CLI connection: DATAHUB_GMS_URL/DATAHUB_GMS_TOKEN, the
+       selected profile, or ~/.datahubenv (created by `datahub init`)
+    3. Hardcoded defaults (http://localhost:8080, no token)
+
+    The server and token defaults always come from the same source.
     """
 
     server: str = Field(
@@ -566,7 +583,7 @@ def get_processing_config_fingerprint(
     # Embedding is enabled when provider is configured
     embedding_enabled = embedding.provider is not None
 
-    return {
+    fingerprint: dict[str, Any] = {
         # Chunking affects chunk boundaries and structure
         "chunking_strategy": chunking.strategy if embedding_enabled else None,
         "chunking_max_characters": chunking.max_characters
@@ -583,6 +600,18 @@ def get_processing_config_fingerprint(
             embedding.model_embedding_key if embedding_enabled else None
         ),
     }
+    # The chunk cap changes emitted output (fewer chunks), so a change must re-hash
+    # affected documents. Only add the key when the cap is non-default, so merely
+    # upgrading to a build that introduces the knob does not re-fingerprint (and
+    # re-embed) every already-processed document.
+    if (
+        embedding_enabled
+        and chunking.max_chunks_per_document != DEFAULT_MAX_CHUNKS_PER_DOCUMENT
+    ):
+        fingerprint["chunking_max_chunks_per_document"] = (
+            chunking.max_chunks_per_document
+        )
+    return fingerprint
 
 
 def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
@@ -599,9 +628,9 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
     """
     from datahub.configuration.common import GraphError
 
-    # Full query includes vertexProviderConfig (added in DataHub v0.15+).
-    # Older servers reject it with FieldUndefined; we fall back to the base
-    # query in that case rather than propagating a confusing schema error.
+    # Full query includes vertexProviderConfig (v0.15+) and entityIndexV3. Older
+    # servers reject unknown fields with FieldUndefined; we fall back to the base
+    # query rather than propagating a confusing schema error.
     _QUERY_FULL = """
         query getSemanticSearchConfig {
           appConfig {
@@ -621,9 +650,13 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
                 }
               }
             }
+            entityIndexV3 {
+              enabled
+            }
           }
         }
     """
+    # Oldest GMS schemas: no vertexProviderConfig, no entityIndexV3.
     _QUERY_BASE = """
         query getSemanticSearchConfig {
           appConfig {
@@ -650,11 +683,12 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
             strip_unsupported_fields=True,
         )
     except GraphError as e:
-        # Older servers don't have vertexProviderConfig in their schema. When the
-        # graphql-core library is absent, strip_unsupported_fields is a no-op and
-        # the full query reaches the server, which rejects it with FieldUndefined.
-        # Retry with the base query — vertex fields will simply be None.
-        if "vertexProviderConfig" in str(e) and "FieldUndefined" in str(e):
+        # When graphql-core is absent, strip_unsupported_fields is a no-op and the
+        # full query reaches the server. Retry without the newer fields.
+        error_text = str(e)
+        if "FieldUndefined" in error_text and (
+            "vertexProviderConfig" in error_text or "entityIndexV3" in error_text
+        ):
             response = graph.execute_graphql(
                 query=_QUERY_BASE,
                 operation_name="getSemanticSearchConfig",
@@ -663,6 +697,8 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
             raise
 
     semantic_search_config = response.get("appConfig", {}).get("semanticSearchConfig")
+    entity_index_v3 = response.get("appConfig", {}).get("entityIndexV3") or {}
+    entity_index_v3_enabled = entity_index_v3.get("enabled")
 
     if not semantic_search_config:
         raise GraphError(
@@ -679,6 +715,7 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
             enabled=is_enabled,
             enabled_entities=semantic_search_config["enabledEntities"],
             embedding_config=None,
+            entity_index_v3_enabled=entity_index_v3_enabled,
         )
 
     # Extract AWS region from nested awsProviderConfig
@@ -721,4 +758,5 @@ def get_semantic_search_config(graph: Any) -> ServerSemanticSearchConfig:
         enabled=is_enabled,
         enabled_entities=semantic_search_config["enabledEntities"],
         embedding_config=server_embedding_config,
+        entity_index_v3_enabled=entity_index_v3_enabled,
     )

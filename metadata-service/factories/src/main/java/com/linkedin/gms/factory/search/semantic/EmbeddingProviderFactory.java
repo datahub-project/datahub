@@ -7,6 +7,7 @@ import com.linkedin.metadata.config.search.EmbeddingProviderConfiguration;
 import com.linkedin.metadata.config.search.ModelEmbeddingConfig;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.search.embedding.AwsBedrockEmbeddingProvider;
+import com.linkedin.metadata.search.embedding.ClassicalEmbeddingProvider;
 import com.linkedin.metadata.search.embedding.CohereEmbeddingProvider;
 import com.linkedin.metadata.search.embedding.EmbeddingProvider;
 import com.linkedin.metadata.search.embedding.LocalEmbeddingProvider;
@@ -17,7 +18,10 @@ import com.linkedin.metadata.search.embedding.VertexAiEmbeddingProvider;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -41,6 +45,8 @@ import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
  *   <li><b>local</b>: Any locally-running OpenAI-compatible server (Ollama, LM Studio, etc.)
  *   <li><b>vertex_ai</b>: Google Vertex AI Embeddings API with Gemini embedding models
  *   <li><b>onnx</b>: In-process ONNX Runtime inference (no external server required)
+ *   <li><b>classical</b>: Deterministic in-process lexical hashing (no external service or model
+ *       files)
  * </ul>
  *
  * <p>The provider is conditionally created only when semantic search is enabled in the
@@ -94,17 +100,18 @@ public class EmbeddingProviderFactory {
     String providerType = config.getType();
     log.info("Creating embedding provider with type: {}", providerType);
 
-    return switch (providerType.toLowerCase()) {
+    return switch (providerType.toLowerCase(Locale.ROOT)) {
       case "aws-bedrock" -> createAwsBedrockProvider(config);
       case "openai" -> createOpenAIProvider(config);
       case "cohere" -> createCohereProvider(config);
       case "local" -> createLocalProvider(config);
       case "vertex_ai" -> createVertexAiProvider(config);
       case "onnx" -> createOnnxProvider(config, semanticSearchConfig);
+      case "classical" -> createClassicalProvider(config, semanticSearchConfig);
       default ->
           throw new IllegalStateException(
               String.format(
-                  "Unsupported embedding provider type: %s. Supported types: aws-bedrock, openai, cohere, local, vertex_ai, onnx",
+                  "Unsupported embedding provider type: %s. Supported types: aws-bedrock, openai, cohere, local, vertex_ai, onnx, classical",
                   providerType));
     };
   }
@@ -117,12 +124,9 @@ public class EmbeddingProviderFactory {
     }
 
     EmbeddingProviderConfiguration.BedrockConfig bedrockConfig = config.getBedrock();
-    String bedrockRegion = bedrockConfig.getAwsRegion();
-    if (bedrockRegion == null || bedrockRegion.trim().isEmpty()) {
-      throw new IllegalStateException(
-          "embeddingProvider.bedrock.awsRegion is required when using the aws-bedrock embedding provider");
-    }
-    bedrockRegion = bedrockRegion.trim();
+    String bedrockRegion =
+        resolveBedrockRegion(
+            bedrockConfig.getAwsRegion(), EmbeddingProviderFactory::readEnvOrProperty);
 
     String podRegion = System.getenv("AWS_REGION");
     if (podRegion == null || podRegion.isBlank()) {
@@ -150,6 +154,32 @@ public class EmbeddingProviderFactory {
             config.getMaxCharacterLength(),
             defaultAwsCredentialsProvider);
     return managedBedrockProvider;
+  }
+
+  /**
+   * Chooses the Bedrock embedding region. A blank configured region counts as unset, so the
+   * environment decides: BEDROCK_EMBEDDING_AWS_REGION, BEDROCK_AWS_REGION, AWS_REGION, then
+   * us-west-2. application.yaml resolves the same chain with the same default; change both
+   * together.
+   */
+  static String resolveBedrockRegion(
+      @Nullable String configuredRegion, Function<String, String> environment) {
+    if (configuredRegion != null && !configuredRegion.isBlank()) {
+      return configuredRegion.trim();
+    }
+    for (String name :
+        List.of("BEDROCK_EMBEDDING_AWS_REGION", "BEDROCK_AWS_REGION", "AWS_REGION")) {
+      String value = environment.apply(name);
+      if (value != null && !value.isBlank()) {
+        return value.trim();
+      }
+    }
+    return "us-west-2";
+  }
+
+  private static String readEnvOrProperty(String name) {
+    String value = System.getenv(name);
+    return value == null || value.isBlank() ? System.getProperty(name) : value;
   }
 
   @PreDestroy
@@ -310,6 +340,91 @@ public class EmbeddingProviderFactory {
       }
       throw e;
     }
+  }
+
+  /**
+   * Creates the classical provider and fails startup unless the {@code semanticSearch.models} entry
+   * derived from the model name matches its width and uses a cosine space type: the vectors are
+   * unnormalized integer counts, and a width or metric mismatch would only surface as silent empty
+   * search results.
+   */
+  private EmbeddingProvider createClassicalProvider(
+      EmbeddingProviderConfiguration config, SemanticSearchConfiguration semanticSearchConfig) {
+    EmbeddingProviderConfiguration.ClassicalConfig classicalConfig = config.getClassical();
+    String model = classicalConfig != null ? classicalConfig.getModel() : null;
+    if (model == null || model.isBlank()) {
+      throw new IllegalStateException(
+          "Classical embedding model is required when using 'classical' embedding provider. "
+              + "Set the CLASSICAL_EMBEDDING_MODEL environment variable or configure "
+              + "embeddingProvider.classical.model in application.yaml (e.g. 'hash-v1-2048').");
+    }
+    // Hard gate: the provider ranks by hashed lexical overlap, not meaning, and exists for CI,
+    // smoke tests and quickstarts. Document vectors are only searchable through a GMS running
+    // the same provider, so refusing here scopes the whole pipeline, not just the query side.
+    if (!classicalConfig.isAcknowledgeLexicalOnly()) {
+      throw new IllegalStateException(
+          "The classical embedding provider ranks by hashed lexical overlap, not meaning, and is "
+              + "meant for CI, smoke tests and quickstarts, not for deployments that need semantic "
+              + "search. To run it anyway set CLASSICAL_EMBEDDING_ACKNOWLEDGE_LEXICAL_ONLY=true "
+              + "(embeddingProvider.classical.acknowledgeLexicalOnly). For a local neural provider "
+              + "without an API key use EMBEDDING_PROVIDER_TYPE=onnx.");
+    }
+
+    ClassicalEmbeddingProvider provider;
+    try {
+      provider = new ClassicalEmbeddingProvider(model);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalStateException(
+          "Invalid classical embedding model '" + model + "': " + e.getMessage(), e);
+    }
+
+    // The key the query path reads from the index; derived by the same helper so startup
+    // validation and index lookup cannot drift apart.
+    String modelKey = SemanticEntitySearchServiceFactory.deriveModelEmbeddingKeyFromModelId(model);
+    Map<String, ModelEmbeddingConfig> models = semanticSearchConfig.getModels();
+    ModelEmbeddingConfig modelConfig = models != null ? models.get(modelKey) : null;
+    if (modelConfig == null) {
+      String available = models != null ? models.keySet().toString() : "none";
+      throw new IllegalStateException(
+          String.format(
+              "Classical embedding model '%s' has no entry '%s' in semanticSearch.models. "
+                  + "Available keys: %s. Add an entry with vectorDimension=%d and "
+                  + "spaceType=cosinesimil in application.yaml (the next system-update run "
+                  + "adds the mapping to the semantic index).",
+              model, modelKey, available, provider.getDimensions()));
+    }
+    if (modelConfig.getVectorDimension() != provider.getDimensions()) {
+      throw new IllegalStateException(
+          String.format(
+              "Classical embedding model '%s' produces %d-dim vectors but "
+                  + "semanticSearch.models.%s.vectorDimension is %d. Either change the model name "
+                  + "or set vectorDimension=%d (requires reindexing if changed).",
+              model,
+              provider.getDimensions(),
+              modelKey,
+              modelConfig.getVectorDimension(),
+              provider.getDimensions()));
+    }
+    String spaceType = modelConfig.getSpaceType();
+    // Exact match: the index mapping translator does not normalize case, so a value that only
+    // passes case-insensitively would fail later at semantic index creation.
+    if (!"cosinesimil".equals(spaceType) && !"cosine".equals(spaceType)) {
+      throw new IllegalStateException(
+          String.format(
+              "Classical embedding vectors are unnormalized and require a cosine space type, but "
+                  + "semanticSearch.models.%s.spaceType is '%s'. Set it to exactly cosinesimil "
+                  + "(OpenSearch) or cosine (Elasticsearch).",
+              modelKey, spaceType));
+    }
+
+    log.warn(
+        "Classical embedding provider active (model={}, modelKey={}, dimensions={}): ranking is "
+            + "lexical (hashed words and character n-grams), not semantic. Intended for CI, smoke "
+            + "tests and quickstarts; use a neural provider such as onnx for real deployments.",
+        model,
+        modelKey,
+        provider.getDimensions());
+    return provider;
   }
 
   EmbeddingProvider createVertexAiProvider(EmbeddingProviderConfiguration config) {

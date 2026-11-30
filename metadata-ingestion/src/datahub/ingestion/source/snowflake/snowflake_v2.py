@@ -5,7 +5,7 @@ import os
 import os.path
 import platform
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Union
+from typing import Dict, Iterable, List, Optional, Set, Union
 
 from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.ingestion.api.common import PipelineContext
@@ -37,6 +37,9 @@ from datahub.ingestion.source.snowflake.snowflake_assertion import (
 )
 from datahub.ingestion.source.snowflake.snowflake_config import SnowflakeV2Config
 from datahub.ingestion.source.snowflake.snowflake_connection import (
+    SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_MESSAGE,
+    SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_TITLE,
+    SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_URL,
     SnowflakeConnection,
     SnowflakeConnectionConfig,
 )
@@ -73,6 +76,12 @@ from datahub.ingestion.source.snowflake.snowflake_shares import SnowflakeSharesH
 from datahub.ingestion.source.snowflake.snowflake_stages import (
     SnowflakeStagesExtractor,
 )
+from datahub.ingestion.source.snowflake.snowflake_tag_entities import (
+    SnowflakeTagPlatformResourceRepository,
+)
+from datahub.ingestion.source.snowflake.snowflake_tag_resolver import (
+    SnowflakeTagResolver,
+)
 from datahub.ingestion.source.snowflake.snowflake_tasks import (
     SnowflakeTasksExtractor,
 )
@@ -100,6 +109,7 @@ from datahub.ingestion.source_report.ingestion_stage import (
     QUERIES_EXTRACTION,
     VIEW_PARSING,
 )
+from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
@@ -152,6 +162,10 @@ logger: logging.Logger = logging.getLogger(__name__)
     supported=True,
 )
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
+@capability(
+    SourceCapability.PROBE,
+    "Check what a recipe would ingest before running it, with `datahub recipe probe`",
+)
 class SnowflakeV2Source(
     SnowflakeCommonMixin,
     StatefulIngestionSourceBase,
@@ -161,6 +175,16 @@ class SnowflakeV2Source(
         super().__init__(config, ctx)
         self.config: SnowflakeV2Config = config
         self.report: SnowflakeV2Report = SnowflakeV2Report()
+
+        # Mirror the deprecation in the structured report so it surfaces in the
+        # DataHub UI, not just CLI stdout. The URL goes in `context` and the
+        # message is a Final literal so identical warnings group in the report.
+        if self.config.is_using_password_auth():
+            self.report.warning(
+                SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_MESSAGE,
+                context=SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_URL,
+                title=SNOWFLAKE_PASSWORD_AUTH_DEPRECATION_TITLE,
+            )
 
         self.filters = SnowflakeFilter(
             filter_config=self.config, structured_reporter=self.report
@@ -354,6 +378,7 @@ class SnowflakeV2Source(
                 SourceCapability.DOMAINS,
                 SourceCapability.DELETION_DETECTION,
                 SourceCapability.TEST_CONNECTION,
+                SourceCapability.PROBE,
             )
         ]
 
@@ -368,18 +393,44 @@ class SnowflakeV2Source(
             [] if secondary_roles_str == "" else secondary_roles_str.split(",")
         )
 
-        roles = [current_role] + secondary_roles
+        roles: List[str] = []
+        seen_roles: Set[str] = set()
 
+        def add_role(role_name: str, *, already_rendered: bool = False) -> None:
+            # Roles are tracked in their quoted form. current_role() and
+            # current_secondary_roles() report raw names while `show grants` reports
+            # them quoted, so without normalizing the same role would be visited
+            # once under each spelling.
+            quoted = SnowflakeIdentifierBuilder.get_quoted_identifier_for_role(
+                role_name, already_rendered=already_rendered
+            )
+            if quoted not in seen_roles:
+                seen_roles.add(quoted)
+                roles.append(quoted)
+
+        add_role(current_role)
+        for secondary_role in secondary_roles:
+            # Names are raw and joined by commas without quoting, so a role whose
+            # name contains a comma cannot be recovered here. Its fragments fail
+            # to resolve and are skipped below.
+            add_role(secondary_role)
         # PUBLIC role is automatically granted to every role
-        if "PUBLIC" not in roles:
-            roles.append("PUBLIC")
+        add_role("PUBLIC")
+
         i = 0
 
         while i < len(roles):
             role = roles[i]
             i = i + 1
-            # for some roles, quoting is necessary. for example test-role
-            cur = conn.query(f'show grants to role "{role}"')
+            try:
+                cur = conn.query(f"show grants to role {role}")
+            except Exception as e:
+                # A role hierarchy can be large, so one role we cannot inspect
+                # should not fail the whole capability check.
+                logger.warning(
+                    f"Skipping role {role} in capability check, failed to show its grants: {e}"
+                )
+                continue
             for row in cur:
                 privilege = SnowflakePrivilege(
                     privilege=row["privilege"],
@@ -439,12 +490,8 @@ class SnowflakeV2Source(
                     break
 
                 # Due to this, entire role hierarchy is considered
-                if (
-                    privilege.object_type == "ROLE"
-                    and privilege.privilege == "USAGE"
-                    and privilege.object_name not in roles
-                ):
-                    roles.append(privilege.object_name)
+                if privilege.object_type == "ROLE" and privilege.privilege == "USAGE":
+                    add_role(privilege.object_name, already_rendered=True)
 
         cur = conn.query("select current_warehouse()")
         current_warehouse = [row["CURRENT_WAREHOUSE()"] for row in cur][0]
@@ -622,6 +669,24 @@ class SnowflakeV2Source(
                 context=decision.reason,
             )
 
+    def _build_tag_resolver(self) -> SnowflakeTagResolver:
+        # PlatformResource records need a DataHub graph; without one every
+        # Snowflake tag is ingested as native, as before.
+        repository = (
+            SnowflakeTagPlatformResourceRepository(
+                self.ctx.graph, platform_instance=self.config.platform_instance
+            )
+            if self.ctx.graph
+            else None
+        )
+        return SnowflakeTagResolver(
+            repository=repository,
+            config=self.config,
+            report=self.report,
+            identifiers=self.identifiers,
+            platform_instance=self.config.platform_instance,
+        )
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         self._snowflake_clear_ocsp_cache()
 
@@ -648,6 +713,7 @@ class SnowflakeV2Source(
             filters=self.filters,
             identifiers=self.identifiers,
             fetch_views_from_information_schema=self.config.fetch_views_from_information_schema,
+            tag_resolver=self._build_tag_resolver(),
         )
 
         with self.report.new_stage(f"*: {METADATA_EXTRACTION}"):
@@ -752,35 +818,10 @@ class SnowflakeV2Source(
                         run_id=self.ctx.run_id,
                     )
 
-                queries_extractor = SnowflakeQueriesExtractor(
-                    connection=self.connection,
-                    # TODO: this should be its own section in main recipe
-                    config=SnowflakeQueriesExtractorConfig(
-                        window=BaseTimeWindowConfig(
-                            start_time=self.config.start_time,
-                            end_time=self.config.end_time,
-                            bucket_duration=self.config.bucket_duration,
-                        ),
-                        temporary_tables_pattern=self.config.temporary_tables_pattern,
-                        include_lineage=self.config.include_table_lineage,
-                        include_usage_statistics=self.config.include_usage_stats,
-                        include_operations=self.config.include_operational_stats,
-                        include_queries=self.config.include_queries,
-                        include_query_usage_statistics=self.config.include_query_usage_statistics,
-                        user_email_pattern=self.config.user_email_pattern,
-                        pushdown_deny_usernames=self.config.pushdown_deny_usernames,
-                        pushdown_allow_usernames=self.config.pushdown_allow_usernames,
-                        query_dedup_strategy=self.config.query_dedup_strategy,
-                        push_down_database_pattern_access_history=self.config.push_down_database_pattern_access_history,
-                        additional_database_names_allowlist=self.config.additional_database_names_allowlist,
-                    ),
-                    structured_report=self.report,
-                    filters=self.filters,
-                    identifiers=self.identifiers,
-                    redundant_run_skip_handler=redundant_queries_run_skip_handler,
-                    schema_resolver=schema_resolver,
-                    discovered_tables=self.discovered_datasets,
-                    graph=self.ctx.graph,
+                queries_extractor = self._create_queries_extractor(
+                    schema_resolver,
+                    redundant_queries_run_skip_handler,
+                    schema_extractor,
                 )
                 # The extractor borrows the source's schema resolver and must not
                 # outlive it. Deliberately not `with queries_extractor:` the way
@@ -861,6 +902,44 @@ class SnowflakeV2Source(
             ).get_assertion_workunits(self.discovered_datasets)
 
         self.connection.close()
+
+    def _create_queries_extractor(
+        self,
+        schema_resolver: SchemaResolver,
+        redundant_run_skip_handler: Optional[RedundantQueriesRunSkipHandler],
+        schema_extractor: SnowflakeSchemaGenerator,
+    ) -> SnowflakeQueriesExtractor:
+        return SnowflakeQueriesExtractor(
+            connection=self.connection,
+            # TODO: this should be its own section in main recipe
+            config=SnowflakeQueriesExtractorConfig(
+                window=BaseTimeWindowConfig(
+                    start_time=self.config.start_time,
+                    end_time=self.config.end_time,
+                    bucket_duration=self.config.bucket_duration,
+                ),
+                temporary_tables_pattern=self.config.temporary_tables_pattern,
+                include_lineage=self.config.include_table_lineage,
+                include_usage_statistics=self.config.include_usage_stats,
+                include_operations=self.config.include_operational_stats,
+                include_queries=self.config.include_queries,
+                include_query_usage_statistics=self.config.include_query_usage_statistics,
+                user_email_pattern=self.config.user_email_pattern,
+                pushdown_deny_usernames=self.config.pushdown_deny_usernames,
+                pushdown_allow_usernames=self.config.pushdown_allow_usernames,
+                query_dedup_strategy=self.config.query_dedup_strategy,
+                push_down_database_pattern_access_history=self.config.push_down_database_pattern_access_history,
+                additional_database_names_allowlist=self.config.additional_database_names_allowlist,
+            ),
+            structured_report=self.report,
+            filters=self.filters,
+            identifiers=self.identifiers,
+            redundant_run_skip_handler=redundant_run_skip_handler,
+            schema_resolver=schema_resolver,
+            discovered_tables=self.discovered_datasets,
+            dynamic_table_identifiers=schema_extractor.dynamic_table_identifiers,
+            graph=self.ctx.graph,
+        )
 
     def _get_stages_tasks_pipes_workunits(
         self,
