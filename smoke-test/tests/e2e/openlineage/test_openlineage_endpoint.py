@@ -1,6 +1,6 @@
 """Live-stack behaviour of the OpenLineage REST endpoint.
 
-The fixture-driven cases in ``tests/openapi/openlineage/`` cover status codes and the
+The fixture-driven cases in ``tests/e2e/openapi/openlineage/`` cover status codes and the
 resulting entity shapes. Authorization needs more than that harness can express, because
 it needs a second, unprivileged actor.
 """
@@ -11,8 +11,8 @@ import uuid
 
 import pytest
 
-from tests.utilities.domains import Domain
-from tests.utilities.multi_user import cleanup_step_actor_user, make_step_actor_user
+from utilities.domains import Domain
+from utilities.multi_user import cleanup_step_actor_user, make_step_actor_user
 
 logger = logging.getLogger(__name__)
 
