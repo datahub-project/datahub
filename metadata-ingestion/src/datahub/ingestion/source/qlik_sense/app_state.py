@@ -1,7 +1,7 @@
 import threading
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.source.qlik_sense.config import QlikSourceConfig
@@ -20,6 +20,8 @@ class UnmappedFileStore(BaseModel):
     # The file's `lib://` path, as reported when no app reads it.
     path: str
     table_urns: List[str]
+    # Stored as a QVD; None in older state, where the extension tells.
+    qvd: Optional[bool] = None
 
 
 class AppCheckpoint(BaseModel):
@@ -55,6 +57,10 @@ class AppCheckpoint(BaseModel):
     # Files on a connection of unknown storage that the app's lineage reads,
     # so a run that keeps the app still counts it as their reader.
     read_unmapped_file_urns: List[str] = []
+    # Datasets only Qlik's lineage graph names that the app's lineage reads,
+    # recorded even when a dataset is left out for lack of a certain path, so a
+    # run that keeps the app still counts its reload toward that path.
+    read_graph_named_urns: List[str] = []
     # Field names of the app's tables, so a renamed load from a kept app still
     # names its source field. None in older state.
     field_names: Optional[List[str]] = None
@@ -62,6 +68,14 @@ class AppCheckpoint(BaseModel):
 
 class QlikAppCheckpointState(CheckpointStateBase):
     apps: Dict[str, AppCheckpoint] = Field(default_factory=dict)
+
+
+class _LastCheckpoints(BaseModel):
+    # Checkpoints are dataclasses, kept as they are rather than copied.
+    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+
+    last: SkipValidation[Optional[Checkpoint[QlikAppCheckpointState]]]
+    stale: SkipValidation[Optional[Checkpoint[GenericCheckpointState]]]
 
 
 class QlikAppStateHandler(StatefulIngestionUsecaseHandlerBase[QlikAppCheckpointState]):
@@ -142,7 +156,8 @@ class QlikAppStateHandler(StatefulIngestionUsecaseHandlerBase[QlikAppCheckpointS
         state but no trusted app checkpoints, so apps may be missing."""
         if not self.is_checkpointing_enabled():
             return {}
-        last, stale = self._last_checkpoints()
+        checkpoints = self._last_checkpoints()
+        last, stale = checkpoints.last, checkpoints.stale
         if last is None and stale is None:
             # No earlier run kept state, so there is no app to miss.
             return {}
@@ -166,14 +181,10 @@ class QlikAppStateHandler(StatefulIngestionUsecaseHandlerBase[QlikAppCheckpointS
     def _trusted_last_apps(self) -> Optional[Dict[str, AppCheckpoint]]:
         if not self.is_checkpointing_enabled():
             return None
-        return self._trusted(*self._last_checkpoints())
+        checkpoints = self._last_checkpoints()
+        return self._trusted(checkpoints.last, checkpoints.stale)
 
-    def _last_checkpoints(
-        self,
-    ) -> Tuple[
-        Optional[Checkpoint[QlikAppCheckpointState]],
-        Optional[Checkpoint[GenericCheckpointState]],
-    ]:
+    def _last_checkpoints(self) -> _LastCheckpoints:
         with self._load_lock:
             last = self.state_provider.get_last_checkpoint(
                 self.job_id, QlikAppCheckpointState
@@ -185,7 +196,7 @@ class QlikAppStateHandler(StatefulIngestionUsecaseHandlerBase[QlikAppCheckpointS
                 if self.stale_job_id
                 else None
             )
-        return last, stale
+        return _LastCheckpoints(last=last, stale=stale)
 
     def _trusted(
         self,
@@ -217,6 +228,16 @@ class QlikAppStateHandler(StatefulIngestionUsecaseHandlerBase[QlikAppCheckpointS
         if checkpoint is not None:
             checkpoint.read_unmapped_file_urns = sorted(
                 set(checkpoint.read_unmapped_file_urns).union(urns)
+            )
+
+    def add_read_graph_named(self, app_id: str, urns: Iterable[str]) -> None:
+        if not self.is_checkpointing_enabled():
+            return
+        current = self.state_provider.get_current_checkpoint(self.job_id)
+        checkpoint = current.state.apps.get(app_id) if current is not None else None
+        if checkpoint is not None:
+            checkpoint.read_graph_named_urns = sorted(
+                set(checkpoint.read_graph_named_urns).union(urns)
             )
 
     def add_stored_files(self, app_id: str, file_urns: List[str]) -> None:
