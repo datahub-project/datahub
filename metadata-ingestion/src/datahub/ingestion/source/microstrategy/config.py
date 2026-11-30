@@ -73,6 +73,16 @@ class ConnectionPlatformConfig(ConfigModel):
         "no schema for the warehouse table; when it has one, its column casing is used. "
         "Defaults to `convert_urns_to_lowercase`.",
     )
+    default_database: Optional[str] = Field(
+        default=None,
+        description="Database to qualify table names with when neither the MicroStrategy "
+        "connection nor the datasource names one. Logical table lineage needs a database.",
+    )
+    default_schema: Optional[str] = Field(
+        default=None,
+        description="Schema to qualify table names with when neither the MicroStrategy "
+        "connection nor the datasource names one.",
+    )
 
 
 class MicroStrategyConfig(
@@ -580,8 +590,10 @@ class MicroStrategyConfig(
             "warehouse platform (for example a prod and a dev Snowflake account), so "
             "keying by connection name lets each resolve to the right instance. Entries "
             "are matched against the datasource's connection name first, then its "
-            "datasource name. Datasources with no entry auto-detect their platform and "
-            "use this connector's `env`, no platform instance, and lowercase URNs."
+            "datasource name. `default_database` and `default_schema` fill in names that "
+            "MicroStrategy leaves out. Datasources with no entry auto-detect their "
+            "platform and use this connector's `env`, no platform instance, and "
+            "lowercase URNs."
         ),
     )
 

@@ -32,10 +32,12 @@ from datahub.ingestion.source.microstrategy.lineage import (
     qualify_table_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
+    warehouse_context_with_connection,
 )
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     Datasource,
+    DatasourceConnection,
     DatasourceReference,
     Visualization,
 )
@@ -195,6 +197,79 @@ def test_datasource_platform_mapping_unmapped_uses_defaults() -> None:
     assert context.platform_instance is None
     assert context.env == "PROD"
     assert context.convert_urns_to_lowercase is True
+
+
+def test_datasource_platform_mapping_defaults_fill_unnamed_database_and_schema() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+    )
+    mapping = {
+        "Oracle HPCM": ConnectionPlatformConfig(
+            default_database="ORCL",
+            default_schema="JCPRMS",
+            convert_urns_to_lowercase=False,
+        )
+    }
+
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+
+    assert context is not None
+    assert context.database == "ORCL"
+    assert context.schema == "JCPRMS"
+    assert context.convert_urns_to_lowercase is False
+
+
+def test_datasource_platform_mapping_defaults_yield_to_named_schema() -> None:
+    context = warehouse_context_from_datasource(
+        _snowflake_datasource(),
+        "PROD",
+        {
+            "Sales Warehouse": ConnectionPlatformConfig(
+                default_database="OTHER_DB", default_schema="OTHER"
+            )
+        },
+    )
+
+    assert context is not None
+    assert context.database == "SALES_DB"
+    assert context.schema == "SALES"
+
+
+def test_connection_platform_mapping_default_schema_fills_connection_gap() -> None:
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+    )
+    mapping = {
+        "Oracle HPCM Connection": ConnectionPlatformConfig(default_schema="JCPRMS")
+    }
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
+    )
+    result = warehouse_context_with_connection(context, connection, mapping)
+
+    assert result.schema == "JCPRMS"
+    assert result.database is None
+
+
+def test_connection_platform_mapping_default_yields_to_datasource_schema() -> None:
+    mapping = {"Sales Connection": ConnectionPlatformConfig(default_schema="OTHER")}
+    context = warehouse_context_from_datasource(
+        _snowflake_datasource(), "PROD", mapping
+    )
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Sales Connection", "driverType": "odbc"}
+    )
+
+    result = warehouse_context_with_connection(context, connection, mapping)
+
+    assert result.schema == "SALES"
+    assert result.database == "SALES_DB"
 
 
 def test_datasource_platform_mapping_column_lowercase_is_independent_of_table() -> None:

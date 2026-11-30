@@ -61,6 +61,10 @@ source:
     #     platform_instance: my_snowflake_instance
     #     env: PROD
     #     convert_urns_to_lowercase: true
+    #   "Oracle Sales":
+    #     # Used only where the datasource and connection name no database or schema.
+    #     default_database: SALES_DB
+    #     default_schema: SALES
 
     # Disabled by default to keep DataHub lineage graphs focused on
     # dataset -> visualization edges.
