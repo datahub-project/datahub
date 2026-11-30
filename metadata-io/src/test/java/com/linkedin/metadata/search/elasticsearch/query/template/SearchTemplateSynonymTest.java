@@ -49,6 +49,22 @@ public class SearchTemplateSynonymTest {
     assertNull(catalog.get("cac"));
   }
 
+  /**
+   * Template lists keep the last line that lists a term, as they always have; the matched-field
+   * view takes every line.
+   */
+  @Test
+  public void templateListsKeepATermsLastLine() {
+    List<String> lines = List.of("org, organization", "organization, organisation");
+    assertEquals(
+        SearchTemplateSynonyms.lastLines(lines).get("organization"), List.of("organisation"));
+    assertEquals(
+        SearchTemplateSynonyms.parse(lines).get("organization"), List.of("org", "organisation"));
+    assertTrue(
+        SearchTemplateSynonyms.matchExpansions("data platform team").contains("dataplatform"));
+    assertFalse(SearchTemplateSynonyms.expansions("data platform team").contains("dataplatform"));
+  }
+
   /** A word's synonym is not a synonym of a longer query, so the whole-query list leaves it out. */
   @Test
   public void testWholeQuerySynonymsLeaveOutWordSynonyms() {

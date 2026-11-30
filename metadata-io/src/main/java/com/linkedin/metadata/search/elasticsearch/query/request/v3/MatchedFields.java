@@ -100,8 +100,7 @@ public final class MatchedFields {
     // as a phrase, which this word scan cannot check, so it is left out rather than matching each
     // of its words alone.
     final String foldedQuery = String.join(" ", foldedWords);
-    final List<String> synonyms = new ArrayList<>(SearchTemplateSynonyms.expansions(foldedQuery));
-    synonyms.addAll(SearchTemplateSynonyms.phrases(foldedQuery));
+    final List<String> synonyms = SearchTemplateSynonyms.matchExpansions(foldedQuery);
     final Set<String> synonymStems = new HashSet<>();
     for (String synonym : synonyms) {
       final Matcher synonymWords = WORD.matcher(synonym);

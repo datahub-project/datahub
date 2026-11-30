@@ -24,7 +24,17 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  */
 public final class SearchTemplateSynonyms {
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
-  private static volatile Map<String, List<String>> installed;
+  private static volatile Catalog installed;
+
+  /**
+   * Two views of the synonym files. {@code templates} keeps the last line that lists a term, as
+   * template lists always have: the shipped exact-name terms loop over {@code synonyms}, so giving
+   * a term the members of all its lines would also give those members the exact-name boost. {@code
+   * merged} takes every line of a term, as the analyzers' synonym map does, and only the
+   * matched-field scan reads it. The two differ only for a term that a file lists on several lines.
+   */
+  private record Catalog(
+      @Nonnull Map<String, List<String>> templates, @Nonnull Map<String, List<String>> merged) {}
 
   private SearchTemplateSynonyms() {}
 
@@ -34,8 +44,8 @@ public final class SearchTemplateSynonyms {
   }
 
   @Nonnull
-  private static Map<String, List<String>> current() {
-    Map<String, List<String>> catalog = installed;
+  private static Catalog current() {
+    Catalog catalog = installed;
     if (catalog != null) {
       return catalog;
     }
@@ -55,9 +65,10 @@ public final class SearchTemplateSynonyms {
       return List.of();
     }
     Set<String> found = new LinkedHashSet<>();
-    addOthers(found, text);
+    Map<String, List<String>> templates = current().templates();
+    addOthers(found, templates, text);
     for (String token : text.split("\\s+")) {
-      addOthers(found, token);
+      addOthers(found, templates, token);
     }
     found.remove(text);
     return List.copyOf(found);
@@ -75,7 +86,28 @@ public final class SearchTemplateSynonyms {
       return List.of();
     }
     Set<String> found = new LinkedHashSet<>();
-    addOthers(found, text);
+    addOthers(found, current().templates(), text);
+    found.remove(text);
+    return List.copyOf(found);
+  }
+
+  /**
+   * Synonyms the analyzers apply to the query, for the matched-field scan: the members of the whole
+   * query, of each word and of each phrase in the query, from every line that lists them.
+   */
+  @Nonnull
+  public static List<String> matchExpansions(@Nonnull String query) {
+    String text = normalize(query);
+    if (text.isEmpty()) {
+      return List.of();
+    }
+    Map<String, List<String>> merged = current().merged();
+    Set<String> found = new LinkedHashSet<>();
+    addOthers(found, merged, text);
+    for (String token : text.split("\\s+")) {
+      addOthers(found, merged, token);
+    }
+    found.addAll(phrases(merged, text));
     found.remove(text);
     return List.copyOf(found);
   }
@@ -87,16 +119,16 @@ public final class SearchTemplateSynonyms {
    * the query's words in the catalog, so a long query costs one scan per term.
    */
   @Nonnull
-  public static List<String> phrases(@Nonnull String query) {
-    String text = " " + normalize(query) + " ";
+  private static List<String> phrases(
+      @Nonnull Map<String, List<String>> catalog, @Nonnull String normalized) {
+    String text = " " + normalized + " ";
     Set<String> found = new LinkedHashSet<>();
-    current()
-        .forEach(
-            (term, others) -> {
-              if (term.indexOf(' ') > 0 && text.contains(" " + term + " ")) {
-                found.addAll(others);
-              }
-            });
+    catalog.forEach(
+        (term, others) -> {
+          if (term.indexOf(' ') > 0 && text.contains(" " + term + " ")) {
+            found.addAll(others);
+          }
+        });
     return List.copyOf(found);
   }
 
@@ -106,15 +138,15 @@ public final class SearchTemplateSynonyms {
     return WHITESPACE.matcher(query.toLowerCase(Locale.ROOT).trim()).replaceAll(" ");
   }
 
-  private static void addOthers(Set<String> found, String term) {
-    List<String> others = current().get(term);
+  private static void addOthers(Set<String> found, Map<String, List<String>> catalog, String term) {
+    List<String> others = catalog.get(term);
     if (others != null) {
       found.addAll(others);
     }
   }
 
   @Nonnull
-  private static Map<String, List<String>> load() {
+  private static Catalog load() {
     List<String> lines = new ArrayList<>();
     try {
       Resource[] resources =
@@ -133,7 +165,19 @@ public final class SearchTemplateSynonyms {
     } catch (IOException e) {
       throw new SearchTemplateException("Failed to read search synonym files", e);
     }
-    return parse(lines);
+    return new Catalog(lastLines(lines), parse(lines));
+  }
+
+  /** Each term's members from the last line that lists it, as the template lists read them. */
+  @Nonnull
+  static Map<String, List<String>> lastLines(@Nonnull List<String> lines) {
+    Map<String, List<String>> map = new LinkedHashMap<>();
+    for (List<String> terms : equivalenceLines(lines)) {
+      for (String term : terms) {
+        map.put(term, terms.stream().filter(other -> !other.equals(term)).toList());
+      }
+    }
+    return Map.copyOf(map);
   }
 
   /**
@@ -143,21 +187,7 @@ public final class SearchTemplateSynonyms {
   @Nonnull
   static Map<String, List<String>> parse(@Nonnull List<String> lines) {
     Map<String, Set<String>> merged = new LinkedHashMap<>();
-    for (String line : lines) {
-      String trimmed = line.trim().toLowerCase(Locale.ROOT);
-      if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.contains("=>")) {
-        continue;
-      }
-      List<String> terms = new ArrayList<>();
-      for (String part : trimmed.split(",")) {
-        String term = part.trim();
-        if (!term.isEmpty()) {
-          terms.add(term);
-        }
-      }
-      if (terms.size() < 2) {
-        continue;
-      }
+    for (List<String> terms : equivalenceLines(lines)) {
       for (String term : terms) {
         Set<String> others = merged.computeIfAbsent(term, ignored -> new LinkedHashSet<>());
         for (String other : terms) {
@@ -170,5 +200,28 @@ public final class SearchTemplateSynonyms {
     Map<String, List<String>> map = new LinkedHashMap<>();
     merged.forEach((term, others) -> map.put(term, List.copyOf(others)));
     return Map.copyOf(map);
+  }
+
+  /** The terms of each equivalence line, lower case; comments and explicit rules are skipped. */
+  @Nonnull
+  private static List<List<String>> equivalenceLines(@Nonnull List<String> lines) {
+    List<List<String>> parsed = new ArrayList<>();
+    for (String line : lines) {
+      String trimmed = line.trim().toLowerCase(Locale.ROOT);
+      if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.contains("=>")) {
+        continue;
+      }
+      List<String> terms = new ArrayList<>();
+      for (String part : trimmed.split(",")) {
+        String term = part.trim();
+        if (!term.isEmpty()) {
+          terms.add(term);
+        }
+      }
+      if (terms.size() >= 2) {
+        parsed.add(terms);
+      }
+    }
+    return parsed;
   }
 }

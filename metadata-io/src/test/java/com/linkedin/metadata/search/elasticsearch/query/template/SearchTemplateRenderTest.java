@@ -222,6 +222,18 @@ public class SearchTemplateRenderTest {
   }
 
   @Test
+  public void testNameOnlySectionFollowsTheTypedWords() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnly",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    harness.store("urn:li:searchTemplate:nameOnly", properties);
+    assertTrue(render("urn:li:searchTemplate:nameOnly", "orders2017", true).contains("\"id\""));
+    assertFalse(render("urn:li:searchTemplate:nameOnly", "orders daily", true).contains("\"id\""));
+  }
+
+  @Test
   public void testBoostListRendersOneWeightAndCannotBeSpoofed() {
     SearchTemplateProperties weighted = template("Viewer", "{ \"match_all\": {} }");
     SearchTemplateBoost viewer = new SearchTemplateBoost();

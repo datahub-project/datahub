@@ -190,6 +190,7 @@ public final class SearchTemplateMustache {
     context.put(SearchTemplateContextVariables.EXACT_SYNONYMS, synonymElements(synonyms));
     context.put(SearchTemplateContextVariables.SYNONYM_PRIORITY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.MULTI_WORD, Boolean.TRUE);
+    context.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.LONG_QUERY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.LONG_PHRASE, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.DOTTED_QUERY, Boolean.TRUE);
