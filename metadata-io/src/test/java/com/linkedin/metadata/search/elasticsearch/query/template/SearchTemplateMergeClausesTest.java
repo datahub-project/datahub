@@ -3,6 +3,7 @@ package com.linkedin.metadata.search.elasticsearch.query.template;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
+import static org.testng.Assert.assertTrue;
 
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
@@ -49,6 +50,14 @@ public class SearchTemplateMergeClausesTest {
         (BoolQueryBuilder) SearchTemplateJson.mergeClauses(disMax, SCORE_ONLY);
     assertSame(wrapped.must().get(0), disMax);
     assertNull(wrapped.minimumShouldMatch());
+    // The template's minimum passes through as written. With no should clause to satisfy it, the
+    // engine matches no document.
+    BoolQueryBuilder minimumOnly =
+        (BoolQueryBuilder)
+            SearchTemplateJson.mergeClauses(disMax, "{ \"minimum_should_match\": 1 }");
+    assertSame(minimumOnly.must().get(0), disMax);
+    assertEquals(minimumOnly.minimumShouldMatch(), "1");
+    assertTrue(minimumOnly.should().isEmpty());
   }
 
   @Test
@@ -64,6 +73,12 @@ public class SearchTemplateMergeClausesTest {
                 SearchTemplateJson.mergeClauses(replaced, "{ \"minimum_should_match\": 1 }"))
             .minimumShouldMatch(),
         "1");
+    BoolQueryBuilder nulled = shouldOnly().minimumShouldMatch(2);
+    assertEquals(
+        ((BoolQueryBuilder)
+                SearchTemplateJson.mergeClauses(nulled, "{ \"minimum_should_match\": null }"))
+            .minimumShouldMatch(),
+        "2");
   }
 
   private static BoolQueryBuilder shouldOnly() {

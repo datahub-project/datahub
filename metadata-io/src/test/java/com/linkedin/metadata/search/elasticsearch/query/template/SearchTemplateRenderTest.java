@@ -220,6 +220,60 @@ public class SearchTemplateRenderTest {
     assertEquals(bool.get("minimum_should_match").asText(), "1");
   }
 
+  /** Clauses whose required should clause targets an empty field match nothing on their own. */
+  @Test
+  public void testPrunedRequiredClauseShouldStillRequiresAShouldClause() throws Exception {
+    SearchTemplateProperties required =
+        template(
+            "MustOnly",
+            "{ \"bool\": { \"must\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    required.setClauses(
+        "{ \"minimum_should_match\": 1, \"filter\": [ { \"term\": { \"platform\": \"hive\" } } ],"
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    required.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:prunedShould", required);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:prunedShould", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertEquals(bool.get("should").size(), 1, bool.toString());
+    assertTrue(bool.get("should").get(0).has("match_none"), bool.toString());
+  }
+
+  /**
+   * A pruned clause should still counts beside the body's should clauses. The body is pruned on its
+   * own first, so a body clause on an empty field is dropped and does not count.
+   */
+  @Test
+  public void testPrunedClauseShouldCountsBesideTheBodysShouldClauses() throws Exception {
+    SearchTemplateProperties counted =
+        template(
+            "ShouldOnlyCounted",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+                + " { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] } }");
+    counted.setClauses(
+        "{ \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    counted.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:shouldOnlyCounted", counted);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:shouldOnlyCounted", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("should").size(), 2, bool.toString());
+    assertTrue(bool.get("should").get(0).has("term"), bool.toString());
+    assertTrue(bool.get("should").get(1).has("match_none"), bool.toString());
+  }
+
   @Test
   public void testBoostListRendersOneWeightAndCannotBeSpoofed() {
     SearchTemplateProperties weighted = template("Viewer", "{ \"match_all\": {} }");

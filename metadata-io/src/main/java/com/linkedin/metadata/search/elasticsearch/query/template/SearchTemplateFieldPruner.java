@@ -87,7 +87,8 @@ public final class SearchTemplateFieldPruner {
 
   /**
    * {@link #pruneRendered} for a clauses body, which holds bool lists ({@code must}, {@code
-   * filter}, ...) at the top level. Returns null when no list keeps a clause.
+   * filter}, ...) at the top level. Returns null when no list keeps a clause and the body sets no
+   * {@code minimum_should_match}.
    */
   @Nullable
   public static String pruneRenderedClauses(@Nullable String json, @Nonnull Set<String> removed) {
@@ -103,17 +104,50 @@ public final class SearchTemplateFieldPruner {
     if (!parsed.isObject()) {
       return json;
     }
+    // The minimum counts the merged bool's should clauses, which include the body's, so it is kept
+    // apart from these lists. Every should clause here keeps its place in that count: one that
+    // targeted an empty or removed field cannot match and stays as match_none, so the minimum, in
+    // any of its forms, counts the clauses the template wrote.
+    ObjectNode clauses = (ObjectNode) parsed;
+    JsonNode written = clauses.remove("minimum_should_match");
+    // A null minimum is no minimum, as in SearchTemplateJson.mergeClauses.
+    JsonNode minimum = written == null || written.isNull() ? null : written;
+    ArrayNode should = minimum == null ? null : clauseList(clauses.get("should"));
+    if (should != null) {
+      clauses.remove("should");
+    }
     ObjectNode wrapped = SearchTemplateMappers.JSON.createObjectNode();
-    wrapped.set("bool", parsed);
+    wrapped.set("bool", clauses);
     JsonNode pruned = pruneNode(wrapped, removed);
-    if (pruned == null || !pruned.has("bool")) {
+    ObjectNode kept =
+        pruned == null
+            ? SearchTemplateMappers.JSON.createObjectNode()
+            : (ObjectNode) pruned.get("bool");
+    if (should != null) {
+      ArrayNode counted = SearchTemplateMappers.JSON.createArrayNode();
+      for (JsonNode clause : should) {
+        JsonNode prunedClause = pruneNode(clause, removed);
+        counted.add(prunedClause == null ? matchNone() : prunedClause);
+      }
+      kept.set("should", counted);
+    }
+    if (minimum != null) {
+      kept.set("minimum_should_match", minimum);
+    }
+    if (kept.isEmpty()) {
       return null;
     }
     try {
-      return SearchTemplateMappers.JSON.writeValueAsString(pruned.get("bool"));
+      return SearchTemplateMappers.JSON.writeValueAsString(kept);
     } catch (Exception e) {
       throw new IllegalStateException("Search template clauses could not be pruned", e);
     }
+  }
+
+  private static ObjectNode matchNone() {
+    ObjectNode none = SearchTemplateMappers.JSON.createObjectNode();
+    none.putObject("match_none");
+    return none;
   }
 
   @Nullable
