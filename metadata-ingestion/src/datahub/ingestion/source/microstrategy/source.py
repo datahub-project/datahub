@@ -360,6 +360,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             compress=True,
         )
         self._model_document_unavailable_projects: Set[str] = set()
+        self._emitting_report_dataset_ids: Set[str] = set()
         self._metric_model_lock = threading.Lock()
         # Upper-cased id to the id as fetched, for metric models that 404'd.
         self._metric_models_not_found: Dict[str, str] = {}
@@ -2180,6 +2181,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         outcome.error, (MicroStrategyAuthError, ConfigurationError)
                     ):
                         outcome.unwrap()
+        # Ids emitted this run, so a view report links only to a cube that is.
+        with self._cache_lock:
+            self._emitting_report_dataset_ids = {
+                normalize_object_id(self._report_datasets[key].dataset.id)
+                for key in project_keys
+                if self._emits_report_dataset(self._report_datasets[key])
+            }
         for cache_key in project_keys:
             with self._cache_lock:
                 entry = self._report_datasets.pop(cache_key)
@@ -2349,6 +2357,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     entry.from_report_pass,
                 )
         self._note_dataset_references(dataset, checkpoint)
+        dataset.source_dataset_urns = self._source_cube_urns(
+            project_id, entry, cached_only
+        )
         yield from _recording_urns(
             self.mapper.gen_report_dataset_workunits(
                 project_id,
@@ -2361,6 +2372,33 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             ),
             checkpoint,
         )
+
+    def _source_cube_urns(
+        self, project_id: str, entry: "_ReportDatasetEntry", cached_only: bool
+    ) -> List[str]:
+        # A view report reads a cube rather than the warehouse. Linked only when
+        # the cube's dataset exists, so the edge never points at a missing entity.
+        source_id = entry.report_definition and entry.report_definition.source_id
+        if not source_id or normalize_object_id(source_id) == normalize_object_id(
+            entry.dataset.id
+        ):
+            return []
+        if cached_only:
+            cached = self._type3_objects.get(object_cache_key(project_id, source_id))
+            source_object = None if isinstance(cached, Unset) else cached.report_object
+        else:
+            source_object = self._dataset_object_info(project_id, source_id)
+        if source_object is None or (
+            (source_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
+        ):
+            return []
+        emitted = normalize_object_id(source_id) in self._emitting_report_dataset_ids
+        if not emitted and (
+            self._object_state.previous_report_dataset(project_id, source_id) is None
+        ):
+            return []
+        self.report.report_view_report_cube_edge()
+        return [self.lineage.report_dataset_urn_for_id(project_id, source_id)]
 
     def _report_dataset_incomplete(
         self,

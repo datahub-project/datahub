@@ -453,6 +453,9 @@ class MicroStrategyLineageExtractor:
     def report_dataset_qualified_name(project_id: str, dataset: DatasetObject) -> str:
         return f"{project_id}.{dataset.id}".lower()
 
+    def report_dataset_urn_for_id(self, project_id: str, dataset_id: str) -> str:
+        return self._make_dataset_urn(f"{project_id}.{dataset_id}".lower())
+
     def _make_dataset_urn(self, name: str) -> str:
         return make_dataset_urn_with_platform_instance(
             platform=self.config.platform,

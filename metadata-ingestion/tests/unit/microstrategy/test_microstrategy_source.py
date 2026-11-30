@@ -67,6 +67,7 @@ from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import (
     MicroStrategySource,
     _LazyProjectLineage,
+    _ReportDatasetEntry,
     _ReportObjectLookup,
     _ReportSqlOutcome,
 )
@@ -6972,3 +6973,70 @@ def test_turning_the_semantic_model_off_clears_metric_links(
         }
     else:
         assert links == {}
+
+
+class _CubeObjectClient:
+    def get_object_info(
+        self, project_id: str, object_id: str, object_type: int
+    ) -> MicroStrategyObject:
+        subtype = "779" if object_id.startswith("cube") else "768"
+        return MicroStrategyObject.model_validate(
+            {"id": object_id, "name": object_id, "type": "3", "subtype": subtype}
+        )
+
+
+def _view_report_entry(source_id: str) -> _ReportDatasetEntry:
+    return _ReportDatasetEntry(
+        dataset=DatasetObject(id="report-on-cube", name="Report On Cube"),
+        report_definition=ReportDefinition(
+            id="report-on-cube", name="Report On Cube", source_id=source_id
+        ),
+    )
+
+
+_CUBE_URN = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.cube-1,PROD)"
+
+
+@pytest.mark.parametrize(
+    "source_id, cube_emitted, expected",
+    [
+        ("cube-1", True, [_CUBE_URN]),
+        # The cube's dataset is not emitted, so the edge would dangle.
+        ("cube-1", False, []),
+        # A report sourced from another report is not a cube.
+        ("report-base", True, []),
+    ],
+)
+def test_view_report_links_to_its_cube_only_when_the_cube_is_emitted(
+    source_id: str, cube_emitted: bool, expected: List[str]
+) -> None:
+    source = _per_report_source()
+    source.client = _CubeObjectClient()  # type: ignore[assignment]
+    if cube_emitted:
+        source._emitting_report_dataset_ids = {source_id.upper()}
+
+    urns = source._source_cube_urns(
+        _PROJECT.id, _view_report_entry(source_id), cached_only=False
+    )
+
+    assert urns == expected
+    assert source.report.view_report_cube_edges == len(expected)
+
+
+def test_view_report_dataset_lists_its_cube_as_upstream() -> None:
+    source = _per_report_source()
+    dataset = DatasetObject(id="report-on-cube", name="Report On Cube")
+    dataset.source_dataset_urns = [_CUBE_URN]
+
+    workunits = list(
+        source.mapper.gen_report_dataset_workunits(
+            _PROJECT.id,
+            dataset,
+            source.mapper.project_key(_PROJECT.id),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    [lineage] = _aspects_by_urn(workunits, UpstreamLineageClass).values()
+    assert [upstream.dataset for upstream in lineage.upstreams] == [_CUBE_URN]

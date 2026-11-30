@@ -438,6 +438,9 @@ class DatasetObject(MicroStrategyBaseModel):
         alias="sourceWarehouse",
     )
     warehouse_upstream_urns: List[str] = Field(default_factory=list)
+    # MicroStrategy datasets this one is built on, such as the cube a view
+    # report reads.
+    source_dataset_urns: List[str] = Field(default_factory=list)
     field_warehouse_upstreams: Dict[str, List[str]] = Field(default_factory=dict)
     # Keyed by normalized (upper-cased) metric object ID.
     metric_enrichments: Dict[str, MetricEnrichment] = Field(default_factory=dict)

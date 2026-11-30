@@ -774,6 +774,10 @@ class MicroStrategyMapper:
             upstream_urns = coarse_upstream_urns
         if upstream_urns:
             self.report.report_warehouse_lineage_edges(len(upstream_urns))
+        upstream_urns = [
+            *upstream_urns,
+            *sorted(set(dataset.source_dataset_urns) - set(upstream_urns)),
+        ]
         # Metric-formula edges are same-dataset field-to-field lineage, so the
         # aspect is emitted even when there are no table-level upstreams.
         if upstream_urns or all_fine_grained_lineages:
