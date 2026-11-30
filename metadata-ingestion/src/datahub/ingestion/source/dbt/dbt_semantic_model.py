@@ -33,6 +33,9 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DialectClass,
     ERModelRelationshipCardinalityClass,
+    GlobalTagsClass,
+    GlossaryTermsClass,
+    OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
@@ -66,6 +69,9 @@ _TARGET_PLATFORM_TO_DIALECT: Dict[str, str] = {
     "databricks": DialectClass.DATABRICKS,
     "spark": DialectClass.DATABRICKS,
 }
+
+# What write_semantics PATCH merges with the server's copy.
+_SERVER_MERGED_ASPECTS = (OwnershipClass, GlobalTagsClass, GlossaryTermsClass)
 
 _SEMANTIC_MODEL_DEPENDS_ON_PREFIX = "semantic_model."
 _METRIC_DEPENDS_ON_PREFIX = "metric."
@@ -1109,9 +1115,27 @@ class DbtSemanticModelMapper:
 
         meta_aspects = self._metric_meta_aspects(metric_definition)
         if self.merge_with_server_aspects is not None:
-            self.merge_with_server_aspects(
-                self._metric_urn(metric_definition.name), meta_aspects
-            )
+            try:
+                self.merge_with_server_aspects(
+                    self._metric_urn(metric_definition.name), meta_aspects
+                )
+            except Exception as e:
+                # A server read failing is not a mapper bug, so it must not
+                # cost the whole semantic layer. The unmerged aspects are
+                # dropped rather than emitted: written as they are, they would
+                # overwrite what the server holds.
+                self.report.warning(
+                    title="Could not merge a dbt metric's owners, tags and terms",
+                    message="The metric is emitted without its owners, tags and "
+                    "glossary terms, so the ones already in DataHub are kept.",
+                    context=metric_definition.unique_id,
+                    exc=e,
+                )
+                meta_aspects = [
+                    aspect
+                    for aspect in meta_aspects
+                    if not isinstance(aspect, _SERVER_MERGED_ASPECTS)
+                ]
 
         return Metric(
             platform=DBT_PLATFORM,

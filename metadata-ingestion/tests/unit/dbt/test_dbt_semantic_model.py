@@ -1207,7 +1207,7 @@ def test_meta_mapped_owners_follow_enable_owner_extraction():
     assert _metric_aspect(disabled, OwnershipClass) is None
 
 
-def test_metric_tags_owners_and_terms_go_through_the_server_merge():
+def test_metric_tags_owners_and_terms_go_through_the_server_merge() -> None:
     merged: List[Tuple[str, List[Any]]] = []
     mapper = _mapper(
         enable_meta_mapping=True,
@@ -1236,6 +1236,35 @@ def test_metric_tags_owners_and_terms_go_through_the_server_merge():
         OwnershipClass,
         GlossaryTermsClass,
     }
+
+
+def test_a_failed_server_merge_drops_only_that_metrics_merged_aspects() -> None:
+    def failing_merge(urn: str, aspects: List[Any]) -> None:
+        raise RuntimeError("503 from GMS")
+
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    mapper.merge_with_server_aspects = failing_merge
+    metrics = _revenue(
+        tags=["finance"], config={"meta": {"datahub": {"business_term": "t"}}}
+    )
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    # Still emitted, but without the aspects that would overwrite the server's.
+    assert _metric_aspect(workunits, MetricInfoClass) is not None
+    assert _metric_aspect(workunits, GlobalTagsClass) is None
+    assert _metric_aspect(workunits, GlossaryTermsClass) is None
+    assert [w.title for w in mapper.report.warnings] == [
+        "Could not merge a dbt metric's owners, tags and terms"
+    ]
+
+
+@pytest.mark.parametrize("write_semantics", ["PATCH", "OVERRIDE"])
+def test_only_patch_merges_metric_aspects_with_the_server(
+    write_semantics: str,
+) -> None:
+    source = _source(write_semantics=write_semantics, graph=mock.MagicMock())
+
+    assert (source._metric_merge_hook() is not None) == (write_semantics == "PATCH")
 
 
 @pytest.mark.parametrize(

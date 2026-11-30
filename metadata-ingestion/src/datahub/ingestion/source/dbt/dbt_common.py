@@ -11,6 +11,7 @@ from enum import auto
 from functools import cached_property
 from typing import (
     Any,
+    Callable,
     Dict,
     FrozenSet,
     Iterable,
@@ -3888,6 +3889,12 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         )
         return None
 
+    def _metric_merge_hook(self) -> Optional[Callable[[str, List[Any]], None]]:
+        """The server merge metrics get, under the same rule as dbt nodes."""
+        if self.config.write_semantics == "PATCH":
+            return self._merge_with_server_aspects
+        return None
+
     def _create_semantic_model_workunits(
         self,
         project: DBTProject,
@@ -3942,11 +3949,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             report=self.report,
             project_name=project_name,
             platform_instance=project.platform_instance,
-            merge_with_server_aspects=(
-                self._merge_with_server_aspects
-                if self.config.write_semantics == "PATCH"
-                else None
-            ),
+            merge_with_server_aspects=self._metric_merge_hook(),
         )
         yield from mapper.emit(
             semantic_model_nodes=semantic_model_nodes,
