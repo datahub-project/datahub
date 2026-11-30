@@ -45,6 +45,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_WHITESPACE_RE,
+    MicroStrategyCache,
 )
 from datahub.ingestion.source.microstrategy.models import (
     ColumnSet,
@@ -293,7 +294,7 @@ class MicroStrategyLineageExtractor:
         self._schema_resolvers: Dict[_WarehouseKey, _EvictingSchemaResolver] = {}
 
     def reset_project_caches(self) -> None:
-        self._parse_cache.reset()
+        self._parse_cache.reset(self.report, MicroStrategyCache.SQL_PARSE)
         self._close_schema_resolvers()
 
     def close(self) -> None:

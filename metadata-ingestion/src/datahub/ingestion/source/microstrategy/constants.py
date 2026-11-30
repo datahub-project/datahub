@@ -562,6 +562,15 @@ class MicroStrategyDatasetIdentity(StrEnum):
     PER_REPORT = "per_report"
 
 
+class MicroStrategyCache(StrEnum):
+    SQL_PARSE = "sql_parse"
+    REPORT_SQL = "report_sql"
+    REPORT_OBJECT = "report_object"
+    REPORT_DERIVED_METRIC = "report_derived_metric"
+    METRIC_MODEL = "metric_model"
+    REPORT_DEFINITION = "report_definition"
+
+
 class MetricPresence(StrEnum):
     PRESENT = "present"
     ABSENT = "absent"

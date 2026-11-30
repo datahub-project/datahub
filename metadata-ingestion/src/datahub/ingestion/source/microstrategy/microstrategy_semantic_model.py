@@ -42,6 +42,10 @@ from datahub.ingestion.source.microstrategy.models import (
     normalize_object_id,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.spill_cache import (
+    SpillCache,
+    object_cache_key,
+)
 from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     BrowsePathsV2Class,
@@ -138,12 +142,15 @@ class MicroStrategySemanticModelMapper:
         report: MicroStrategyReport,
         client: MicroStrategyClient,
         lineage: MicroStrategyLineageExtractor,
+        metric_model_cache: Optional[SpillCache[Optional[Dict[str, object]]]] = None,
         graph: Optional[DataHubGraph] = None,
     ) -> None:
         self.config = config
         self.report = report
         self.client = client
         self.lineage = lineage
+        # A cached None is retried here, so the failure is reported against the metric.
+        self.metric_model_cache = metric_model_cache
         self.graph = graph
 
     def emit(
@@ -627,7 +634,7 @@ class MicroStrategySemanticModelMapper:
                     project_id,
                 )
             try:
-                model = self.client.get_metric_model(project_id, metric_object.id)
+                model = self._metric_model(project_id, metric_object.id)
                 consecutive_failures = 0
             except MicroStrategyAPIError as error:
                 failed += 1
@@ -797,6 +804,16 @@ class MicroStrategySemanticModelMapper:
             if self.graph is None
             else MSTR_REASON_PRESENCE_CHECK_FAILED
         )
+
+    def _metric_model(self, project_id: str, metric_id: str) -> Dict[str, object]:
+        # Last pass to need a model, so a fetch here is not written back.
+        if self.metric_model_cache is not None:
+            cached = self.metric_model_cache.get(
+                object_cache_key(project_id, metric_id)
+            )
+            if cached is not None:
+                return cached
+        return self.client.get_metric_model(project_id, metric_id)
 
     def _metric_presence(self, metric_urn: str) -> MetricPresence:
         if self.graph is None:

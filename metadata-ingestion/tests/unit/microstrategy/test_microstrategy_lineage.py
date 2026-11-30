@@ -1920,6 +1920,7 @@ def test_parse_cache_spills_past_its_memory_size_without_losing_entries() -> Non
     assert extractor.report.sql_parses_executed == 6
     assert extractor.report.sql_parse_cache_hits == 6
     store = extractor._parse_cache._store
+    assert store is not None
     assert len(store._active_object_cache) <= 2
     on_disk = store.sql_query(f"SELECT COUNT(*) FROM {store.tablename}")[0][0]
     assert on_disk >= 4
