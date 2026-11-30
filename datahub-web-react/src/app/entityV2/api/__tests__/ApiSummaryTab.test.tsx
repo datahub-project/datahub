@@ -6,7 +6,7 @@ import { ApiSummaryTab } from '@app/entityV2/api/ApiSummaryTab';
 import CustomThemeProvider from '@src/CustomThemeProvider';
 
 const mockUseBaseEntity = vi.fn();
-vi.mock('@app/entity/shared/EntityContext', () => ({
+vi.mock('@app/entityV2/shared/EntityContext', () => ({
     useBaseEntity: () => mockUseBaseEntity(),
 }));
 vi.mock('react-i18next', () => ({
@@ -29,7 +29,7 @@ describe('ApiSummaryTab', () => {
         renderTab({
             __typename: 'Api',
             subTypes: { typeNames: ['MCP_TOOL'] },
-            dataPlatformInstance: { platform: { name: 'langchain' } },
+            apiPlatform: { name: 'langchain' },
             properties: { externalUrl: 'https://docs.example.com/tool' },
         });
 

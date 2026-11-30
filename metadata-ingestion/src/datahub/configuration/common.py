@@ -14,6 +14,8 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
+    Tuple,
     Type,
     TypeVar,
     Union,
@@ -61,7 +63,10 @@ REDACT_SUFFIXES = {
 
 def _should_redact_key(key: Union[str, int]) -> bool:
     return isinstance(key, str) and (
-        key in REDACT_KEYS or any(key.endswith(suffix) for suffix in REDACT_SUFFIXES)
+        key in REDACT_KEYS
+        or any(key.endswith(suffix) for suffix in REDACT_SUFFIXES)
+        # HTTP header names are case-insensitive.
+        or key.lower() == "authorization"
     )
 
 
@@ -87,10 +92,17 @@ def _redact_value(value: Any) -> Any:
 
 def redact_raw_config(obj: Any) -> Any:
     if isinstance(obj, dict):
-        return {
-            k: _redact_value(v) if _should_redact_key(k) else redact_raw_config(v)
-            for k, v in obj.items()
-        }
+        redacted = {}
+        for k, v in obj.items():
+            if _should_redact_key(k):
+                redacted[k] = _redact_value(v)
+            elif k == "extra_headers" and isinstance(v, dict):
+                # Any custom header (API key, cookie, ...) may carry a credential;
+                # keep header names visible but redact every value.
+                redacted[k] = {hk: _redact_value(hv) for hk, hv in v.items()}
+            else:
+                redacted[k] = redact_raw_config(v)
+        return redacted
     elif isinstance(obj, list):
         return [redact_raw_config(v) for v in obj]
     else:
@@ -510,6 +522,25 @@ class AllowDenyPattern(ConfigModel):
         """
         return not self.deny and ".*" in self.allow
 
+    def with_deny(self, *rules: str) -> Self:
+        """A new pattern with `rules` added to the deny list, each listed once:
+        duplicates already in the deny list are collapsed too."""
+        return self.with_fields(deny=deduplicate_list([*self.deny, *rules]))
+
+    def with_fields(self, **overrides: Union[List[str], bool]) -> Self:
+        """A fresh pattern with this one's fields, `overrides` replacing some.
+
+        Use this to derive a pattern; never edit `allow`/`deny` in place,
+        and never `model_copy` (or `copy.deepcopy`). The compiled regexes are
+        cached on first `allowed()`/`denied()` call, and those keep `__dict__`,
+        so the result would go on matching the old lists.
+
+        The rebuild round-trips through `model_dump()`, so a subclass is only
+        preserved faithfully if its fields survive that: no excluded or
+        aliased fields.
+        """
+        return type(self).model_validate({**self.model_dump(), **overrides})
+
     def allowed(self, string: str) -> bool:
         if self.denied(string):
             return False
@@ -571,11 +602,37 @@ class Filters:
             Filters(DatasetSubTypes.SALESFORCE_CUSTOM_OBJECT),
         ] = Field(default=AllowDenyPattern.allow_all(), description="...")
 
+    `also_filters` names kinds this field is consulted for WITHOUT being the
+    field a caller would edit for them. Unity's table_pattern is checked for
+    every table-like kind, as its ingestion does, while `view_pattern` stays
+    the field a view's verdict reports and `--try-allow` edits:
+
+        table_pattern: Annotated[
+            AllowDenyPattern,
+            Filters(DatasetSubTypes.TABLE, also_filters=[DatasetSubTypes.VIEW]),
+        ] = Field(default=AllowDenyPattern.allow_all(), description="...")
+
+    Stacking Filters and naming `also_filters` answer different questions, so
+    they do not compete: a stacked kind makes this THE field for that kind,
+    and two fields claiming one kind that way is a declaration error. A kind
+    in `also_filters` adds this field to the set a verdict for that kind may
+    consult, which is what tells the probe whether the verdict could depend on
+    a container nobody named.
+
     `kind` is a DataHub subtype constant — a StrEnum member, hence a str. It is
     typed str so this module stays free of any ingestion imports.
     """
 
     kind: str
+    # A tuple, not a list: Filters is frozen and used as a dict key by the
+    # declaration walk, so it has to stay hashable.
+    also_filters: Tuple[str, ...] = ()
+
+    def __init__(self, kind: str, also_filters: Sequence[str] = ()) -> None:
+        # Written out so callers may pass a list, which reads better at the
+        # field than a one-element tuple's trailing comma.
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "also_filters", tuple(also_filters))
 
 
 @dataclasses.dataclass(frozen=True)
