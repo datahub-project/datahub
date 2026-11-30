@@ -2290,3 +2290,31 @@ def test_model_lineage_skips_a_table_with_a_database_but_no_schema() -> None:
     index = extractor.model_lineage_index_from_tables([table], lambda _: context)
 
     assert index.fact_field_urns(["fact-1"]) == []
+
+
+def test_datasource_mapping_defaults_apply_alongside_a_connection_entry() -> None:
+    datasource = DatasourceReference.model_validate(
+        {
+            "id": "source-1",
+            "name": "Oracle HPCM",
+            "database": {
+                "type": "oracle",
+                "connection": {"id": "conn-1", "name": "Oracle HPCM Connection"},
+            },
+        }
+    )
+    mapping = {
+        "Oracle HPCM": ConnectionPlatformConfig(
+            default_database="ORCL", default_schema="JCPRMS"
+        ),
+        "Oracle HPCM Connection": ConnectionPlatformConfig(platform_instance="hpcm"),
+    }
+
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+
+    assert context is not None
+    assert (context.platform_instance, context.database, context.schema) == (
+        "hpcm",
+        "ORCL",
+        "JCPRMS",
+    )
