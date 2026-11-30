@@ -353,6 +353,13 @@ MSTR_ENGINE_COMMENTARY_RE = re.compile(
 # modifiers between CREATE and TABLE (VOLATILE, MULTISET, SET, GLOBAL TEMPORARY,
 # TEMP, ...). Group 1 is the (optionally dotted/quoted) created table name; its
 # leaf identifies the intermediate temp table to collapse for SQL-view lineage.
+# The tables an engine-generated SQL view reads, and the ones it creates.
+MSTR_SQL_SOURCE_TABLE_RE = re.compile(
+    r'(?i)\b(?:from|join)\s+((?:"[^"]+"|[\w$#]+)(?:\s*\.\s*(?:"[^"]+"|[\w$#]+))*)'
+)
+MSTR_SQL_CREATED_TABLE_RE = re.compile(
+    r'(?i)\bcreate\s+(?:\w+\s+)*?table\s+((?:"[^"]+"|[\w$#]+)(?:\.(?:"[^"]+"|[\w$#]+))*)'
+)
 MSTR_CREATE_TABLE_NAME_RE = re.compile(
     r"^\s*create\b[\s\S]*?\btable\s+(?:if\s+not\s+exists\s+)?([A-Za-z0-9_$#.\"]+)",
     re.IGNORECASE,
@@ -574,6 +581,9 @@ MSTR_USAGE_USER_FORM_NAMES = ("Login", "Name")
 # in the usage-cube quick search and to decide whether a dataset object can be
 # opened in Library (reports can, cubes cannot).
 MSTR_CUBE_SUBTYPES = frozenset({"776", "779"})
+# An intelligent cube is built on the project schema; 779 is a super cube of
+# imported data.
+MSTR_INTELLIGENT_CUBE_SUBTYPE = "776"
 MSTR_USAGE_CUBE_SUBTYPES = MSTR_CUBE_SUBTYPES
 # Grid report subtype (EnumDSSXMLObjectSubTypes DssXmlSubTypeReportGrid). A
 # Report Services document's datasets are grid reports, and only a report has

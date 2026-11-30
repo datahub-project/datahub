@@ -76,6 +76,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_DEFINITION_ENDPOINT_V2,
     MSTR_FOLDER_TYPE_PROFILE_OBJECTS,
     MSTR_FOLDER_TYPE_PROFILE_REPORTS,
+    MSTR_INTELLIGENT_CUBE_SUBTYPE,
     MSTR_MODEL_TABLE_FIELDS,
     MSTR_MODEL_TABLE_FIELDS_WITH_DATASOURCE,
     MSTR_OBJECT_SUBTYPE_DOCUMENT,
@@ -116,7 +117,9 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_fact_ids_from_model,
     metric_metric_ids_from_model,
     object_id,
+    physical_table_leaf_name,
     project_warehouse_contexts,
+    sql_source_table_leaf_names,
     sql_statement_from_sql_view_entry,
     sql_view_dataset_key,
     sql_view_dataset_name,
@@ -366,6 +369,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         self._model_document_unavailable_projects: Set[str] = set()
         self._existing_report_dataset_ids: Set[str] = set()
+        # The project being read, for lineage resolved after its passes.
+        self._project_lineage: Optional["_LazyProjectLineage"] = None
         self._cube_sql_statements: Dict[str, Optional[str]] = {}
         self._metric_model_lock = threading.Lock()
         # Upper-cased id to the id as fetched, for metric models that 404'd.
@@ -1247,6 +1252,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         # Each project's semantic model is scoped to that project's objects.
         self._referenced_object_ids = set()
+        self._project_lineage = lineage_context
         self._metric_references_unknown = False
         if not (self.config.extract_dashboards or self.config.extract_reports):
             return
@@ -2479,24 +2485,39 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         dataset_object: Optional[MicroStrategyObject],
         entry: Optional["_ReportDatasetEntry"] = None,
     ) -> None:
-        # Strategy does not say which connection a cube's SQL runs on, so only
-        # cubes the recipe maps to a warehouse are parsed.
+        subtype = (dataset_object.subtype or "").strip() if dataset_object else ""
         if (
             dataset_object is None
-            or (dataset_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
+            or subtype not in MSTR_CUBE_SUBTYPES
             or (entry is not None and entry.lineage_resolved)
         ):
             return
+        # A mapping wins. Otherwise only an intelligent cube is parsed: it is
+        # built on the project schema, so the model tables its SQL reads name
+        # the connection. A super cube's imported tables are not in the schema.
         detail = self._cube_mapping(dataset_object)
-        context = (
-            warehouse_context_from_mapping(detail, self.config.env) if detail else None
-        )
-        if context is None:
+        project_lineage = self._project_lineage
+        if detail is None and (
+            subtype != MSTR_INTELLIGENT_CUBE_SUBTYPE
+            or project_lineage is None
+            or not self.warehouse_lineage_enabled()
+        ):
             return
         sql = self._cube_sql(project_id, dataset_object)
-        if sql:
-            self.report.report_cube_sql_views_scanned()
-            self._attach_sql_view_lineage(sql, dataset, context, entry)
+        if not sql:
+            return
+        context = (
+            warehouse_context_from_mapping(detail, self.config.env)
+            if detail is not None
+            else project_lineage.context_for_sql_tables(sql)
+            if project_lineage is not None
+            else None
+        )
+        if context is None:
+            self.report.report_cube_sql_connection_unresolved()
+            return
+        self.report.report_cube_sql_views_scanned()
+        self._attach_sql_view_lineage(sql, dataset, context, entry)
 
     def _cube_sql(
         self, project_id: str, dataset_object: MicroStrategyObject
@@ -2513,12 +2534,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAPIError as error:
             self._note_failure(project_id, dataset_object.id, error)
             self.report.warning(
-                title="Mapped cube has no readable SQL",
+                title="Cube SQL unavailable",
                 message=(
-                    "A cube in cube_platform_mapping has no published SQL to "
-                    "parse, so it gets no warehouse lineage. Live-connect and "
-                    "file-import cubes answer 400 here; remove them from the "
-                    "mapping."
+                    "The cube's published SQL could not be read, so it gets no "
+                    "warehouse lineage. Live-connect and file-import cubes have "
+                    "none; remove such a cube from cube_platform_mapping."
                 ),
                 context=(
                     f"project_id={project_id}, cube_id={dataset_object.id}, "
@@ -5433,6 +5453,31 @@ class _LazyProjectLineage:
     @property
     def warehouse_context(self) -> Optional[WarehouseLineageContext]:
         return self.contexts.single
+
+    def context_for_sql_tables(self, sql: str) -> Optional[WarehouseLineageContext]:
+        """The connection an engine-generated SQL view runs on: the project's
+        only warehouse, or the one datasource every model table it reads uses.
+        None when the tables name no datasource or several."""
+        single = self.contexts.single
+        if single is not None:
+            return single
+        tables = self.model_tables if self.contexts.has_several else None
+        if not tables:
+            return None
+        leaf_names = sql_source_table_leaf_names(sql)
+        datasources: Dict[str, Datasource] = {}
+        for table in tables:
+            name = physical_table_leaf_name(table)
+            if name is None or name not in leaf_names:
+                continue
+            datasource = datasource_for_model_table(table, self._source_warehouses)
+            if datasource is None:
+                return None
+            datasources[normalize_object_id(datasource.id)] = datasource
+        if len(datasources) != 1:
+            return None
+        (datasource,) = datasources.values()
+        return self._datasource_context(datasource)
 
     @property
     def table_context_resolver(self) -> TableContextResolver:

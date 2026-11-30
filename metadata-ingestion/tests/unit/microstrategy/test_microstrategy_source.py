@@ -43,6 +43,8 @@ from datahub.ingestion.source.microstrategy.lineage import (
     ModelLineageIndex,
     SqlViewLineage,
     WarehouseLineageContext,
+    project_warehouse_contexts,
+    sql_source_table_leaf_names,
 )
 from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
     MicroStrategySemanticModelMapper,
@@ -7189,7 +7191,7 @@ def test_mapped_live_cube_without_sql_is_warned() -> None:
 
     assert dataset.warehouse_upstream_urns == []
     [warning] = source.report.warnings
-    assert warning.title == "Mapped cube has no readable SQL"
+    assert warning.title == "Cube SQL unavailable"
 
 
 def test_cube_mapping_needs_a_platform_and_warehouse_lineage() -> None:
@@ -7314,3 +7316,98 @@ def test_cube_without_a_search_subtype_is_recognised_by_lookup() -> None:
     )
 
     assert source._is_cube_entry(_PROJECT.id, entry, cached_only=False)
+
+
+_ENGINE_CUBE_SQL = """create volatile table ZZSP00 (REGION_ID INTEGER, WJXBFS1 FLOAT)
+
+insert into ZZSP00
+select a12.REGION_ID REGION_ID, sum(a11.AMT) WJXBFS1
+from FINANCE.ORDERS_FACT a11
+  join FINANCE.REGION_DIM a12 on (a11.REGION_ID = a12.REGION_ID)
+group by a12.REGION_ID
+
+select pa11.REGION_ID, pa11.WJXBFS1 from ZZSP00 pa11"""
+
+
+def test_engine_sql_source_tables_leave_out_the_ones_it_creates() -> None:
+    assert sql_source_table_leaf_names(_ENGINE_CUBE_SQL) == {
+        "orders_fact",
+        "region_dim",
+    }
+
+
+def _model_table(name: str, datasource_id: str) -> Dict[str, object]:
+    return {
+        "physicalTable": {"tableName": name},
+        "primaryDataSource": {"objectId": datasource_id, "name": datasource_id},
+    }
+
+
+@pytest.mark.parametrize(
+    "dim_datasource, expected",
+    [("DS-A", "snowflake"), ("DS-B", None)],
+)
+def test_intelligent_cube_sql_runs_on_the_datasource_of_its_model_tables(
+    dim_datasource: str, expected: Optional[str]
+) -> None:
+    source = _source()
+    datasources = [
+        Datasource.model_validate({"id": "DS-A", "name": "DS-A"}),
+        Datasource.model_validate({"id": "DS-B", "name": "DS-B"}),
+    ]
+    lineage = _LazyProjectLineage(source, "project-1", datasources)
+    contexts = {
+        "DS-A": WarehouseLineageContext(platform="snowflake", env="PROD"),
+        "DS-B": WarehouseLineageContext(platform="oracle", env="PROD"),
+    }
+    tables = [
+        _model_table("ORDERS_FACT", "DS-A"),
+        _model_table("REGION_DIM", dim_datasource),
+        _model_table("UNRELATED", "DS-B"),
+    ]
+
+    with (
+        mock.patch.object(
+            _LazyProjectLineage,
+            "contexts",
+            new_callable=mock.PropertyMock,
+            return_value=project_warehouse_contexts(contexts.values()),
+        ),
+        mock.patch.object(
+            _LazyProjectLineage,
+            "model_tables",
+            new_callable=mock.PropertyMock,
+            return_value=tables,
+        ),
+        mock.patch.object(
+            _LazyProjectLineage,
+            "_datasource_context",
+            side_effect=lambda datasource: contexts[datasource.id],
+            autospec=False,
+        ),
+    ):
+        context = lineage.context_for_sql_tables(_ENGINE_CUBE_SQL)
+
+    # Tables from two datasources leave the connection unknown.
+    assert (context.platform if context else None) == expected
+
+
+def test_unmapped_intelligent_cube_gets_lineage_through_the_schema() -> None:
+    source = _per_report_source({"extract_warehouse_lineage": True})
+    client = _CubeSqlClient()
+    source.client = client  # type: ignore[assignment]
+    project_lineage = mock.MagicMock()
+    project_lineage.context_for_sql_tables.return_value = WarehouseLineageContext(
+        platform="snowflake", env="PROD"
+    )
+    source._project_lineage = project_lineage
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    intelligent_cube = MicroStrategyObject.model_validate(
+        {"id": "cube-1", "name": "Orders Cube", "subtype": "776"}
+    )
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, intelligent_cube)
+
+    assert dataset.warehouse_upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,finance.dbo.orders,PROD)"
+    ]

@@ -600,12 +600,11 @@ class MicroStrategyConfig(
     cube_platform_mapping: Dict[str, ConnectionPlatformConfig] = Field(
         default_factory=dict,
         description=(
-            "Optional mapping from intelligent or super cube name or object ID to the "
-            "warehouse its SQL reads. A mapped cube's published SQL "
-            "(`GET /api/v2/cubes/{id}/sqlView`) is parsed for warehouse lineage. "
-            "Strategy does not say which connection that SQL runs on, so unmapped "
-            "cubes get none. `platform` is required. Live-connect cubes have no "
-            "published SQL."
+            "Optional mapping from cube name or object ID to the warehouse its "
+            "published SQL reads, for super cubes of imported data, whose "
+            "connection Strategy does not expose. Intelligent cubes resolve it from "
+            "the project schema unless mapped here. `platform` is required. "
+            "Live-connect cubes have no published SQL."
         ),
     )
 

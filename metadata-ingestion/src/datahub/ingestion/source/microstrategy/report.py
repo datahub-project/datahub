@@ -90,6 +90,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     report_derived_metric_models_absent: int = 0
     view_report_cube_edges: int = 0
     cube_sql_views_scanned: int = 0
+    cube_sql_connection_unresolved: int = 0
     # Modeling-service report instances opened so the Modeling definition
     # could be read against them (resolve_report_metrics_via_instance).
     report_model_instances_created: int = 0
@@ -451,6 +452,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_report_derived_metric_model_resolved(self) -> None:
         with self._lock:
             self.report_derived_metric_models_resolved += 1
+
+    def report_cube_sql_connection_unresolved(self) -> None:
+        with self._lock:
+            self.cube_sql_connection_unresolved += 1
 
     def report_cube_sql_views_scanned(self) -> None:
         with self._lock:

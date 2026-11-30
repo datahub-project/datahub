@@ -304,6 +304,7 @@ class _MicroStrategy:
             fixed("get_predefined_folders", []),
             fixed("get_dossier_datasets_sql", []),
             fixed("get_model_document", {}),
+            fixed("get_cube_sql_view", ""),
             fixed("delete_dossier_instance", True),
             fixed("delete_report_instance", True),
             fixed("create_report_instance", "ri-1"),

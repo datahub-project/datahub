@@ -47,8 +47,10 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
+    MSTR_SQL_CREATED_TABLE_RE,
     MSTR_SQL_EXPRESSION_KEYWORDS,
     MSTR_SQL_IDENTIFIER_RE,
+    MSTR_SQL_SOURCE_TABLE_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_WHITESPACE_RE,
 )
@@ -1824,6 +1826,20 @@ def _created_table_leaf_names(statements: List[str]) -> Set[str]:
     return names
 
 
+def sql_source_table_leaf_names(sql: str) -> Set[str]:
+    """Lowercased leaf names of the tables an engine-generated SQL view reads,
+    without the intermediate tables it creates. Only picks the connection the
+    SQL runs on; the lineage itself comes from the full parse."""
+    created = {
+        _leaf_identifier(name.replace(" ", ""))
+        for name in MSTR_SQL_CREATED_TABLE_RE.findall(sql)
+    }
+    return {
+        _leaf_identifier(name.replace(" ", ""))
+        for name in MSTR_SQL_SOURCE_TABLE_RE.findall(sql)
+    } - created
+
+
 # Public reuse surface for other MicroStrategy modules (the semantic-model
 # mapper) that need the same object-id/table-name parsing this module already
 # does for warehouse lineage, without duplicating it.
@@ -1833,6 +1849,12 @@ def object_id(value: object) -> Optional[str]:
 
 def coerce_dicts(value: object) -> List[Dict[str, object]]:
     return _coerce_dicts(value)
+
+
+def physical_table_leaf_name(table: Dict[str, object]) -> Optional[str]:
+    physical = table.get("physicalTable")
+    name = physical.get("tableName") if isinstance(physical, dict) else None
+    return _leaf_identifier(name) if isinstance(name, str) and name else None
 
 
 def physical_table_name(
