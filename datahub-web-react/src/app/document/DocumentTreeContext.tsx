@@ -136,6 +136,8 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     // Roots added in the client (create, move-to-root, reveal stub). Page-0 reloads
     // keep these and drop previously paged server roots from the prior sort.
     const localRootPlacementsRef = useRef<Map<string, LocalRootPlacement>>(new Map());
+    // Pins of roots that were optimistically moved away, kept so a failed move can restore them.
+    const suspendedRootPlacementsRef = useRef<Map<string, LocalRootPlacement>>(new Map());
 
     // Query: Get a single node
     const getNode = useCallback(
@@ -237,12 +239,18 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
             const isNowRoot = newParentUrn === null;
 
             if (wasRoot && !isNowRoot) {
+                const placement = localRootPlacementsRef.current.get(urn);
+                if (placement) suspendedRootPlacementsRef.current.set(urn, placement);
                 localRootPlacementsRef.current.delete(urn);
                 return prev.filter((u) => u !== urn);
             }
             if (!wasRoot && isNowRoot) {
-                // Pin only real moves to root; a rollback restores the server-sorted position.
-                if (index === undefined) localRootPlacementsRef.current.set(urn, 'start');
+                // A real move to root is pinned to the top. A rollback (index given) restores the
+                // pin the document had before it left root, if any.
+                const suspended = suspendedRootPlacementsRef.current.get(urn);
+                suspendedRootPlacementsRef.current.delete(urn);
+                const placement = index === undefined ? 'start' : suspended;
+                if (placement) localRootPlacementsRef.current.set(urn, placement);
                 return insertAt(prev, urn, index);
             }
             return prev;
@@ -367,7 +375,14 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
                         }
                     });
 
-                    const mergedChildren = Array.from(mergedMap.values());
+                    // Documents moved here locally (into this parent while its children were
+                    // unloaded) may be missing from a page fetched before search caught up.
+                    const movedHere: DocumentTreeNode[] = [];
+                    updated.forEach((node) => {
+                        if (node.parentUrn === parentUrn && !mergedMap.has(node.urn)) movedHere.push(node);
+                    });
+
+                    const mergedChildren = [...movedHere, ...Array.from(mergedMap.values())];
 
                     updated.set(parentUrn, {
                         ...parent,
@@ -429,6 +444,7 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
             // View changes start from an empty window. A pinned create or move-to-root
             // must not survive into a View that filters it out, including an empty View.
             localRootPlacementsRef.current.clear();
+            suspendedRootPlacementsRef.current.clear();
             setRootUrns([]);
             setNodes(new Map());
         } else {

@@ -102,6 +102,35 @@ describe('DocumentTreeContext root replacement', () => {
         expect(result.current.getNode('folder')?.children?.map((node) => node.urn)).toEqual(['c1', 'c2', 'c3']);
     });
 
+    it('keeps a moved document when the target first loads a page that predates the move', () => {
+        const { result } = renderHook(() => useDocumentTree(), { wrapper });
+
+        act(() => {
+            result.current.initializeTree([{ ...makeNode('target'), hasChildren: true }, makeNode('moved')]);
+        });
+        act(() => result.current.moveNode('moved', 'target'));
+        // Search index hasn't caught up: the first children page omits the moved document.
+        act(() => result.current.setNodeChildren('target', [makeNode('existing', 'target')]));
+
+        expect(result.current.getNode('target')?.children?.map((node) => node.urn)).toEqual(['moved', 'existing']);
+    });
+
+    it('keeps the local root pin when moving a pinned document is rolled back', () => {
+        const { result } = renderHook(() => useDocumentTree(), { wrapper });
+
+        act(() => {
+            result.current.initializeTree([{ ...makeNode('folder'), hasChildren: true }]);
+            result.current.addNode(makeNode('created'), { placement: 'start' });
+        });
+        const { moveNode } = result.current;
+        act(() => moveNode('created', 'folder'));
+        act(() => moveNode('created', null, { index: 0 }));
+        // Page-0 reload before search has indexed the new document.
+        act(() => result.current.initializeTree([{ ...makeNode('folder'), hasChildren: true }]));
+
+        expect(result.current.getRootNodes().map((node) => node.urn)).toEqual(['created', 'folder']);
+    });
+
     it('keeps a local root pin when a platform prefetch appends that urn', () => {
         const { result } = renderHook(() => useDocumentTree(), { wrapper });
 
