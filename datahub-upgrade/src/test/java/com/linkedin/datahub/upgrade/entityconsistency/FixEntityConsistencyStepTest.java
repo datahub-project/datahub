@@ -55,6 +55,7 @@ import com.linkedin.metadata.models.UrnValidationFieldSpec;
 import com.linkedin.metadata.models.annotation.UrnValidationAnnotation;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
@@ -120,7 +121,9 @@ public class FixEntityConsistencyStepTest {
 
     // Create fixes for registry
     List<ConsistencyFix> fixes =
-        List.of(new BatchItemsFix(mockEntityService), new HardDeleteEntityFix(mockEntityService));
+        List.of(
+            new BatchItemsFix(mockEntityService),
+            new HardDeleteEntityFix(mockEntityService, mock(TimeseriesAspectService.class)));
 
     ConsistencyFixRegistry fixRegistry = new ConsistencyFixRegistry(fixes);
 
@@ -1520,7 +1523,8 @@ public class FixEntityConsistencyStepTest {
     ConsistencyFixRegistry fixRegistry =
         new ConsistencyFixRegistry(
             List.of(
-                new BatchItemsFix(mockEntityService), new HardDeleteEntityFix(mockEntityService)));
+                new BatchItemsFix(mockEntityService),
+                new HardDeleteEntityFix(mockEntityService, mock(TimeseriesAspectService.class))));
     ConsistencyService multiTypeService =
         spy(
             new ConsistencyService(

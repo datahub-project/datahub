@@ -115,7 +115,8 @@ public class AssertionEntityNotFoundCheckTest {
         check.check(checkContext, Map.of(TEST_ASSERTION_URN, responseWith(noTarget)));
 
     assertTrue(issues.isEmpty());
-    verify(mockEntityService, never()).exists(any(), any(), anyBoolean());
+    verify(mockEntityService, never())
+        .exists(any(OperationContext.class), any(Urn.class), anyBoolean());
   }
 
   private EntityResponse assertionResponse(Urn entityUrn) {

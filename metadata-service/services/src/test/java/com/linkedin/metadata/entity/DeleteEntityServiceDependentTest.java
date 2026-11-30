@@ -132,7 +132,7 @@ public class DeleteEntityServiceDependentTest {
   private List<RelatedEntities> edges;
 
   @BeforeMethod
-  public void setup() {
+  public void setup() throws Exception {
     entityService = mock(EntityService.class);
     graphService = mock(GraphService.class);
     searchService = mock(EntitySearchService.class);

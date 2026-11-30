@@ -757,9 +757,10 @@ public class HardDeleteService {
       @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
     return opContext
         .getEntityRegistry()
-        .getEntitySpec(urn.getEntityType())
-        .getAspectSpecs()
+        // A type this registry doesn't know has no timeseries aspects to delete.
+        .findEntitySpec(urn.getEntityType())
         .stream()
+        .flatMap(spec -> spec.getAspectSpecs().stream())
         .filter(AspectSpec::isTimeseries)
         .map(AspectSpec::getName)
         .collect(Collectors.toList());

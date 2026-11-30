@@ -4,6 +4,10 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.consistency.ConsistencyIssue;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.HardDeleteService;
+import com.linkedin.metadata.models.AspectSpec;
+import com.linkedin.metadata.query.filter.Filter;
+import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +29,9 @@ import org.springframework.stereotype.Component;
  *       re-read right before each delete, and the delete is skipped if it exists again
  * </ul>
  *
+ * <p>The entity's timeseries values are deleted before its key, as the delete cascade does, since
+ * deleting the key leaves them in the timeseries indices.
+ *
  * <p>Use this fix when the entity's associated data has been hard-deleted, so matching the deletion
  * type is appropriate.
  */
@@ -40,6 +47,7 @@ public class HardDeleteEntityFix implements ConsistencyFix {
   public static final String REQUIRE_ABSENT_URN = "requireAbsentUrn";
 
   private final EntityService<?> entityService;
+  private final TimeseriesAspectService timeseriesAspectService;
 
   @Override
   @Nonnull
@@ -83,6 +91,7 @@ public class HardDeleteEntityFix implements ConsistencyFix {
           continue;
         }
         if (!dryRun) {
+          deleteTimeseries(opContext, urnToDelete);
           entityService.deleteUrn(opContext, urnToDelete);
         }
         deletedUrns.add(urnToDelete.toString());
@@ -151,5 +160,16 @@ public class HardDeleteEntityFix implements ConsistencyFix {
                   failedUrns.size(), String.join(", ", failedUrns)))
           .build();
     }
+  }
+
+  private void deleteTimeseries(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
+    final Filter filter = HardDeleteService.timeseriesFilter(urn, null, null);
+    opContext.getEntityRegistry().findEntitySpec(urn.getEntityType()).stream()
+        .flatMap(spec -> spec.getAspectSpecs().stream())
+        .filter(AspectSpec::isTimeseries)
+        .forEach(
+            aspect ->
+                timeseriesAspectService.deleteAspectValues(
+                    opContext, urn.getEntityType(), aspect.getName(), filter));
   }
 }
