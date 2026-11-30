@@ -360,7 +360,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             compress=True,
         )
         self._model_document_unavailable_projects: Set[str] = set()
-        self._emitting_report_dataset_ids: Set[str] = set()
+        self._existing_report_dataset_ids: Set[str] = set()
         self._metric_model_lock = threading.Lock()
         # Upper-cased id to the id as fetched, for metric models that 404'd.
         self._metric_models_not_found: Dict[str, str] = {}
@@ -2183,13 +2183,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         outcome.error, (MicroStrategyAuthError, ConfigurationError)
                     ):
                         outcome.unwrap()
-        # Ids emitted this run, so a view report links only to a cube that is.
+        # Datasets emitted or kept so far this run. Cubes go first, so a view
+        # report links only to a cube whose dataset is already there.
+        self._existing_report_dataset_ids = set()
         with self._cache_lock:
-            self._emitting_report_dataset_ids = {
-                normalize_object_id(self._report_datasets[key].dataset.id)
-                for key in project_keys
-                if self._emits_report_dataset(self._report_datasets[key])
-            }
+            project_keys.sort(
+                key=lambda key: (
+                    not self._is_cube_entry(project_id, self._report_datasets[key])
+                )
+            )
         for cache_key in project_keys:
             with self._cache_lock:
                 entry = self._report_datasets.pop(cache_key)
@@ -2197,6 +2199,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if not self._emits_report_dataset(entry):
                 continue
             if plan is not None and not plan.emits(cache_key.report_id):
+                # Unchanged, so the dataset from the last run is kept.
+                self._existing_report_dataset_ids.add(
+                    normalize_object_id(entry.dataset.id)
+                )
                 continue
             settled.add(cache_key.report_id)
             if plan is not None:
@@ -2219,7 +2225,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     self._keep_report_dataset(
                         project_id, entry.dataset.id, _without_fingerprint(previous)
                     )
+                    self._existing_report_dataset_ids.add(
+                        normalize_object_id(entry.dataset.id)
+                    )
                 continue
+            self._existing_report_dataset_ids.add(normalize_object_id(entry.dataset.id))
             self.report.report_report_dataset_emitted()
             usage_target = RecordedUsageTarget(
                 object_id=entry.dataset.id,
@@ -2375,11 +2385,25 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             checkpoint,
         )
 
+    def _is_cube_entry(self, project_id: str, entry: "_ReportDatasetEntry") -> bool:
+        # Cache only: the object lookups ran before the emission loop.
+        dataset_object = entry.report_object
+        if dataset_object is None:
+            cached = self._type3_objects.get(
+                object_cache_key(project_id, entry.dataset.id)
+            )
+            dataset_object = None if isinstance(cached, Unset) else cached.report_object
+        return (
+            dataset_object is not None
+            and (dataset_object.subtype or "").strip() in MSTR_CUBE_SUBTYPES
+        )
+
     def _source_cube_urns(
         self, project_id: str, entry: "_ReportDatasetEntry", cached_only: bool
     ) -> List[str]:
         # A view report reads a cube rather than the warehouse. Linked only when
-        # the cube's dataset exists, so the edge never points at a missing entity.
+        # the cube's dataset was emitted or kept earlier in this run, so the edge
+        # never points at a missing entity.
         source_id = entry.report_definition and entry.report_definition.source_id
         if not source_id or normalize_object_id(source_id) == normalize_object_id(
             entry.dataset.id
@@ -2394,10 +2418,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             (source_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
         ):
             return []
-        emitted = normalize_object_id(source_id) in self._emitting_report_dataset_ids
-        if not emitted and (
-            self._object_state.previous_report_dataset(project_id, source_id) is None
-        ):
+        if normalize_object_id(source_id) not in self._existing_report_dataset_ids:
             return []
         self.report.report_view_report_cube_edge()
         return [self.lineage.report_dataset_urn_for_id(project_id, source_id)]

@@ -7038,7 +7038,7 @@ _CUBE_URN = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.cube-1,
     "source_id, cube_emitted, expected",
     [
         ("cube-1", True, [_CUBE_URN]),
-        # The cube's dataset is not emitted, so the edge would dangle.
+        # The cube's dataset is not emitted or kept, so the edge would dangle.
         ("cube-1", False, []),
         # A report sourced from another report is not a cube.
         ("report-base", True, []),
@@ -7050,7 +7050,7 @@ def test_view_report_links_to_its_cube_only_when_the_cube_is_emitted(
     source = _per_report_source()
     source.client = _CubeObjectClient()  # type: ignore[assignment]
     if cube_emitted:
-        source._emitting_report_dataset_ids = {source_id.upper()}
+        source._existing_report_dataset_ids = {source_id.upper()}
 
     urns = source._source_cube_urns(
         _PROJECT.id, _view_report_entry(source_id), cached_only=False
@@ -7077,3 +7077,21 @@ def test_view_report_dataset_lists_its_cube_as_upstream() -> None:
 
     [lineage] = _aspects_by_urn(workunits, UpstreamLineageClass).values()
     assert [upstream.dataset for upstream in lineage.upstreams] == [_CUBE_URN]
+
+
+def test_cube_entries_sort_before_the_reports_that_read_them() -> None:
+    source = _per_report_source()
+    cube = _ReportDatasetEntry(
+        dataset=DatasetObject(id="cube-1", name="Cube"),
+        report_object=MicroStrategyObject.model_validate(
+            {"id": "cube-1", "name": "Cube", "subtype": "779"}
+        ),
+    )
+    view_report = _view_report_entry("cube-1")
+
+    ordered = sorted(
+        [view_report, cube],
+        key=lambda entry: not source._is_cube_entry(_PROJECT.id, entry),
+    )
+
+    assert ordered == [cube, view_report]
