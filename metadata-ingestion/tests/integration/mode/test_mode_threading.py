@@ -446,16 +446,17 @@ def _build_perf_response_map(
 
 
 @pytest.mark.perf
-def test_threading_speedup(tmp_path):
+def test_threading_overlaps_requests(tmp_path):
     """Verify that max_threads > 1 actually overlaps HTTP requests.
 
     Uses 10 reports with 2 queries each. Each HTTP call sleeps 50ms.
 
     The gate is observed concurrency rather than elapsed time: the mock
     session records the high-water mark of simultaneous get() calls, so the
-    threaded run has to reach at least 2 requests in flight while the
-    sequential run must never exceed 1. That is a property of the code under
-    test, not of the runner, so it needs no threshold and no reruns.
+    threaded run has to reach at least 2 requests in flight, and never more
+    than max_threads, while the sequential run must never exceed 1. That is a
+    property of the code under test, not of the runner, so it needs no
+    threshold and no reruns.
 
     A wall-clock ratio cannot give us that. Only the per-report query fetches
     parallelize -- the verify/spaces/reports/datasets calls stay serial (see
@@ -471,20 +472,15 @@ def test_threading_speedup(tmp_path):
 
     responses = _build_perf_response_map(num_reports, num_queries_per_report)
 
-    seq_sessions: List[ThreadSafeMockSession] = []
-    par_sessions: List[ThreadSafeMockSession] = []
-
-    def make_recording_session(
-        sessions: List[ThreadSafeMockSession],
-    ) -> ThreadSafeMockSession:
-        session = ThreadSafeMockSession(responses, latency=latency)
-        sessions.append(session)
-        return session
+    # ModeSource builds one requests.Session per run and shares it across
+    # its worker threads, so each run's peak is read from a single mock.
+    seq_session = ThreadSafeMockSession(responses, latency=latency)
+    par_session = ThreadSafeMockSession(responses, latency=latency)
 
     # Sequential run (max_threads=1)
     with patch(
         "datahub.ingestion.source.mode.requests.Session",
-        side_effect=lambda *a, **kw: make_recording_session(seq_sessions),
+        side_effect=lambda *a, **kw: seq_session,
     ):
         pipeline_seq = Pipeline.create(
             {
@@ -510,11 +506,12 @@ def test_threading_speedup(tmp_path):
         t0 = time.perf_counter()
         pipeline_seq.run()
         sequential_time = time.perf_counter() - t0
+        pipeline_seq.raise_from_status()
 
     # Threaded run (max_threads=4)
     with patch(
         "datahub.ingestion.source.mode.requests.Session",
-        side_effect=lambda *a, **kw: make_recording_session(par_sessions),
+        side_effect=lambda *a, **kw: par_session,
     ):
         pipeline_par = Pipeline.create(
             {
@@ -540,10 +537,11 @@ def test_threading_speedup(tmp_path):
         t0 = time.perf_counter()
         pipeline_par.run()
         parallel_time = time.perf_counter() - t0
+        pipeline_par.raise_from_status()
 
     speedup = sequential_time / parallel_time if parallel_time > 0 else float("inf")
-    seq_peak = max((s.peak_in_flight for s in seq_sessions), default=0)
-    par_peak = max((s.peak_in_flight for s in par_sessions), default=0)
+    seq_peak = seq_session.peak_in_flight
+    par_peak = par_session.peak_in_flight
 
     print(
         f"\nPerf results: sequential={sequential_time:.2f}s, "
@@ -551,8 +549,9 @@ def test_threading_speedup(tmp_path):
         f"peak in-flight: sequential={seq_peak}, parallel={par_peak}"
     )
 
-    assert par_peak >= 2, (
-        f"max_threads=4 should overlap requests, but peak in-flight was {par_peak}"
+    assert 2 <= par_peak <= 4, (
+        f"max_threads=4 should overlap requests but never exceed 4 in flight; "
+        f"peak in-flight was {par_peak}"
     )
     assert seq_peak == 1, (
         f"max_threads=1 must never overlap requests, but peak in-flight was {seq_peak}"
