@@ -560,8 +560,9 @@ class AbstractLineage(ABC):
             )
         )
 
-    def _sql_has_unqualified_tables(self, query: str) -> bool:
-        """True if the SQL contains any table reference without a schema/owner prefix."""
+    def _oracle_sql_has_unqualified_tables(self, query: str) -> bool:
+        """True if Oracle SQL references any table without a schema/owner prefix.
+        Parsed with the Oracle dialect; shared by OracleLineage and Oracle Odbc.Query."""
         try:
             cleaned = native_sql_parser.remove_special_characters(query)
             cleaned = native_sql_parser.remove_drop_statement(cleaned)
@@ -1452,7 +1453,7 @@ class OracleLineage(AbstractLineage):
             default_schema = platform_detail.default_schema
             default_database = platform_detail.default_database
 
-        if default_schema is None and self._sql_has_unqualified_tables(query):
+        if default_schema is None and self._oracle_sql_has_unqualified_tables(query):
             self.reporter.warning(
                 title="Oracle native-query lineage missing default_schema",
                 message=(
@@ -2404,7 +2405,7 @@ class OdbcLineage(AbstractLineage):
                 else None
             )
             schema = schema or (oracle_detail.default_schema if oracle_detail else None)
-            if schema is None and self._sql_has_unqualified_tables(query):
+            if schema is None and self._oracle_sql_has_unqualified_tables(query):
                 self.reporter.warning(
                     title="Oracle ODBC query lineage missing schema",
                     message=(

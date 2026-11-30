@@ -239,12 +239,12 @@ def test_oracle_get_server_and_db_name_recognizes_all_forms():
 
 
 # ---------------------------------------------------------------------------
-# OracleLineage._sql_has_unqualified_tables
+# AbstractLineage._oracle_sql_has_unqualified_tables
 # ---------------------------------------------------------------------------
 
 
 def test_oracle_sql_has_unqualified_tables_treats_unparseable_as_unqualified():
-    """If the inline SQL is unparseable, ``_sql_has_unqualified_tables`` returns
+    """If the inline SQL is unparseable, ``_oracle_sql_has_unqualified_tables`` returns
     True so the user gets a missing-default_schema warning instead of a silent
     failure — locks in the conservative fallback. We patch sqlglot.parse to raise
     so the test does not depend on which inputs sqlglot's permissive Oracle
@@ -254,7 +254,7 @@ def test_oracle_sql_has_unqualified_tables_treats_unparseable_as_unqualified():
         "datahub.ingestion.source.powerbi.m_query.pattern_handler.sqlglot.parse",
         side_effect=sqlglot.errors.ParseError("boom"),
     ):
-        assert instance._sql_has_unqualified_tables("SELECT 1") is True
+        assert instance._oracle_sql_has_unqualified_tables("SELECT 1") is True
 
 
 def test_oracle_sql_has_unqualified_tables_lets_unexpected_exceptions_propagate():
@@ -269,18 +269,20 @@ def test_oracle_sql_has_unqualified_tables_lets_unexpected_exceptions_propagate(
         ),
         pytest.raises(RuntimeError, match="unexpected"),
     ):
-        instance._sql_has_unqualified_tables("SELECT 1")
+        instance._oracle_sql_has_unqualified_tables("SELECT 1")
 
 
 def test_sql_has_unqualified_tables_true_for_unqualified_sql():
     instance = _build_oracle_lineage(config=_build_config())
-    assert instance._sql_has_unqualified_tables("SELECT * FROM EMPLOYEES") is True
+    assert (
+        instance._oracle_sql_has_unqualified_tables("SELECT * FROM EMPLOYEES") is True
+    )
 
 
 def test_sql_has_unqualified_tables_false_for_qualified_sql():
     instance = _build_oracle_lineage(config=_build_config())
     assert (
-        instance._sql_has_unqualified_tables(
+        instance._oracle_sql_has_unqualified_tables(
             "SELECT EMPLOYEE_ID, NAME FROM HR.EMPLOYEES"
         )
         is False
@@ -293,9 +295,9 @@ def test_sql_has_unqualified_tables_normalizes_special_chars_and_drop_statements
     correctly."""
     instance = _build_oracle_lineage(config=_build_config())
     qualified = "USE HR;#(lf)SELECT EMPLOYEE_ID, NAME#(lf)FROM HR.EMPLOYEES"
-    assert instance._sql_has_unqualified_tables(qualified) is False
+    assert instance._oracle_sql_has_unqualified_tables(qualified) is False
     unqualified = "USE HR;#(lf)SELECT EMPLOYEE_ID, NAME#(lf)FROM EMPLOYEES"
-    assert instance._sql_has_unqualified_tables(unqualified) is True
+    assert instance._oracle_sql_has_unqualified_tables(unqualified) is True
 
 
 # ---------------------------------------------------------------------------
