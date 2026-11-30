@@ -230,6 +230,20 @@ def test_project_warehouse_contexts_single_requires_one_supported_context() -> N
     assert project_warehouse_contexts([first, second]).has_several
 
 
+def test_project_warehouse_contexts_unset_column_casing_matches_the_same_explicit_value() -> (
+    None
+):
+    unset = WarehouseLineageContext(platform="snowflake", env="PROD", database="A")
+    explicit = WarehouseLineageContext(
+        platform="snowflake",
+        env="PROD",
+        database="A",
+        convert_column_urns_to_lowercase=True,
+    )
+
+    assert not project_warehouse_contexts([unset, explicit]).has_several
+
+
 def test_project_warehouse_contexts_failed_connection_does_not_split_a_warehouse() -> (
     None
 ):
