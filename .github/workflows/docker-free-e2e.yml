@@ -48,7 +48,7 @@ on:
       smoke_changed_tests:
         type: string
         default: ""
-  # Runs the lane alone: full tier, 9 fixed batches, smart testing off.
+  # Runs the lane alone: full tier, 5 fixed batches, smart testing off.
   workflow_dispatch:
 
 # No concurrency group: under workflow_call, github.workflow is the caller's name, so a
@@ -238,7 +238,7 @@ jobs:
           PYTEST_XDIST_WORKERS: "3"
           # Fewest batches (up to this cap, the full-suite count) whose predicted pytest
           # time meets 8 min, or the slowest single scope when that alone is longer.
-          PLAN_MAX_BATCHES: "9"
+          PLAN_MAX_BATCHES: "5"
         run: .github/smart-testing/plan_pytest_batches.sh
 
       - name: Upload batch plan
@@ -260,12 +260,13 @@ jobs:
           PLAN_FILE: pytest-smoke-plan/pytest-smoke-plan.json
           SMART_TAGS: ${{ inputs.smart_tags }}
           DEFAULT_TIER: ${{ inputs.smoke_tier || 'full' }}
-          # Fixed matrices for runs the planner does not size. docker-unified.yml packs
-          # the full suite into 5 batches; tests run about twice as long on this stack,
-          # and each batch boots its own stack. On this lane's weights (2026-11-27) the
-          # p0 tier predicts ~2.7 min a batch at 3, about what a full batch predicts at 9.
-          P0_BATCH_COUNT: "3"
-          FULL_BATCH_COUNT: "9"
+          # Fixed matrices for runs the planner does not size. Each batch boots its own
+          # stack, about 3.3 min of job time outside pytest, so fewer batches cost less.
+          # Packed on the test times of master runs with a 1 s post-sync sleep
+          # (2026-11-30), the full suite predicts ~6 min for the slowest of 5 batches, as
+          # in docker-unified.yml, and the p0 tier about the same at 2.
+          P0_BATCH_COUNT: "2"
+          FULL_BATCH_COUNT: "5"
         run: |
           emit_matrix() {
             local count=$1 items=""
@@ -528,6 +529,10 @@ jobs:
           SMOKE_SMART_TAGS: ${{ needs.smoke_test_matrix.outputs.smart_tags }}
           SMOKE_BATCH_PLAN: ${{ needs.smoke_test_matrix.outputs.batch_plan == 'true' && format('{0}/pytest-smoke-plan/pytest-smoke-plan.json', github.workspace) || '' }}
           PYTEST_XDIST_WORKERS: "3"
+          # Trailing sleep after each wait_for_writes_to_sync, as in pytest_tests. This stack
+          # indexes with a 1 s bulk flush and 1 s refresh (env/docker-free/gms.env), and
+          # ES_BULK_ACK_AFTER_TRANSFER means a consumed offset is already indexed.
+          ELASTICSEARCH_REFRESH_INTERVAL_SECONDS: "1"
           FILTERED_TESTS: ${{ steps.retry-check.outputs.filtered_tests_file || '' }}
           # See pytest_tests: a retry runs a smaller set, so it takes the stronger wait.
           DATAHUB_TEST_FORCE_LEGACY_WAIT: ${{ github.run_attempt > 1 && 'true' || '' }}

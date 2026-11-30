@@ -2023,3 +2023,62 @@ def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
 
     restamped = stamp.model_copy(update={"fingerprint": "other"})
     assert not stamped_and_present(graph, urns, restamped)
+
+
+def test_failed_embedders_keep_their_per_report_datasets_unstamped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity="per_report")
+    server = first.server
+    # ds-1 is only on dash-1; ds-2 is shared by dash-1 and dash-2.
+    server.bump("dash-1")
+    server.bump("dash-2")
+    server.failing_definitions.update({"dash-1", "dash-2"})
+
+    failed = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+    first.datahub.write(failed.workunits)
+
+    assert _soft_deleted_urns(failed.workunits) == set()
+    assert _stale_urns(failed.source) == _stale_urns(first.source)
+    stamped = {
+        urn
+        for urn in _stamped_urns(failed.workunits)
+        if urn in (REPORT_DATASET_1_URN, REPORT_DATASET_2_URN)
+    }
+    assert stamped == set()
+
+    server.failing_definitions.clear()
+    server.definition_reads.clear()
+    recovered = _run(mock_datahub_graph, server, "run-3", dataset_identity="per_report")
+
+    assert sorted(server.definition_reads) == ["dash-1", "dash-2"]
+    (properties,) = _aspects(
+        recovered.workunits, REPORT_DATASET_2_URN, DatasetPropertiesClass
+    )
+    assert isinstance(properties, DatasetPropertiesClass)
+    dashboard_ids = properties.customProperties["microstrategyDashboardIds"]
+    assert sorted(dashboard_ids.split(",")) == ["dash-1", "dash-2"]
+
+
+def test_failed_model_lineage_index_is_not_stamped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, extract_model_lineage=True)
+    first.server.bump("dash-1")
+    first.server.bump("dash-2")
+
+    with patch.object(
+        MicroStrategySource,
+        "build_project_model_lineage_index",
+        side_effect=RuntimeError("index unavailable"),
+    ):
+        degraded = _run(
+            mock_datahub_graph, first.server, "run-2", extract_model_lineage=True
+        )
+    first.datahub.write(degraded.workunits)
+    first.server.definition_reads.clear()
+
+    _run(mock_datahub_graph, first.server, "run-3", extract_model_lineage=True)
+
+    # Read without model lineage, so not skipped once the index builds again.
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]

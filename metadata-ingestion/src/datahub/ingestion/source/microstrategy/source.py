@@ -1396,6 +1396,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return warehouse_context_with_connection(
             context,
             connection,
+            datasource,
             self.config.datasource_platform_mapping,
         )
 
@@ -2095,6 +2096,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         for cache_key in project_keys:
             with self._cache_lock:
                 entry = self._report_datasets.pop(cache_key)
+            settled.add(normalize_object_id(cache_key.report_id))
             if not self._emits_report_dataset(entry):
                 continue
             if plan is not None and not plan.emits(cache_key.report_id):
