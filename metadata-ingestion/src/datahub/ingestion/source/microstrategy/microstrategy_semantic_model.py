@@ -176,6 +176,10 @@ class MicroStrategySemanticModelMapper:
         # reported against the metric.
         self.cached_metric_model = cached_metric_model
         self.graph = graph
+        # Normalized metric id -> urn of every metric in DataHub after this
+        # pass, and whether the pass read the whole metric scope.
+        self.metric_urns: Dict[str, str] = {}
+        self.metrics_complete = False
 
     def emit(
         self,
@@ -733,6 +737,7 @@ class MicroStrategySemanticModelMapper:
             self.report.report_semantic_model_metrics_out_of_scope(
                 len(by_id) - len(queued)
             )
+        self.metrics_complete = True
 
     def _read_metric_wave(
         self,
@@ -832,6 +837,10 @@ class MicroStrategySemanticModelMapper:
                         return None
                     if scoped and presence == MetricPresence.PRESENT:
                         built_from.extend(self._previous_built_from(metric_urn))
+                    if presence == MetricPresence.PRESENT:
+                        self.metric_urns[normalize_object_id(metric_object.id)] = (
+                            metric_urn
+                        )
                     # UNKNOWN fails the run, so stale removal keeps what it misses.
                     if presence != MetricPresence.ABSENT:
                         continue
@@ -848,6 +857,9 @@ class MicroStrategySemanticModelMapper:
                     consolidation_cache=consolidation_cache,
                 )
                 yield from metric.as_workunits()
+                self.metric_urns[normalize_object_id(metric_object.id)] = str(
+                    metric.urn
+                )
                 self.report.report_semantic_model_metrics_emitted(1)
                 built_from.extend(
                     normalize_object_id(metric_id)

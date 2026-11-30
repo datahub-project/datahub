@@ -44,6 +44,9 @@ from datahub.ingestion.source.microstrategy.lineage import (
     SqlViewLineage,
     WarehouseLineageContext,
 )
+from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
+    MicroStrategySemanticModelMapper,
+)
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     DatasetObject,
@@ -81,6 +84,7 @@ from datahub.metadata.schema_classes import (
     StructuredPropertiesClass,
     StructuredPropertyDefinitionClass,
     UpstreamLineageClass,
+    UpstreamMetricsClass,
     _Aspect,
 )
 from datahub.sql_parsing.sqlglot_lineage import create_lineage_from_sql_statements
@@ -6831,3 +6835,55 @@ def test_report_sql_replaces_model_edges_attached_before_it_was_read() -> None:
 
     assert dataset.warehouse_upstream_urns == [sql_table_urn]
     assert dataset.field_warehouse_upstreams == {}
+
+
+_DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.ds-1,PROD)"
+_CHART_URN = "urn:li:chart:(microstrategy,project-1.doc-1.viz-1)"
+_REVENUE_URN = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,METRIC-1)"
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_datasets_and_charts_are_linked_to_the_metrics_they_use(
+    complete: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    # METRIC-2 is not a catalog metric (a report-level derived metric), so it
+    # has no entity to link to; the chart uses no metric at all.
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1", "metric-2"])
+    source.mapper.record_metric_consumer(_CHART_URN, ["attribute-1"])
+
+    def fake_emit(
+        mapper: MicroStrategySemanticModelMapper, **_: object
+    ) -> Iterator[MetadataWorkUnit]:
+        mapper.metric_urns["METRIC-1"] = _REVENUE_URN
+        mapper.metrics_complete = complete
+        return iter([])
+
+    with mock.patch.object(
+        MicroStrategySemanticModelMapper, "emit", autospec=True, side_effect=fake_emit
+    ):
+        workunits = list(
+            source._process_project_semantic_model(
+                _PROJECT,
+                _FixedTablesLineage(source, [{"physicalTable": {"tableName": "T1"}}]),
+            )
+        )
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    if not complete:
+        # A partial metric pass must not clear links to metrics it did not reach.
+        assert links == {}
+        return
+    assert {
+        urn: [edge.destinationUrn for edge in aspect.metrics]
+        for urn, aspect in links.items()
+    } == {_DATASET_URN: [_REVENUE_URN], _CHART_URN: []}
+    assert source.report.metric_consumer_edges_emitted == 1
+
+
+def test_metric_consumers_are_not_recorded_without_semantic_model_entities() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+
+    assert source.mapper.take_metric_consumers() == {}

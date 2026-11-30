@@ -1,4 +1,5 @@
 import json
+import threading
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
@@ -182,6 +183,10 @@ class MicroStrategyMapper:
         # Folder containers already emitted this run: every dashboard, report
         # and dataset filed under a folder walks the same ancestry.
         self._emitted_folder_keys: Set[str] = set()
+        # Dataset or chart urn -> the normalized object ids it uses, so the
+        # semantic model pass can link it to the metrics it emits.
+        self._metric_consumers: Dict[str, Set[str]] = {}
+        self._metric_consumers_lock = threading.Lock()
 
     def project_key(self, project_id: str) -> ProjectKey:
         return ProjectKey(
@@ -687,6 +692,18 @@ class MicroStrategyMapper:
         if self.config.ingest_owner and dataset_object and dataset_object.owner:
             yield self._ownership_workunit(dataset_urn, dataset_object.owner)
 
+    def record_metric_consumer(self, urn: str, object_ids: Iterable[str]) -> None:
+        if not self.config.emit_semantic_model_entities:
+            return
+        normalized = {normalize_object_id(object_id) for object_id in object_ids}
+        with self._metric_consumers_lock:
+            self._metric_consumers.setdefault(urn, set()).update(normalized)
+
+    def take_metric_consumers(self) -> Dict[str, Set[str]]:
+        with self._metric_consumers_lock:
+            consumers, self._metric_consumers = self._metric_consumers, {}
+        return consumers
+
     def _gen_dataset_entity_workunits(
         self,
         dataset_urn: str,
@@ -699,6 +716,7 @@ class MicroStrategyMapper:
         sub_type: str,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_dataset_scanned()
+        self.record_metric_consumer(dataset_urn, dataset.object_ids)
 
         yield self._platform_instance_workunit(dataset_urn)
         yield MetadataChangeProposalWrapper(
@@ -803,6 +821,8 @@ class MicroStrategyMapper:
         self.report.report_report_scanned()
         self.report.report_chart_scanned()
         report_urn = self.report_urn(project_id, report_object.id)
+        if report_definition is not None:
+            self.record_metric_consumer(report_urn, report_definition.object_ids)
         input_urn: Optional[str] = None
         if self.config.extract_lineage and source_dataset is not None:
             input_urn = self.lineage.dataset_urn(
@@ -875,6 +895,7 @@ class MicroStrategyMapper:
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_chart_scanned()
         chart_urn = self.chart_urn(project_id, dashboard.id, visualization.key)
+        self.record_metric_consumer(chart_urn, visualization.object_ids)
         inputs = (
             self.lineage.visualization_inputs(project_id, dashboard, visualization)
             if self.config.extract_lineage

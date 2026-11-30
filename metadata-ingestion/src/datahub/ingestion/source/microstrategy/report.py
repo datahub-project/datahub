@@ -196,6 +196,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # Warehouse table URNs replaced by the one DataHub dataset whose name
     # matches ignoring case, and lookups left alone because several did.
     warehouse_urns_matched_ignoring_case: int = 0
+    # Datasets and charts linked to the metrics they use, and those links.
+    metric_consumers_linked: int = 0
+    metric_consumer_edges_emitted: int = 0
     warehouse_urns_ambiguous_case: int = 0
     # Parsed upstream tables without the database/schema their platform's
     # names need (the SQL named them bare and the datasource gave no default),
@@ -708,6 +711,11 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.sql_parse_cache_hits += 1
             self.sql_parse_failure_cache_hits += 1
+
+    def report_metric_consumer_edges(self, count: int) -> None:
+        with self._lock:
+            self.metric_consumers_linked += 1 if count else 0
+            self.metric_consumer_edges_emitted += count
 
     def report_warehouse_urn_casing_matched(self) -> None:
         with self._lock:

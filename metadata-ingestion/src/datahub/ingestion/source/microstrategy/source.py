@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from datahub.configuration.common import AllowDenyPattern, ConfigurationError
 from datahub.emitter.emit_mode import EmitMode
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
@@ -182,7 +183,12 @@ from datahub.ingestion.source_report.ingestion_stage import METADATA_EXTRACTION
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
-from datahub.metadata.schema_classes import ChartInfoClass, DashboardInfoClass
+from datahub.metadata.schema_classes import (
+    ChartInfoClass,
+    DashboardInfoClass,
+    EdgeClass,
+    UpstreamMetricsClass,
+)
 from datahub.utilities.sentinels import Unset, unset
 from datahub.utilities.urns.urn import guess_entity_type
 from datahub.utilities.urns.urn_iter import list_urns
@@ -1137,6 +1143,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _process_project(self, project: Project) -> Iterable[MetadataWorkUnit]:
         self._changes = _ProjectChangeState()
+        # A project that failed before its semantic model leaves its consumers.
+        self.mapper.take_metric_consumers()
         source_warehouses = self._get_project_source_warehouses(project.id)
         self._project_datasources = source_warehouses
         # Warehouse/model-table lookups are deferred until an allowed dashboard/report
@@ -1232,6 +1240,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         # The metric model cache is kept so the semantic model reuses what the dashboards fetched.
         self._release_report_caches()
+        metric_consumers = self.mapper.take_metric_consumers()
         model_tables = lineage_context.model_tables_retrying_failure()
         if model_tables is None:
             # [] would let stale removal soft-delete the semantic model.
@@ -1275,6 +1284,29 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 else None
             ),
         )
+        if semantic_model_mapper.metrics_complete:
+            yield from self._gen_metric_consumer_workunits(
+                metric_consumers, semantic_model_mapper.metric_urns
+            )
+
+    def _gen_metric_consumer_workunits(
+        self, consumers: Dict[str, Set[str]], metric_urns: Dict[str, str]
+    ) -> Iterable[MetadataWorkUnit]:
+        # The full set on every read, so an empty list clears a metric the
+        # dataset or chart no longer uses. Only metrics DataHub has are linked.
+        for consumer_urn, object_ids in consumers.items():
+            linked = sorted(
+                metric_urns[object_id]
+                for object_id in object_ids
+                if object_id in metric_urns
+            )
+            yield MetadataChangeProposalWrapper(
+                entityUrn=consumer_urn,
+                aspect=UpstreamMetricsClass(
+                    metrics=[EdgeClass(destinationUrn=urn) for urn in linked]
+                ),
+            ).as_workunit()
+            self.report.report_metric_consumer_edges(len(linked))
 
     def _get_project_source_warehouses(self, project_id: str) -> List[Datasource]:
         if not self.config.extract_source_warehouses:
