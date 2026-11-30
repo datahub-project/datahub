@@ -2516,7 +2516,9 @@ def test_connection_entry_without_casing_keeps_the_datasource_entry_casing() -> 
     )
     mapping = {
         "Oracle Finance": ConnectionPlatformConfig(convert_urns_to_lowercase=False),
-        "Oracle Finance Connection": ConnectionPlatformConfig(platform_instance="finance"),
+        "Oracle Finance Connection": ConnectionPlatformConfig(
+            platform_instance="finance"
+        ),
     }
     context = warehouse_context_from_datasource(datasource, "PROD", mapping)
     assert context is not None
