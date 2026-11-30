@@ -40,18 +40,19 @@ const LegendRow = styled.div`
 `;
 
 type Props = {
+    id?: string;
     type: ActionType;
     time: number;
     platformName?: string;
     platform?: Maybe<DataPlatform>;
 };
 
-export default function SyncedOrSharedTooltip({ type, time, platformName, platform }: Props) {
+export default function SyncedOrSharedTooltip({ id, type, time, platformName, platform }: Props) {
     const { t } = useTranslation('entity.shared.containers');
     const isSync = type === ActionType.SYNC;
 
     return (
-        <Card>
+        <Card id={id}>
             <HoverCardHeader
                 title={
                     isSync

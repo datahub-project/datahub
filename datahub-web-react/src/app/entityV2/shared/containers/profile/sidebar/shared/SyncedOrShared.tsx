@@ -1,8 +1,9 @@
 import { Icon, Pill, Popover } from '@components';
 import { ArrowsLeftRight } from '@phosphor-icons/react/dist/csr/ArrowsLeftRight';
-import React from 'react';
+import React, { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
+import { v4 as uuidv4 } from 'uuid';
 
 import SyncedOrSharedTooltip from '@app/entityV2/shared/containers/profile/sidebar/shared/SyncedOrSharedTooltip';
 import { LabelText } from '@app/entityV2/shared/containers/profile/sidebar/shared/styledComponents';
@@ -53,14 +54,29 @@ interface Props {
 const SyncedOrShared = ({ labelText, time, platformName, platform, type }: Props) => {
     const { t } = useTranslation('entity.shared.containers');
     const pillColor = getRelativeTimeStatus(time);
+    // The visible text stays the row's accessible name; the open card describes it, the way a tooltip would.
+    const [cardId] = useState(() => `synced-or-shared-${uuidv4()}`);
+    const cardTitle =
+        type === ActionType.SYNC
+            ? t('sidebar.syncedOrShared.hoverCard.syncTitle')
+            : t('sidebar.syncedOrShared.hoverCard.shareTitle');
 
     return (
         <Popover
             showArrow={false}
             placement="bottomLeft"
-            content={<SyncedOrSharedTooltip type={type} time={time} platformName={platformName} platform={platform} />}
+            ariaLabel={cardTitle}
+            content={
+                <SyncedOrSharedTooltip
+                    id={cardId}
+                    type={type}
+                    time={time}
+                    platformName={platformName}
+                    platform={platform}
+                />
+            }
         >
-            <DetailsContainer tabIndex={0} aria-label={t('sidebar.syncedOrShared.moreInfoAriaLabel')}>
+            <DetailsContainer tabIndex={0} aria-describedby={cardId}>
                 <DetailRow>
                     <SyncIcon>
                         <Icon icon={ArrowsLeftRight} size="lg" color="inherit" />

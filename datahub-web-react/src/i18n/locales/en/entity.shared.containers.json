@@ -230,7 +230,6 @@
     "sidebar.syncedOrShared.hoverCard.shareTitle": "Share",
     "sidebar.syncedOrShared.hoverCard.syncTitle": "Metadata sync",
     "sidebar.syncedOrShared.hoverCard.timeValue": "{{relativeTime}} · {{dateTime}}",
-    "sidebar.syncedOrShared.moreInfoAriaLabel": "More information about this status",
     "sidebar.tabs.columnsLabel": "Columns",
     "sidebar.tabs.lineageLabel": "Lineage",
     "sidebar.tabs.propsAbbreviation": "Props",
