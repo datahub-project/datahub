@@ -2307,7 +2307,9 @@ def test_datasource_mapping_defaults_apply_alongside_a_connection_entry() -> Non
         "Oracle Finance": ConnectionPlatformConfig(
             default_database="FINDB", default_schema="FINANCE"
         ),
-        "Oracle Finance Connection": ConnectionPlatformConfig(platform_instance="finance"),
+        "Oracle Finance Connection": ConnectionPlatformConfig(
+            platform_instance="finance"
+        ),
     }
 
     context = warehouse_context_from_datasource(datasource, "PROD", mapping)
