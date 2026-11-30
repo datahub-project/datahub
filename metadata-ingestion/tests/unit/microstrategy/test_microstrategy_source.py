@@ -6895,6 +6895,20 @@ def test_metric_links_are_cleared_when_the_project_has_no_model_tables() -> None
     assert {urn: aspect.metrics for urn, aspect in links.items()} == {_DATASET_URN: []}
 
 
+def test_empty_model_keeps_links_while_earlier_metrics_are_kept() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+    source._metric_references_unknown = True
+
+    workunits = list(
+        source._process_project_semantic_model(
+            _PROJECT, _FixedTablesLineage(source, [])
+        )
+    )
+
+    assert _aspects_by_urn(workunits, UpstreamMetricsClass) == {}
+
+
 def test_object_without_a_read_definition_keeps_its_metric_links() -> None:
     source = _source({"emit_semantic_model_entities": True})
     report_object = MicroStrategyObject.model_validate(
