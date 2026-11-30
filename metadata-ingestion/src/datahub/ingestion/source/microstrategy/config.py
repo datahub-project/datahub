@@ -9,6 +9,7 @@ from datahub.configuration.source_common import (
 )
 from datahub.ingestion.source.microstrategy.constants import (
     MICROSTRATEGY_PLATFORM,
+    MSTR_MAX_WORKERS_LIMIT,
     MSTR_MODEL_API_MIN_TIMEOUT_SECONDS,
     MicroStrategyDatasetIdentity,
 )
@@ -65,6 +66,12 @@ class ConnectionPlatformConfig(ConfigModel):
         description="Lowercase the upstream warehouse dataset and column URNs. Set to "
         "false when this warehouse was ingested with case preserved so lineage URNs match.",
     )
+    convert_column_urns_to_lowercase: Optional[bool] = Field(
+        default=None,
+        description="Lowercase the upstream column URNs of model fields when DataHub has "
+        "no schema for the warehouse table; when it has one, its column casing is used. "
+        "Defaults to `convert_urns_to_lowercase`.",
+    )
 
 
 class MicroStrategyConfig(
@@ -112,13 +119,11 @@ class MicroStrategyConfig(
     max_workers: int = Field(
         default=4,
         ge=1,
+        le=MSTR_MAX_WORKERS_LIMIT,
         description=(
-            "Number of worker threads used for concurrent MicroStrategy HTTP "
-            "requests across candidate checks, dashboard/visualization/report "
-            "metadata fetches, SQL-view reads, and semantic-model metric "
-            "models. SQL lineage parsing and MetadataWorkUnit emission remain "
-            "single-threaded with bounded in-flight queues and deterministic "
-            "output order. Set to 1 for serial execution."
+            "How many requests the connector sends to the Intelligence Server "
+            "at once while reading dashboards, reports and metrics. Output is "
+            "the same for any value. Set to 1 to send one request at a time."
         ),
     )
 
@@ -384,6 +389,19 @@ class MicroStrategyConfig(
             "resolve a dashboard instance."
         ),
     )
+    answer_report_prompts_with_defaults: bool = Field(
+        default=False,
+        description=(
+            "Whether to answer a prompted report's prompts with their default "
+            "answers when its SQL view is refused (HTTP 406) because prompts "
+            "are unanswered, then read the SQL view again. Without it a "
+            "prompted report's dataset gets no warehouse lineage. A report "
+            "with a required prompt that has no default is still skipped. Off "
+            "by default: Strategy does not document whether answering the last "
+            "prompt of a report instance starts the report's execution against "
+            "the warehouse."
+        ),
+    )
     dashboard_instance_resolve_only: bool = Field(
         default=False,
         description=(
@@ -580,30 +598,10 @@ class MicroStrategyConfig(
     skip_unchanged_objects: bool = Field(
         default=False,
         description=(
-            "Skip re-reading dashboards (dossiers and documents) and standalone "
-            "reports that have not changed since the last successful run. An "
-            "object is skipped only when its version, last-modified time, "
-            "name, owner, description, certification and folder path, the "
-            "same properties of every report and cube it depends on, the "
-            "project's warehouse datasources (and its logical tables when "
-            "`extract_model_lineage` is on), the recipe and the connector "
-            "version all match the previous run, and every entity it emitted "
-            "is still present in DataHub with the same change fingerprint. "
-            "The fingerprint is written to the `microstrategyFingerprint` "
-            "custom property of each dashboard, report chart and report "
-            "dataset, only while this option is on. "
-            "Under `dataset_identity: per_report`, a shared report dataset is "
-            "re-emitted together with every dashboard that uses it whenever "
-            "any of them changes. Skipped entities are kept during stale "
-            "entity removal and keep receiving usage statistics. Requires "
+            "Skip re-reading dashboards and standalone reports that have not "
+            "changed since the last run, keeping what they emitted. Requires "
             "stateful ingestion and a DataHub graph connection; otherwise a "
-            "warning is reported and everything is read. Changes that leave "
-            "these properties untouched are not detected: for example a "
-            "warehouse table's columns changing in DataHub, or new connector "
-            "code in a development build, which always reports the same "
-            "version. To force a full "
-            "re-read, run once with `stateful_ingestion.ignore_old_state: "
-            "true` or with this option off."
+            "warning is reported and everything is read."
         ),
     )
 

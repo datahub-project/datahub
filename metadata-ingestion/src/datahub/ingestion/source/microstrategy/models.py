@@ -12,6 +12,7 @@ from typing import (
     Set,
     Type,
     TypeVar,
+    Union,
 )
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -56,6 +57,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_KEYS_VISUALIZATION_KEY,
     MSTR_KEYS_VISUALIZATION_TYPE,
     MSTR_METRIC_DEFINITION_TYPE_WORDS,
+    MSTR_MODEL_TABLE_DATASOURCE_FIELD,
     MSTR_NON_METRIC_DEFINITION_TYPE_WORDS,
     MSTR_NULL_OBJECT_ID,
     MSTR_OBJECT_ID_PARENT_KEYS,
@@ -382,6 +384,30 @@ class ModelTablesResponse(MicroStrategyBaseModel):
     total: Optional[int] = None
 
 
+class ReportPrompt(MicroStrategyBaseModel):
+    """A prompt of a report instance."""
+
+    id: Optional[str] = None
+    key: Optional[str] = None
+    name: Optional[str] = None
+    type: Optional[str] = None
+    required: bool = False
+    default_answer: Optional[object] = Field(default=None, alias="defaultAnswer")
+
+    def has_default(self) -> bool:
+        return self.default_answer not in (None, [], "")
+
+    def label(self) -> str:
+        return self.name or self.key or self.id or "unnamed"
+
+    def default_answer_payload(self) -> Dict[str, Union[str, bool]]:
+        payload: Dict[str, Union[str, bool]] = {"useDefault": True}
+        for name, value in (("key", self.key), ("id", self.id), ("type", self.type)):
+            if value is not None:
+                payload[name] = value
+        return payload
+
+
 class SqlView(MicroStrategyBaseModel):
     """SQL-view response; the statement may arrive under several keys or nested in `result`."""
 
@@ -482,6 +508,25 @@ class DatasourceReference(MicroStrategyBaseModel):
         if isinstance(data, dict):
             return _normalize_datasource_reference(data)
         return data
+
+
+class ModelTableDatasourceRef(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: Optional[str] = None
+    name: Optional[str] = None
+
+    @classmethod
+    def from_table(
+        cls, table: MicroStrategyDict
+    ) -> Optional["ModelTableDatasourceRef"]:
+        reference = table.get(MSTR_MODEL_TABLE_DATASOURCE_FIELD)
+        if not isinstance(reference, dict):
+            return None
+        return cls(
+            id=_first_str(reference, MSTR_KEYS_ID),
+            name=_first_str(reference, MSTR_KEYS_NAME),
+        )
 
 
 class Datasource(DatasourceReference):
@@ -715,6 +760,10 @@ class FolderPart:
 def normalize_object_id(value: object) -> str:
     """Canonical form for MicroStrategy object-id comparison across APIs."""
     return str(value).strip().upper()
+
+
+def object_cache_key(project_id: str, object_id: str) -> str:
+    return f"{normalize_object_id(project_id)}:{normalize_object_id(object_id)}"
 
 
 def _unwrap_definition(response: MicroStrategyDict) -> MicroStrategyDict:

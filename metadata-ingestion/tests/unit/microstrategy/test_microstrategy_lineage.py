@@ -28,10 +28,10 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_formula_references,
     metric_metric_ids_from_model,
     parse_attribute_relationships,
+    project_warehouse_contexts,
     qualify_table_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
-    warehouse_context_from_datasources,
 )
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
@@ -40,6 +40,7 @@ from datahub.ingestion.source.microstrategy.models import (
     Visualization,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.spill_cache import SpillConnection
 from datahub.ingestion.source.microstrategy.sqlglot_warnings import (
     suppress_sqlglot_warnings,
 )
@@ -72,7 +73,9 @@ def _extractor() -> MicroStrategyLineageExtractor:
     config = MicroStrategyConfig.model_validate(
         {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
     )
-    return MicroStrategyLineageExtractor(config, MicroStrategyReport())
+    return MicroStrategyLineageExtractor(
+        config, MicroStrategyReport(), SpillConnection()
+    )
 
 
 def test_maps_microstrategy_source_type_to_datahub_platform() -> None:
@@ -194,48 +197,79 @@ def test_datasource_platform_mapping_unmapped_uses_defaults() -> None:
     assert context.convert_urns_to_lowercase is True
 
 
-def test_warehouse_context_from_datasources_requires_unique_context() -> None:
-    datasources = [
-        Datasource.model_validate(
-            {
-                "id": "source-1",
-                "name": "Sales Warehouse",
-                "database": {
-                    "type": "snow_flake",
-                    "name": "SALES_DB",
-                    "schema": "SALES",
-                },
-            }
-        ),
-        Datasource.model_validate(
-            {
-                "id": "source-2",
-                "name": "Orders Warehouse",
-                "database": {
-                    "type": "snow_flake",
-                    "name": "ORDERS_DB",
-                    "schema": "ORDERS",
-                },
-            }
-        ),
-    ]
+def test_datasource_platform_mapping_column_lowercase_is_independent_of_table() -> None:
+    column_case_kept = warehouse_context_from_datasource(
+        _snowflake_datasource(),
+        "PROD",
+        {
+            "Sales Warehouse": ConnectionPlatformConfig(
+                convert_urns_to_lowercase=False,
+                convert_column_urns_to_lowercase=True,
+            )
+        },
+    )
+    unset = warehouse_context_from_datasource(
+        _snowflake_datasource(),
+        "PROD",
+        {"Sales Warehouse": ConnectionPlatformConfig(convert_urns_to_lowercase=False)},
+    )
 
-    assert warehouse_context_from_datasources(datasources, "PROD") is None
+    assert column_case_kept is not None
+    assert column_case_kept.convert_urns_to_lowercase is False
+    assert column_case_kept.lowercase_columns is True
+    assert unset is not None
+    assert unset.lowercase_columns is False
 
 
-def test_warehouse_context_from_datasources_rejects_an_unmapped_second_datasource() -> (
+def test_project_warehouse_contexts_single_requires_one_supported_context() -> None:
+    first = WarehouseLineageContext(platform="snowflake", env="PROD", database="A")
+    second = WarehouseLineageContext(platform="snowflake", env="PROD", database="B")
+
+    assert project_warehouse_contexts([first, first]).single == first
+    assert project_warehouse_contexts([first, second]).single is None
+    assert project_warehouse_contexts([first, second]).has_several
+
+
+def test_project_warehouse_contexts_unset_column_casing_matches_the_same_explicit_value() -> (
     None
 ):
-    mapped = Datasource.model_validate(
-        {"id": "source-1", "name": "Sales Warehouse", "database": {"type": "oracle"}}
-    )
-    unmapped = Datasource.model_validate(
-        {"id": "source-2", "name": "Legacy DB", "database": {"type": "unknown_db"}}
+    unset = WarehouseLineageContext(platform="snowflake", env="PROD", database="A")
+    explicit = WarehouseLineageContext(
+        platform="snowflake",
+        env="PROD",
+        database="A",
+        convert_column_urns_to_lowercase=True,
     )
 
-    assert warehouse_context_from_datasources([mapped], "PROD") is not None
-    assert warehouse_context_from_datasources([mapped, unmapped], "PROD") is None
-    assert warehouse_context_from_datasources([unmapped], "PROD") is None
+    assert not project_warehouse_contexts([unset, explicit]).has_several
+
+
+def test_project_warehouse_contexts_failed_connection_does_not_split_a_warehouse() -> (
+    None
+):
+    resolved = WarehouseLineageContext(platform="snowflake", env="PROD", database="A")
+    failed = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="A", connection_unavailable=True
+    )
+
+    contexts = project_warehouse_contexts([resolved, failed])
+    assert not contexts.has_several
+    assert contexts.single == failed
+
+
+def test_project_warehouse_contexts_unsupported_datasource_blocks_a_single_context() -> (
+    None
+):
+    mapped = WarehouseLineageContext(platform="oracle", env="PROD")
+
+    both = project_warehouse_contexts([mapped, None])
+    assert both.single is None
+    assert both.has_several
+
+    only_unmapped = project_warehouse_contexts([None])
+    assert only_unmapped.single is None
+    assert not only_unmapped.supported
+    assert not only_unmapped.has_several
 
 
 def test_qualify_table_name_uses_connection_database_and_schema() -> None:
@@ -891,7 +925,7 @@ def test_physical_table_uses_context_database_over_mstr_namespace() -> None:
                 "attributes": [],
             }
         ],
-        context,
+        lambda _: context,
     )
 
     # Field urns must be lowercased to anchor on the warehouse connector's
@@ -930,12 +964,49 @@ def test_convert_urns_to_lowercase_false_preserves_warehouse_case() -> None:
                 "attributes": [],
             }
         ],
-        context,
+        lambda _: context,
     )
 
     assert index.fact_field_urns(["fact-1"]) == [
         "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
         "MY_DB.MY_DM.SALES_ITEM_DAY_FACT,PROD),NET_SLS_QTY)"
+    ]
+
+
+def test_column_lowercase_false_keeps_column_case_while_table_is_lowercased() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="snowflake",
+        env="PROD",
+        database="MY_DB",
+        schema="MY_DM",
+        convert_urns_to_lowercase=True,
+        convert_column_urns_to_lowercase=False,
+    )
+
+    index = extractor.model_lineage_index_from_tables(
+        [
+            {
+                "physicalTable": {
+                    "namespace": "MY_DM_1",
+                    "tablePrefix": "MY_DM.",
+                    "tableName": "SALES_ITEM_DAY_FACT",
+                },
+                "facts": [
+                    {
+                        "information": {"objectId": "fact-1"},
+                        "expression": {"text": "NET_SLS_QTY"},
+                    }
+                ],
+                "attributes": [],
+            }
+        ],
+        lambda _: context,
+    )
+
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "my_db.my_dm.sales_item_day_fact,PROD),NET_SLS_QTY)"
     ]
 
 
@@ -996,7 +1067,7 @@ def test_model_lineage_anchors_columns_to_graph_field_casing() -> None:
                 "attributes": [],
             }
         ],
-        context,
+        lambda _: context,
         graph=graph,
     )
 
@@ -1042,7 +1113,7 @@ def test_model_lineage_index_maps_facts_and_attribute_forms_to_fields() -> None:
                 ],
             }
         ],
-        context,
+        lambda _: context,
     )
 
     upstream_dataset_urn = (
@@ -1094,7 +1165,7 @@ def test_model_lineage_uses_two_part_names_for_mysql() -> None:
                 "attributes": [],
             }
         ],
-        context,
+        lambda _: context,
     )
 
     assert index.fact_field_urns(["fact-1"]) == [
@@ -1714,21 +1785,17 @@ def test_datasource_for_model_table_rejects_duplicate_names(
     assert datasource_for_model_table(table, [*mixed_datasources, twin]) is None
 
 
-def test_model_lineage_skips_tables_that_cannot_be_qualified() -> None:
-    extractor = _extractor()
-    unqualified = WarehouseLineageContext(platform="snowflake", env="PROD")
+def test_datasource_for_model_table_rejects_duplicate_ids_without_name_fallback(
+    mixed_datasources: List[Datasource],
+) -> None:
+    twin = Datasource.model_validate(
+        {"id": "aaa111", "name": "oracle_ds", "database": {"type": "oracle"}}
+    )
     table: Dict[str, object] = {
-        "physicalTable": {"tableName": "orders"},
-        "facts": [
-            {"information": {"objectId": "fact-1"}, "expression": {"text": "AMOUNT"}}
-        ],
-        "attributes": [],
+        "primaryDataSource": {"objectId": "AAA111", "name": "snowflake_ds"}
     }
 
-    index = extractor.model_lineage_index_from_tables([table], unqualified)
-
-    assert index.fact_field_urns(["fact-1"]) == []
-    assert extractor.report.model_tables_without_schema_skipped == 1
+    assert datasource_for_model_table(table, [*mixed_datasources, twin]) is None
 
 
 def test_model_lineage_index_resolves_each_table_from_its_own_context() -> None:
@@ -1761,8 +1828,7 @@ def test_model_lineage_index_resolves_each_table_from_its_own_context() -> None:
             table("snowflake_table", "fact-2"),
             table("unmapped_table", "fact-3"),
         ],
-        None,
-        table_context_resolver=resolver,
+        resolver,
     )
 
     assert index.fact_field_urns(["fact-1"]) == [
@@ -1919,7 +1985,7 @@ def test_parse_cache_spills_past_its_memory_size_without_losing_entries() -> Non
     # Spilled entries are served from disk, not evicted.
     assert extractor.report.sql_parses_executed == 6
     assert extractor.report.sql_parse_cache_hits == 6
-    store = extractor._parse_cache._store
+    store = extractor._parsed_sql_views._store
     assert store is not None
     assert len(store._active_object_cache) <= 2
     on_disk = store.sql_query(f"SELECT COUNT(*) FROM {store.tablename}")[0][0]

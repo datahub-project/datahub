@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import logging
 import threading
 from collections import Counter
@@ -7,8 +8,8 @@ from functools import partial
 from typing import (
     Callable,
     Dict,
+    FrozenSet,
     Generator,
-    Generic,
     Iterable,
     Iterator,
     List,
@@ -46,10 +47,12 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import WorkunitProcessor
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.microstrategy.checkpoint_state import (
+    CheckpointDraft,
+    CheckpointRecord,
     MicroStrategyStateHandler,
     ObjectCheckpoint,
-    OptionalCheckpoint,
     RecordedUsageTarget,
     ReportDatasetCheckpoint,
 )
@@ -57,11 +60,9 @@ from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
     MicroStrategyClient,
-    ensure_session_pool_size,
 )
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
-    DATAHUB_GRAPH_SESSION_ATTR,
     MICROSTRATEGY_PLATFORM,
     MSTR_CACHE_MEMORY_ENTRIES,
     MSTR_CUBE_SUBTYPES,
@@ -71,12 +72,13 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_DEFINITION_ENDPOINT_V2,
     MSTR_FOLDER_TYPE_PROFILE_OBJECTS,
     MSTR_FOLDER_TYPE_PROFILE_REPORTS,
-    MSTR_MODEL_TABLE_DATASOURCE_FIELD,
     MSTR_MODEL_TABLE_FIELDS,
+    MSTR_MODEL_TABLE_FIELDS_WITH_DATASOURCE,
     MSTR_OBJECT_SUBTYPE_DOCUMENT,
     MSTR_OBJECT_SUBTYPE_REPORT_GRID,
     MSTR_OBJECT_TYPE_FOLDER,
     MSTR_OBJECT_TYPE_REPORT,
+    MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES,
     MSTR_PERSONAL_FOLDER_NAMES,
     MSTR_PERSONAL_FOLDER_TYPES,
     MSTR_PREDEFINED_FOLDER_LABELS,
@@ -85,35 +87,37 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_UNKNOWN_DATASOURCE_TYPE,
     MSTR_UNRESOLVED_FOLDER_LABEL,
     SHARED_REFERENCE_ENTITY_TYPES,
-    MicroStrategyCache,
+    ExecutionOutcome,
     MicroStrategyLineageLookup,
     MicroStrategyReadOutcome,
+    ReportObjectLookupKind,
     UsageTargetKind,
 )
 from datahub.ingestion.source.microstrategy.incremental import (
-    ChangeCheckResult,
     MicroStrategyChangeDetector,
+    ProjectFingerprinter,
     ReportDatasetPlan,
     StampedAspect,
     StampedUrnBuilder,
 )
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelLineageIndex,
+    ProjectWarehouseContexts,
     SqlViewLineage,
     TableContextResolver,
     WarehouseLineageContext,
     bind_visualizations_by_derived_objects,
     datasource_for_model_table,
-    distinct_warehouse_contexts,
-    matching_datasource_for_context,
+    matching_datasource,
     metric_fact_ids_from_model,
     metric_metric_ids_from_model,
+    object_id,
+    project_warehouse_contexts,
     sql_statement_from_sql_view_entry,
     sql_view_dataset_key,
     sql_view_dataset_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
-    warehouse_context_from_datasources,
     warehouse_context_with_connection,
 )
 from datahub.ingestion.source.microstrategy.mapper import MicroStrategyMapper
@@ -134,6 +138,7 @@ from datahub.ingestion.source.microstrategy.models import (
     ProjectKey,
     ReportDefinition,
     ReportDerivedMetric,
+    SqlView,
     Visualization,
     extract_document_derived_metric_definitions,
     extract_embedded_metric_definitions,
@@ -142,16 +147,17 @@ from datahub.ingestion.source.microstrategy.models import (
     is_personal_folder_object,
     metric_enrichment_from_expression,
     normalize_object_id,
+    object_cache_key,
 )
 from datahub.ingestion.source.microstrategy.parallel import (
-    SingleFlight,
+    TaskFailure,
     TaskOutcome,
     ordered_parallel_map,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.spill_cache import (
     SpillCache,
-    object_cache_key,
+    SpillConnection,
 )
 from datahub.ingestion.source.microstrategy.sqlglot_warnings import (
     suppress_sqlglot_warnings,
@@ -177,12 +183,21 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import ChartInfoClass, DashboardInfoClass
+from datahub.utilities.sentinels import Unset, unset
 from datahub.utilities.urns.urn import guess_entity_type
 from datahub.utilities.urns.urn_iter import list_urns
 
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
+_Record = TypeVar("_Record", ObjectCheckpoint, ReportDatasetCheckpoint)
+
+
+def _without_fingerprint(previous: _Record) -> _Record:
+    # A failed read may have written the object's stamp and entities before
+    # failing, so the old fingerprint would let the next run skip it.
+    return previous.model_copy(update={"fingerprint": None})
+
 
 _ERROR_SUMMARY_MAX_CHARS = 300
 
@@ -190,13 +205,17 @@ _ERROR_SUMMARY_MAX_CHARS = 300
 # Modeling document answers that mean the whole project lacks access. 404 is
 # left out: the endpoint can answer it for a single unmodelled document.
 _MODEL_DOCUMENT_PROJECT_WIDE_STATUSES = frozenset({403, 501})
+# Strategy answers a report instance's SQL view with 406 Not Acceptable
+# while the report's prompts are unanswered.
+_PROMPTED_SQL_VIEW_STATUS = 406
 
 # Model tables answers that a second request will not change.
 _MODEL_TABLES_NON_RETRYABLE_STATUSES = frozenset({403, 501})
 
-
-class _ReportObjectUnavailable(Exception):
-    pass
+# Enrichment failures a later read can recover from. Other 4xx and 500 repeat
+# on every read (the Modeling service answers 500 for a metric in another
+# project), so they must not keep an unchanged object from being skipped.
+_TRANSIENT_FAILURE_STATUSES = frozenset({429, 502, 503, 504})
 
 
 class _PredefinedFoldersUnavailable(Exception):
@@ -204,15 +223,51 @@ class _PredefinedFoldersUnavailable(Exception):
     and reports are skipped rather than filed under raw folder names."""
 
 
-class _CandidateEvaluation(BaseModel, Generic[_T]):
-    model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+class _ModelDocumentSlot(threading.local):
+    # The Modeling document read last on this thread: a worker reads one
+    # dashboard at a time, and the consumer seeds its own slot from the worker's.
+    key: Optional[str] = None
+    value: Optional[Dict[str, object]] = None
 
-    candidate: _T
-    accepted: bool = True
-    filtered_by_pattern: bool = False
-    filtered_by_folder_path: Optional[str] = None
-    unresolved_folder_path: bool = False
-    personal_folder: bool = False
+
+class _PrefetchExecutions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dashboard_execution: Optional[ExecutionOutcome] = None
+    consecutive_timeouts: int = 0
+
+    def record(
+        self,
+        outcome: Optional[ExecutionOutcome],
+        *,
+        is_dashboard: bool = False,
+    ) -> None:
+        if is_dashboard:
+            self.dashboard_execution = outcome
+        if outcome == ExecutionOutcome.SUCCEEDED:
+            self.consecutive_timeouts = 0
+        elif outcome == ExecutionOutcome.TIMED_OUT:
+            self.consecutive_timeouts += 1
+
+    def limit_reached(self, limit: int) -> bool:
+        return bool(limit and self.consecutive_timeouts >= limit)
+
+
+class _PrefetchExecutionSlot(threading.local):
+    # Active while _prefetch_dashboard runs, so worker instance outcomes are
+    # replayed on the consumer thread in input order instead of completion
+    # order; None on the consumer thread so direct calls record immediately.
+    active: Optional[_PrefetchExecutions] = None
+
+
+def _execution_outcome(
+    error: Optional[MicroStrategyAPIError],
+) -> Optional[ExecutionOutcome]:
+    if error is None:
+        return ExecutionOutcome.SUCCEEDED
+    if isinstance(error.__cause__, requests.Timeout):
+        return ExecutionOutcome.TIMED_OUT
+    return None
 
 
 class _PrefetchedDashboard(BaseModel):
@@ -220,23 +275,21 @@ class _PrefetchedDashboard(BaseModel):
 
     dashboard_object: MicroStrategyObject
     dashboard: Optional[DashboardDefinition] = None
+    model_document: Union[Dict[str, object], None, Unset] = unset
+    # Frozen only against reassignment: the consumer binds and enriches the
+    # dashboard and its rows in place, which the worker no longer touches.
     dossier_sql_rows: Optional[List[Dict[str, object]]] = None
-    skipped_report_sql_keys: Set[str] = Field(default_factory=set)
+    sql_view_attempted: bool = False
+    skipped_report_sql_keys: FrozenSet[str] = frozenset()
+    dashboard_execution: Optional[ExecutionOutcome] = None
     incomplete: bool = False
-
-
-class _ReportSqlFetchResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    sql: Optional[str] = None
-    skipped: bool = False
 
 
 class _PrefetchedReport(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     report_object: MicroStrategyObject
-    change_check: Optional[ChangeCheckResult] = None
+    unchanged: bool = False
     report_definition: Optional[ReportDefinition] = None
     source_dataset: Optional[DatasetObject] = None
     dataset_object: Optional[MicroStrategyObject] = None
@@ -281,64 +334,66 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.config = config
         self.report = MicroStrategyReport()
         self.client = MicroStrategyClient(config, self.report)
-        if self.ctx.graph is not None:
-            graph_session = getattr(self.ctx.graph, DATAHUB_GRAPH_SESSION_ATTR, None)
-            if isinstance(graph_session, requests.Session):
-                ensure_session_pool_size(graph_session, max(16, config.max_workers * 2))
-        self.mapper = MicroStrategyMapper(config, self.report)
+        self._spill_connection = SpillConnection()
+        self.mapper = MicroStrategyMapper(config, self.report, self._spill_connection)
         self.lineage = self.mapper.lineage
         self._cache_lock = threading.RLock()
         self._execution_lock = threading.RLock()
         self._report_sql_lock = threading.RLock()
-        # Bounds intra-dashboard visualization detail GETs across active workers.
-        self._http_io_gate = threading.Semaphore(max(2, self.config.max_workers * 2))
-        self._model_document_flight: SingleFlight[str, Optional[Dict[str, object]]] = (
-            SingleFlight()
-        )
-        self._predefined_folder_flight: SingleFlight[
-            str, PredefinedFolderResolution
-        ] = SingleFlight()
-        self._personal_folder_flight: SingleFlight[str, PersonalFolderResolution] = (
-            SingleFlight()
-        )
-        self._report_sql_flight: SingleFlight[str, _ReportSqlFetchResult] = (
-            SingleFlight()
-        )
-        self._dashboard_instance_flight: SingleFlight[str, str] = SingleFlight()
-        memory_entries = MSTR_CACHE_MEMORY_ENTRIES
+        # Held across a folder lookup, so concurrent first readers of a
+        # project fetch it once. Reentrant: the personal lookup reads the
+        # predefined one.
+        self._folder_lock = threading.RLock()
         # A failed fetch is cached as None and reused, except by the semantic model.
-        self._metric_model_cache: SpillCache[Optional[Dict[str, object]]] = SpillCache(
-            memory_entries, compress=True
+        self._metric_models: SpillCache[Optional[Dict[str, object]]] = SpillCache(
+            self._spill_connection,
+            "metric_models",
+            MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES,
+            compress=True,
         )
         self._model_document_unavailable_projects: Set[str] = set()
-        # Keyed per dashboard so concurrent workers do not overwrite each other's slot.
-        self._model_documents_in_flight: Dict[str, Optional[Dict[str, object]]] = {}
         self._model_tables_non_retryable_projects: Set[str] = set()
+        self._model_document_slot = _ModelDocumentSlot()
+        self._prefetch_execution_slot = _PrefetchExecutionSlot()
+        # object_cache_key of enrichment reads that failed transiently.
+        self._transient_failure_keys: Set[str] = set()
+        self._project_datasources: List[Datasource] = []
         self._predefined_folder_cache: Dict[str, PredefinedFolderResolution] = {}
         self._personal_folder_cache: Dict[str, PersonalFolderResolution] = {}
-        # Only found objects are shared; each lookup keeps its own failed keys,
-        # because a dataset and a linked report fail and warn differently.
-        self._report_object_cache: SpillCache[MicroStrategyObject] = SpillCache(
-            memory_entries
+        # Object info of type-3 objects (reports and cubes), shared by dataset
+        # and linked-report lookups.
+        self._type3_objects: SpillCache[_ReportObjectLookup] = SpillCache(
+            self._spill_connection, "type3_objects", MSTR_CACHE_MEMORY_ENTRIES
         )
-        self._failed_dataset_object_keys: Set[str] = set()
-        self._failed_linked_report_keys: Set[str] = set()
+        # Fingerprints read the object endpoint only: search results seeded into
+        # _type3_objects carry date_modified one second earlier.
+        self._fingerprint_objects: SpillCache[_ReportObjectLookup] = SpillCache(
+            self._spill_connection, "fingerprint_objects", MSTR_CACHE_MEMORY_ENTRIES
+        )
         # A failed read is cached, so a shared report is not executed again.
-        self._report_sql_cache: SpillCache[Optional[str]] = SpillCache(
-            memory_entries, compress=True
+        self._report_sql_statements: SpillCache[_ReportSqlOutcome] = SpillCache(
+            self._spill_connection,
+            "report_sql_statements",
+            MSTR_CACHE_MEMORY_ENTRIES,
+            compress=True,
+        )
+        self._report_v2_payloads: SpillCache[Dict[str, object]] = SpillCache(
+            self._spill_connection,
+            "report_v2_payloads",
+            MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES,
+            compress=True,
         )
         self._report_sql_consumed: Set[str] = set()
-        self._report_v2_payload_cache: SpillCache[Dict[str, object]] = SpillCache(
-            memory_entries, compress=True
-        )
-        # Released twice per project; both must count as one reset.
-        self._report_caches_released = False
-        self._project_caches_released = False
-        # "project id:report id" -> derived metric definitions, or None once
-        # every definition endpoint failed for it.
-        self._report_derived_metric_cache: SpillCache[
+        # Derived metric definitions per report, or None once every definition
+        # endpoint failed for it.
+        self._report_derived_metrics: SpillCache[
             Optional[List[ReportDerivedMetric]]
-        ] = SpillCache(memory_entries, compress=True)
+        ] = SpillCache(
+            self._spill_connection,
+            "report_derived_metrics",
+            MSTR_CACHE_MEMORY_ENTRIES,
+            compress=True,
+        )
         # Projects already warned about the Modeling report definition
         # endpoint failing (one structured warning per project, not per
         # report), and projects whose v2 payload shape was already logged.
@@ -370,11 +425,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # Object GUID (upper) -> usage target for entities ingested this run;
         # usage buckets only attach to these.
         self._usage_targets: Dict[str, UsageTarget] = {}
-        # Normalized connection id -> connection, or None once a fetch failed.
-        # Connections are environment-level objects, so this spans projects.
-        self._datasource_connections: Dict[str, Optional[DatasourceConnection]] = {}
+        # (project id, normalized connection id) -> connection, or None once a
+        # fetch failed. Keyed by project because the request is sent under one
+        # project and a later project must report its own failure.
+        self._datasource_connections: Dict[
+            Tuple[str, str], Optional[DatasourceConnection]
+        ] = {}
         self._connection_lock = threading.Lock()
-        self._failed_connection_keys: Set[str] = set()
+        self._connection_fetches: Dict[Tuple[str, str], threading.Event] = {}
+        self._failed_connection_keys: Set[Tuple[str, str]] = set()
+        self._owner_thread = threading.current_thread()
+        self._worker_graphs_lock = threading.Lock()
+        self._idle_worker_graphs: List[DataHubGraph] = []
+        self._worker_graphs_closed = False
+        self._dashboards_processed = 0
         # Owned here so entities of objects skipped as unchanged stay in state.
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
@@ -388,18 +452,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._object_state = MicroStrategyStateHandler(
             state_provider=self.state_provider,
             config=self.config,
+            report=self.report,
             pipeline_name=ctx.pipeline_name,
             run_id=ctx.run_id,
             stale_job_id=self.stale_entity_removal_handler.job_id
             if self.stale_entity_removal_handler.is_checkpointing_enabled()
             else None,
         )
-        self._change_detector = MicroStrategyChangeDetector(self.config)
-        # Per-project skip_unchanged_objects state, keyed by normalized id.
-        self._dashboard_candidates: Dict[str, MicroStrategyObject] = {}
-        self._read_dashboards: Set[str] = set()
-        self._dashboard_fingerprints: Dict[str, str] = {}
-        self._report_plan: Optional[ReportDatasetPlan] = None
+        self._change_detector = MicroStrategyChangeDetector(self.config, self.report)
+        self._changes = _ProjectChangeState()
         if self.config.skip_unchanged_objects and not self._skips_unchanged():
             self.report.warning(
                 title="skip_unchanged_objects is ignored",
@@ -408,7 +469,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     "DataHub graph connection, so every object is read."
                 ),
             )
-        self._dashboards_processed = 0
 
     @classmethod
     def create(
@@ -438,9 +498,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             and self.ctx.graph is not None
         )
 
-    def _records_checkpoints(self) -> bool:
-        return self._object_state.is_checkpointing_enabled()
-
     @staticmethod
     def test_connection(config_dict: Dict[str, object]) -> TestConnectionReport:
         test_report = TestConnectionReport()
@@ -462,6 +519,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return test_report
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+        self._owner_thread = threading.current_thread()
+        with self._worker_graphs_lock:
+            self._worker_graphs_closed = False
         self.client.login()
         try:
             with suppress_sqlglot_warnings(self.report):
@@ -476,7 +536,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         projects = self.client.list_projects()
         for index, project in enumerate(projects, start=1):
             if not self.config.project_pattern.allowed(project.name):
-                self.report.filtered_projects.append(project.name)
+                self.report.report_filtered_project(project.name)
                 continue
             # A project can take minutes (paginated searches plus per-object
             # execution), so show which project is in flight and how far along.
@@ -524,9 +584,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if self.config.extract_usage_statistics and not auth_lost:
             yield from self._process_usage_statistics(projects)
 
+    def close(self) -> None:
+        self._close_worker_graphs()
+        super().close()
+
     def _cleanup(self) -> None:
         # Callbacks run last-registered first, each even if an earlier one raises.
         with contextlib.ExitStack() as cleanup:
+            cleanup.callback(self._close_worker_graphs)
             cleanup.callback(self.client.close)
             for cache in self._spill_caches():
                 cleanup.callback(cache.close)
@@ -534,44 +599,96 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             cleanup.callback(self._warn_if_every_sql_view_failed)
             cleanup.callback(self._finish_checkpoint)
 
+    def _new_worker_graph(self, graph: DataHubGraph) -> DataHubGraph:
+        worker_graph = copy.copy(graph)
+        worker_graph._session = graph.create_session()
+        worker_graph._graphql_input_fields_cache = dict(
+            graph._graphql_input_fields_cache
+        )
+        return worker_graph
+
+    @contextlib.contextmanager
+    def _borrow_graph(self) -> Iterator[Optional[DataHubGraph]]:
+        graph = self.ctx.graph
+        if (
+            graph is None
+            or threading.current_thread() is self._owner_thread
+            or type(graph) is not DataHubGraph
+            or not hasattr(graph, "_session_config")
+        ):
+            yield graph
+            return
+        # Give each concurrent worker its own requests.Session rather than sharing ctx.graph._session.
+        with self._worker_graphs_lock:
+            worker_graph = (
+                self._idle_worker_graphs.pop()
+                if self._idle_worker_graphs
+                else self._new_worker_graph(graph)
+            )
+        try:
+            yield worker_graph
+        finally:
+            close_now = False
+            with self._worker_graphs_lock:
+                if self._worker_graphs_closed:
+                    close_now = True
+                else:
+                    self._idle_worker_graphs.append(worker_graph)
+            if close_now:
+                worker_graph.session.close()
+
+    def _close_worker_graphs(self) -> None:
+        with self._worker_graphs_lock:
+            self._worker_graphs_closed = True
+            worker_graphs = list(self._idle_worker_graphs)
+            self._idle_worker_graphs.clear()
+        with contextlib.ExitStack() as stack:
+            for worker_graph in worker_graphs:
+                stack.callback(worker_graph.session.close)
+
     def _spill_caches(self) -> List[Closeable]:
         return [
-            self._metric_model_cache,
-            self._report_object_cache,
-            self._report_sql_cache,
-            self._report_v2_payload_cache,
-            self._report_derived_metric_cache,
+            self._metric_models,
+            self._type3_objects,
+            self._fingerprint_objects,
+            self._report_sql_statements,
+            self._report_v2_payloads,
+            self._report_derived_metrics,
+            self._spill_connection,
         ]
 
     def _release_report_caches(self) -> None:
-        # The semantic model does not read these, so its per-metric work does not stack on them.
-        if self._report_caches_released:
-            return
-        self._report_caches_released = True
-        self._report_sql_cache.reset(self.report, MicroStrategyCache.REPORT_SQL)
+        # The semantic model does not read these, so its per-metric work does not
+        # stack on them. Each reset runs even if an earlier one raises.
+        with contextlib.ExitStack() as resets:
+            resets.callback(self.lineage.reset_project_caches)
+            resets.callback(self._clear_project_bookkeeping)
+            for cache in (
+                self._report_sql_statements,
+                self._type3_objects,
+                self._fingerprint_objects,
+                self._report_derived_metrics,
+                self._report_v2_payloads,
+            ):
+                resets.callback(cache.reset)
+
+    def _clear_project_bookkeeping(self) -> None:
         with self._report_sql_lock:
             self._report_sql_consumed.clear()
-        self._report_object_cache.reset(self.report, MicroStrategyCache.REPORT_OBJECT)
-        self._failed_dataset_object_keys.clear()
-        self._failed_linked_report_keys.clear()
-        self._report_derived_metric_cache.reset(
-            self.report, MicroStrategyCache.REPORT_DERIVED_METRIC
-        )
-        self._report_v2_payload_cache.reset(
-            self.report, MicroStrategyCache.REPORT_DEFINITION
-        )
         with self._cache_lock:
-            self._model_documents_in_flight.clear()
             self._report_datasets.clear()
-        self.lineage.reset_project_caches()
+        self._model_document_slot.key = None
+        self._model_document_slot.value = None
 
     def _reset_project_caches(self) -> None:
         # Memory and temporary disk track the largest project, not the whole run.
-        if self._project_caches_released:
-            return
-        self._project_caches_released = True
-        self._release_report_caches()
-        self._metric_model_cache.reset(self.report, MicroStrategyCache.METRIC_MODEL)
+        with contextlib.ExitStack() as resets:
+            resets.callback(self._count_project_reset)
+            resets.callback(self._spill_connection.close)
+            resets.callback(self._metric_models.reset)
+            resets.callback(self._release_report_caches)
+
+    def _count_project_reset(self) -> None:
         self.report.report_cache_project_reset()
 
     def _emit_chapter_page_structured_property_definitions(
@@ -679,23 +796,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 kind=entity_kind, urn=entity_urn
             )
 
-    def _register_recorded_target(self, target: RecordedUsageTarget) -> None:
-        self._register_usage_target(target.object_id, target.kind, target.urn)
-
     def _finish_checkpoint(self) -> None:
         if self.report.failures:
             # Objects a failed run never reached keep their last read.
             self._object_state.keep_unrecorded()
-        if self.report.change_check_failures:
-            self.report.warning(
-                title="Unchanged-object check failed",
-                message=(
-                    "Some dashboards and reports could not be compared with "
-                    "DataHub, so they were read again. The run report counts "
-                    "them in change_check_failures."
-                ),
-                context="; ".join(self.report.change_check_failure_samples),
-            )
         if self._object_state.is_too_large():
             self.report.warning(
                 title="Unchanged-object checkpoint too large",
@@ -703,35 +807,42 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     "The checkpoint of dashboards and reports is over "
                     "stateful_ingestion.max_checkpoint_state_size, so it is not "
                     "saved and the next run reads every object."
+                    if self._skips_unchanged()
+                    else "The checkpoint of dashboards and reports is over "
+                    "stateful_ingestion.max_checkpoint_state_size, so it is not "
+                    "saved and the next run cannot keep the entities of an "
+                    "object that fails to read."
                 ),
             )
+
+    def _folder_path_of(
+        self, project: Project, mstr_object: MicroStrategyObject
+    ) -> Optional[str]:
+        return self.mapper.folder_path(
+            project.name, mstr_object, self._predefined_folders(project.id)
+        )
 
     def _object_fingerprint(
         self,
         project: Project,
         mstr_object: MicroStrategyObject,
         dependency_ids: Sequence[str],
-        checkpoint: ObjectCheckpoint,
+        checkpoint: CheckpointDraft,
     ) -> Optional[str]:
         # Stamped only for skipping, and never on a read that missed something.
+        fingerprinter = self._changes.fingerprinter
         if (
             not self._skips_unchanged()
+            or fingerprinter is None
             or checkpoint.outcome != MicroStrategyReadOutcome.COMPLETE
         ):
             return None
-        return self._change_detector.object_fingerprint(
-            project.id,
+        return fingerprinter.object_fingerprint(
             mstr_object,
-            self.mapper.folder_path(
-                project.name, mstr_object, self._predefined_folders(project.id)
-            ),
+            self._folder_path_of(project, mstr_object),
             dependency_ids,
-            self._dataset_object_info,
+            self._fingerprint_object_info,
         )
-
-    def _note_change_check(self, failure: Optional[str]) -> None:
-        if failure is not None:
-            self.report.report_change_check_failure(failure)
 
     def _evaluate_object(
         self,
@@ -740,18 +851,25 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         previous: Optional[ObjectCheckpoint],
         stamped_urn: StampedUrnBuilder,
         stamped_aspect: StampedAspect,
-    ) -> ChangeCheckResult:
-        return self._change_detector.evaluate_object(
-            project.id,
-            mstr_object,
-            self.mapper.folder_path(
-                project.name, mstr_object, self._predefined_folders(project.id)
-            ),
-            previous,
-            self._dataset_object_info,
-            self.ctx.graph,
-            stamped_urn,
-            stamped_aspect,
+    ) -> bool:
+        fingerprinter = self._changes.fingerprinter
+        if fingerprinter is None:
+            return False
+        with self._borrow_graph() as graph:
+            return self._change_detector.evaluate_object(
+                fingerprinter,
+                mstr_object,
+                self._folder_path_of(project, mstr_object),
+                previous,
+                self._fingerprint_object_info,
+                graph,
+                stamped_urn,
+                stamped_aspect,
+            )
+
+    def _new_draft(self) -> Optional[CheckpointDraft]:
+        return (
+            CheckpointDraft() if self._object_state.is_checkpointing_enabled() else None
         )
 
     @staticmethod
@@ -764,15 +882,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             }
         )
 
-    def _keep_entities(
-        self, urns: Sequence[str], usage_targets: Sequence[RecordedUsageTarget]
-    ) -> None:
-        for urn in urns:
+    def _keep_entities(self, previous: CheckpointRecord) -> None:
+        for urn in previous.urns:
             self.stale_entity_removal_handler.add_entity_to_state(
                 guess_entity_type(urn), urn
             )
-        for target in usage_targets:
-            self._register_recorded_target(target)
+        for target in previous.usage_targets:
+            self._register_usage_target(target.object_id, target.kind, target.urn)
 
     def _keep_dashboard(
         self,
@@ -780,38 +896,65 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         dashboard_id: str,
         previous: ObjectCheckpoint,
         linked_report_ids: Optional[Set[str]],
+        unchanged: bool,
     ) -> None:
-        self._keep_entities(previous.urns, previous.usage_targets)
+        # A read that failed keeps the last good record but is not unchanged: its
+        # fingerprint must not let a dataset built from it be skipped.
         if linked_report_ids is not None:
             linked_report_ids.update(previous.linked_report_ids)
-        if previous.fingerprint is not None:
-            self._dashboard_fingerprints[normalize_object_id(dashboard_id)] = (
+        if unchanged and previous.fingerprint is not None:
+            self._changes.dashboard_fingerprints[normalize_object_id(dashboard_id)] = (
                 previous.fingerprint
             )
+        self._keep_entities(previous)
         self._object_state.record_dashboard(project_id, dashboard_id, previous)
 
+    def _keep_report(
+        self, project_id: str, report_id: str, previous: ObjectCheckpoint
+    ) -> None:
+        self._keep_entities(previous)
+        self._object_state.record_report(project_id, report_id, previous)
+
+    def _keep_report_dataset(
+        self, project_id: str, report_id: str, previous: ReportDatasetCheckpoint
+    ) -> None:
+        self._keep_entities(previous)
+        self._object_state.record_report_dataset(project_id, report_id, previous)
+
     def _keep_previous_urns(
-        self,
-        checkpoint: Union[ObjectCheckpoint, ReportDatasetCheckpoint],
-        previous: OptionalCheckpoint,
+        self, checkpoint: CheckpointDraft, previous: Optional[CheckpointRecord]
     ) -> None:
         # The partial read may have missed entities; keep them and read it again.
         checkpoint.fingerprint = None
         if previous is not None:
             checkpoint.urns.extend(previous.urns)
+            self._keep_entities(previous)
 
-    def _keep_report(
-        self, project_id: str, report_id: str, previous: ObjectCheckpoint
-    ) -> None:
-        self._keep_entities(previous.urns, previous.usage_targets)
-        self._object_state.record_report(project_id, report_id, previous)
+    def _finish_read(
+        self,
+        checkpoint: CheckpointDraft,
+        previous: Optional[_Record],
+        keep: Callable[[_Record], None],
+        record: Callable[[CheckpointDraft], None],
+    ) -> bool:
+        """A failed read keeps the object's last record, a partial one keeps
+        its last entities too. False when nothing new was recorded."""
+        if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
+            if previous is not None:
+                keep(_without_fingerprint(previous))
+            return False
+        if checkpoint.outcome == MicroStrategyReadOutcome.INCOMPLETE:
+            self._keep_previous_urns(checkpoint, previous)
+        checkpoint.urns = self._tracked_urns(checkpoint.urns)
+        record(checkpoint)
+        return True
 
     def _folder_containers(
         self,
         project_id: str,
         mstr_object: MicroStrategyObject,
         predefined_folders: Optional[PredefinedFolderResolution],
-        checkpoint: OptionalCheckpoint,
+        checkpoint: Optional[CheckpointDraft],
     ) -> Iterable[MetadataWorkUnit]:
         # A skipped object must keep its folders even if already emitted.
         if checkpoint is not None:
@@ -827,53 +970,60 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _start_report_plan(
         self,
         project_id: str,
+        fingerprinter: ProjectFingerprinter,
         candidates: List[str],
-        decisions: Dict[str, ChangeCheckResult],
+        unchanged: Set[str],
     ) -> ReportDatasetPlan:
         plan = ReportDatasetPlan(
             previous_dashboards=self._object_state.previous_dashboards(project_id),
             previous_reports=self._object_state.previous_report_datasets(project_id),
             candidates=candidates,
-            unchanged={
-                dashboard_id
-                for dashboard_id, decision in decisions.items()
-                if decision.unchanged
-            },
+            unchanged=unchanged,
         )
         plan.mark_reports_of_changed_dashboards()
-        pending_report_ids = [
+        pending = [
             report_id
             for report_id in plan.previous_reports
             if report_id not in plan.dirty
         ]
         with ordered_parallel_map(
-            lambda report_id: self._change_detector.evaluate_report_dataset(
-                project_id,
-                report_id,
-                plan.previous_reports[report_id],
-                {
-                    dashboard_id: dashboard.fingerprint
-                    if (dashboard := plan.previous_dashboards.get(dashboard_id))
-                    else None
-                    for dashboard_id in plan.previous_reports[report_id].dashboard_ids
-                },
-                self._dataset_object_info,
-                self.ctx.graph,
+            lambda report_id: self._report_dataset_unchanged(
+                plan, fingerprinter, report_id
             ),
-            pending_report_ids,
+            pending,
             max_workers=self.config.max_workers,
         ) as outcomes:
             for outcome in outcomes:
-                report_id = outcome.item
-                result = outcome.unwrap()
-                self._note_change_check(result.failure)
-                if not result.unchanged:
-                    plan.dirty.add(report_id)
+                if not outcome.unwrap():
+                    plan.dirty.add(outcome.item)
         return plan
+
+    def _report_dataset_unchanged(
+        self,
+        plan: ReportDatasetPlan,
+        fingerprinter: ProjectFingerprinter,
+        report_id: str,
+    ) -> bool:
+        previous = plan.previous_reports[report_id]
+        dashboard_fingerprints: Dict[str, Optional[str]] = {}
+        for dashboard_id in previous.dashboard_ids:
+            dashboard = plan.previous_dashboards.get(dashboard_id)
+            dashboard_fingerprints[dashboard_id] = (
+                dashboard.fingerprint if dashboard is not None else None
+            )
+        with self._borrow_graph() as graph:
+            return self._change_detector.evaluate_report_dataset(
+                fingerprinter,
+                report_id,
+                previous,
+                dashboard_fingerprints,
+                self._fingerprint_object_info,
+                graph,
+            )
 
     def _mark_bound_reports_changed(self, project_id: str) -> None:
         # Re-emit report datasets a changed dashboard built or the last run missed.
-        plan = self._report_plan
+        plan = self._changes.report_plan
         if plan is None:
             return
         for key, entry in self._report_datasets.items():
@@ -893,14 +1043,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         linked_report_ids: Optional[Set[str]],
     ) -> Iterable[MetadataWorkUnit]:
         # A re-emitted report dataset is rebuilt from every embedding dashboard.
-        plan = self._report_plan
+        plan = self._changes.report_plan
         if plan is None:
             return
         while True:
             self._mark_bound_reports_changed(project.id)
-            to_read = plan.dashboards_to_read() - self._read_dashboards
+            to_read = plan.dashboards_to_read() - self._changes.read_dashboards
             pending = [
-                self._dashboard_candidates[dashboard_id]
+                self._changes.candidates[dashboard_id]
                 for dashboard_id in plan.candidates
                 if dashboard_id in to_read
             ]
@@ -913,38 +1063,26 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 linked_report_ids,
             )
 
-    def _order_by_search(self, entry: "_ReportDatasetEntry") -> "_ReportDatasetEntry":
+    def _order_by_search(self, entry: "_ReportDatasetEntry") -> None:
         # Restore search order so the fallback dashboard matches a full run.
-        order = {
-            dashboard_id: index
-            for index, dashboard_id in enumerate(self._dashboard_candidates)
-        }
-        dashboard_ids = sorted(
-            entry.dashboard_ids,
+        candidates = self._changes.candidates
+        order = {dashboard_id: index for index, dashboard_id in enumerate(candidates)}
+        entry.dashboard_ids.sort(
             key=lambda dashboard_id: order.get(
                 normalize_object_id(dashboard_id), len(order)
-            ),
+            )
         )
         first = (
-            self._dashboard_candidates.get(normalize_object_id(dashboard_ids[0]))
-            if dashboard_ids
+            candidates.get(normalize_object_id(entry.dashboard_ids[0]))
+            if entry.dashboard_ids
             else None
         )
-        return entry.model_copy(
-            update={
-                "dashboard_ids": dashboard_ids,
-                "first_dashboard_object": first or entry.first_dashboard_object,
-            }
-        )
+        entry.first_dashboard_object = first or entry.first_dashboard_object
 
     def _process_project(self, project: Project) -> Iterable[MetadataWorkUnit]:
-        self._report_caches_released = False
-        self._project_caches_released = False
-        self._dashboard_candidates = {}
-        self._read_dashboards = set()
-        self._dashboard_fingerprints = {}
-        self._report_plan = None
+        self._changes = _ProjectChangeState()
         source_warehouses = self._get_project_source_warehouses(project.id)
+        self._project_datasources = source_warehouses
         # Warehouse/model-table lookups are deferred until an allowed dashboard/report
         # needs them, so fully-filtered projects don't pay for those API calls.
         lineage_context = _LazyProjectLineage(self, project.id, source_warehouses)
@@ -953,9 +1091,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             source_warehouses=source_warehouses,
         )
         try:
-            yield from self._process_project_content(
-                project, lineage_context, source_warehouses
-            )
+            yield from self._process_project_content(project, lineage_context)
         finally:
             self._release_report_caches()
         if self.config.emit_semantic_model_entities:
@@ -969,7 +1105,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> None:
         if not self._skips_unchanged():
             return
-        self._change_detector.init_project(
+        fingerprinter = self._change_detector.init_project(
             project_id,
             source_warehouses,
             self._predefined_folders(project_id),
@@ -978,20 +1114,24 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if self.config.extract_lineage and self.config.extract_model_lineage
             else None,
         )
+        self._changes.fingerprinter = fingerprinter
         if self.config.per_report and not self.config.extract_dashboards:
-            self._report_plan = self._start_report_plan(project_id, [], {})
+            self._changes.report_plan = self._start_report_plan(
+                project_id, fingerprinter, [], set()
+            )
 
     def _process_project_content(
         self,
         project: Project,
         lineage_context: "_LazyProjectLineage",
-        source_warehouses: List[Datasource],
     ) -> Iterable[MetadataWorkUnit]:
         if not (self.config.extract_dashboards or self.config.extract_reports):
             return
         if not self._resolve_project_folders(project):
             return
-        self._start_change_tracking(project.id, source_warehouses, lineage_context)
+        self._start_change_tracking(
+            project.id, lineage_context.source_warehouses, lineage_context
+        )
         # Report ids referenced by allowed dashboards, collected during the
         # dashboard pass so the report pass can scope to them.
         linked_report_ids: Set[str] = set()
@@ -1008,13 +1148,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     lineage_context,
                     linked_report_ids,
                 )
-            if self._report_plan is not None:
-                self._report_plan.mark_reports_left_report_pass()
+            if self._changes.report_plan is not None:
+                self._changes.report_plan.mark_reports_left_report_pass()
                 yield from self._read_dashboards_of_changed_reports(
                     project, lineage_context, linked_report_ids
                 )
             self.report.report_dashboards_skipped_unchanged(
-                len(self._dashboard_candidates.keys() - self._read_dashboards)
+                len(self._changes.candidates.keys() - self._changes.read_dashboards)
             )
         except Exception:
             # Charts and dashboards already emitted point at these datasets. Not
@@ -1060,16 +1200,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             report=self.report,
             client=self.client,
             lineage=self.lineage,
-            metric_model_cache=self._metric_model_cache,
+            cached_metric_model=self._cached_metric_model,
             graph=self.ctx.graph,
         )
         yield from semantic_model_mapper.emit(
             project_id=project.id,
             project_name=project.name,
             model_tables=model_tables,
-            warehouse_context=lineage_context.warehouse_context,
-            project_container_key=self.mapper.project_key(project.id),
             table_context_resolver=lineage_context.table_context_resolver,
+            project_container_key=self.mapper.project_key(project.id),
         )
 
     def _get_project_source_warehouses(self, project_id: str) -> List[Datasource]:
@@ -1105,43 +1244,18 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.report.report_source_warehouses_scanned(len(source_warehouses))
         return source_warehouses
 
-    def _warehouse_lineage_enabled(self) -> bool:
+    def warehouse_lineage_enabled(self) -> bool:
         return self.config.extract_lineage and (
             self.config.extract_warehouse_lineage
             or self.config.extract_model_lineage
             or self.config.extract_report_sql_lineage
         )
 
-    def _project_has_several_warehouse_contexts(
-        self, source_warehouses: List[Datasource]
-    ) -> bool:
-        return (
-            self._warehouse_lineage_enabled()
-            and len(
-                distinct_warehouse_contexts(
-                    source_warehouses,
-                    self.config.env,
-                    self.config.datasource_platform_mapping,
-                )
-            )
-            > 1
-        )
-
-    @staticmethod
-    def _source_platform_summary(source_warehouses: List[Datasource]) -> str:
-        types = Counter(
-            datasource.database_type
-            or datasource.datasource_type
-            or datasource.dbms_name
-            or MSTR_UNKNOWN_DATASOURCE_TYPE
-            for datasource in source_warehouses
-        )
-        return "datasource_types=" + ", ".join(
-            f"{name}:{count}" for name, count in sorted(types.items())
-        )
-
-    def _warn_unresolved_project_warehouse(
-        self, project_id: str, source_warehouses: List[Datasource]
+    def warn_unresolved_project_warehouse(
+        self,
+        project_id: str,
+        source_warehouses: List[Datasource],
+        contexts: ProjectWarehouseContexts,
     ) -> None:
         if not source_warehouses:
             if self.config.extract_model_lineage:
@@ -1156,58 +1270,32 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=f"project_id={project_id}",
                 )
             return
-        several = self._project_has_several_warehouse_contexts(source_warehouses)
+        context = (
+            f"project_id={project_id}, "
+            f"{_source_platform_summary(source_warehouses)}, "
+            f"{MSTR_DATASOURCE_MAPPING_HINT}"
+        )
+        if contexts.has_several:
+            self.report.warning(
+                title="MicroStrategy Project Has Several Source Warehouses",
+                message=(
+                    "No single project-level warehouse can be chosen, so "
+                    "warehouse lineage only covers datasets and logical tables "
+                    "whose own datasource maps to a platform."
+                ),
+                context=context,
+            )
+            return
         self.report.warning(
-            title=(
-                "MicroStrategy Project Has Several Source Warehouses"
-                if several
-                else "MicroStrategy Project Has No Supported Source Warehouse"
-            ),
+            title="MicroStrategy Project Has No Supported Source Warehouse",
             message=(
-                "No single project-level warehouse can be chosen, so warehouse "
-                "lineage only covers datasets that name their own source "
-                "warehouse and logical tables whose primary datasource maps "
-                "to a platform. A report's dataset names one only when a "
-                "dashboard embeds it, so other reports get no warehouse "
-                f"lineage. {MSTR_DATASOURCE_MAPPING_HINT}"
-                if several
-                else "None of the project's datasources maps to a supported "
-                "platform, so warehouse lineage is skipped. "
-                f"{MSTR_DATASOURCE_MAPPING_HINT}"
+                "None of the project's datasources maps to a supported "
+                "platform, so warehouse lineage is skipped."
             ),
-            context=(
-                f"project_id={project_id}, "
-                f"{self._source_platform_summary(source_warehouses)}"
-            ),
+            context=context,
         )
 
-    def _get_project_warehouse_context(
-        self,
-        project_id: str,
-        source_warehouses: List[Datasource],
-    ) -> Optional[WarehouseLineageContext]:
-        if not self._warehouse_lineage_enabled():
-            return None
-
-        context = warehouse_context_from_datasources(
-            source_warehouses,
-            self.config.env,
-            self.config.datasource_platform_mapping,
-        )
-        if not context:
-            self._warn_unresolved_project_warehouse(project_id, source_warehouses)
-            return None
-
-        datasource = matching_datasource_for_context(
-            source_warehouses,
-            context,
-            self.config.datasource_platform_mapping,
-        )
-        if datasource:
-            context = self._context_with_connection(project_id, context, datasource)
-        return context
-
-    def _datasource_warehouse_context(
+    def datasource_warehouse_context(
         self,
         project_id: str,
         datasource: DatasourceReference,
@@ -1228,106 +1316,88 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project_id: str,
         context: WarehouseLineageContext,
         datasource: DatasourceReference,
-    ) -> WarehouseLineageContext:
+    ) -> Optional[WarehouseLineageContext]:
         if not datasource.connection_id:
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            return (
-                replace(context, connection_unavailable=True)
-                if normalize_object_id(datasource.connection_id)
-                in self._failed_connection_keys
-                else context
-            )
+            if context.database:
+                with self._connection_lock:
+                    failed = (
+                        project_id,
+                        normalize_object_id(datasource.connection_id),
+                    ) in self._failed_connection_keys
+                return (
+                    replace(context, connection_unavailable=True) if failed else context
+                )
+            # Without a database the table URNs would be guesses.
+            self.report.report_datasource_skipped_without_database()
+            return None
         return warehouse_context_with_connection(
             context,
             connection,
             self.config.datasource_platform_mapping,
         )
 
+    def connection_lookup_failed(self, project_id: str) -> bool:
+        with self._connection_lock:
+            return any(
+                failed_project == project_id
+                for failed_project, _ in self._failed_connection_keys
+            )
+
     def _datasource_connection(
         self, project_id: str, connection_id: str
     ) -> Optional[DatasourceConnection]:
-        # Held across the fetch so concurrent workers share one lookup and one warning.
-        with self._connection_lock:
-            key = normalize_object_id(connection_id)
-            if key in self._datasource_connections:
-                return self._datasource_connections[key]
-            connection: Optional[DatasourceConnection] = None
-            try:
-                connection = self.client.get_datasource_connection(
-                    connection_id,
-                    project_id=project_id,
-                )
-            except MicroStrategyAPIError as error:
-                self._failed_connection_keys.add(key)
-                self.report.report_warehouse_lineage_api_failure()
-                self.report.warning(
-                    title="Failed to Fetch Datasource Connection",
-                    message=(
-                        "Continuing without connection-level database/schema "
-                        "context; warehouse lineage may be less precise."
-                    ),
-                    context=f"project_id={project_id}, connection_id={connection_id}",
-                    exc=error,
-                )
-            self._datasource_connections[key] = connection
+        key = (project_id, normalize_object_id(connection_id))
+        # Concurrent workers wait for one fetch and one warning per key; other
+        # keys and cache hits never wait on the request.
+        while True:
+            with self._connection_lock:
+                if key in self._datasource_connections:
+                    return self._datasource_connections[key]
+                pending = self._connection_fetches.get(key)
+                if pending is None:
+                    pending = threading.Event()
+                    self._connection_fetches[key] = pending
+                    break
+            pending.wait()
+        try:
+            connection = self._fetch_datasource_connection(
+                key, project_id, connection_id
+            )
+            with self._connection_lock:
+                self._datasource_connections[key] = connection
             return connection
+        finally:
+            with self._connection_lock:
+                del self._connection_fetches[key]
+            pending.set()
 
-    def _evaluate_candidate(
-        self,
-        project: Project,
-        mstr_object: MicroStrategyObject,
-        name_pattern: AllowDenyPattern,
-        remote_check: Optional[Callable[[MicroStrategyObject], bool]] = None,
-    ) -> _CandidateEvaluation[MicroStrategyObject]:
-        if not name_pattern.allowed(mstr_object.name):
-            return _CandidateEvaluation(
-                candidate=mstr_object,
-                accepted=False,
-                filtered_by_pattern=True,
+    def _fetch_datasource_connection(
+        self, key: Tuple[str, str], project_id: str, connection_id: str
+    ) -> Optional[DatasourceConnection]:
+        try:
+            return self.client.get_datasource_connection(
+                connection_id,
+                project_id=project_id,
             )
-        pattern = self.config.folder_path_pattern
-        folder_path = self.mapper.folder_path(
-            project.name, mstr_object, self._predefined_folders(project.id)
-        )
-        unresolved = folder_path is None
-        if folder_path is None:
-            if not _is_default_pattern(pattern):
-                return _CandidateEvaluation(
-                    candidate=mstr_object,
-                    accepted=False,
-                    unresolved_folder_path=True,
-                    filtered_by_folder_path=(
-                        f"{mstr_object.name} ({MSTR_UNRESOLVED_FOLDER_LABEL})"
-                    ),
-                )
-        elif not pattern.allowed(folder_path):
-            return _CandidateEvaluation(
-                candidate=mstr_object,
-                accepted=False,
-                filtered_by_folder_path=f"{mstr_object.name} ({folder_path})",
+        except MicroStrategyAPIError as error:
+            with self._connection_lock:
+                self._failed_connection_keys.add(key)
+            self.report.report_warehouse_lineage_api_failure()
+            self.report.warning(
+                title="Failed to Fetch Datasource Connection",
+                message=(
+                    "Continuing without connection-level database/schema "
+                    "context; warehouse lineage may be less precise."
+                ),
+                context=f"project_id={project_id}, connection_id={connection_id}",
+                exc=error,
             )
-        if self._is_personal_object(project.id, mstr_object):
-            return _CandidateEvaluation(
-                candidate=mstr_object,
-                accepted=False,
-                unresolved_folder_path=unresolved,
-                personal_folder=True,
-            )
-        if remote_check is not None and not remote_check(mstr_object):
-            return _CandidateEvaluation(
-                candidate=mstr_object,
-                accepted=False,
-                unresolved_folder_path=unresolved,
-            )
-        return _CandidateEvaluation(
-            candidate=mstr_object,
-            accepted=True,
-            unresolved_folder_path=unresolved,
-        )
+            return None
 
-    def _evaluate_candidates_parallel(
+    def _allowed_candidates(
         self,
         project: Project,
         candidates: Iterable[MicroStrategyObject],
@@ -1335,37 +1405,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         name_pattern: AllowDenyPattern,
         on_pattern_skip: Callable[[str], None],
         on_folder_skip: Callable[[str], None],
-        remote_check: Optional[Callable[[MicroStrategyObject], bool]] = None,
     ) -> Iterator[MicroStrategyObject]:
-        with ordered_parallel_map(
-            lambda item: self._evaluate_candidate(
-                project, item, name_pattern, remote_check=remote_check
-            ),
-            candidates,
-            max_workers=self.config.max_workers,
-        ) as outcomes:
-            for outcome in outcomes:
-                decision = outcome.unwrap()
-                mstr_object = decision.candidate
-                if decision.filtered_by_pattern:
-                    on_pattern_skip(mstr_object.name)
-                    continue
-                if decision.unresolved_folder_path:
-                    self._record_unresolved_folder_path(project.id, mstr_object)
-                if decision.filtered_by_folder_path is not None:
-                    on_folder_skip(decision.filtered_by_folder_path)
-                    continue
-                if decision.personal_folder:
-                    self.report.report_personal_folder_object_skipped(mstr_object.name)
-                    logger.debug(
-                        "Skipping %r (%s) in project %s: filed under a personal folder",
-                        mstr_object.name,
-                        mstr_object.id,
-                        project.id,
-                    )
-                    continue
-                if decision.accepted:
-                    yield mstr_object
+        for mstr_object in candidates:
+            if not name_pattern.allowed(mstr_object.name):
+                on_pattern_skip(mstr_object.name)
+                continue
+            if self._skip_by_folder_path(project, mstr_object, on_folder_skip):
+                continue
+            if self._skip_personal_object(project.id, mstr_object):
+                continue
+            yield mstr_object
 
     def _record_unresolved_folder_path(
         self, project_id: str, mstr_object: MicroStrategyObject
@@ -1399,7 +1448,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             return
         # Decide every change first so a per_report dataset's dashboards read together.
-        self._dashboard_candidates = {
+        self._changes.candidates = {
             normalize_object_id(dashboard_object.id): dashboard_object
             for dashboard_object in candidates
         }
@@ -1407,9 +1456,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             dashboard_id: self._object_state.previous_dashboard(
                 project.id, dashboard_object.id
             )
-            for dashboard_id, dashboard_object in self._dashboard_candidates.items()
+            for dashboard_id, dashboard_object in self._changes.candidates.items()
         }
-        decisions: Dict[str, ChangeCheckResult] = {}
+        unchanged: Set[str] = set()
         with ordered_parallel_map(
             lambda item: self._evaluate_object(
                 project,
@@ -1418,27 +1467,23 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 self.mapper.dashboard_urn,
                 DashboardInfoClass,
             ),
-            list(self._dashboard_candidates.values()),
+            list(self._changes.candidates.values()),
             max_workers=self.config.max_workers,
         ) as check_outcomes:
             for check_outcome in check_outcomes:
-                dashboard_id = normalize_object_id(check_outcome.item.id)
-                result = check_outcome.unwrap()
-                self._note_change_check(result.failure)
-                decisions[dashboard_id] = result
-        to_read = {
-            dashboard_id
-            for dashboard_id, decision in decisions.items()
-            if not decision.unchanged
-        }
-        if self.config.per_report:
-            self._report_plan = self._start_report_plan(
-                project.id, list(self._dashboard_candidates), decisions
+                if check_outcome.unwrap():
+                    unchanged.add(normalize_object_id(check_outcome.item.id))
+        to_read = set(self._changes.candidates) - unchanged
+        fingerprinter = self._changes.fingerprinter
+        if self.config.per_report and fingerprinter is not None:
+            plan = self._start_report_plan(
+                project.id, fingerprinter, list(self._changes.candidates), unchanged
             )
-            to_read |= self._report_plan.dashboards_to_read()
+            self._changes.report_plan = plan
+            to_read |= plan.dashboards_to_read()
         dashboards_to_read = [
             dashboard_object
-            for dashboard_id, dashboard_object in self._dashboard_candidates.items()
+            for dashboard_id, dashboard_object in self._changes.candidates.items()
             if dashboard_id in to_read or previous_checkpoints[dashboard_id] is None
         ]
         with ordered_parallel_map(
@@ -1447,7 +1492,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             max_workers=self.config.max_workers,
         ) as outcomes:
             outcome_iter = iter(outcomes)
-            for dashboard_id, dashboard_object in self._dashboard_candidates.items():
+            for dashboard_id, dashboard_object in self._changes.candidates.items():
                 previous = previous_checkpoints[dashboard_id]
                 if dashboard_id in to_read or previous is None:
                     yield from self._consume_dashboard_with_boundary(
@@ -1458,14 +1503,18 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     )
                     continue
                 self._keep_dashboard(
-                    project.id, dashboard_object.id, previous, linked_report_ids
+                    project.id,
+                    dashboard_object.id,
+                    previous,
+                    linked_report_ids,
+                    unchanged=True,
                 )
         yield from self._read_dashboards_of_changed_reports(
             project, lineage_context, linked_report_ids
         )
 
     def _allowed_dashboards(self, project: Project) -> Iterable[MicroStrategyObject]:
-        return self._evaluate_candidates_parallel(
+        return self._allowed_candidates(
             project,
             self.client.search_dashboards(project.id),
             name_pattern=self.config.dashboard_pattern,
@@ -1496,30 +1545,29 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _consume_dashboard_with_boundary(
         self,
         project: Project,
-        outcome: TaskOutcome[MicroStrategyObject, _PrefetchedDashboard],
+        outcome: "TaskOutcome[MicroStrategyObject, _PrefetchedDashboard]",
         lineage_context: "_LazyProjectLineage",
         linked_report_ids: Optional[Set[str]],
     ) -> Iterable[MetadataWorkUnit]:
         project_id = project.id
         dashboard_object = outcome.item
-        self._read_dashboards.add(normalize_object_id(dashboard_object.id))
-        # Progress before the expensive per-dashboard work so the log never goes silent.
+        self._changes.read_dashboards.add(normalize_object_id(dashboard_object.id))
+        # Logged as each dashboard is emitted, so the log never goes silent.
         logger.info(
             "Processing dashboard %r (%s) in project %s",
             dashboard_object.name,
             dashboard_object.id,
             project_id,
         )
-        checkpoint = ObjectCheckpoint() if self._records_checkpoints() else None
+        checkpoint = self._new_draft()
         try:
             yield from _recording_urns(
-                self._process_dashboard_object(
+                self._consume_prefetched_dashboard(
                     project,
-                    dashboard_object,
+                    outcome,
                     lineage_context,
                     linked_report_ids,
                     checkpoint,
-                    prefetched_outcome=outcome,
                 ),
                 checkpoint,
             )
@@ -1542,27 +1590,28 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if checkpoint is not None:
                 checkpoint.outcome = MicroStrategyReadOutcome.FAILED
         finally:
-            self._release_model_document(project_id, dashboard_object.id)
             self._log_dashboard_progress()
         if checkpoint is None:
             return
-        previous = self._object_state.previous_dashboard(
-            project_id, dashboard_object.id
-        )
+        dashboard_id = normalize_object_id(dashboard_object.id)
         if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
-            if previous is not None:
-                self._keep_dashboard(
-                    project_id, dashboard_object.id, previous, linked_report_ids
-                )
-            return
-        if checkpoint.outcome == MicroStrategyReadOutcome.INCOMPLETE:
-            self._keep_previous_urns(checkpoint, previous)
-        checkpoint.urns = self._tracked_urns(checkpoint.urns)
-        self._object_state.record_dashboard(project_id, dashboard_object.id, checkpoint)
-        if checkpoint.fingerprint is not None:
-            self._dashboard_fingerprints[normalize_object_id(dashboard_object.id)] = (
-                checkpoint.fingerprint
-            )
+            self._changes.failed_dashboards.add(dashboard_id)
+        recorded = self._finish_read(
+            checkpoint,
+            self._object_state.previous_dashboard(project_id, dashboard_object.id),
+            lambda previous: self._keep_dashboard(
+                project_id,
+                dashboard_object.id,
+                previous,
+                linked_report_ids,
+                unchanged=False,
+            ),
+            lambda draft: self._object_state.record_dashboard(
+                project_id, dashboard_object.id, draft.to_object_checkpoint()
+            ),
+        )
+        if recorded and checkpoint.fingerprint is not None:
+            self._changes.dashboard_fingerprints[dashboard_id] = checkpoint.fingerprint
 
     def _log_dashboard_progress(self) -> None:
         self._dashboards_processed += 1
@@ -1644,9 +1693,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             return PredefinedFolderResolution(labels=labels, hidden_ids=hidden_ids)
 
-        return self._predefined_folder_flight.get_or_load(
-            project_id, self._predefined_folder_cache, self._cache_lock, fetch
-        )
+        with self._folder_lock:
+            cached = self._predefined_folder_cache.get(project_id)
+            if cached is None:
+                cached = fetch()
+                self._predefined_folder_cache[project_id] = cached
+            return cached
 
     def _personal_folders(self, project_id: str) -> PersonalFolderResolution:
         """How to recognise personal (per-user profile) content in a project,
@@ -1714,9 +1766,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 profiles_root_resolved=bool(profiles_root_ids),
             )
 
-        return self._personal_folder_flight.get_or_load(
-            project_id, self._personal_folder_cache, self._cache_lock, fetch
-        )
+        with self._folder_lock:
+            cached = self._personal_folder_cache.get(project_id)
+            if cached is None:
+                cached = fetch()
+                self._personal_folder_cache[project_id] = cached
+            return cached
 
     def _profiles_root_ids(self, project_id: str, profile_folder_id: str) -> Set[str]:
         """The Profiles system folder: the immediate parent of the principal's
@@ -1810,13 +1865,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 _report_dataset_key(project_id, dataset_id)
             )
 
-    def _report_lineage_resolved(self, project_id: str, dataset_id: str) -> bool:
-        # A parsed SQL view means this report is not executed again.
-        entry = self._report_dataset_entry(project_id, dataset_id)
-        return entry is not None and entry.lineage_resolved
-
     def _shared_report_dataset(
-        self, project_id: str, dataset: DatasetObject
+        self,
+        project_id: str,
+        dashboard_object: MicroStrategyObject,
+        dataset: DatasetObject,
     ) -> DatasetObject:
         # Later dashboards share the first one's instance, so enrichment accumulates once.
         cache_key = _report_dataset_key(project_id, dataset.id)
@@ -1830,6 +1883,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # Set before the dashboard's charts are emitted, so a dashboard that fails
             # part-way cannot leave charts pointing at a dataset that is never emitted.
             entry.referenced_by_dashboard = True
+            entry.bound_dashboard_ids.add(normalize_object_id(dashboard_object.id))
             return entry.dataset
 
     def _record_report_dataset_dashboard(
@@ -1936,7 +1990,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         # Once, after both passes, so the entity has everything the run learned.
         predefined_folders = self._predefined_folders(project_id)
-        plan = self._report_plan
+        plan = self._changes.report_plan
+        settled: Set[str] = set()
         with self._cache_lock:
             project_keys = [
                 key for key in self._report_datasets if key.project_id == project_id
@@ -1948,14 +2003,24 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 and (plan is None or plan.emits(key.report_id))
                 and self._report_datasets[key].report_object is None
             ]
-        if len(missing_dataset_ids) > 1 and self.config.max_workers > 1:
+        # Without a session, lookups would only fail again.
+        if (
+            not cached_only
+            and len(missing_dataset_ids) > 1
+            and self.config.max_workers > 1
+        ):
             with ordered_parallel_map(
                 lambda dataset_id: self._dataset_object_info(project_id, dataset_id),
                 missing_dataset_ids,
                 max_workers=self.config.max_workers,
             ) as outcomes:
                 for outcome in outcomes:
-                    outcome.unwrap()
+                    # Only warms the cache: each dataset is read again below
+                    # inside its own error boundary.
+                    if isinstance(outcome, TaskFailure) and isinstance(
+                        outcome.error, (MicroStrategyAuthError, ConfigurationError)
+                    ):
+                        outcome.unwrap()
         for cache_key in project_keys:
             with self._cache_lock:
                 entry = self._report_datasets.pop(cache_key)
@@ -1963,19 +2028,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 continue
             if plan is not None and not plan.emits(cache_key.report_id):
                 continue
+            settled.add(cache_key.report_id)
             if plan is not None:
-                entry = self._order_by_search(entry)
-            checkpoint = (
-                ReportDatasetCheckpoint(
-                    dashboard_ids=[
-                        normalize_object_id(dashboard_id)
-                        for dashboard_id in entry.dashboard_ids
-                    ],
-                    from_report_pass=entry.from_report_pass,
-                )
-                if self._records_checkpoints()
-                else None
-            )
+                self._order_by_search(entry)
+            checkpoint = self._new_draft()
+            if checkpoint is not None:
+                checkpoint.dashboard_ids = [
+                    normalize_object_id(dashboard_id)
+                    for dashboard_id in entry.dashboard_ids
+                ]
+                checkpoint.from_report_pass = entry.from_report_pass
             workunits = self._build_report_dataset_workunits(
                 project_id, entry, predefined_folders, checkpoint, cached_only
             )
@@ -1984,7 +2046,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     project_id, entry.dataset.id
                 )
                 if checkpoint is not None and previous is not None:
-                    self._keep_report_dataset(project_id, entry.dataset.id, previous)
+                    self._keep_report_dataset(
+                        project_id, entry.dataset.id, _without_fingerprint(previous)
+                    )
                 continue
             self.report.report_report_dataset_emitted()
             usage_target = RecordedUsageTarget(
@@ -1992,31 +2056,47 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 kind=UsageTargetKind.DATASET,
                 urn=self.lineage.report_dataset_urn(project_id, entry.dataset),
             )
-            self._register_recorded_target(usage_target)
+            self._register_usage_target(
+                usage_target.object_id, usage_target.kind, usage_target.urn
+            )
             yield from workunits
             if checkpoint is not None:
                 checkpoint.usage_targets = [usage_target]
                 checkpoint.urns = self._tracked_urns(checkpoint.urns)
                 self._object_state.record_report_dataset(
-                    project_id, entry.dataset.id, checkpoint
+                    project_id,
+                    entry.dataset.id,
+                    checkpoint.to_report_dataset_checkpoint(),
                 )
-        if plan is not None:
-            for report_id, previous in plan.kept_reports().items():
-                self._keep_report_dataset(project_id, report_id, previous)
-                self.report.report_report_dataset_skipped_unchanged()
+        self._keep_unemitted_report_datasets(project_id, plan, settled)
 
-    def _keep_report_dataset(
-        self, project_id: str, report_id: str, previous: ReportDatasetCheckpoint
+    def _keep_unemitted_report_datasets(
+        self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
     ) -> None:
-        self._keep_entities(previous.urns, previous.usage_targets)
-        self._object_state.record_report_dataset(project_id, report_id, previous)
+        unchanged = plan.kept_reports() if plan is not None else {}
+        for report_id, previous in unchanged.items():
+            self._keep_report_dataset(project_id, report_id, previous)
+            self.report.report_report_dataset_skipped_unchanged()
+        # A dashboard that failed to read may have been a dataset's only embedder.
+        failed = self._changes.failed_dashboards
+        for report_id, previous in self._object_state.previous_report_datasets(
+            project_id
+        ).items():
+            if (
+                report_id not in settled
+                and report_id not in unchanged
+                and failed.intersection(previous.dashboard_ids)
+            ):
+                self._keep_report_dataset(
+                    project_id, report_id, _without_fingerprint(previous)
+                )
 
     def _build_report_dataset_workunits(
         self,
         project_id: str,
         entry: "_ReportDatasetEntry",
         predefined_folders: PredefinedFolderResolution,
-        checkpoint: Optional[ReportDatasetCheckpoint],
+        checkpoint: Optional[CheckpointDraft],
         cached_only: bool,
     ) -> Optional[List[MetadataWorkUnit]]:
         # Built whole so a failure part-way emits nothing for this report.
@@ -2053,16 +2133,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project_id: str,
         entry: "_ReportDatasetEntry",
         predefined_folders: PredefinedFolderResolution,
-        checkpoint: Optional[ReportDatasetCheckpoint],
+        checkpoint: Optional[CheckpointDraft],
         cached_only: bool,
     ) -> Iterable[MetadataWorkUnit]:
         dataset = entry.dataset
         dataset_object = entry.report_object
         if dataset_object is None and cached_only:
             # The session is gone, so a lookup would only fail again.
-            dataset_object = self._report_object_cache.get(
-                object_cache_key(project_id, dataset.id)
-            )
+            cached = self._type3_objects.get(object_cache_key(project_id, dataset.id))
+            if not isinstance(cached, Unset):
+                dataset_object = cached.report_object
         elif dataset_object is None:
             dataset_object = self._dataset_object_info(project_id, dataset.id)
         fallback_key = (
@@ -2077,22 +2157,22 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         if checkpoint is not None:
             # No fingerprint once the session is gone, so the next run reads it again.
-            if cached_only or self._report_dataset_incomplete(entry):
-                self._keep_previous_urns(
-                    checkpoint,
-                    self._object_state.previous_report_dataset(project_id, dataset.id),
-                )
-            elif self._skips_unchanged():
-                checkpoint.fingerprint = (
-                    self._change_detector.report_dataset_fingerprint(
-                        project_id,
-                        self._dataset_object_info(project_id, dataset.id),
-                        {
-                            dashboard_id: self._dashboard_fingerprints.get(dashboard_id)
-                            for dashboard_id in checkpoint.dashboard_ids
-                        },
-                        entry.from_report_pass,
-                    )
+            previous = self._object_state.previous_report_dataset(
+                project_id, dataset.id
+            )
+            fingerprinter = self._changes.fingerprinter
+            if cached_only or self._report_dataset_incomplete(entry, previous):
+                self._keep_previous_urns(checkpoint, previous)
+            elif self._skips_unchanged() and fingerprinter is not None:
+                checkpoint.fingerprint = fingerprinter.report_dataset_fingerprint(
+                    self._fingerprint_object_info(project_id, dataset.id),
+                    {
+                        dashboard_id: self._changes.dashboard_fingerprints.get(
+                            dashboard_id
+                        )
+                        for dashboard_id in checkpoint.dashboard_ids
+                    },
+                    entry.from_report_pass,
                 )
         yield from _recording_urns(
             self.mapper.gen_report_dataset_workunits(
@@ -2102,18 +2182,33 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 dataset_object=dataset_object,
                 dashboard_ids=entry.dashboard_ids,
                 report_definition=entry.report_definition,
-                fingerprint=_checkpoint_fingerprint(checkpoint),
+                fingerprint=checkpoint.fingerprint if checkpoint is not None else None,
             ),
             checkpoint,
         )
 
-    def _report_dataset_incomplete(self, entry: "_ReportDatasetEntry") -> bool:
+    def _report_dataset_incomplete(
+        self,
+        entry: "_ReportDatasetEntry",
+        previous: Optional[ReportDatasetCheckpoint],
+    ) -> bool:
         # A dashboard read that missed lineage also missed it for the shared dataset.
-        return entry.incomplete or (
-            self._skips_unchanged()
-            and any(
-                normalize_object_id(dashboard_id) not in self._dashboard_fingerprints
-                for dashboard_id in entry.dashboard_ids
+        changes = self._changes
+        failed_dashboards = changes.failed_dashboards
+        embedders = set(entry.bound_dashboard_ids)
+        if previous is not None:
+            embedders.update(previous.dashboard_ids)
+        return (
+            entry.incomplete
+            or normalize_object_id(entry.dataset.id) in changes.failed_reports
+            or bool(failed_dashboards.intersection(embedders))
+            or (
+                self._skips_unchanged()
+                and any(
+                    normalize_object_id(dashboard_id)
+                    not in changes.dashboard_fingerprints
+                    for dashboard_id in entry.dashboard_ids
+                )
             )
         )
 
@@ -2123,7 +2218,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         dataset_object: Optional[MicroStrategyObject],
         fallback_key: ProjectKey,
         predefined_folders: Optional[PredefinedFolderResolution],
-        checkpoint: OptionalCheckpoint = None,
+        checkpoint: Optional[CheckpointDraft] = None,
     ) -> Generator[MetadataWorkUnit, None, ProjectKey]:
         folder_object = self._folder_object(project_id, dataset_object)
         if folder_object is not None:
@@ -2172,9 +2267,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> _PrefetchedDashboard:
         project_id = project.id
         dossier_sql_rows: Optional[List[Dict[str, object]]] = None
-        skipped_report_sql_keys: Set[str] = set()
+        sql_view_attempted = False
+        skipped_report_sql_keys: FrozenSet[str] = frozenset()
         # The checkpoint belongs to the consumer, so the read outcome travels back.
-        read = ObjectCheckpoint()
+        read = CheckpointDraft()
+        executions = _PrefetchExecutions()
+        self._prefetch_execution_slot.active = executions
         _ = lineage_context.model_lineage_index
         try:
             dashboard = self._get_dashboard_definition(
@@ -2197,6 +2295,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                                 )
                             )
                     else:
+                        sql_view_attempted = True
                         dossier_sql_rows = self._fetch_dossier_sql_view_rows(
                             project_id, dashboard_object, dashboard.id
                         )
@@ -2239,22 +2338,26 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     for dataset in dashboard.datasets:
                         self._dataset_object_info(project_id, dataset.id)
         finally:
+            self._prefetch_execution_slot.active = None
             self._release_dashboard_instance(project_id, dashboard_object)
         return _PrefetchedDashboard(
             dashboard_object=dashboard_object,
             dashboard=dashboard,
+            model_document=self._read_model_document(project_id, dashboard_object.id),
             dossier_sql_rows=dossier_sql_rows,
+            sql_view_attempted=sql_view_attempted,
             skipped_report_sql_keys=skipped_report_sql_keys,
+            dashboard_execution=executions.dashboard_execution,
             incomplete=read.outcome != MicroStrategyReadOutcome.COMPLETE,
         )
 
     def _consume_prefetched_dashboard(
         self,
         project: Project,
-        outcome: TaskOutcome[MicroStrategyObject, _PrefetchedDashboard],
+        outcome: "TaskOutcome[MicroStrategyObject, _PrefetchedDashboard]",
         lineage_context: "_LazyProjectLineage",
         linked_report_ids: Optional[Set[str]] = None,
-        checkpoint: Optional[ObjectCheckpoint] = None,
+        checkpoint: Optional[CheckpointDraft] = None,
     ) -> Iterable[MetadataWorkUnit]:
         project_id = project.id
         dashboard_object = outcome.item
@@ -2267,6 +2370,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         model_lineage_index = lineage_context.model_lineage_index
         prefetched = outcome.unwrap()
+        self._record_execution_outcome(project_id, prefetched.dashboard_execution)
+        if not isinstance(prefetched.model_document, Unset):
+            self._model_document_slot.key = object_cache_key(
+                project_id, dashboard_object.id
+            )
+            self._model_document_slot.value = prefetched.model_document
         dashboard = prefetched.dashboard
         if dashboard is None:
             if checkpoint is not None:
@@ -2277,7 +2386,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if self.config.per_report:
             bound_datasets: List[DatasetObject] = []
             for dataset in dashboard.datasets:
-                bound = self._shared_report_dataset(project_id, dataset)
+                bound = self._shared_report_dataset(
+                    project_id, dashboard_object, dataset
+                )
                 if bound is not dataset and dataset.metric_enrichments:
                     bound.metric_enrichments.update(dataset.metric_enrichments)
                 bound_datasets.append(bound)
@@ -2293,13 +2404,32 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         lineage_context.warehouse_context,
                         skipped_keys=prefetched.skipped_report_sql_keys,
                     )
+            elif not prefetched.sql_view_attempted:
+                # The prefetch saw the datasets before binding; a shared
+                # per_report dataset can bring an earlier dossier's source
+                # warehouse, so the SQL view is only known to be needed here.
+                try:
+                    complete = self._enrich_warehouse_lineage(
+                        project_id,
+                        dashboard_object,
+                        dashboard,
+                        lineage_context.warehouse_context,
+                    )
+                finally:
+                    self._release_dashboard_instance(project_id, dashboard_object)
             elif prefetched.dossier_sql_rows is not None:
+                entries = {
+                    normalize_object_id(dataset.id): self._report_dataset_entry(
+                        project_id, dataset.id
+                    )
+                    for dataset in dashboard.datasets
+                }
                 complete = self._attach_dataset_warehouse_upstreams(
                     prefetched.dossier_sql_rows,
                     dashboard,
                     lineage_context.warehouse_context,
+                    entries,
                     project_id,
-                    self._dashboard_dataset_entries(project_id, dashboard),
                 )
             else:
                 complete = False
@@ -2308,14 +2438,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
         if model_lineage_index:
             self.mapper.attach_model_lineage(dashboard, model_lineage_index)
-            if lineage_context.model_lineage_degraded:
-                _mark_incomplete(checkpoint)
         if self.config.extract_derived_metrics:
             self.mapper.attach_derived_metrics(dashboard)
             self._enrich_report_derived_metrics(project_id, dashboard)
             self._enrich_document_derived_metrics(
                 project_id, dashboard_object, dashboard
             )
+        if lineage_context.lineage_degraded or self._dashboard_failed_transiently(
+            project_id, dashboard
+        ):
+            _mark_incomplete(checkpoint)
         report_dependency_ids = [
             dependency.id
             for dependency in dashboard.dependencies
@@ -2331,7 +2463,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             kind=UsageTargetKind.DASHBOARD,
             urn=self.mapper.dashboard_urn(project_id, dashboard_object.id),
         )
-        self._register_recorded_target(usage_target)
+        self._register_usage_target(
+            usage_target.object_id, usage_target.kind, usage_target.urn
+        )
         if checkpoint is not None:
             dependency_ids = _unique_object_ids(
                 [dataset.id for dataset in dashboard.datasets] + report_dependency_ids
@@ -2358,45 +2492,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dashboard_object, dashboard
             )
 
-    def _process_dashboard_object(
-        self,
-        project: Project,
-        dashboard_object: MicroStrategyObject,
-        lineage_context: "_LazyProjectLineage",
-        linked_report_ids: Optional[Set[str]] = None,
-        checkpoint: Optional[ObjectCheckpoint] = None,
-        *,
-        prefetched_outcome: Optional[
-            TaskOutcome[MicroStrategyObject, _PrefetchedDashboard]
-        ] = None,
-    ) -> Iterable[MetadataWorkUnit]:
-        if prefetched_outcome is not None:
-            yield from self._consume_prefetched_dashboard(
-                project,
-                prefetched_outcome,
-                lineage_context,
-                linked_report_ids,
-                checkpoint=checkpoint,
-            )
-            return
-        try:
-            outcome = TaskOutcome.model_construct(
-                item=dashboard_object,
-                value=self._prefetch_dashboard(
-                    project, dashboard_object, lineage_context
-                ),
-                error=None,
-            )
-            yield from self._consume_prefetched_dashboard(
-                project,
-                outcome,
-                lineage_context,
-                linked_report_ids,
-                checkpoint=checkpoint,
-            )
-        finally:
-            self._release_model_document(project.id, dashboard_object.id)
-
     def _dataset_object_info(
         self,
         project_id: str,
@@ -2410,9 +2505,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return self._report_object(
             project_id,
             dataset_id,
-            self._failed_dataset_object_keys,
+            ReportObjectLookupKind.DATASET,
             lambda: self._fetch_dataset_object(project_id, dataset_id),
         )
+
+    def _fingerprint_object_info(
+        self, project_id: str, object_id: str
+    ) -> Optional[MicroStrategyObject]:
+        return self._fingerprint_objects.get_or_load(
+            object_cache_key(project_id, object_id),
+            lambda: _ReportObjectLookup.from_fetch(
+                ReportObjectLookupKind.DATASET,
+                self._fetch_dataset_object(project_id, object_id),
+            ),
+        ).report_object
 
     def _fetch_dataset_object(
         self, project_id: str, dataset_id: str
@@ -2442,6 +2548,27 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if dataset_object is None:
                 self.report.report_dataset_object_lookup_failure()
         return dataset_object
+
+    def _note_failure(
+        self, project_id: str, object_id: str, *errors: Optional[Exception]
+    ) -> None:
+        if any(_is_transient_failure(error) for error in errors):
+            self._transient_failure_keys.add(object_cache_key(project_id, object_id))
+
+    def _failed_transiently(self, project_id: str, object_ids: Iterable[str]) -> bool:
+        # Membership checks only: other workers add keys concurrently.
+        return any(
+            object_cache_key(project_id, object_id) in self._transient_failure_keys
+            for object_id in object_ids
+        )
+
+    def _dashboard_failed_transiently(
+        self, project_id: str, dashboard: DashboardDefinition
+    ) -> bool:
+        object_ids = [dashboard.id]
+        for dataset in dashboard.datasets:
+            object_ids.extend(_enrichment_ids(dataset))
+        return self._failed_transiently(project_id, object_ids)
 
     def _enrich_report_derived_metrics(
         self,
@@ -2514,7 +2641,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         it carries expressions; the v2 definition (GET /api/v2/reports/{id})
         is the fallback and may name derived metrics without a formula. None
         means both failed (counted in report_definition_failures)."""
-        return self._report_derived_metric_cache.get_or_load(
+        return self._report_derived_metrics.get_or_load(
             object_cache_key(project_id, report_id),
             lambda: self._fetch_report_derived_metric_definitions(
                 project_id, report_id
@@ -2575,6 +2702,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         result: Optional[List[ReportDerivedMetric]] = definitions
         if model_error is not None and v2_error is not None:
             result = None
+            self._note_failure(project_id, report_id, model_error, v2_error)
             self.report.report_report_definition_failure()
             self.report.warning(
                 title="Report definition unavailable for derived metrics",
@@ -2594,7 +2722,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _report_v2_payload(self, project_id: str, report_id: str) -> Dict[str, object]:
         # Failures are not cached; each caller reports them its own way.
-        return self._report_v2_payload_cache.get_or_load(
+        return self._report_v2_payloads.get_or_load(
             object_cache_key(project_id, report_id),
             lambda: self.client.get_report_definition(project_id, report_id),
         )
@@ -2715,7 +2843,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 linked_report_ids,
             )
             return
-        allowed_reports = self._evaluate_candidates_parallel(
+        allowed_reports = self._allowed_candidates(
             project,
             self._searched_reports(project_id),
             name_pattern=self.config.report_pattern,
@@ -2734,9 +2862,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _remember_searched_report(
         self, project_id: str, report_object: MicroStrategyObject
     ) -> None:
-        # A search result carries what an object lookup returns, so it also covers a failed one.
-        self._report_object_cache.put(
-            object_cache_key(project_id, report_object.id), report_object
+        # A search result carries what an object lookup returns, so it replaces a failed one.
+        self._type3_objects.put(
+            object_cache_key(project_id, report_object.id),
+            _ReportObjectLookup(report_object=report_object),
         )
 
     def _process_linked_reports(
@@ -2750,18 +2879,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # Dashboard-linked reports are fetched directly by id: enumerating the library
         # to find a handful means paginating tens of thousands of objects (minutes per
         # project) and was the largest exposure window to mid-run session loss.
+        # Looked up on this thread: most were already cached by the dashboard
+        # pass, and a pool here would run alongside the prefetch pool.
         def iter_linked_objects() -> Iterator[MicroStrategyObject]:
-            with ordered_parallel_map(
-                lambda report_id: self._linked_report_object(project_id, report_id),
-                sorted(linked_report_ids),
-                max_workers=self.config.max_workers,
-            ) as outcomes:
-                for outcome in outcomes:
-                    report_object = outcome.unwrap()
-                    if report_object is not None:
-                        yield report_object
+            for report_id in sorted(linked_report_ids):
+                report_object = self._linked_report_object(project_id, report_id)
+                if report_object is not None:
+                    yield report_object
 
-        allowed_reports = self._evaluate_candidates_parallel(
+        allowed_reports = self._allowed_candidates(
             project,
             iter_linked_objects(),
             name_pattern=self.config.report_pattern,
@@ -2779,11 +2905,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         lineage_context: "_LazyProjectLineage",
     ) -> Iterable[MetadataWorkUnit]:
         def iter_reports_to_process() -> Iterator[MicroStrategyObject]:
+            plan = self._changes.report_plan
             for report_object in report_objects:
-                if self._report_plan is not None and not (
-                    self._report_plan.read_in_report_pass(
-                        normalize_object_id(report_object.id)
-                    )
+                if plan is not None and not plan.read_in_report_pass(
+                    normalize_object_id(report_object.id)
                 ):
                     continue
                 yield report_object
@@ -2809,10 +2934,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> bool:
         if self.config.extract_metric_expressions:
             self._enrich_dataset_metric_expressions(project_id, dataset)
-        with self._cache_lock:
-            shared = self._report_datasets.get(
-                _report_dataset_key(project_id, report_id)
-            )
+        shared = self._report_dataset_entry(project_id, report_id)
         warehouse_context = self._dataset_warehouse_context(
             project_id,
             shared.dataset if shared is not None else dataset,
@@ -2822,13 +2944,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if (
             self.config.extract_report_sql_lineage
             and warehouse_context
-            and not self._report_lineage_resolved(project_id, report_id)
+            and not (shared is not None and shared.lineage_resolved)
         ):
-            sql_fetch_skipped = self._prefetch_report_sql(
-                project_id,
-                report_id,
-                context=f"project_id={project_id}, report_id={report_id}",
-            ).skipped
+            sql_fetch_skipped = (
+                self._prefetch_report_sql(
+                    project_id,
+                    report_id,
+                    context=f"project_id={project_id}, report_id={report_id}",
+                )
+                is None
+            )
         _ = lineage_context.model_lineage_index
         return sql_fetch_skipped
 
@@ -2839,29 +2964,29 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         lineage_context: "_LazyProjectLineage",
     ) -> _PrefetchedReport:
         project_id = project.id
-        change_check: Optional[ChangeCheckResult] = None
         if not self.config.per_report and self._skips_unchanged():
             previous = self._object_state.previous_report(project_id, report_object.id)
-            change_check = self._evaluate_object(
+            if previous is not None and self._evaluate_object(
                 project, report_object, previous, self.mapper.report_urn, ChartInfoClass
-            )
-            if change_check.unchanged and previous is not None:
-                return _PrefetchedReport(
-                    report_object=report_object,
-                    change_check=change_check,
-                )
+            ):
+                return _PrefetchedReport(report_object=report_object, unchanged=True)
 
         report_definition = self._fetch_report_definition(project_id, report_object)
         if self.config.per_report:
-            available_objects = (
-                report_definition.available_objects if report_definition else {}
-            )
             preview_dataset = DatasetObject.from_available_objects(
-                report_object.id, report_object.name, None, available_objects
+                report_object.id,
+                report_object.name,
+                None,
+                report_definition.available_objects if report_definition else {},
             )
             sql_fetch_skipped = self._prefetch_report_dataset_enrichment(
                 project_id, report_object.id, preview_dataset, lineage_context
             )
+            if (
+                self.config.extract_derived_metrics
+                and (report_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
+            ):
+                self._report_derived_metric_definitions(project_id, report_object.id)
             return _PrefetchedReport(
                 report_object=report_object,
                 report_definition=report_definition,
@@ -2869,11 +2994,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 sql_fetch_skipped=sql_fetch_skipped,
             )
 
-        effective_definition = report_definition or ReportDefinition.from_search_result(
-            report_object
-        )
         source_dataset = self._report_source_dataset(
-            report_object, effective_definition
+            report_object,
+            report_definition or ReportDefinition.from_search_result(report_object),
         )
         dataset_object: Optional[MicroStrategyObject] = None
         sql_fetch_skipped = False
@@ -2881,13 +3004,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             sql_fetch_skipped = self._prefetch_report_dataset_enrichment(
                 project_id, report_object.id, source_dataset, lineage_context
             )
-            if effective_definition.source_id:
+            # A report without a source id gets a placeholder dataset id, which
+            # names no catalog object to look up.
+            if report_definition and report_definition.source_id:
                 dataset_object = self._dataset_object_info(
-                    project_id, effective_definition.source_id
+                    project_id, report_definition.source_id
                 )
         return _PrefetchedReport(
             report_object=report_object,
-            change_check=change_check,
             report_definition=report_definition,
             source_dataset=source_dataset,
             dataset_object=dataset_object,
@@ -2897,38 +3021,34 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _consume_prefetched_report_with_boundary(
         self,
         project: Project,
-        outcome: TaskOutcome[MicroStrategyObject, _PrefetchedReport],
+        outcome: "TaskOutcome[MicroStrategyObject, _PrefetchedReport]",
         lineage_context: "_LazyProjectLineage",
     ) -> Iterable[MetadataWorkUnit]:
         project_id = project.id
         report_object = outcome.item
-        # Progress before the expensive per-report work so the log never goes silent.
         logger.info(
             "Processing report %r (%s) in project %s",
             report_object.name,
             report_object.id,
             project_id,
         )
-        checkpoint: Optional[ObjectCheckpoint] = None
+        checkpoint: Optional[CheckpointDraft] = None
         if not self.config.per_report:
             self._register_usage_target(
                 report_object.id,
                 UsageTargetKind.CHART,
                 self.mapper.report_urn(project_id, report_object.id),
             )
-            if self._records_checkpoints():
-                checkpoint = ObjectCheckpoint()
+            checkpoint = self._new_draft()
         try:
             prefetched = outcome.unwrap()
-            if prefetched.change_check is not None:
-                self._note_change_check(prefetched.change_check.failure)
-                previous_report = self._object_state.previous_report(
-                    project_id, report_object.id
-                )
-                if prefetched.change_check.unchanged and previous_report is not None:
-                    self._keep_report(project_id, report_object.id, previous_report)
-                    self.report.report_report_skipped_unchanged()
-                    return
+            previous_report = self._object_state.previous_report(
+                project_id, report_object.id
+            )
+            if prefetched.unchanged and previous_report is not None:
+                self._keep_report(project_id, report_object.id, previous_report)
+                self.report.report_report_skipped_unchanged()
+                return
             yield from _recording_urns(
                 self._emit_prefetched_report_object(
                     project,
@@ -2960,30 +3080,46 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             if checkpoint is not None:
                 checkpoint.outcome = MicroStrategyReadOutcome.FAILED
+            elif self.config.per_report:
+                self._keep_failed_report_dataset(project_id, report_object.id)
         if checkpoint is None:
             return
-        previous = self._object_state.previous_report(project_id, report_object.id)
-        if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
-            if previous is not None:
-                self._keep_report(project_id, report_object.id, previous)
+        self._finish_read(
+            checkpoint,
+            self._object_state.previous_report(project_id, report_object.id),
+            lambda previous: self._keep_report(project_id, report_object.id, previous),
+            lambda draft: self._object_state.record_report(
+                project_id, report_object.id, draft.to_object_checkpoint()
+            ),
+        )
+
+    def _keep_failed_report_dataset(self, project_id: str, report_id: str) -> None:
+        # A per_report report read records nothing itself: its dataset is built
+        # once at the end of the project from the shared entry.
+        self._changes.failed_reports.add(normalize_object_id(report_id))
+        entry = self._report_dataset_entry(project_id, report_id)
+        if entry is not None:
+            with self._cache_lock:
+                entry.incomplete = True
             return
-        if checkpoint.outcome == MicroStrategyReadOutcome.INCOMPLETE:
-            self._keep_previous_urns(checkpoint, previous)
-        checkpoint.urns = self._tracked_urns(checkpoint.urns)
-        self._object_state.record_report(project_id, report_object.id, checkpoint)
+        previous = self._object_state.previous_report_dataset(project_id, report_id)
+        if previous is not None:
+            self._keep_report_dataset(
+                project_id, report_id, _without_fingerprint(previous)
+            )
 
     def _emit_prefetched_report_object(
         self,
         project: Project,
         prefetched: _PrefetchedReport,
         lineage_context: "_LazyProjectLineage",
-        checkpoint: Optional[ObjectCheckpoint] = None,
+        checkpoint: Optional[CheckpointDraft] = None,
     ) -> Iterable[MetadataWorkUnit]:
         project_id = project.id
         report_object = prefetched.report_object
         if self.config.per_report:
             self._process_report_as_dataset(
-                project_id, report_object, lineage_context, prefetched=prefetched
+                project_id, report_object, lineage_context, prefetched
             )
             return
 
@@ -2998,7 +3134,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         report_definition = prefetched.report_definition
         if report_definition is None:
-            _mark_incomplete(checkpoint)
+            if self.config.extract_report_definitions:
+                _mark_incomplete(checkpoint)
             report_definition = ReportDefinition.from_search_result(report_object)
         source_dataset = prefetched.source_dataset
         if source_dataset is not None:
@@ -3045,7 +3182,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             report_definition,
             source_dataset,
             parent_key,
-            fingerprint=_checkpoint_fingerprint(checkpoint),
+            fingerprint=checkpoint.fingerprint if checkpoint is not None else None,
         )
 
     def _process_report_as_dataset(
@@ -3053,38 +3190,34 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project_id: str,
         report_object: MicroStrategyObject,
         lineage_context: "_LazyProjectLineage",
-        *,
-        prefetched: Optional[_PrefetchedReport] = None,
+        prefetched: _PrefetchedReport,
     ) -> None:
         self.report.report_report_scanned()
-        report_definition = (
-            prefetched.report_definition
-            if prefetched is not None
-            else self._fetch_report_definition(project_id, report_object)
+        # Only a definition the API returned: the search-result fallback carries
+        # prompt and filter values that were never read.
+        report_definition = prefetched.report_definition
+        complete = (
+            report_definition is not None or not self.config.extract_report_definitions
         )
-        complete = report_definition is not None
         entry = self._register_report_dataset(
             project_id, report_object, report_definition
         )
-        dataset = entry.dataset
         if (
-            prefetched is not None
-            and prefetched.source_dataset is not None
+            prefetched.source_dataset is not None
             and prefetched.source_dataset.metric_enrichments
         ):
-            dataset.metric_enrichments.update(
+            entry.dataset.metric_enrichments.update(
                 prefetched.source_dataset.metric_enrichments
             )
         complete = (
             self._enrich_report_dataset(
                 project_id,
                 report_object,
-                dataset,
+                entry.dataset,
                 lineage_context,
-                metric_expressions_done=prefetched is not None,
-                sql_fetch_skipped=prefetched is not None
-                and prefetched.sql_fetch_skipped,
-                entry=entry,
+                entry,
+                metric_expressions_done=True,
+                sql_fetch_skipped=prefetched.sql_fetch_skipped,
             )
             and complete
         )
@@ -3097,6 +3230,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             if definitions:
                 self.mapper.attach_report_derived_metrics(entry.dataset, definitions)
+        if self._failed_transiently(project_id, _enrichment_ids(entry.dataset)):
+            complete = False
         if not complete:
             with self._cache_lock:
                 entry.incomplete = True
@@ -3120,8 +3255,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         model_lineage_index = lineage_context.model_lineage_index
         if model_lineage_index:
             self.mapper.attach_dataset_model_lineage(dataset, model_lineage_index)
-            return complete and not lineage_context.model_lineage_degraded
-        return complete
+        return (
+            complete
+            and not lineage_context.lineage_degraded
+            and not self._failed_transiently(project_id, _enrichment_ids(dataset))
+        )
 
     def _enrich_report_dataset_sql_lineage(
         self,
@@ -3129,7 +3267,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         report_object: MicroStrategyObject,
         dataset: DatasetObject,
         lineage_context: "_LazyProjectLineage",
-        entry: Optional["_ReportDatasetEntry"] = None,
+        entry: Optional["_ReportDatasetEntry"],
     ) -> bool:
         # False when the report's SQL view failed or the execution limit skipped it.
         if not self.config.extract_report_sql_lineage:
@@ -3152,7 +3290,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self,
         project_id: str,
         dashboard_object: MicroStrategyObject,
-        checkpoint: Optional[ObjectCheckpoint] = None,
+        checkpoint: Optional[CheckpointDraft] = None,
         *,
         bind_per_report: bool = True,
     ) -> Optional[DashboardDefinition]:
@@ -3204,7 +3342,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if self.config.per_report and bind_per_report:
             # Before enrichment, so every dashboard writes onto the one shared instance.
             dashboard.datasets = [
-                self._shared_report_dataset(project_id, dataset)
+                self._shared_report_dataset(project_id, dashboard_object, dataset)
                 for dataset in dashboard.datasets
             ]
         if is_document_object(dashboard_object) and not dashboard.visualizations:
@@ -3219,12 +3357,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             _mark_incomplete(checkpoint)
         if self.config.extract_lineage:
             self._resolve_visualization_bindings(project_id, dashboard)
-        if self.config.extract_dashboard_dependencies:
-            self._enrich_dashboard_dependencies(
+        if (
+            self.config.extract_dashboard_dependencies
+            and not self._enrich_dashboard_dependencies(
                 project_id=project_id,
                 dashboard_object=dashboard_object,
                 dashboard=dashboard,
             )
+        ):
+            _mark_incomplete(checkpoint)
         if self.config.extract_metric_expressions:
             self._enrich_metric_expressions(project_id, dashboard)
         return dashboard
@@ -3236,37 +3377,35 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         once it has failed in the project: Modeling access is project-scoped,
         so the failure is reported once rather than for every dashboard."""
         key = object_cache_key(project_id, dashboard_id)
+        slot = self._model_document_slot
+        if slot.key == key:
+            return slot.value
         with self._cache_lock:
-            if key in self._model_documents_in_flight:
-                return self._model_documents_in_flight[key]
             if project_id in self._model_document_unavailable_projects:
                 return None
-
-        def fetch() -> Optional[Dict[str, object]]:
-            with self._cache_lock:
-                if key in self._model_documents_in_flight:
-                    return self._model_documents_in_flight[key]
-                if project_id in self._model_document_unavailable_projects:
-                    return None
-            model_document: Optional[Dict[str, object]] = None
-            try:
-                model_document = self.client.get_model_document(
-                    project_id, dashboard_id
-                )
-            except MicroStrategyAuthError:
-                raise
-            except Exception as error:
-                self.report.report_document_model_definition_failure()
-                # Missing privilege or an unsupported endpoint applies to the whole
-                # project; other failures (the endpoint answers 500 for some
-                # documents) only affect this dashboard.
-                project_wide = (
-                    isinstance(error, MicroStrategyAPIError)
-                    and error.status_code in _MODEL_DOCUMENT_PROJECT_WIDE_STATUSES
-                )
-                if project_wide:
-                    with self._cache_lock:
-                        self._model_document_unavailable_projects.add(project_id)
+        model_document: Optional[Dict[str, object]] = None
+        try:
+            model_document = self.client.get_model_document(project_id, dashboard_id)
+        except MicroStrategyAuthError:
+            raise
+        except Exception as error:
+            self._note_failure(project_id, dashboard_id, error)
+            self.report.report_document_model_definition_failure()
+            # Missing privilege or an unsupported endpoint applies to the whole
+            # project; other failures (the endpoint answers 500 for some
+            # documents) only affect this dashboard.
+            project_wide = (
+                isinstance(error, MicroStrategyAPIError)
+                and error.status_code in _MODEL_DOCUMENT_PROJECT_WIDE_STATUSES
+            )
+            first_in_project = False
+            if project_wide:
+                with self._cache_lock:
+                    first_in_project = (
+                        project_id not in self._model_document_unavailable_projects
+                    )
+                    self._model_document_unavailable_projects.add(project_id)
+            if not project_wide or first_in_project:
                 self.report.warning(
                     title="Modeling document API unavailable",
                     message=(
@@ -3278,17 +3417,19 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=f"project_id={project_id}, dashboard_id={dashboard_id}",
                     exc=error,
                 )
-            with self._cache_lock:
-                self._model_documents_in_flight[key] = model_document
-            return model_document
+        slot.key = key
+        slot.value = model_document
+        return model_document
 
-        return self._model_document_flight.do(key, fetch)
-
-    def _release_model_document(self, project_id: str, dashboard_id: str) -> None:
-        with self._cache_lock:
-            self._model_documents_in_flight.pop(
-                object_cache_key(project_id, dashboard_id), None
-            )
+    def _read_model_document(
+        self, project_id: str, dashboard_id: str
+    ) -> Union[Dict[str, object], None, Unset]:
+        slot = self._model_document_slot
+        return (
+            slot.value
+            if slot.key == object_cache_key(project_id, dashboard_id)
+            else unset
+        )
 
     def _resolve_visualization_bindings(
         self,
@@ -3316,15 +3457,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if bound:
             self.report.report_visualizations_bound_by_derived_objects(bound)
 
-    def _get_report_definition(
-        self,
-        project_id: str,
-        report_object: MicroStrategyObject,
-    ) -> Optional[ReportDefinition]:
-        return self._fetch_report_definition(
-            project_id, report_object
-        ) or ReportDefinition.from_search_result(report_object)
-
     def _fetch_report_definition(
         self,
         project_id: str,
@@ -3334,15 +3466,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if not self.config.extract_report_definitions:
             return None
 
-        # Last reader, so a miss is fetched without being cached.
-        response = self._report_v2_payload_cache.get(
-            object_cache_key(project_id, report_object.id)
-        )
         try:
-            if response is None:
-                response = self.client.get_report_definition(
-                    project_id, report_object.id
-                )
+            response = self._report_v2_payload(project_id, report_object.id)
         except MicroStrategyAPIError as error:
             self.report.report_report_definition_api_failure()
             self.report.warning(
@@ -3379,10 +3504,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             report_definition.available_objects,
         )
 
-    def _fetch_project_model_tables(
+    def fetch_project_model_tables(
         self, project_id: str, include_datasource: bool = False
     ) -> Optional[List[Dict[str, object]]]:
-        """Paginate /api/model/tables for a project.
+        """Paginate /api/model/tables for a project, also requesting each table's
+        primary datasource when include_datasource is set.
 
         Returns None on API failure (already reported/warned); an empty list is
         a genuine "no model tables" result, distinct from a failed fetch.
@@ -3393,7 +3519,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         model_tables: List[Dict[str, object]] = []
         offset = 0
         fields = (
-            f"{MSTR_MODEL_TABLE_FIELDS},{MSTR_MODEL_TABLE_DATASOURCE_FIELD}"
+            MSTR_MODEL_TABLE_FIELDS_WITH_DATASOURCE
             if include_datasource
             else MSTR_MODEL_TABLE_FIELDS
         )
@@ -3472,40 +3598,37 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.report.report_model_tables_scanned(len(model_tables))
         return model_tables
 
-    def _get_project_model_lineage_index(
-        self,
-        project_id: str,
-        warehouse_context: Optional[WarehouseLineageContext],
-        model_tables_provider: Callable[[], Optional[List[Dict[str, object]]]],
-        table_context_resolver: Optional[TableContextResolver] = None,
+    def build_project_model_lineage_index(
+        self, lineage_context: "_LazyProjectLineage"
     ) -> Optional[ModelLineageIndex]:
         if not self.config.extract_lineage or not self.config.extract_model_lineage:
             return None
-        if warehouse_context is None and table_context_resolver is None:
-            # Warned once when the project warehouse context was resolved.
+        # The unresolved warehouse was warned about when the contexts resolved;
+        # with no platform there is nothing to resolve the tables against.
+        if not lineage_context.contexts.supported:
             return None
 
         # Deferred until here (not called unconditionally by the caller) so the
         # fetch stays skipped when these flags are off, exactly as before.
-        model_tables = model_tables_provider()
+        model_tables = lineage_context.model_tables
         if not model_tables:
             return None
-        return self.lineage.model_lineage_index_from_tables(
-            model_tables,
-            warehouse_context,
-            graph=self.ctx.graph,
-            table_context_resolver=table_context_resolver,
-        )
+        with self._borrow_graph() as graph:
+            return self.lineage.model_lineage_index_from_tables(
+                model_tables,
+                lineage_context.table_context_resolver,
+                graph=graph,
+            )
 
     def _enrich_dashboard_dependencies(
         self,
         project_id: str,
         dashboard_object: MicroStrategyObject,
         dashboard: DashboardDefinition,
-    ) -> None:
+    ) -> bool:
         object_type = dashboard_object.type
         if not object_type:
-            return
+            return True
         try:
             dependencies = self.client.get_object_dependencies(
                 project_id=project_id,
@@ -3521,9 +3644,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 context=f"project_id={project_id}, dashboard_id={dashboard.id}",
                 exc=error,
             )
-            return
+            return False
         dashboard.dependencies = dependencies
         self.report.report_dashboard_dependencies_scanned(len(dependencies))
+        return True
 
     def _enrich_metric_expressions(
         self,
@@ -3562,11 +3686,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project_id: str,
         metric_id: str,
     ) -> Dict[str, object]:
-        model = self._metric_model_cache.get_or_load(
+        model = self._metric_models.get_or_load(
             object_cache_key(project_id, metric_id),
             lambda: self._fetch_metric_model(project_id, metric_id),
         )
         return model if model is not None else {}
+
+    def _cached_metric_model(
+        self, project_id: str, metric_id: str
+    ) -> Optional[Dict[str, object]]:
+        model = self._metric_models.get(object_cache_key(project_id, metric_id))
+        return None if isinstance(model, Unset) else model
 
     def _fetch_metric_model(
         self, project_id: str, metric_id: str
@@ -3575,6 +3705,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         try:
             model = self.client.get_metric_model(project_id, metric_id)
         except MicroStrategyAPIError as error:
+            self._note_failure(project_id, metric_id, error)
             self.report.report_metric_expression_api_failure()
             self.report.report_failed_metric_model(
                 f"{metric_id} (HTTP {getattr(error, 'status_code', None)})"
@@ -3650,20 +3781,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             return False
 
-        failed_keys: List[str] = []
-
-        def fetch_one(visualization: Visualization) -> Visualization:
+        complete = True
+        enriched = []
+        for visualization in dashboard.visualizations:
             if not visualization.chapter_key:
-                return visualization
+                enriched.append(visualization)
+                continue
             try:
-                with self._http_io_gate:
-                    detail = self.client.get_dossier_visualization(
-                        project_id=project_id,
-                        dossier_id=dashboard.id,
-                        instance_id=instance_id,
-                        chapter_key=visualization.chapter_key,
-                        visualization_key=visualization.key,
-                    )
+                detail = self.client.get_dossier_visualization(
+                    project_id=project_id,
+                    dossier_id=dashboard.id,
+                    instance_id=instance_id,
+                    chapter_key=visualization.chapter_key,
+                    visualization_key=visualization.key,
+                )
             except MicroStrategyAPIError as error:
                 self.report.warning(
                     title="Failed to Fetch Visualization Definition",
@@ -3676,18 +3807,21 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     exc=error,
                 )
-                failed_keys.append(visualization.key)
-                return visualization
+                enriched.append(visualization)
+                complete = False
+                continue
 
             try:
-                return Visualization.model_validate(
-                    {
-                        **visualization.raw,
-                        "chapterKey": visualization.chapter_key,
-                        "pageKey": visualization.page_key,
-                        "pageName": visualization.page_name,
-                        "runtimeDefinition": detail,
-                    }
+                enriched.append(
+                    Visualization.model_validate(
+                        {
+                            **visualization.raw,
+                            "chapterKey": visualization.chapter_key,
+                            "pageKey": visualization.page_key,
+                            "pageName": visualization.page_name,
+                            "runtimeDefinition": detail,
+                        }
+                    )
                 )
             except ValidationError as error:
                 self.report.report_malformed_object(
@@ -3704,59 +3838,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     exc=error,
                 )
-                return visualization
-
-        chaptered_count = sum(1 for v in dashboard.visualizations if v.chapter_key)
-        workers = self.config.max_workers if chaptered_count > 1 else 1
-        enriched: List[Visualization] = []
-        with ordered_parallel_map(
-            fetch_one,
-            dashboard.visualizations,
-            max_workers=workers,
-        ) as outcomes:
-            for outcome in outcomes:
-                enriched.append(outcome.unwrap())
+                enriched.append(visualization)
+                complete = False
         dashboard.visualizations = enriched
-        return not failed_keys
-
-    def _enrich_warehouse_lineage(
-        self,
-        project_id: str,
-        dashboard_object: MicroStrategyObject,
-        dashboard: DashboardDefinition,
-        context: Optional[WarehouseLineageContext],
-    ) -> bool:
-        # False when an API failure or the execution limit left lineage out.
-        if not dashboard.datasets:
-            return True
-        if is_document_object(dashboard_object):
-            if self.config.extract_document_dataset_sql_lineage:
-                return self._enrich_document_warehouse_lineage(
-                    project_id, dashboard, context
-                )
-            return True
-        sql_view_rows = self._fetch_dossier_sql_view_rows(
-            project_id, dashboard_object, dashboard.id
-        )
-        if sql_view_rows is None:
-            return False
-        return self._attach_dataset_warehouse_upstreams(
-            sql_view_rows,
-            dashboard,
-            context,
-            project_id,
-            self._dashboard_dataset_entries(project_id, dashboard),
-        )
-
-    def _dashboard_dataset_entries(
-        self, project_id: str, dashboard: DashboardDefinition
-    ) -> Dict[str, Optional["_ReportDatasetEntry"]]:
-        return {
-            normalize_object_id(dataset.id): self._report_dataset_entry(
-                project_id, dataset.id
-            )
-            for dataset in dashboard.datasets
-        }
+        return complete
 
     def _fetch_dossier_sql_view_rows(
         self,
@@ -3797,39 +3882,82 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.report.report_warehouse_lineage_sql_views_scanned(len(sql_view_rows))
         return sql_view_rows
 
+    def _enrich_warehouse_lineage(
+        self,
+        project_id: str,
+        dashboard_object: MicroStrategyObject,
+        dashboard: DashboardDefinition,
+        context: Optional[WarehouseLineageContext],
+    ) -> bool:
+        # False when an API failure or the execution limit left lineage out.
+        if not dashboard.datasets:
+            return True
+        if is_document_object(dashboard_object):
+            if self.config.extract_document_dataset_sql_lineage:
+                return self._enrich_document_warehouse_lineage(
+                    project_id, dashboard, context
+                )
+            return True
+        sql_view_rows = self._fetch_dossier_sql_view_rows(
+            project_id, dashboard_object, dashboard.id
+        )
+        if sql_view_rows is None:
+            return False
+        entries = {
+            normalize_object_id(dataset.id): self._report_dataset_entry(
+                project_id, dataset.id
+            )
+            for dataset in dashboard.datasets
+        }
+        return self._attach_dataset_warehouse_upstreams(
+            sql_view_rows, dashboard, context, entries, project_id
+        )
+
     def _prefetch_report_sql(
         self,
         project_id: str,
         report_id: str,
         context: str,
-    ) -> _ReportSqlFetchResult:
+    ) -> Optional["_ReportSqlOutcome"]:
+        # None when the execution limit skipped the read; nothing is cached then.
         cache_key = object_cache_key(project_id, report_id)
-        cached = self._report_sql_cache.get_entry(cache_key)
-        if cached.found:
-            return _ReportSqlFetchResult(sql=cached.value, skipped=False)
+        cached = self._report_sql_statements.get(cache_key)
+        if not isinstance(cached, Unset):
+            return cached
+        if self._execution_limit_reached(project_id):
+            return None
+        loaded_live = False
 
-        def fetch() -> _ReportSqlFetchResult:
-            existing = self._report_sql_cache.get_entry(cache_key)
-            if existing.found:
-                return _ReportSqlFetchResult(sql=existing.value, skipped=False)
-            if self._execution_limit_reached(project_id):
-                return _ReportSqlFetchResult(sql=None, skipped=True)
-            sql_statement = self._report_sql_statement(
-                project_id,
-                report_id,
-                context=context,
-            )
-            self._report_sql_cache.put(cache_key, sql_statement)
-            return _ReportSqlFetchResult(sql=sql_statement, skipped=False)
+        def load() -> _ReportSqlOutcome:
+            nonlocal loaded_live
+            loaded_live = True
+            return self._report_sql_outcome(project_id, report_id, context=context)
 
-        return self._report_sql_flight.do(cache_key, fetch)
+        outcome = self._report_sql_statements.get_or_load(cache_key, load)
+        active = self._prefetch_execution_slot.active
+        if loaded_live and active is not None:
+            active.record(outcome.execution)
+        return outcome
+
+    def _consume_report_sql(
+        self, project_id: str, cache_key: str, fetched: "_ReportSqlOutcome"
+    ) -> bool:
+        # Whether an earlier consumer already used this report's SQL: workers
+        # fill the cache in any order, so reuse and timeout streaks follow
+        # consume order.
+        with self._report_sql_lock:
+            reused = cache_key in self._report_sql_consumed
+            self._report_sql_consumed.add(cache_key)
+        if not reused:
+            self._record_execution_outcome(project_id, fetched.execution)
+        return reused
 
     def _prefetch_document_warehouse_sql(
         self,
         project_id: str,
         dashboard: DashboardDefinition,
         context: Optional[WarehouseLineageContext],
-    ) -> Set[str]:
+    ) -> FrozenSet[str]:
         skipped_keys: Set[str] = set()
         for dataset in dashboard.datasets:
             dataset_object = self._dataset_object_info(project_id, dataset.id)
@@ -3838,9 +3966,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 continue
             if self._dataset_warehouse_context(project_id, dataset, context) is None:
                 continue
-            if self._report_lineage_resolved(project_id, dataset.id):
+            entry = self._report_dataset_entry(project_id, dataset.id)
+            if entry is not None and entry.lineage_resolved:
                 continue
-            cache_key = object_cache_key(project_id, dataset.id)
             fetched = self._prefetch_report_sql(
                 project_id,
                 dataset.id,
@@ -3849,9 +3977,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     f"dataset_id={dataset.id}"
                 ),
             )
-            if fetched.skipped:
-                skipped_keys.add(cache_key)
-        return skipped_keys
+            if fetched is None:
+                skipped_keys.add(object_cache_key(project_id, dataset.id))
+        return frozenset(skipped_keys)
 
     def _enrich_document_warehouse_lineage(
         self,
@@ -3859,7 +3987,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         dashboard: DashboardDefinition,
         context: Optional[WarehouseLineageContext],
         *,
-        skipped_keys: Optional[Set[str]] = None,
+        skipped_keys: FrozenSet[str] = frozenset(),
     ) -> bool:
         """Warehouse lineage for a Report Services document's datasets. They
         are grid reports, so each one's SQL is read through its own report
@@ -3896,7 +4024,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 self.report.report_document_dataset_sql_view_reused()
                 continue
             cache_key = object_cache_key(project_id, dataset.id)
-            if skipped_keys is not None and cache_key in skipped_keys:
+            if cache_key in skipped_keys:
                 complete = False
                 continue
             fetched = self._prefetch_report_sql(
@@ -3907,14 +4035,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     f"dataset_id={dataset.id}"
                 ),
             )
-            if fetched.skipped:
+            if fetched is None:
                 complete = False
                 continue
             sql_statement = fetched.sql
-            with self._report_sql_lock:
-                already_consumed = cache_key in self._report_sql_consumed
-                self._report_sql_consumed.add(cache_key)
-            if already_consumed:
+            if self._consume_report_sql(project_id, cache_key, fetched):
+                # Dataset URNs are document-scoped but the report's SQL is
+                # not, so a report shared by many documents is read once and
+                # its lineage attached to each; a remembered failure is not
+                # retried and not counted again.
                 self.report.report_document_dataset_sql_view_reused()
             elif sql_statement is None:
                 self.report.report_document_dataset_sql_view_failure()
@@ -3941,9 +4070,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         else the project-level context. A named warehouse that does not map
         to a platform gives None: the project's warehouse may be a different
         platform and database, and its URNs would not be this dataset's."""
-        if dataset.source_warehouse:
-            return self._datasource_warehouse_context(
-                project_id, dataset.source_warehouse
+        reference = dataset.source_warehouse
+        if reference:
+            # The project's entry carries the connection a dataset reference
+            # can omit; model tables resolve through it, so must SQL views.
+            datasource = matching_datasource(
+                reference.id, reference.name, self._project_datasources
+            )
+            return self.datasource_warehouse_context(
+                project_id, datasource or reference
             )
         return context
 
@@ -3952,8 +4087,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         sql_view_rows: List[Dict[str, object]],
         dashboard: DashboardDefinition,
         context: Optional[WarehouseLineageContext],
-        project_id: str,
         entries: Mapping[str, Optional["_ReportDatasetEntry"]],
+        project_id: str,
     ) -> bool:
         # False when a connection lookup failed, leaving a context without its schema.
         complete = True
@@ -4052,7 +4187,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             report_object.id,
             context=f"project_id={project_id}, report_id={report_object.id}",
         )
-        if fetched.skipped or fetched.sql is None:
+        if fetched is None:
+            return False
+        self._consume_report_sql(
+            project_id, object_cache_key(project_id, report_object.id), fetched
+        )
+        if fetched.sql is None:
             return False
         if not fetched.sql:
             return True
@@ -4061,24 +4201,23 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._attach_sql_view_lineage(fetched.sql, dataset, context, entry)
         return True
 
-    def _report_sql_statement(
+    def _report_sql_outcome(
         self,
         project_id: str,
         report_id: str,
         context: str,
-    ) -> Optional[str]:
+    ) -> "_ReportSqlOutcome":
         """One report's SQL, read through a report execution instance that is
-        deleted again afterwards. None when the instance could not be created
-        or its SQL view not read (counted in report_sql_view_api_failures and
-        warned with `context`); otherwise the statement, empty (and counted
+        deleted again afterwards. sql is None when the instance could not be
+        created or its SQL view not read (counted in report_sql_view_api_failures
+        and warned with `context`); otherwise the statement, empty (and counted
         in sql_views_without_statement) when the view carried none. The
-        instance creation is the call that may execute the report, and the
-        one that counts towards max_consecutive_execution_timeouts. Callers
-        memoize the result in _report_sql_cache."""
+        instance creation is the call that may execute the report, and its
+        outcome counts towards max_consecutive_execution_timeouts when first
+        consumed. Callers memoize the result in _report_sql_statements."""
         try:
             instance_id = self.client.create_report_instance(project_id, report_id)
         except MicroStrategyAPIError as error:
-            self._record_execution(project_id, error)
             self.report.report_report_sql_view_api_failure()
             self.report.warning(
                 title="Failed to Create Report Instance for Warehouse Lineage",
@@ -4086,16 +4225,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 context=context,
                 exc=error,
             )
-            return None
-
-        self._record_execution(project_id, None)
+            return _ReportSqlOutcome(execution=_execution_outcome(error))
 
         try:
-            sql_view = self.client.get_report_sql_view(
-                project_id=project_id,
-                report_id=report_id,
-                instance_id=instance_id,
+            sql_view = self._report_sql_view_answering_prompts(
+                project_id, report_id, instance_id, context
             )
+            if isinstance(sql_view, _ReportSqlOutcome):
+                return sql_view
         except (MicroStrategyAPIError, ValidationError) as error:
             # ValidationError: a response body that does not fit SqlView.
             self.report.report_report_sql_view_api_failure()
@@ -4105,7 +4242,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 context=context,
                 exc=error,
             )
-            return None
+            return _ReportSqlOutcome(execution=ExecutionOutcome.SUCCEEDED)
         finally:
             self._delete_report_instance(project_id, report_id, instance_id)
 
@@ -4113,7 +4250,108 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.report.report_sql_view_fetched()
         if not sql_statement:
             self.report.report_sql_view_without_statement()
-        return sql_statement
+        return _ReportSqlOutcome(
+            sql=sql_statement,
+            execution=ExecutionOutcome.SUCCEEDED,
+        )
+
+    def _report_sql_view_answering_prompts(
+        self,
+        project_id: str,
+        report_id: str,
+        instance_id: str,
+        context: str,
+    ) -> Union[SqlView, "_ReportSqlOutcome"]:
+        """An outcome without SQL when a prompted report is skipped or its
+        answers fail (counted and warned here); other failures raise."""
+        try:
+            return self.client.get_report_sql_view(
+                project_id=project_id,
+                report_id=report_id,
+                instance_id=instance_id,
+            )
+        except MicroStrategyAPIError as error:
+            if error.status_code != _PROMPTED_SQL_VIEW_STATUS:
+                raise
+            refused = error
+        self.report.report_prompted_report_sql_view()
+        if not self.config.answer_report_prompts_with_defaults:
+            self.report.warning(
+                title="Prompted Report Skipped for Warehouse Lineage",
+                message=(
+                    "The report's SQL view needs its prompts answered; enable "
+                    "answer_report_prompts_with_defaults to answer them with "
+                    "their defaults."
+                ),
+                context=context,
+                exc=refused,
+            )
+            return _ReportSqlOutcome()
+        try:
+            prompts = self.client.get_report_instance_prompts(
+                project_id, report_id, instance_id
+            )
+        except (MicroStrategyAPIError, ValidationError) as error:
+            self.report.report_report_sql_view_api_failure()
+            self.report.warning(
+                title="Failed to List Report Prompts",
+                message="Skipping source warehouse lineage for this report.",
+                context=context,
+                exc=error,
+            )
+            # The instance stops at its prompts, so nothing was executed.
+            return _ReportSqlOutcome()
+        unanswerable = [
+            prompt.label()
+            for prompt in prompts
+            if prompt.required and not prompt.has_default()
+        ]
+        # Optional prompts without a default are closed by leaving them out.
+        defaulted = [prompt for prompt in prompts if prompt.has_default()]
+        if unanswerable or not defaulted:
+            return self._prompted_report_without_defaults(
+                context, unanswerable or "none with defaults"
+            )
+        try:
+            self.client.answer_report_prompts_with_defaults(
+                project_id, report_id, instance_id, defaulted
+            )
+            sql_view = self.client.get_report_sql_view(
+                project_id=project_id,
+                report_id=report_id,
+                instance_id=instance_id,
+            )
+        except MicroStrategyAPIError as error:
+            if error.status_code == _PROMPTED_SQL_VIEW_STATUS:
+                return self._prompted_report_without_defaults(
+                    context, "still prompted after answering"
+                )
+            self.report.report_report_sql_view_api_failure()
+            self.report.warning(
+                title="Failed to Answer Report Prompts",
+                message="Skipping source warehouse lineage for this report.",
+                context=context,
+                exc=error,
+            )
+            # The instance stops at its prompts, so answering them is the
+            # call that executes the report.
+            return _ReportSqlOutcome(execution=_execution_outcome(error))
+        self.report.report_prompted_report_answered()
+        return sql_view
+
+    def _prompted_report_without_defaults(
+        self, context: str, prompts: Union[List[str], str]
+    ) -> "_ReportSqlOutcome":
+        self.report.report_prompted_report_without_defaults()
+        self.report.warning(
+            title="Prompted Report Has No Default Answers",
+            message=(
+                "Skipping warehouse lineage for this report: its prompts "
+                "cannot all be answered with defaults."
+            ),
+            context=f"{context}, prompts={prompts}",
+        )
+        return _ReportSqlOutcome()
 
     def _dashboard_instance(
         self,
@@ -4125,6 +4363,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         one executes the dashboard, so they share it; a failed creation is
         remembered and re-raised rather than retried, so a dashboard that
         timed out once is not executed (and waited on) a second time."""
+        # Only the worker reading this dashboard uses its instance, so the
+        # lock guards the shared map, not a concurrent creation.
         with self._execution_lock:
             cached = self._dashboard_instances.get(dashboard_object.id)
         if isinstance(cached, MicroStrategyAPIError):
@@ -4132,29 +4372,31 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if cached is not None:
             self.report.report_dashboard_instance_reused()
             return cached
-
-        def create() -> str:
+        try:
+            instance_id = self._create_dashboard_instance(
+                project_id, dashboard_object, dashboard_object.id
+            )
+        except MicroStrategyAPIError as error:
             with self._execution_lock:
-                existing = self._dashboard_instances.get(dashboard_object.id)
-            if isinstance(existing, MicroStrategyAPIError):
-                raise existing
-            if existing is not None:
-                return existing
-            try:
-                instance_id = self._create_dashboard_instance(
-                    project_id, dashboard_object, dashboard_object.id
-                )
-            except MicroStrategyAPIError as error:
-                with self._execution_lock:
-                    self._record_execution(project_id, error)
-                    self._dashboard_instances[dashboard_object.id] = error
-                raise
-            with self._execution_lock:
-                self._record_execution(project_id, None)
-                self._dashboard_instances[dashboard_object.id] = instance_id
-            return instance_id
+                self._dashboard_instances[dashboard_object.id] = error
+            self._note_dashboard_execution(project_id, error)
+            raise
+        with self._execution_lock:
+            self._dashboard_instances[dashboard_object.id] = instance_id
+        self._note_dashboard_execution(project_id, None)
+        return instance_id
 
-        return self._dashboard_instance_flight.do(dashboard_object.id, create)
+    def _note_dashboard_execution(
+        self,
+        project_id: str,
+        error: Optional[MicroStrategyAPIError],
+    ) -> None:
+        outcome = _execution_outcome(error)
+        active = self._prefetch_execution_slot.active
+        if active is not None:
+            active.record(outcome, is_dashboard=True)
+            return
+        self._record_execution_outcome(project_id, outcome)
 
     def _release_dashboard_instance(
         self,
@@ -4173,24 +4415,29 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project; the caller then skips its execution and counts the skip."""
         with self._execution_lock:
             limited = project_id in self._execution_limited_projects
+        active = self._prefetch_execution_slot.active
+        if not limited and active is not None:
+            limited = active.limit_reached(
+                self.config.max_consecutive_execution_timeouts
+            )
         if not limited:
             return False
         self.report.report_execution_skipped_after_timeouts()
         return True
 
-    def _record_execution(
+    def _record_execution_outcome(
         self,
         project_id: str,
-        error: Optional[MicroStrategyAPIError],
+        outcome: Optional[ExecutionOutcome],
     ) -> None:
-        """Track consecutive execution timeouts per project. A success resets
-        the run; any other failure (a fast 4xx/5xx) costs no wait and neither
-        counts nor resets."""
+        """Track consecutive execution timeouts per project in consume order.
+        A success resets the streak; fast 4xx/5xx failures cost no wait and
+        neither count nor reset."""
+        if outcome is None:
+            return
         with self._execution_lock:
-            if error is None:
+            if outcome == ExecutionOutcome.SUCCEEDED:
                 self._consecutive_execution_timeouts[project_id] = 0
-                return
-            if not isinstance(error.__cause__, requests.Timeout):
                 return
             self.report.report_execution_timeout()
             count = self._consecutive_execution_timeouts.get(project_id, 0) + 1
@@ -4295,7 +4542,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return self._report_object(
             project_id,
             report_id,
-            self._failed_linked_report_keys,
+            ReportObjectLookupKind.LINKED_REPORT,
             lambda: self._fetch_linked_report_object(project_id, report_id),
         )
 
@@ -4303,27 +4550,24 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self,
         project_id: str,
         object_id: str,
-        failed_keys: Set[str],
+        kind: ReportObjectLookupKind,
         fetch: Callable[[], Optional[MicroStrategyObject]],
     ) -> Optional[MicroStrategyObject]:
         cache_key = object_cache_key(project_id, object_id)
-        cached = self._report_object_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        if cache_key in failed_keys:
-            return None
-
-        def load() -> MicroStrategyObject:
-            report_object = fetch()
-            if report_object is None:
-                raise _ReportObjectUnavailable
-            return report_object
-
-        try:
-            return self._report_object_cache.get_or_load(cache_key, load)
-        except _ReportObjectUnavailable:
-            failed_keys.add(cache_key)
-            return None
+        lookup = self._type3_objects.get_or_load(
+            cache_key, lambda: _ReportObjectLookup.from_fetch(kind, fetch())
+        )
+        if lookup.report_object is not None or kind in lookup.failed_kinds:
+            return lookup.report_object
+        # The other lookup kind failed. This one warns differently, so it
+        # tries on its own rather than reusing that failure, keyed by kind so
+        # concurrent callers of this kind still fetch (and warn) once.
+        retried = self._type3_objects.get_or_load(
+            f"{cache_key}:{kind.value}",
+            lambda: _ReportObjectLookup.from_fetch(kind, fetch()),
+        )
+        self._type3_objects.put(cache_key, retried.merged_with(lookup))
+        return retried.report_object
 
     def _fetch_linked_report_object(
         self, project_id: str, report_id: str
@@ -4404,7 +4648,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         parent_key: ProjectKey,
         extra_chart_urns: Sequence[str] = (),
         predefined_folders: Optional[PredefinedFolderResolution] = None,
-        checkpoint: Optional[ObjectCheckpoint] = None,
+        checkpoint: Optional[CheckpointDraft] = None,
     ) -> Iterable[MetadataWorkUnit]:
         if self.config.extract_cubes and not self.config.per_report:
             for dataset in dashboard.datasets:
@@ -4438,11 +4682,26 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             dashboard,
             parent_key,
             extra_chart_urns=extra_chart_urns,
-            fingerprint=_checkpoint_fingerprint(checkpoint),
+            fingerprint=checkpoint.fingerprint if checkpoint is not None else None,
         )
 
     def get_report(self) -> SourceReport:
         return self.report
+
+
+class _ProjectChangeState(BaseModel):
+    """What skip_unchanged_objects tracks within one project, keyed by
+    normalized object id; filled in place while the project is processed."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    fingerprinter: Optional[ProjectFingerprinter] = None
+    candidates: Dict[str, MicroStrategyObject] = Field(default_factory=dict)
+    read_dashboards: Set[str] = Field(default_factory=set)
+    dashboard_fingerprints: Dict[str, str] = Field(default_factory=dict)
+    failed_dashboards: Set[str] = Field(default_factory=set)
+    failed_reports: Set[str] = Field(default_factory=set)
+    report_plan: Optional[ReportDatasetPlan] = None
 
 
 class _ReportDatasetKey(BaseModel):
@@ -4459,9 +4718,11 @@ class _ReportDatasetEntry(BaseModel):
     report_object: Optional[MicroStrategyObject] = None
     report_definition: Optional[ReportDefinition] = None
     lineage_resolved: bool = False
+    referenced_by_dashboard: bool = False
+    # Every dashboard that read this dataset, including ones that then failed.
+    bound_dashboard_ids: Set[str] = Field(default_factory=set)
     # An API failure left part of this run's read out.
     incomplete: bool = False
-    referenced_by_dashboard: bool = False
 
     @property
     def from_report_pass(self) -> bool:
@@ -4485,6 +4746,40 @@ def _report_dataset_key(project_id: str, dataset_id: str) -> _ReportDatasetKey:
     )
 
 
+class _ReportObjectLookup(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    report_object: Optional[MicroStrategyObject] = None
+    failed_kinds: FrozenSet[ReportObjectLookupKind] = frozenset()
+
+    @classmethod
+    def from_fetch(
+        cls,
+        kind: ReportObjectLookupKind,
+        report_object: Optional[MicroStrategyObject],
+    ) -> "_ReportObjectLookup":
+        if report_object is not None:
+            return cls(report_object=report_object)
+        return cls(failed_kinds=frozenset({kind}))
+
+    def merged_with(self, earlier: "_ReportObjectLookup") -> "_ReportObjectLookup":
+        if self.report_object is not None:
+            return self
+        return _ReportObjectLookup(
+            failed_kinds=self.failed_kinds | earlier.failed_kinds
+        )
+
+
+class _ReportSqlOutcome(BaseModel):
+    """A report's SQL read; sql is None when the read failed, so the failure is
+    remembered rather than retried."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sql: Optional[str] = None
+    execution: Optional[ExecutionOutcome] = None
+
+
 class _LazyProjectLineage:
     """Per-project lineage context resolved on first use: the datasource lookup and
     model-tables pagination cost API calls, so they are deferred until a dashboard or
@@ -4500,17 +4795,20 @@ class _LazyProjectLineage:
         self._project_id = project_id
         self._source_warehouses = source_warehouses
         self._lock = threading.RLock()
-        self._context: Optional[WarehouseLineageContext] = None
-        self._context_resolved = False
+        self._contexts: Optional[ProjectWarehouseContexts] = None
         self._index: Optional[ModelLineageIndex] = None
         self._index_resolved = False
         self._model_tables: Optional[List[Dict[str, object]]] = None
         self._model_tables_resolved = False
-        self._table_context_resolver: Optional[TableContextResolver] = None
-        self._table_context_resolver_resolved = False
-        # Object identity: the cached table list is shared by both passes.
-        self._counted_tables: Set[int] = set()
+        self._context_by_datasource_id: Dict[
+            str, Optional[WarehouseLineageContext]
+        ] = {}
+        self._warned_unresolved_table = False
+        # Logical table ids already counted: the cached table list is read by
+        # both the lineage index and the semantic model, and refetched on retry.
+        self._counted_tables: Set[str] = set()
         self._table_connection_unavailable = False
+        self._lookup_failed = False
 
     def _resolve(self, part: str, fetch: Callable[[], _T]) -> Optional[_T]:
         """Run a project-level lookup once. An unexpected error is reported
@@ -4521,6 +4819,7 @@ class _LazyProjectLineage:
         except (MicroStrategyAuthError, ConfigurationError):
             raise
         except Exception as error:
+            self._lookup_failed = True
             self._source.report.warning(
                 title="Project lineage context unavailable",
                 message=(
@@ -4533,69 +4832,96 @@ class _LazyProjectLineage:
             return None
 
     @property
-    def warehouse_context(self) -> Optional[WarehouseLineageContext]:
-        # Resolved once even on failure (functools.cached_property would retry).
-        with self._lock:
-            if not self._context_resolved:
-                try:
-                    self._context = self._resolve(
-                        MicroStrategyLineageLookup.WAREHOUSE_CONTEXT,
-                        lambda: self._source._get_project_warehouse_context(
-                            self._project_id, self._source_warehouses
-                        ),
-                    )
-                finally:
-                    self._context_resolved = True
-            return self._context
+    def source_warehouses(self) -> List[Datasource]:
+        return self._source_warehouses
 
     @property
-    def table_context_resolver(self) -> Optional[TableContextResolver]:
-        # Only for a project whose several datasources give no single context.
+    def contexts(self) -> ProjectWarehouseContexts:
+        # Resolved once even on failure (functools.cached_property would retry).
         with self._lock:
-            if not self._table_context_resolver_resolved:
-                self._table_context_resolver_resolved = True
-                if (
-                    self.warehouse_context is None
-                    and self._source._project_has_several_warehouse_contexts(
-                        self._source_warehouses
+            if self._contexts is None:
+                self._contexts = self._resolve(
+                    MicroStrategyLineageLookup.WAREHOUSE_CONTEXT,
+                    self._resolve_contexts,
+                ) or project_warehouse_contexts([])
+            return self._contexts
+
+    def _resolve_contexts(self) -> ProjectWarehouseContexts:
+        if not self._source.warehouse_lineage_enabled():
+            return project_warehouse_contexts([])
+        contexts = project_warehouse_contexts(
+            self._datasource_context(datasource)
+            for datasource in self._source_warehouses
+        )
+        if contexts.single is None:
+            self._source.warn_unresolved_project_warehouse(
+                self._project_id, self._source_warehouses, contexts
+            )
+        return contexts
+
+    def _datasource_context(
+        self, datasource: Datasource
+    ) -> Optional[WarehouseLineageContext]:
+        key = normalize_object_id(datasource.id)
+        with self._lock:
+            if key not in self._context_by_datasource_id:
+                self._context_by_datasource_id[key] = (
+                    self._source.datasource_warehouse_context(
+                        self._project_id, datasource
                     )
-                ):
-                    self._table_context_resolver = self._table_context
-            return self._table_context_resolver
+                )
+            return self._context_by_datasource_id[key]
+
+    @property
+    def warehouse_context(self) -> Optional[WarehouseLineageContext]:
+        return self.contexts.single
+
+    @property
+    def table_context_resolver(self) -> TableContextResolver:
+        single = self.contexts.single
+        if single is not None:
+            return lambda _: single
+        if self.contexts.has_several:
+            return self._table_context
+        return lambda _: None
 
     def _table_context(
         self, table: Dict[str, object]
     ) -> Optional[WarehouseLineageContext]:
-        with self._lock:
-            datasource = datasource_for_model_table(table, self._source_warehouses)
-            context = (
-                self._source._datasource_warehouse_context(self._project_id, datasource)
-                if datasource
-                else None
-            )
-            if context is not None and context.connection_unavailable:
+        datasource = datasource_for_model_table(table, self._source_warehouses)
+        context = self._datasource_context(datasource) if datasource else None
+        if context is not None and context.connection_unavailable:
+            with self._lock:
                 self._table_connection_unavailable = True
-            if id(table) not in self._counted_tables:
-                self._counted_tables.add(id(table))
-                if context is not None:
+        return context
+
+    def _count_table_contexts(self, tables: List[Dict[str, object]]) -> None:
+        with self._lock:
+            for table in tables:
+                table_id = object_id(table.get("information"))
+                if table_id:
+                    key = normalize_object_id(table_id)
+                    if key in self._counted_tables:
+                        continue
+                    self._counted_tables.add(key)
+                if self._table_context(table) is not None:
                     self._source.report.report_model_table_resolved_by_datasource()
                 else:
                     self._report_unresolved_table()
-            return context
 
     def _report_unresolved_table(self) -> None:
-        if not self._source.report.model_tables_without_warehouse_context:
+        if not self._warned_unresolved_table:
+            self._warned_unresolved_table = True
             self._source.report.warning(
                 title="MicroStrategy Logical Tables Without Source Warehouse",
                 message=(
-                    "This project has several source warehouses and some "
-                    "logical tables name no matching primary datasource, or "
-                    "one with no supported platform, so they are emitted "
-                    "without warehouse lineage. The run report counts them in "
-                    "model_tables_without_warehouse_context. "
-                    f"{MSTR_DATASOURCE_MAPPING_HINT}"
+                    "Some logical tables name no matching primary datasource, "
+                    "or one with no supported platform, so they are emitted "
+                    "without warehouse lineage."
                 ),
-                context=f"project_id={self._project_id}",
+                context=(
+                    f"project_id={self._project_id}, {MSTR_DATASOURCE_MAPPING_HINT}"
+                ),
             )
         self._source.report.report_model_table_without_warehouse_context()
 
@@ -4608,17 +4934,20 @@ class _LazyProjectLineage:
         """
         with self._lock:
             if not self._model_tables_resolved:
-                try:
-                    self._model_tables = self._resolve(
-                        MicroStrategyLineageLookup.MODEL_TABLES,
-                        lambda: self._source._fetch_project_model_tables(
-                            self._project_id,
-                            include_datasource=self.table_context_resolver is not None,
-                        ),
-                    )
-                finally:
-                    self._model_tables_resolved = True
+                self._model_tables_resolved = True
+                self._model_tables = self._resolve(
+                    MicroStrategyLineageLookup.MODEL_TABLES, self._fetch_tables
+                )
             return self._model_tables
+
+    def _fetch_tables(self) -> Optional[List[Dict[str, object]]]:
+        several = self.contexts.has_several
+        tables = self._source.fetch_project_model_tables(
+            self._project_id, include_datasource=several
+        )
+        if tables and several:
+            self._count_table_contexts(tables)
+        return tables
 
     def model_tables_retrying_failure(self) -> Optional[List[Dict[str, object]]]:
         # The first fetch is hours earlier; one failure drops the semantic model.
@@ -4642,28 +4971,23 @@ class _LazyProjectLineage:
     def model_lineage_index(self) -> Optional[ModelLineageIndex]:
         with self._lock:
             if not self._index_resolved:
-                try:
-                    self._index = self._resolve(
-                        MicroStrategyLineageLookup.MODEL_LINEAGE_INDEX,
-                        lambda: self._source._get_project_model_lineage_index(
-                            self._project_id,
-                            self.warehouse_context,
-                            lambda: self.model_tables,
-                            self.table_context_resolver,
-                        ),
-                    )
-                finally:
-                    self._index_resolved = True
+                self._index_resolved = True
+                self._index = self._resolve(
+                    MicroStrategyLineageLookup.MODEL_LINEAGE_INDEX,
+                    lambda: self._source.build_project_model_lineage_index(self),
+                )
             return self._index
 
     @property
-    def model_lineage_degraded(self) -> bool:
-        # A failed connection lookup left some field URNs without their schema.
-        if self.model_lineage_index is None:
-            return False
-        context = self.warehouse_context
-        return self._table_connection_unavailable or bool(
-            context and context.connection_unavailable
+    def lineage_degraded(self) -> bool:
+        """True when a project-level lookup failed, so an object read after the
+        model lineage index was asked for is missing lineage even though the
+        read itself raised nothing."""
+        return (
+            self._lookup_failed
+            or (self._model_tables_resolved and self._model_tables is None)
+            or self._table_connection_unavailable
+            or self._source.connection_lookup_failed(self._project_id)
         )
 
 
@@ -4684,14 +5008,14 @@ def _is_default_pattern(pattern: AllowDenyPattern) -> bool:
 def _unique_object_ids(object_ids: Iterable[str]) -> List[str]:
     # Keeps the first spelling so lookups reuse the casing the API returned.
     unique: Dict[str, str] = {}
-    for object_id in object_ids:
-        unique.setdefault(normalize_object_id(object_id), object_id)
+    for candidate in object_ids:
+        unique.setdefault(normalize_object_id(candidate), candidate)
     return [unique[key] for key in sorted(unique)]
 
 
 def _recording_urns(
     workunits: Iterable[MetadataWorkUnit],
-    checkpoint: OptionalCheckpoint,
+    checkpoint: Optional[CheckpointDraft],
 ) -> Iterable[MetadataWorkUnit]:
     for workunit in workunits:
         if checkpoint is not None and workunit.is_primary_source:
@@ -4699,18 +5023,27 @@ def _recording_urns(
         yield workunit
 
 
-def _mark_incomplete(checkpoint: Optional[ObjectCheckpoint]) -> None:
-    if (
-        checkpoint is not None
-        and checkpoint.outcome == MicroStrategyReadOutcome.COMPLETE
-    ):
-        checkpoint.outcome = MicroStrategyReadOutcome.INCOMPLETE
+def _mark_incomplete(checkpoint: Optional[CheckpointDraft]) -> None:
+    if checkpoint is not None:
+        checkpoint.mark_incomplete()
 
 
-def _checkpoint_fingerprint(
-    checkpoint: OptionalCheckpoint,
-) -> Optional[str]:
-    return checkpoint.fingerprint if checkpoint is not None else None
+def _enrichment_ids(dataset: DatasetObject) -> List[str]:
+    # The dataset's report definition and its metrics' models.
+    return [
+        dataset.id,
+        *(
+            str(metric.get("id") or "")
+            for metric in _metric_items(dataset.available_objects)
+        ),
+    ]
+
+
+def _is_transient_failure(error: Optional[Exception]) -> bool:
+    # A timeout or dropped connection reaches callers without a status code.
+    return isinstance(error, MicroStrategyAPIError) and (
+        error.status_code is None or error.status_code in _TRANSIENT_FAILURE_STATUSES
+    )
 
 
 def _checkpoint_urns(workunit: MetadataWorkUnit) -> Iterable[str]:
@@ -4725,6 +5058,19 @@ def _is_report_dependency(dependency: MicroStrategyObject) -> bool:
     # Match on the MicroStrategy object type only; a name-substring heuristic
     # would fabricate report chart URNs for anything named "...Report...".
     return (dependency.type or "").strip() == str(MSTR_OBJECT_TYPE_REPORT)
+
+
+def _source_platform_summary(source_warehouses: List[Datasource]) -> str:
+    types = Counter(
+        datasource.database_type
+        or datasource.datasource_type
+        or datasource.dbms_name
+        or MSTR_UNKNOWN_DATASOURCE_TYPE
+        for datasource in source_warehouses
+    )
+    return "datasource_types=" + ", ".join(
+        f"{name}:{count}" for name, count in sorted(types.items())
+    )
 
 
 def _error_summary(error: Exception) -> str:

@@ -1,6 +1,6 @@
 import logging
 import threading
-import time
+from http import HTTPStatus
 from typing import (
     Any,
     Dict,
@@ -35,19 +35,16 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_API_PROJECTS,
     MSTR_API_SEARCHES,
     MSTR_AUTH_TOKEN_HEADER,
-    MSTR_CONTENT_TYPE_JSON,
-    MSTR_HEADER_ACCEPT,
-    MSTR_HEADER_CONTENT_TYPE,
-    MSTR_HTTP_SCHEME_HTTP,
-    MSTR_HTTP_SCHEME_HTTPS,
+    MSTR_HTTP_CONNECTIONS_PER_WORKER,
     MSTR_LOGIN_MODE_GUEST,
     MSTR_LOGIN_MODE_STANDARD,
+    MSTR_MIN_HTTP_POOL_SIZE,
     MSTR_MS_INSTANCE_HEADER,
     MSTR_OBJECT_TYPE_DASHBOARD,
     MSTR_OBJECT_TYPE_METRIC,
     MSTR_OBJECT_TYPE_REPORT,
     MSTR_PROJECT_ID_HEADER,
-    MSTR_TEXT_ENCODING,
+    MSTR_VISUALIZATION_RESULT_ROW_LIMIT,
 )
 from datahub.ingestion.source.microstrategy.models import (
     Datasource,
@@ -56,6 +53,7 @@ from datahub.ingestion.source.microstrategy.models import (
     ModelTablesResponse,
     PredefinedFolder,
     Project,
+    ReportPrompt,
     SqlView,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
@@ -108,11 +106,18 @@ class MicroStrategyAuthError(RuntimeError):
     to the project loop and abort the run."""
 
 
-def ensure_session_pool_size(session: requests.Session, min_size: int) -> None:
-    pool_size = max(1, min_size)
-    adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
-    session.mount(MSTR_HTTP_SCHEME_HTTPS, adapter)
-    session.mount(MSTR_HTTP_SCHEME_HTTP, adapter)
+class MicroStrategyRequestStopped(MicroStrategyAPIError):
+    """The caller asked for no further attempts (e.g. a circuit breaker
+    tripped) while this request was still retrying."""
+
+
+def http_pool_size(max_workers: int) -> int:
+    # The extra max_workers covers a worker's re-login or instance cleanup
+    # running while its pooled connections are checked out.
+    return (
+        max(MSTR_MIN_HTTP_POOL_SIZE, max_workers * MSTR_HTTP_CONNECTIONS_PER_WORKER)
+        + max_workers
+    )
 
 
 class MicroStrategyClient:
@@ -121,14 +126,19 @@ class MicroStrategyClient:
         self.report = report
         self.base_url = config.base_url
         self._auth_lock = threading.RLock()
-        self._auth_dead = False
-        self._visualization_limit_rejected = False
+        self._metadata_search_lock = threading.Lock()
+        # An event, not a flag, so workers backing off before a retry wake up
+        # as soon as auth dies instead of holding up the pool's shutdown.
+        self._auth_dead = threading.Event()
         self.session = requests.Session()
-        ensure_session_pool_size(self.session, max(16, config.max_workers * 2))
-        self.session.headers = CaseInsensitiveDict(
+        pool_size = http_pool_size(config.max_workers)
+        adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
+        self.session.headers.update(
             {
-                MSTR_HEADER_ACCEPT: MSTR_CONTENT_TYPE_JSON,
-                MSTR_HEADER_CONTENT_TYPE: MSTR_CONTENT_TYPE_JSON,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
             }
         )
         if not config.verify_ssl:
@@ -170,7 +180,8 @@ class MicroStrategyClient:
     def close(self) -> None:
         with self._auth_lock:
             no_live_session = (
-                self._auth_dead or MSTR_AUTH_TOKEN_HEADER not in self.session.headers
+                self._auth_dead.is_set()
+                or MSTR_AUTH_TOKEN_HEADER not in self.session.headers
             )
         if no_live_session:
             # No live session to close: never logged in, or auth was lost.
@@ -377,6 +388,26 @@ class MicroStrategyClient:
         object_id: str,
         object_type: str,
     ) -> List[MicroStrategyObject]:
+        # Metadata search state is per session on the server; concurrent searches 404.
+        with self._metadata_search_lock:
+            token = self._session_auth_token()
+            try:
+                result = self._dependency_search(project_id, object_id, object_type)
+            except MicroStrategyAPIError:
+                # Another worker re-logged in mid-search: the new session does
+                # not know the search id, so run the search again in it.
+                if self._session_auth_token() == token:
+                    raise
+                result = self._dependency_search(project_id, object_id, object_type)
+        return self._parse_models(
+            MicroStrategyObject,
+            self._extract_search_results(result),
+            f"object dependencies object_id={object_id}",
+        )
+
+    def _dependency_search(
+        self, project_id: str, object_id: str, object_type: str
+    ) -> Dict[str, object]:
         create_response = self._get_json(
             MSTR_API_METADATA_SEARCHES,
             project_id=project_id,
@@ -393,24 +424,25 @@ class MicroStrategyClient:
                 "MicroStrategy metadata search response did not include search id "
                 f"for object_id={object_id}, object_type={object_type}"
             )
-        result = self._get_json(
+        return self._get_json(
             MSTR_API_METADATA_SEARCHES,
             project_id=project_id,
             params={"searchId": search_id, "offset": 0, "limit": -1},
         )
-        return self._parse_models(
-            MicroStrategyObject,
-            self._extract_search_results(result),
-            f"object dependencies object_id={object_id}",
-        )
 
-    def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, object]:
+    def get_metric_model(
+        self,
+        project_id: str,
+        metric_id: str,
+        stop: Optional[threading.Event] = None,
+    ) -> Dict[str, object]:
         """Raw model JSON; shape varies by version, parsed by the lineage helpers."""
         return self._get_json(
             f"/api/model/metrics/{metric_id}",
             project_id=project_id,
             params={"showExpressionAs": "tokens"},
             retry_statuses=_METRIC_MODEL_RETRYABLE_STATUS_CODES,
+            stop=stop,
         )
 
     def get_attribute_relationships(
@@ -675,6 +707,41 @@ class MicroStrategyClient:
         )
         return SqlView.model_validate(payload if isinstance(payload, dict) else {})
 
+    def get_report_instance_prompts(
+        self,
+        project_id: str,
+        report_id: str,
+        instance_id: str,
+    ) -> List[ReportPrompt]:
+        payload = self._get_json(
+            f"/api/reports/{report_id}/instances/{instance_id}/prompts",
+            project_id=project_id,
+            timeout_seconds=self.config.warehouse_lineage_sql_timeout_seconds,
+            max_attempts=1,
+        )
+        return [
+            ReportPrompt.model_validate(prompt)
+            for prompt in self._extract_list(payload, "prompts")
+            if isinstance(prompt, dict)
+        ]
+
+    def answer_report_prompts_with_defaults(
+        self,
+        project_id: str,
+        report_id: str,
+        instance_id: str,
+        prompts: List[ReportPrompt],
+    ) -> None:
+        self._request(
+            "PUT",
+            f"/api/reports/{report_id}/instances/{instance_id}/prompts/answers",
+            project_id=project_id,
+            expected_statuses={200, 204},
+            json={"prompts": [prompt.default_answer_payload() for prompt in prompts]},
+            timeout_seconds=self.config.warehouse_lineage_sql_timeout_seconds,
+            max_attempts=1,
+        )
+
     def delete_dossier_instance(
         self,
         project_id: str,
@@ -733,17 +800,18 @@ class MicroStrategyClient:
             f"/api/v2/dossiers/{dossier_id}/instances/{instance_id}"
             f"/chapters/{chapter_key}/visualizations/{visualization_key}"
         )
-        if self._visualization_limit_rejected:
-            return self._get_json(path, project_id=project_id)
-        # Without a limit the response carries result rows lineage never reads.
+        # Lineage reads only the grid definition. The documented default limit
+        # returns up to 1000 result rows, so ask for none; the documented
+        # parameter range does not say what 0 returns, so a 400 retries as-is.
         try:
-            return self._get_json(path, project_id=project_id, params={"limit": 0})
+            return self._get_json(
+                path,
+                project_id=project_id,
+                params={"limit": MSTR_VISUALIZATION_RESULT_ROW_LIMIT},
+            )
         except MicroStrategyAPIError as error:
-            if error.status_code != 400:
+            if error.status_code != HTTPStatus.BAD_REQUEST:
                 raise
-        # Some server versions reject limit=0; remember it so the rest of the
-        # run does not pay for a failed call per visualization.
-        self._visualization_limit_rejected = True
         return self._get_json(path, project_id=project_id)
 
     def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
@@ -967,6 +1035,7 @@ class MicroStrategyClient:
         max_attempts: Optional[int] = None,
         headers: Optional[Dict[str, str]] = None,
         retry_statuses: Optional[Set[int]] = None,
+        stop: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         response = self._request(
             method,
@@ -978,6 +1047,7 @@ class MicroStrategyClient:
             max_attempts=max_attempts,
             retry_statuses=retry_statuses,
             headers=dict(headers) if headers else {},
+            stop=stop,
         )
         if not response.content:
             return {}
@@ -1006,14 +1076,10 @@ class MicroStrategyClient:
 
     def _session_auth_token(self) -> Optional[str]:
         raw_token = self.session.headers.get(MSTR_AUTH_TOKEN_HEADER)
-        return (
-            raw_token.decode(MSTR_TEXT_ENCODING)
-            if isinstance(raw_token, bytes)
-            else raw_token
-        )
+        return raw_token.decode("utf-8") if isinstance(raw_token, bytes) else raw_token
 
     def _raise_if_auth_dead(self, method: str, path: str) -> None:
-        if self._auth_dead:
+        if self._auth_dead.is_set():
             # A failed re-login means every further call would 401; refusing
             # immediately lets the source abort the run instead of failing
             # every remaining project one API call at a time.
@@ -1030,6 +1096,7 @@ class MicroStrategyClient:
         expected_statuses: Optional[Set[int]] = None,
         *,
         headers: Optional[Dict[str, str]] = None,
+        stop: Optional[threading.Event] = None,
         **kwargs: Any,
     ) -> requests.Response:
         with self._auth_lock:
@@ -1049,6 +1116,7 @@ class MicroStrategyClient:
         reauth_attempted = False
         attempt = 0
         while attempt < attempts:
+            self._raise_if_stopped(stop, method, path)
             with self._auth_lock:
                 self._raise_if_auth_dead(method, path)
                 sent_token = self._session_auth_token()
@@ -1074,7 +1142,9 @@ class MicroStrategyClient:
                 # non-retryable 4xx responses fail fast.
                 last_error = error
                 if attempt < attempts - 1:
-                    time.sleep(min(2**attempt, _MAX_RETRY_DELAY_SECONDS))
+                    self._wait_before_retry(
+                        min(2**attempt, _MAX_RETRY_DELAY_SECONDS), stop, method, path
+                    )
                     attempt += 1
                     continue
                 self.report.report_api_error()
@@ -1093,13 +1163,15 @@ class MicroStrategyClient:
                 # not consume a retry attempt: this is auth recovery, not a
                 # retry of a failing endpoint, and must work even for
                 # max_attempts=1 calls.
-                self._reauthenticate_or_die(
+                if self._reauthenticate_or_die(
                     method, path, reauth_attempted, sent_token=sent_token
-                )
-                reauth_attempted = True
+                ):
+                    reauth_attempted = True
                 continue
             if response.status_code in retry_statuses and attempt < attempts - 1:
-                time.sleep(self._retry_delay(response, attempt))
+                self._wait_before_retry(
+                    self._retry_delay(response, attempt), stop, method, path
+                )
                 attempt += 1
                 continue
             try:
@@ -1123,21 +1195,25 @@ class MicroStrategyClient:
         path: str,
         reauth_attempted: bool,
         sent_token: Optional[str] = None,
-    ) -> None:
-        """Re-login after a mid-run 401; a second 401 means auth is dead, so give up."""
+    ) -> bool:
+        """Re-login after a mid-run 401; a second 401 means auth is dead, so give up.
+
+        Returns whether this call logged in: a replay on another worker's
+        fresh token does not use up this request's one re-login."""
         with self._auth_lock:
             self._raise_if_auth_dead(method, path)
+            current_token = self._session_auth_token()
+            if current_token and current_token != sent_token:
+                # Another worker re-logged in after this request was sent, so
+                # its 401 says nothing about the new token: replay with it.
+                return False
             if reauth_attempted:
-                self._auth_dead = True
+                self._auth_dead.set()
                 self.report.report_api_error()
                 raise MicroStrategyAuthError(
                     "MicroStrategy rejected the request again immediately after "
                     f"a successful re-login; aborting: {method} {path}"
                 )
-            current_token = self._session_auth_token()
-            if current_token and current_token != sent_token:
-                # Another worker already refreshed the token while we waited.
-                return
             logger.info(
                 "MicroStrategy session was rejected (401) on %s %s; "
                 "re-authenticating and replaying the request",
@@ -1147,13 +1223,33 @@ class MicroStrategyClient:
             try:
                 self.login()
             except Exception as error:
-                self._auth_dead = True
+                self._auth_dead.set()
                 self.report.report_api_error()
                 raise MicroStrategyAuthError(
                     "MicroStrategy session was invalidated and re-login failed: "
                     f"{method} {path}: {error}"
                 ) from error
             self.report.report_session_reauthenticated()
+            return True
+
+    @staticmethod
+    def _raise_if_stopped(
+        stop: Optional[threading.Event], method: str, path: str
+    ) -> None:
+        if stop is not None and stop.is_set():
+            raise MicroStrategyRequestStopped(
+                f"MicroStrategy request stopped by the caller: {method} {path}"
+            )
+
+    def _wait_before_retry(
+        self,
+        delay: float,
+        stop: Optional[threading.Event],
+        method: str,
+        path: str,
+    ) -> None:
+        (stop or self._auth_dead).wait(delay)
+        self._raise_if_stopped(stop, method, path)
 
     @staticmethod
     def _retry_delay(response: requests.Response, attempt: int) -> float:

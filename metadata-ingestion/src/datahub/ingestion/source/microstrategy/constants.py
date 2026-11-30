@@ -16,15 +16,17 @@ MICROSTRATEGY_PLATFORM = "microstrategy"
 MSTR_MS_INSTANCE_HEADER = "X-MSTR-MS-Instance"
 MSTR_AUTH_TOKEN_HEADER = "X-MSTR-AuthToken"
 MSTR_PROJECT_ID_HEADER = "X-MSTR-ProjectID"
-MSTR_HEADER_ACCEPT = "Accept"
-MSTR_HEADER_CONTENT_TYPE = "Content-Type"
-MSTR_CONTENT_TYPE_JSON = "application/json"
-MSTR_HTTP_SCHEME_HTTPS = "https://"
-MSTR_HTTP_SCHEME_HTTP = "http://"
-MSTR_TEXT_ENCODING = "utf-8"
 MSTR_IO_THREAD_NAME_PREFIX = "mstr-io"
 MSTR_UNRESOLVED_FOLDER_LABEL = "unresolved"
-DATAHUB_GRAPH_SESSION_ATTR = "_session"
+
+MSTR_MAX_WORKERS_LIMIT = 32
+# Bounds how far submitted work runs ahead of the consumer, and with it the
+# memory held by results waiting to be emitted in input order.
+MSTR_PENDING_TASKS_PER_WORKER = 2
+# requests' default pool of 10 would make concurrent workers discard and
+# reopen connections; each worker can hold one connection per request in flight.
+MSTR_MIN_HTTP_POOL_SIZE = 16
+MSTR_HTTP_CONNECTIONS_PER_WORKER = 2
 
 MSTR_API_AUTH_PREFIX = "/api/auth/"
 MSTR_API_AUTH_LOGIN = "/api/auth/login"
@@ -148,11 +150,20 @@ FINGERPRINT_EXCLUDED_CONFIG_FIELDS: FrozenSet[str] = frozenset(
     {
         "stateful_ingestion",
         "skip_unchanged_objects",
-        "max_workers",
+        "auth",
         "verify_ssl",
         "timeout_seconds",
         "max_retries",
         "page_size",
+        "warehouse_lineage_sql_timeout_seconds",
+        "max_consecutive_execution_timeouts",
+        "max_workers",
+        # Usage statistics are emitted once per run, outside any object's read.
+        "extract_usage_statistics",
+        "usage_lookback_days",
+        "platform_analytics_project_name",
+        "usage_cube_name",
+        "usage_query_timeout_seconds",
     }
 )
 
@@ -163,6 +174,11 @@ class MicroStrategyReadOutcome(StrEnum):
     INCOMPLETE = "incomplete"
     # Not read; its last read still stands.
     FAILED = "failed"
+
+
+class ExecutionOutcome(StrEnum):
+    SUCCEEDED = "succeeded"
+    TIMED_OUT = "timed_out"
 
 
 # Shared references rather than an object's own entities.
@@ -584,9 +600,15 @@ MSTR_CHAPTER_PAGE_STRUCTURED_PROPERTIES: Tuple[Tuple[str, str, str, str], ...] =
     ),
 )
 
-MSTR_MODEL_TABLE_FIELDS = "information,physicalTable,attributes,facts"
-# Requested only for a project with several warehouses.
 MSTR_MODEL_TABLE_DATASOURCE_FIELD = "primaryDataSource"
+MSTR_MODEL_TABLE_FIELDS = ",".join(
+    ("information", "physicalTable", "attributes", "facts")
+)
+# Only a project with several warehouses needs the primary datasource.
+MSTR_MODEL_TABLE_FIELDS_WITH_DATASOURCE = (
+    f"{MSTR_MODEL_TABLE_FIELDS},{MSTR_MODEL_TABLE_DATASOURCE_FIELD}"
+)
+MSTR_VISUALIZATION_RESULT_ROW_LIMIT = 0
 MSTR_UNKNOWN_DATASOURCE_TYPE = "unknown"
 MSTR_DATASOURCE_MAPPING_HINT = (
     "Set datasource_platform_mapping, keyed by connection or datasource name, "
@@ -605,25 +627,16 @@ class MicroStrategyDatasetIdentity(StrEnum):
     PER_REPORT = "per_report"
 
 
-class MicroStrategyCache(StrEnum):
-    SQL_PARSE = "sql_parse"
-    REPORT_SQL = "report_sql"
-    REPORT_OBJECT = "report_object"
-    REPORT_DERIVED_METRIC = "report_derived_metric"
-    METRIC_MODEL = "metric_model"
-    REPORT_DEFINITION = "report_definition"
+class MetricPresence(StrEnum):
+    PRESENT = "present"
+    ABSENT = "absent"
+    UNKNOWN = "unknown"
 
 
 class MicroStrategyLineageLookup(StrEnum):
     WAREHOUSE_CONTEXT = "warehouse_context"
     MODEL_TABLES = "model_tables"
     MODEL_LINEAGE_INDEX = "model_lineage_index"
-
-
-class MetricPresence(StrEnum):
-    PRESENT = "present"
-    ABSENT = "absent"
-    UNKNOWN = "unknown"
 
 
 # Isolated metric model 500s are expected; a long run of them means the
@@ -636,9 +649,11 @@ MSTR_MODEL_API_MIN_TIMEOUT_SECONDS = 120
 MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS = 25
 MSTR_PROGRESS_LOG_INTERVAL_METRICS = 1000
 
-# Per-project report SQL and parsed SQL lineage entries kept in memory before
-# older ones spill to a temporary local file.
+# Entries each per-project cache keeps in memory before older ones spill to a
+# temporary local file. Full JSON payloads (report v2 definitions, metric
+# models) can be large, so those caches keep fewer.
 MSTR_CACHE_MEMORY_ENTRIES = 2000
+MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES = 200
 
 MSTR_SQLGLOT_LOGGER = "sqlglot"
 # One warning per generated statement; they fill the executor's bounded log.
@@ -647,8 +662,16 @@ MSTR_SQLGLOT_SUPPRESSED_PREFIXES: Final[Sequence[str]] = ("Unsupported property"
 MSTR_PARSE_LABEL_PREFIX = "sql "
 MSTR_PARSE_LABEL_HASH_CHARS = 12
 
+# A spilling cache writes evicted entries in batches of a quarter of its memory
+# cap, at most this many, so one eviction never stalls on a huge write.
 MSTR_MAX_EVICTION_BATCH = 150
 MSTR_EVICTION_BATCH_DIVISOR = 4
+
+
+class ReportObjectLookupKind(StrEnum):
+    DATASET = "dataset"
+    LINKED_REPORT = "linked_report"
+
 
 MSTR_SQLGLOT_WARNINGS_TOP_K = 10
 
