@@ -144,6 +144,15 @@ public class MatchedFieldsTest {
             .isEmpty());
   }
 
+  /** A one-word output of an explicit synonym rule is a synonym too, as the analyzers emit it. */
+  @Test
+  public void testExplicitRuleOutputsMatchAsSynonyms() {
+    // cac => cac, customer, acquisition, cost is an explicit rule in the synonym file
+    assertEquals(
+        names(new MatchedFields("cac", 3).find(Map.of("name", "customer_ltv"), List.of("name"))),
+        List.of("name"));
+  }
+
   /**
    * Across the paths that report one name, a typed match is reported ahead of a synonym-only one.
    * Typed matches on several paths of a name are all kept.

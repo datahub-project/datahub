@@ -44,13 +44,12 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * prefix of the glued word, only when none of its values holds a typed word as a word. When no word
  * of the query is long enough for the analyzers, a value instead matches when, folded, it equals
  * the query or starts with it, as the keyword clauses compare them. A one-word synonym of a word or
- * phrase of the query, from the equivalence lines of the synonym files, matches a word with the
- * same stem, but a field reports it only when no typed word matched that field. As in the
- * analyzers' synonym graph, the longest phrase at each word wins, such as {@code data platform},
- * and its words get no synonyms of their own. This is best effort: multi-word synonyms and explicit
- * synonym rules are not applied, words are split on what is not a letter, a digit or an underscore
- * even when a main tokenizer is configured, and as on V2 only the first matching value of a field
- * is reported.
+ * phrase of the query, from an equivalence line or an explicit rule of the synonym files, matches a
+ * word with the same stem, but a field reports it only when no typed word matched that field. As in
+ * the analyzers' synonym graph, the longest phrase at each word wins, such as {@code data
+ * platform}, and its words get no synonyms of their own. This is best effort: multi-word synonyms
+ * are not applied, words are split on what is not a letter, a digit or an underscore even when a
+ * main tokenizer is configured, and as on V2 only the first matching value of a field is reported.
  *
  * <p>One instance serves one query, for the hits of one response, from one thread.
  */

@@ -8,7 +8,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,9 +21,9 @@ import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 /**
- * Equivalence lines from the synonym files the analyzers already load. Explicit {@code a => x, y}
- * rules add no synonyms: as whole-term synonyms they scored {@code cac} as an exact name match for
- * {@code customer}.
+ * Synonyms from the files the analyzers already load. Template lists take no explicit {@code a =>
+ * x, y} rules: as whole-term synonyms they scored {@code cac} as an exact name match for {@code
+ * customer}. The matched-field scan takes their outputs, as the analyzers emit them.
  */
 public final class SearchTemplateSynonyms {
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
@@ -36,58 +35,53 @@ public final class SearchTemplateSynonyms {
    * Two views of the synonym files. {@code templates} keeps the last line that lists a term, as
    * template lists always have: the shipped exact-name terms loop over {@code synonyms}, so giving
    * a term the members of all its lines would also give those members the exact-name boost. {@code
-   * graph} is the synonym map the analyzers build, with every line of a term, and only the
-   * matched-field scan reads it.
+   * graph} is the synonym map the analyzers build, with every line of a term and the explicit
+   * rules, and only the matched-field scan reads it.
    */
   private record Catalog(
       @Nonnull Map<String, List<String>> templates, @Nonnull SynonymGraph graph) {}
 
   /**
-   * The synonym map the analyzers build from the files. {@code members} holds the other members of
-   * every equivalence line that lists an input, keyed by the input's words, so {@code multi-factor
-   * authentication} is found as {@code multi factor authentication}. {@code explicit} holds the
-   * inputs of explicit rules, which cover words but add nothing here. {@code longest} is the most
-   * words in one input.
+   * The synonym map the analyzers build from the files. {@code members} holds, for every input, the
+   * other members of each equivalence line that lists it and the outputs of each explicit rule it
+   * starts. It is keyed by the input's words, so {@code multi-factor authentication} is found as
+   * {@code multi factor authentication}. {@code longest} is the most words in one input.
    */
   @VisibleForTesting
-  record SynonymGraph(
-      @Nonnull Map<String, List<String>> members, @Nonnull Set<String> explicit, int longest) {
+  record SynonymGraph(@Nonnull Map<String, List<String>> members, int longest) {
 
     @Nonnull
     static SynonymGraph of(@Nonnull List<String> lines) {
       Map<String, Set<String>> members = new HashMap<>();
-      parse(lines)
-          .forEach(
-              (term, others) -> {
-                String input = String.join(" ", words(term));
-                if (!input.isEmpty()) {
-                  members.computeIfAbsent(input, ignored -> new LinkedHashSet<>()).addAll(others);
-                }
-              });
-      Set<String> explicit = new HashSet<>();
+      parse(lines).forEach((term, others) -> add(members, term, others));
       for (String line : lines) {
         String trimmed = line.trim().toLowerCase(Locale.ROOT);
         int arrow = trimmed.indexOf("=>");
         if (arrow < 0 || trimmed.startsWith("#")) {
           continue;
         }
-        for (String term : trimmed.substring(0, arrow).split(",")) {
-          String input = String.join(" ", words(term));
-          if (!input.isEmpty()) {
-            explicit.add(input);
-          }
+        List<String> outputs = terms(trimmed.substring(arrow + 2));
+        for (String input : terms(trimmed.substring(0, arrow))) {
+          add(members, input, outputs.stream().filter(output -> !output.equals(input)).toList());
         }
       }
       int longest = 0;
       for (String input : members.keySet()) {
         longest = Math.max(longest, input.split(" ").length);
       }
-      for (String input : explicit) {
-        longest = Math.max(longest, input.split(" ").length);
-      }
       Map<String, List<String>> lists = new HashMap<>();
       members.forEach((input, others) -> lists.put(input, List.copyOf(others)));
-      return new SynonymGraph(Map.copyOf(lists), Set.copyOf(explicit), longest);
+      return new SynonymGraph(Map.copyOf(lists), longest);
+    }
+
+    private static void add(
+        @Nonnull Map<String, Set<String>> members,
+        @Nonnull String term,
+        @Nonnull List<String> others) {
+      String input = wordKey(term);
+      if (!input.isEmpty()) {
+        members.computeIfAbsent(input, ignored -> new LinkedHashSet<>()).addAll(others);
+      }
     }
 
     /**
@@ -103,13 +97,9 @@ public final class SearchTemplateSynonyms {
       while (start < words.size()) {
         int length = Math.min(longest, words.size() - start);
         for (; length > 0; length--) {
-          String input = String.join(" ", words.subList(start, start + length));
-          List<String> others = members.get(input);
+          List<String> others = members.get(String.join(" ", words.subList(start, start + length)));
           if (others != null) {
             found.addAll(others);
-            break;
-          }
-          if (explicit.contains(input)) {
             break;
           }
         }
@@ -150,9 +140,9 @@ public final class SearchTemplateSynonyms {
     }
     Set<String> found = new LinkedHashSet<>();
     Map<String, List<String>> templates = current().templates();
-    addOthers(found, templates, text);
+    addOthers(found, templates, wordKey(text));
     for (String token : text.split("\\s+")) {
-      addOthers(found, templates, token);
+      addOthers(found, templates, wordKey(token));
     }
     found.remove(text);
     return List.copyOf(found);
@@ -170,19 +160,41 @@ public final class SearchTemplateSynonyms {
       return List.of();
     }
     Set<String> found = new LinkedHashSet<>();
-    addOthers(found, current().templates(), text);
+    addOthers(found, current().templates(), wordKey(text));
     found.remove(text);
     return List.copyOf(found);
   }
 
   /**
    * Synonyms the analyzers apply to the query, for the matched-field scan: at each word, the
-   * members of the longest input that starts there, from every line that lists it. A word inside a
-   * longer input gets no synonyms of its own.
+   * members of the longest input that starts there, from every line that lists it, and the outputs
+   * of an explicit rule it starts. A word inside a longer input gets no synonyms of its own.
    */
   @Nonnull
   public static List<String> matchExpansions(@Nonnull String query) {
     return current().graph().expand(query);
+  }
+
+  /**
+   * A term or query as the catalogs key it: its words one space apart, as the analyzers split them,
+   * so {@code multi-factor authentication} and {@code multi factor authentication} are one.
+   */
+  @Nonnull
+  private static String wordKey(@Nonnull String text) {
+    return String.join(" ", words(text));
+  }
+
+  /** The comma-separated terms of one side of a synonym line. */
+  @Nonnull
+  private static List<String> terms(@Nonnull String side) {
+    List<String> terms = new ArrayList<>();
+    for (String part : side.split(",")) {
+      String term = part.trim();
+      if (!term.isEmpty()) {
+        terms.add(term);
+      }
+    }
+    return terms;
   }
 
   /** The words of a text, as MatchedFields splits a query. */
@@ -232,13 +244,19 @@ public final class SearchTemplateSynonyms {
     return new Catalog(lastLines(lines), SynonymGraph.of(lines));
   }
 
-  /** Each term's members from the last line that lists it, as the template lists read them. */
+  /**
+   * Each term's members from the last line that lists it, as the template lists read them, keyed by
+   * the term's words.
+   */
   @Nonnull
   static Map<String, List<String>> lastLines(@Nonnull List<String> lines) {
     Map<String, List<String>> map = new LinkedHashMap<>();
     for (List<String> terms : equivalenceLines(lines)) {
       for (String term : terms) {
-        map.put(term, terms.stream().filter(other -> !other.equals(term)).toList());
+        String key = wordKey(term);
+        if (!key.isEmpty()) {
+          map.put(key, terms.stream().filter(other -> !other.equals(term)).toList());
+        }
       }
     }
     return Map.copyOf(map);
@@ -275,13 +293,7 @@ public final class SearchTemplateSynonyms {
       if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.contains("=>")) {
         continue;
       }
-      List<String> terms = new ArrayList<>();
-      for (String part : trimmed.split(",")) {
-        String term = part.trim();
-        if (!term.isEmpty()) {
-          terms.add(term);
-        }
-      }
+      List<String> terms = terms(trimmed);
       if (terms.size() >= 2) {
         parsed.add(terms);
       }

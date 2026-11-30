@@ -61,7 +61,7 @@ public class SearchTemplateSynonymTest {
   /**
    * Matched fields take synonyms as the analyzers' synonym graph applies them: at each word the
    * longest input that starts there wins and covers its words, which get no synonyms of their own.
-   * The input of an explicit rule covers its words too, though it adds nothing here.
+   * The input of an explicit rule covers its words too and adds the rule's outputs.
    */
   @Test
   public void matchExpansionsTakeTheLongestInputAtEachWord() {
@@ -82,8 +82,30 @@ public class SearchTemplateSynonymTest {
             List.of(
                 "cac, customer acquisition cost => cac, customer, acquisition, cost",
                 "customer, client"));
-    assertEquals(explicit.expand("customer acquisition cost"), List.of());
+    assertEquals(
+        explicit.expand("customer acquisition cost"),
+        List.of("cac", "customer", "acquisition", "cost"));
+    assertEquals(explicit.expand("cac"), List.of("customer", "acquisition", "cost"));
     assertEquals(explicit.expand("customer churn"), List.of("client"));
+  }
+
+  /**
+   * Template lists compare words, as the analyzers split them, so a phrase is found whatever
+   * separates its words, in the whole query and in each of its tokens.
+   */
+  @Test
+  public void templateListsFindAPhraseByItsWords() {
+    assertEquals(
+        SearchTemplateSynonyms.lastLines(List.of("mfa, multi-factor authentication, 2fa"))
+            .get("multi factor authentication"),
+        List.of("mfa", "2fa"));
+    List<String> phrase = SearchTemplateSynonyms.wholeQuery("data platform");
+    assertFalse(phrase.isEmpty());
+    assertEquals(SearchTemplateSynonyms.wholeQuery("Data-Platform"), phrase);
+    assertEquals(SearchTemplateSynonyms.wholeQuery("\"data platform\""), phrase);
+    assertTrue(SearchTemplateSynonyms.expansions("data-platform team").contains("dataplatform"));
+    assertTrue(SearchTemplateSynonyms.wholeQuery("s3").contains("s_3"));
+    assertTrue(SearchTemplateSynonyms.wholeQuery("s_3").contains("s3"));
   }
 
   /**
