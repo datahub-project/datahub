@@ -1654,7 +1654,7 @@ class DBTCloudSource(DBTSourceBase, TestableSource):
         # every time the same dbt run is ingested; skip the result instead.
         timestamp = node.get("executeStartedAt") or node.get("runGeneratedAt")
         if not timestamp:
-            self.report.test_results_missing_execution_time.append(node["uniqueId"])
+            self.report.num_test_results_missing_execution_time += 1
             self.report.warning(
                 title="dbt Cloud test results without an execution time not emitted",
                 message="The dbt Cloud Discovery API returned no execution time for "

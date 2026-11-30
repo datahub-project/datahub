@@ -5862,4 +5862,10 @@ def test_dbt_cloud_test_result_without_execution_time_is_not_emitted() -> None:
     )
 
     assert run_events == []
-    assert list(report.test_results_missing_execution_time) == [test_node["uniqueId"]]
+    assert report.num_test_results_missing_execution_time == 1
+    (warning,) = [
+        w
+        for w in report.warnings
+        if w.title == "dbt Cloud test results without an execution time not emitted"
+    ]
+    assert list(warning.context) == [test_node["uniqueId"]]

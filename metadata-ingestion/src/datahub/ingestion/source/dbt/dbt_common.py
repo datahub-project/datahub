@@ -430,9 +430,7 @@ class DBTSourceReport(StaleEntityRemovalSourceReport):
     num_superseded_test_failures_not_emitted: int = 0
     # dbt Cloud test results not emitted because the Discovery API returned
     # neither executeStartedAt nor runGeneratedAt for the test.
-    test_results_missing_execution_time: LossyList[str] = field(
-        default_factory=LossyList
-    )
+    num_test_results_missing_execution_time: int = 0
 
     # Details on where column info comes from.
     nodes_with_catalog_columns: int = 0
