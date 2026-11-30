@@ -43,7 +43,10 @@ def parked() -> Iterator[threading.Semaphore]:
             return super().wait(timeout)
 
     fake_threading = SimpleNamespace(
-        Lock=threading.Lock, RLock=threading.RLock, Event=_RecordingEvent
+        Lock=threading.Lock,
+        RLock=threading.RLock,
+        Event=_RecordingEvent,
+        get_ident=threading.get_ident,
     )
     with mock.patch.object(spill_cache, "threading", fake_threading):
         yield semaphore
@@ -99,6 +102,17 @@ def test_a_stored_none_can_be_overwritten() -> None:
         cache.put("k", "found")
 
         assert cache.get("k") == "found"
+
+
+def test_a_loader_that_reenters_its_own_key_raises_instead_of_hanging() -> None:
+    with SpillCache[str](SpillConnection(), "entries", 2) as cache:
+
+        def load() -> str:
+            return cache.get_or_load("k", lambda: "inner")
+
+        with pytest.raises(RuntimeError):
+            cache.get_or_load("k", load)
+        assert cache.get_or_load("k", lambda: "retried") == "retried"
 
 
 def test_a_loader_returning_none_is_cached_for_sequential_callers() -> None:

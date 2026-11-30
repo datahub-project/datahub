@@ -335,7 +335,10 @@ def test_worker_unchanged_checks_use_isolated_graph_sessions() -> None:
                     max_concurrent = max(max_concurrent, len(active_session_ids))
                 try:
                     barriers[0].wait(timeout=_WAIT_SECONDS)
-                    return _response(404)
+                    # An empty entity batch: nothing was stamped yet.
+                    empty_batch = _response(200)
+                    empty_batch._content = b"[]"
+                    return empty_batch
                 finally:
                     with lock:
                         active_session_ids.remove(session_id)
@@ -384,7 +387,7 @@ def test_worker_unchanged_checks_use_isolated_graph_sessions() -> None:
         try:
             project = Project.model_validate({"id": "proj-1", "name": "Retail"})
             fingerprinter = source._change_detector.init_project(
-                project.id, [], PredefinedFolderResolution.empty(), None
+                project.id, [], PredefinedFolderResolution.empty(), lambda: None
             )
             source._changes.fingerprinter = fingerprinter
 
@@ -425,6 +428,7 @@ def test_worker_unchanged_checks_use_isolated_graph_sessions() -> None:
                     fingerprint=fingerprinter.report_dataset_fingerprint(
                         None, {}, False
                     ),
+                    stamped_urn=f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,proj-1.{report_id},PROD)",
                     urns=[
                         f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,proj-1.{report_id},PROD)"
                     ],
@@ -1230,7 +1234,7 @@ class _InMemoryGraphStore:
         aspects: List[str],
         with_system_metadata: bool = True,
     ) -> Dict[str, object]:
-        if aspects != [StatusClass.ASPECT_NAME]:
+        if aspects[0] != StatusClass.ASPECT_NAME:
             return {}
         found: Dict[str, object] = {}
         with self._lock:
@@ -1239,11 +1243,22 @@ class _InMemoryGraphStore:
                     _AspectKey(urn=urn, aspect_name=StatusClass.ASPECT_NAME)
                 )
                 if isinstance(status, StatusClass):
+                    stamped = {
+                        name: (aspect, None)
+                        for name in aspects[1:]
+                        if (
+                            aspect := self._aspects.get(
+                                _AspectKey(urn=urn, aspect_name=name)
+                            )
+                        )
+                        is not None
+                    }
                     found[urn] = {
+                        **stamped,
                         StatusClass.ASPECT_NAME: (
                             StatusClass(removed=status.removed),
                             None,
-                        )
+                        ),
                     }
         return found
 
