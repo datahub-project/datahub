@@ -2161,3 +2161,24 @@ def test_per_report_transient_derived_metric_failure_is_read_again(
     rerun = _run(mock_datahub_graph, first.server, "run-3", **options)
 
     assert rerun.source.report.report_datasets_skipped_unchanged == 0
+
+
+def test_failed_read_without_object_state_still_stops_stale_removal(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    server.failing_definitions.add("dash-2")
+    _DataHub(mock_datahub_graph)
+
+    with _recording_metric_scopes([]):
+        run = _run(
+            mock_datahub_graph,
+            server,
+            "run-1",
+            **_SCOPED_METRICS,
+            skip_unchanged_objects=False,
+        )
+
+    assert "Kept Object Without Metric References" in {
+        failure.title for failure in run.source.report.failures
+    }
