@@ -18,6 +18,29 @@ LIFECYCLE_MIN_CLOUD = "2.3.0"
 _STAGE_URN_PREFIX = "urn:li:lifecycleStageType:"
 
 
+# URN entity type names whose GraphQL EntityType is not their camelCase split on
+# capitals, from EntityTypeMapper in datahub-graphql-core.
+_GRAPHQL_ENTITY_TYPE_EXCEPTIONS = {
+    "corpuser": "CORP_USER",
+    "mlmodel": "MLMODEL",
+    "mlmodelgroup": "MLMODEL_GROUP",
+    "mlfeaturetable": "MLFEATURE_TABLE",
+    "mlfeature": "MLFEATURE",
+    "mlprimarykey": "MLPRIMARY_KEY",
+    "datahubingestionsource": "INGESTION_SOURCE",
+    "datahubexecutionrequest": "EXECUTION_REQUEST",
+    "datahubaccesstoken": "ACCESS_TOKEN",
+    "datahubpolicy": "DATAHUB_POLICY",
+    "datahubrole": "DATAHUB_ROLE",
+    "datahubview": "DATAHUB_VIEW",
+    "ownershiptype": "CUSTOM_OWNERSHIP_TYPE",
+    "datahubconnection": "DATAHUB_CONNECTION",
+    "datahubpagetemplate": "DATAHUB_PAGE_TEMPLATE",
+    "datahubpagemodule": "DATAHUB_PAGE_MODULE",
+    "datahubfile": "DATAHUB_FILE",
+}
+
+
 def _to_graphql_entity_type(entity_type: str) -> str:
     """Normalize camelCase or GraphQL enum names to EntityType enum values.
 
@@ -27,6 +50,9 @@ def _to_graphql_entity_type(entity_type: str) -> str:
     stripped = entity_type.strip()
     if "_" in stripped or stripped.isupper():
         return stripped.upper()
+    exception = _GRAPHQL_ENTITY_TYPE_EXCEPTIONS.get(stripped.lower())
+    if exception:
+        return exception
     return re.sub(r"(?<!^)(?=[A-Z])", "_", stripped).upper()
 
 

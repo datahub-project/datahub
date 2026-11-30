@@ -89,6 +89,10 @@ def _get_column_path(assertion: dict[str, Any]) -> str | None:
         field = custom.get("field") or {}
         if field.get("path"):
             return field["path"]
+        # `field` is deprecated in favour of `fields`; one field is one column.
+        fields = custom.get("fields") or []
+        if len(fields) == 1:
+            return fields[0].get("path")
 
     return None
 
@@ -242,7 +246,10 @@ def get_dataset_assertions(
         urn: The URN of the dataset (e.g. urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.table,PROD))
         start: Pagination offset (default 0)
         count: Number of assertions to return per page (default 5, max 20)
-        column: Optional column/field path to filter assertions by (e.g. "user_id")
+        column: Optional column/field path to filter assertions by (e.g. "user_id").
+            It matches column (FIELD) assertions, the ones search indexes by column.
+            Dataset and custom assertions on a column are not matched: list them
+            with assertion_type="DATASET" or "CUSTOM" and read their `column`.
         assertion_type: Optional type filter (DATASET, FRESHNESS, VOLUME, SQL, FIELD, DATA_SCHEMA, CUSTOM)
         status: Optional status filter (PASSING, FAILING, ERROR, INIT)
         run_events_count: Number of recent run events per assertion (default 1, min 1, max 10).
