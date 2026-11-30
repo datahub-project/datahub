@@ -370,7 +370,7 @@ class SqlmeshSource(
                     # is patched onto them, so this must reach the summary.
                     self.report.warning(
                         title="Could not read SQLMesh environment naming",
-                        message="Reading environment_suffix_target or environment_catalog_mapping failed, so the default (schema suffix, no catalog mapping) is used. Outside prod, links to warehouse views may point at the wrong names.",
+                        message="Couldn't read how this SQLMesh project names its environments. Outside prod, models may link to the wrong warehouse tables.",
                         exc=e,
                     )
 

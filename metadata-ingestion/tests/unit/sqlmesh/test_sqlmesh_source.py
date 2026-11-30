@@ -3224,7 +3224,7 @@ class TestAuditColumnCasing:
         [warning] = [
             w
             for w in source.report.warnings
-            if w.title == "Could not normalize audit column"
+            if w.title == "Couldn't match an audit column to the model's columns"
         ]
         [context] = warning.context or []
         assert context.startswith("psn (dialect=not_a_dialect)")

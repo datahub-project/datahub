@@ -125,8 +125,8 @@ class AssertionMixin(SqlmeshSourceBase):
                 # sqlglot raises ValueError for a dialect it doesn't know. Other
                 # errors reach the per-audit handler, which reports them too.
                 self.report.warning(
-                    title="Could not normalize audit column",
-                    message="The assertion uses the column name as written in the audit, so it may not match the schema field (for example psn vs PSN on Snowflake).",
+                    title="Couldn't match an audit column to the model's columns",
+                    message="DataHub couldn't work out how the database spells this column, so the check may not show on the column's page. Check that the audit names the column the same way the model does.",
                     context=f"{raw} (dialect={dialect})",
                     exc=e,
                 )

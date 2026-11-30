@@ -113,7 +113,7 @@ class SqlmeshSourceBase:
             # the report — not just a logger.warning that never reaches the summary.
             self.report.warning(
                 title="Could not auto-detect target_platform",
-                message="Links between SQLMesh models and their warehouse tables (siblings and lineage) are skipped, and so is upstream lineage from undeclared tables. Set target_platform explicitly in your recipe config.",
+                message="Links between SQLMesh models and their warehouse tables (siblings and lineage) are skipped, and so are links to tables the project reads but doesn't declare. Set target_platform explicitly in your recipe config.",
                 exc=e,
             )
             return UNKNOWN_PLATFORM
@@ -207,7 +207,7 @@ class SqlmeshSourceBase:
                 # sibling stitching for every model on this gateway. Surface it.
                 self.report.warning(
                     title="Unresolved target_platform for a gateway",
-                    message="Links between SQLMesh models on this gateway and their warehouse tables (siblings and lineage) are skipped, and so is upstream lineage from undeclared tables. Set target_platform for it under gateway_overrides.",
+                    message="Links between SQLMesh models on this gateway and their warehouse tables (siblings and lineage) are skipped, and so are links to tables the project reads but doesn't declare. Set target_platform for it under gateway_overrides.",
                     context=gw_key,
                 )
 
@@ -469,13 +469,14 @@ class SqlmeshSourceBase:
         )
 
     def _warn_if_unknown_platform(self, platform: str, context: str) -> None:
-        # map_sqlmesh_platform passes unmapped engine names through. Those may
-        # still be valid DataHub platforms, so the links are kept, but a name no
-        # DataHub source uses gives warehouse URNs nothing will ever match.
+        # An engine with no entry in SQLMESH_TO_DATAHUB_PLATFORM is used as the
+        # platform name unchanged. That name may still be right, so the links are
+        # kept. But if no DataHub source uses it, the warehouse tables the links
+        # point at will never be ingested, so warn and suggest target_platform.
         if platform not in KNOWN_TARGET_PLATFORMS:
             self.report.warning(
                 title="Auto-detected target_platform has no known DataHub source",
-                message="Links to warehouse tables use this platform name, which no DataHub source is known to emit, so they may point at datasets that never appear. Set target_platform (or target_platform under gateway_overrides) to the platform your warehouse source uses.",
+                message="SQLMesh models may not link to their warehouse tables, because DataHub doesn't know this warehouse type. Set target_platform (or target_platform under gateway_overrides) to the platform your warehouse source uses.",
                 context=f"{platform} (from {context})",
             )
 
