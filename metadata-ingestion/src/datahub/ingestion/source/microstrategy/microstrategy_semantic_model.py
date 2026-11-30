@@ -215,6 +215,9 @@ class MicroStrategySemanticModelMapper:
                 ),
                 context=f"project_id={project_id}",
             )
+            # No metric is emitted, so stale removal drops earlier ones and
+            # links to them must be cleared.
+            self.metrics_complete = True
             return
 
         datasets, alias_to_dataset = self._logical_datasets(

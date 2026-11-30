@@ -1276,6 +1276,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 ),
                 context=f"project_id={project.id}",
             )
+            # The project has no metrics now, so links to earlier ones are cleared.
+            yield from self._gen_metric_consumer_workunits(metric_consumers, {})
             return
         semantic_model_mapper = MicroStrategySemanticModelMapper(
             config=self.config,
@@ -3361,6 +3363,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             source_dataset,
             parent_key,
             fingerprint=checkpoint.fingerprint if checkpoint is not None else None,
+            definition_read=prefetched.report_definition is not None,
         )
 
     def _process_report_as_dataset(
