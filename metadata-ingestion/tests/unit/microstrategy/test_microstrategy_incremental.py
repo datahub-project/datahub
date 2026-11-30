@@ -29,7 +29,8 @@ from datahub.ingestion.source.microstrategy.constants import (
 )
 from datahub.ingestion.source.microstrategy.incremental import (
     ReportDatasetPlan,
-    entities_present,
+    _Stamp,
+    stamped_and_present,
 )
 from datahub.ingestion.source.microstrategy.models import (
     Datasource,
@@ -506,16 +507,21 @@ class _DataHub:
         aspects: List[str],
         with_system_metadata: bool = False,
     ) -> Dict[str, Dict[str, Tuple[_Aspect, None]]]:
-        if aspects != [StatusClass.ASPECT_NAME]:
+        if aspects[0] != StatusClass.ASPECT_NAME:
             return {}
         found: Dict[str, Dict[str, Tuple[_Aspect, None]]] = {}
         for urn in urns:
             status = self.aspects.get((urn, StatusClass.ASPECT_NAME))
             if isinstance(status, StatusClass):
                 removed = status.removed or urn in self.soft_deleted
-                found[urn] = {
+                entity: Dict[str, Tuple[_Aspect, None]] = {
                     StatusClass.ASPECT_NAME: (StatusClass(removed=removed), None)
                 }
+                for name in aspects[1:]:
+                    aspect = self.aspects.get((urn, name))
+                    if aspect is not None:
+                        entity[name] = (aspect, None)
+                found[urn] = entity
         return found
 
     def write(self, workunits: List[MetadataWorkUnit]) -> None:
@@ -1082,7 +1088,7 @@ def test_default_run_does_not_stamp_or_checkpoint() -> None:
 
 
 @pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
-def test_stale_removal_without_skipping_does_not_stamp(
+def test_stale_removal_without_skipping_writes_no_object_state(
     mock_datahub_graph: MagicMock,  # noqa: F811
     dataset_identity: str,
 ) -> None:
@@ -1097,13 +1103,12 @@ def test_stale_removal_without_skipping_does_not_stamp(
     )
 
     assert _stamped_urns(run.workunits) == []
-    # Still checkpointed, so a failed read keeps its last entities.
-    current = run.source.state_provider.get_current_checkpoint(
-        JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
+    assert (
+        run.source.state_provider.get_current_checkpoint(
+            JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
+        )
+        is None
     )
-    assert current is not None
-    assert isinstance(current.state, MicroStrategyCheckpointState)
-    assert current.state.dashboards
 
 
 def test_fingerprint_excluded_fields_are_config_fields() -> None:
@@ -1495,13 +1500,11 @@ def test_source_cube_of_a_report_reads_the_report_again(
     assert server.report_definition_reads == ["report-1"]
 
 
-@pytest.mark.parametrize("api", ["get_aspect", "get_entities"])
 def test_change_check_failures_read_the_objects(
     mock_datahub_graph: MagicMock,  # noqa: F811
-    api: str,
 ) -> None:
     first = _first_run(mock_datahub_graph)
-    getattr(mock_datahub_graph, api).side_effect = RuntimeError("graph unavailable")
+    mock_datahub_graph.get_entities.side_effect = RuntimeError("graph unavailable")
 
     second = _run(mock_datahub_graph, first.server, "run-2")
 
@@ -1515,12 +1518,14 @@ def test_report_dataset_check_failure_emits_the_dataset(
 ) -> None:
     first = _first_run(mock_datahub_graph, dataset_identity="per_report")
 
-    def fail_for_report_dataset(urn: str, aspect_type: Type[_Aspect]) -> object:
-        if urn == REPORT_DATASET_1_URN:
+    def fail_for_report_dataset(
+        entity_name: str, urns: List[str], aspects: List[str]
+    ) -> object:
+        if REPORT_DATASET_1_URN in urns:
             raise RuntimeError("graph unavailable")
-        return first.datahub.get_aspect(urn, aspect_type)
+        return first.datahub.get_entities(entity_name, urns, aspects)
 
-    mock_datahub_graph.get_aspect.side_effect = fail_for_report_dataset
+    mock_datahub_graph.get_entities.side_effect = fail_for_report_dataset
 
     second = _run(
         mock_datahub_graph, first.server, "run-2", dataset_identity="per_report"
@@ -1534,7 +1539,7 @@ def test_lost_authentication_during_a_change_check_aborts_the_run(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
     first = _first_run(mock_datahub_graph)
-    mock_datahub_graph.get_aspect.side_effect = MicroStrategyAuthError("expired")
+    mock_datahub_graph.get_entities.side_effect = MicroStrategyAuthError("expired")
 
     second = _run(mock_datahub_graph, first.server, "run-2")
 
@@ -1756,22 +1761,34 @@ def test_report_dataset_plan_drops_a_report_that_left_the_report_pass() -> None:
     assert plan.kept_reports() == {}
 
 
-def test_entities_present_checks_every_batch_and_skips_shared_references() -> None:
+def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
     urns = [
         f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,ds-{index},PROD)"
         for index in range(ENTITY_CHECK_BATCH_SIZE + 5)
     ]
-    present = {StatusClass.ASPECT_NAME: (StatusClass(removed=False), None)}
+    stamp = _Stamp(urn=urns[0], aspect_class=DatasetPropertiesClass, fingerprint="fp")
+    present = {
+        StatusClass.ASPECT_NAME: (StatusClass(removed=False), None),
+        DatasetPropertiesClass.ASPECT_NAME: (
+            DatasetPropertiesClass(customProperties={MSTR_PROP_FINGERPRINT: "fp"}),
+            None,
+        ),
+    }
     graph = MagicMock()
     graph.get_entities.side_effect = lambda _type, batch, aspects: {
         urn: present for urn in batch
     }
 
-    assert entities_present(graph, [*urns, "urn:li:tag:Measure"])
+    assert stamped_and_present(graph, [*urns, "urn:li:tag:Measure"], stamp)
+    # The stamp is read with the statuses, not in a request of its own.
     assert graph.get_entities.call_count == 2
+    graph.get_aspect.assert_not_called()
 
     last_missing = MagicMock()
     last_missing.get_entities.side_effect = lambda _type, batch, aspects: {
         urn: present for urn in batch if urn != urns[-1]
     }
-    assert not entities_present(last_missing, urns)
+    assert not stamped_and_present(last_missing, urns, stamp)
+
+    restamped = stamp.model_copy(update={"fingerprint": "other"})
+    assert not stamped_and_present(graph, urns, restamped)
