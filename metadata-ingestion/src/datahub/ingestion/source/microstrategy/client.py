@@ -57,7 +57,6 @@ from datahub.ingestion.source.microstrategy.models import (
     Project,
     SqlView,
 )
-from datahub.ingestion.source.microstrategy.parallel import SingleFlight
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 
 logger = logging.getLogger(__name__)
@@ -124,8 +123,9 @@ class MicroStrategyClient:
         # Metadata search state lives on the server session, so concurrent
         # searches on one session can 404 or read another search's results.
         self._metadata_search_lock = threading.Lock()
-        # Workers rejected with the same token share one re-login.
-        self._relogin_flight: SingleFlight[Optional[str], None] = SingleFlight()
+        # Held across a re-login instead of _auth_lock, so the login's own
+        # retries only hold up workers that also need a new session.
+        self._relogin_lock = threading.Lock()
         # An event, so retry backoff on every worker wakes as soon as auth dies.
         self._auth_dead = threading.Event()
         self._visualization_limit_rejected = False
@@ -1155,22 +1155,26 @@ class MicroStrategyClient:
 
         Returns whether this call logged in, rather than finding a token another
         worker had already refreshed."""
-        with self._auth_lock:
-            self._raise_if_auth_dead(method, path)
-            if reauth_attempted:
-                self._auth_dead.set()
-                self.report.report_api_error()
-                raise MicroStrategyAuthError(
-                    "MicroStrategy rejected the request again immediately after "
-                    f"a successful re-login; aborting: {method} {path}"
-                )
-            current_token = self._session_auth_token()
-            if current_token and current_token != sent_token:
-                # Another worker already refreshed the token while we waited.
-                return False
-        # Outside the auth lock: the login's own retries can back off, and
-        # holding the lock would stall every other worker meanwhile.
-        self._relogin_flight.do(sent_token, lambda: self._relogin(method, path))
+        # Behind any re-login already running, whose new token may not be
+        # stored yet: judging the 401 before it is would declare auth dead.
+        with self._relogin_lock:
+            with self._auth_lock:
+                self._raise_if_auth_dead(method, path)
+                current_token = self._session_auth_token()
+                if current_token and current_token != sent_token:
+                    # Another worker refreshed the token: a borrowed token, so
+                    # this request keeps its own re-login.
+                    return False
+                if reauth_attempted:
+                    self._auth_dead.set()
+                    self.report.report_api_error()
+                    raise MicroStrategyAuthError(
+                        "MicroStrategy rejected the request again immediately "
+                        f"after a successful re-login; aborting: {method} {path}"
+                    )
+            # Outside the auth lock: the login's own retries can back off, and
+            # holding the lock would stall every other worker meanwhile.
+            self._relogin(method, path)
         return True
 
     def _relogin(self, method: str, path: str) -> None:
