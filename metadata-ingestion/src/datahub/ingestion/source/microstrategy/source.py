@@ -183,6 +183,7 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import ChartInfoClass, DashboardInfoClass
+from datahub.metadata.urns import MetricUrn
 from datahub.utilities.sentinels import Unset, unset
 from datahub.utilities.urns.urn import guess_entity_type
 from datahub.utilities.urns.urn_iter import list_urns
@@ -428,6 +429,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # Catalog ids the current project's datasets use, for
         # semantic_model_metric_scope=referenced.
         self._referenced_object_ids: Set[str] = set()
+        self._metric_references_unknown = False
         # (project id, normalized connection id) -> connection, or None once a
         # fetch failed. Keyed by project because the request is sent under one
         # project and a later project must report its own failure.
@@ -906,20 +908,45 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if previous.referenced_object_ids is not None:
             self._referenced_object_ids.update(previous.referenced_object_ids)
             return
-        self._report_unknown_metric_references()
+        self._report_unknown_metric_references(
+            previous.urns[0] if previous.urns else "unknown object"
+        )
 
-    def _report_unknown_metric_references(self) -> None:
-        # A failure, not a warning: it is what stops stale removal from
-        # soft-deleting metrics the unread object still uses.
-        self.report.failure(
+    def _report_unknown_metric_references(self, object_ref: str) -> None:
+        # The project's metrics from the last run are all kept for this run
+        # (see _keep_previous_metrics), so stale removal cannot drop one the
+        # unread object still uses, and still runs for everything else.
+        self._metric_references_unknown = True
+        self.report.warning(
             title="Kept Object Without Metric References",
             message=(
                 "An object that was not read in full has no earlier record of "
                 "the metrics it uses, because it was never read or was last read "
-                "before semantic_model_metric_scope was referenced. Stale-entity "
-                "removal is skipped for this run."
+                "before semantic_model_metric_scope was referenced. Every metric "
+                "the last run emitted for its project is kept this run."
             ),
+            context=object_ref,
         )
+
+    def _keep_previous_metrics(self, project_id: str) -> None:
+        handler = self.stale_entity_removal_handler
+        if not handler.is_checkpointing_enabled():
+            return
+        last = handler.state_provider.get_last_checkpoint(
+            handler.job_id, GenericCheckpointState
+        )
+        if last is None:
+            return
+        project = normalize_object_id(project_id)
+        kept = 0
+        for urn in last.state.urns:
+            if guess_entity_type(urn) != MetricUrn.ENTITY_TYPE:
+                continue
+            if normalize_object_id(MetricUrn.from_string(urn).path) != project:
+                continue
+            handler.add_entity_to_state(MetricUrn.ENTITY_TYPE, urn)
+            kept += 1
+        self.report.report_metrics_kept_for_unknown_references(kept)
 
     def _note_dataset_references(
         self, dataset: DatasetObject, checkpoint: Optional[CheckpointDraft]
@@ -993,7 +1020,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # Not recorded: a partial reference list saved as the last read would
             # let a later partial read keep only those references. With no record
             # the object is read again, and fails the same way until it is.
-            self._report_unknown_metric_references()
+            self._report_unknown_metric_references(
+                checkpoint.urns[0] if checkpoint.urns else "unknown object"
+            )
             return False
         if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
             if previous is not None:
@@ -1185,6 +1214,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         # Each project's semantic model is scoped to that project's objects.
         self._referenced_object_ids = set()
+        self._metric_references_unknown = False
         if not (self.config.extract_dashboards or self.config.extract_reports):
             return
         if not self._resolve_project_folders(project):
@@ -1232,6 +1262,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         # The metric model cache is kept so the semantic model reuses what the dashboards fetched.
         self._release_report_caches()
+        if self._metric_references_unknown:
+            self._keep_previous_metrics(project.id)
         model_tables = lineage_context.model_tables_retrying_failure()
         if model_tables is None:
             # [] would let stale removal soft-delete the semantic model.
@@ -3205,7 +3237,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, report_id, _without_fingerprint(previous)
             )
         elif self.config.scopes_semantic_model_metrics:
-            self._report_unknown_metric_references()
+            self._report_unknown_metric_references(
+                f"project_id={project_id}, report_id={report_id}"
+            )
 
     def _emit_prefetched_report_object(
         self,
