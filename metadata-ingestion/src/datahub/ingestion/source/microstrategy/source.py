@@ -2492,6 +2492,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             dataset_object is None
             or subtype not in MSTR_CUBE_SUBTYPES
             or (entry is not None and entry.lineage_resolved)
+            or not (
+                self.config.extract_lineage and self.config.extract_warehouse_lineage
+            )
         ):
             return
         # A mapping wins. Otherwise only an intelligent cube is parsed: it is
@@ -2500,9 +2503,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         detail = self._cube_mapping(dataset_object)
         project_lineage = self._project_lineage
         if detail is None and (
-            subtype != MSTR_INTELLIGENT_CUBE_SUBTYPE
-            or project_lineage is None
-            or not self.warehouse_lineage_enabled()
+            subtype != MSTR_INTELLIGENT_CUBE_SUBTYPE or project_lineage is None
         ):
             return
         sql = self._cube_sql(project_id, dataset_object)
@@ -2520,6 +2521,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
         self.report.report_cube_sql_views_scanned()
         self._attach_sql_view_lineage(sql, dataset, context, entry)
+        # The SQL replaces earlier model edges; the model is attached again,
+        # narrowed to the tables the SQL reads, as on the report SQL path.
+        index = project_lineage.model_lineage_index if project_lineage else None
+        if index:
+            self.mapper.attach_dataset_model_lineage(dataset, index)
 
     def _cube_sql(
         self, project_id: str, dataset_object: MicroStrategyObject
@@ -3637,6 +3643,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dataset_object, parent_key, predefined_folders, checkpoint
             )
             self._note_dataset_references(source_dataset, checkpoint)
+            self._attach_cube_sql_lineage(project_id, source_dataset, dataset_object)
             yield from self.mapper.gen_report_source_dataset_workunits(
                 project_id,
                 report_object,

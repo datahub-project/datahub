@@ -7425,3 +7425,42 @@ def test_unmapped_intelligent_cube_gets_lineage_through_the_schema() -> None:
     assert dataset.warehouse_upstream_urns == [
         "urn:li:dataset:(urn:li:dataPlatform:snowflake,finance.dbo.orders,PROD)"
     ]
+
+
+def test_cube_sql_is_not_read_without_extract_warehouse_lineage() -> None:
+    source = _per_report_source(
+        {"extract_warehouse_lineage": False, "extract_model_lineage": True}
+    )
+    client = _CubeSqlClient()
+    source.client = client  # type: ignore[assignment]
+    source._project_lineage = mock.MagicMock()
+    intelligent_cube = MicroStrategyObject.model_validate(
+        {"id": "cube-1", "name": "Orders Cube", "subtype": "776"}
+    )
+
+    source._attach_cube_sql_lineage(
+        _PROJECT.id, DatasetObject(id="cube-1", name="Orders Cube"), intelligent_cube
+    )
+
+    assert client.calls == []
+
+
+def test_cube_sql_lineage_reattaches_the_model_field_lineage() -> None:
+    source = _per_report_source({"extract_warehouse_lineage": True})
+    source.client = _CubeSqlClient()  # type: ignore[assignment]
+    project_lineage = mock.MagicMock()
+    project_lineage.context_for_sql_tables.return_value = WarehouseLineageContext(
+        platform="snowflake", env="PROD"
+    )
+    source._project_lineage = project_lineage
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    intelligent_cube = MicroStrategyObject.model_validate(
+        {"id": "cube-1", "name": "Orders Cube", "subtype": "776"}
+    )
+
+    with mock.patch.object(
+        source.mapper, "attach_dataset_model_lineage"
+    ) as attach_model:
+        source._attach_cube_sql_lineage(_PROJECT.id, dataset, intelligent_cube)
+
+    attach_model.assert_called_once_with(dataset, project_lineage.model_lineage_index)
