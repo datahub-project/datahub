@@ -597,6 +597,18 @@ class MicroStrategyConfig(
         ),
     )
 
+    cube_platform_mapping: Dict[str, ConnectionPlatformConfig] = Field(
+        default_factory=dict,
+        description=(
+            "Optional mapping from intelligent or super cube name or object ID to the "
+            "warehouse its SQL reads. A mapped cube's published SQL "
+            "(`GET /api/v2/cubes/{id}/sqlView`) is parsed for warehouse lineage. "
+            "Strategy does not say which connection that SQL runs on, so unmapped "
+            "cubes get none. `platform` is required. Live-connect cubes have no "
+            "published SQL."
+        ),
+    )
+
     metric_glossary_term_mapping: Dict[str, str] = Field(
         default_factory=dict,
         description=(
@@ -654,6 +666,26 @@ class MicroStrategyConfig(
                 "extract_document_dataset_sql_lineage requires "
                 "extract_warehouse_lineage: document dataset SQL lineage is "
                 "emitted through the dashboard warehouse lineage path."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _cube_mapping_is_usable(self) -> "MicroStrategyConfig":
+        if not self.cube_platform_mapping:
+            return self
+        if not self.extract_warehouse_lineage:
+            raise ValueError(
+                "cube_platform_mapping requires extract_warehouse_lineage: cube "
+                "warehouse lineage is emitted through the dataset lineage path."
+            )
+        missing = sorted(
+            key
+            for key, detail in self.cube_platform_mapping.items()
+            if not detail.platform
+        )
+        if missing:
+            raise ValueError(
+                f"cube_platform_mapping entries need a platform: {', '.join(missing)}"
             )
         return self
 

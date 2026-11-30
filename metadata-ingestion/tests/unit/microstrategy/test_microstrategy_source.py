@@ -7095,3 +7095,91 @@ def test_cube_entries_sort_before_the_reports_that_read_them() -> None:
     )
 
     assert ordered == [cube, view_report]
+
+
+class _CubeSqlClient:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: List[str] = []
+
+    def get_cube_sql_view(self, project_id: str, cube_id: str) -> str:
+        self.calls.append(cube_id)
+        if self.fail:
+            raise MicroStrategyAPIError(
+                "Live Intelligent Cubes cannot be published", status_code=400
+            )
+        return "select region, amount from finance.dbo.orders"
+
+
+_CUBE_OBJECT = MicroStrategyObject.model_validate(
+    {"id": "cube-1", "name": "Orders Cube", "subtype": "779"}
+)
+
+
+def _cube_mapping_source(mapping_key: str) -> MicroStrategySource:
+    return _per_report_source(
+        {
+            "extract_warehouse_lineage": True,
+            "cube_platform_mapping": {
+                mapping_key: {"platform": "mssql", "platform_instance": "salon"}
+            },
+        }
+    )
+
+
+@pytest.mark.parametrize("mapping_key", ["Orders Cube", "CUBE-1"])
+def test_mapped_cube_gets_warehouse_lineage_from_its_sql(mapping_key: str) -> None:
+    source = _cube_mapping_source(mapping_key)
+    client = _CubeSqlClient()
+    source.client = client  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+
+    assert dataset.warehouse_upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,salon.finance.dbo.orders,PROD)"
+    ]
+    # Read once per project, however many dashboards embed the cube.
+    assert client.calls == ["cube-1"]
+    assert source.report.cube_sql_views_scanned == 2
+
+
+def test_unmapped_cube_sql_is_not_read() -> None:
+    source = _cube_mapping_source("Another Cube")
+    client = _CubeSqlClient()
+    source.client = client  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+
+    assert client.calls == []
+    assert dataset.warehouse_upstream_urns == []
+
+
+def test_mapped_live_cube_without_sql_is_warned() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    source.client = _CubeSqlClient(fail=True)  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+
+    assert dataset.warehouse_upstream_urns == []
+    [warning] = source.report.warnings
+    assert warning.title == "Mapped cube has no readable SQL"
+
+
+def test_cube_mapping_needs_a_platform_and_warehouse_lineage() -> None:
+    base = {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
+    with pytest.raises(ValueError, match="need a platform"):
+        MicroStrategyConfig.model_validate(
+            {
+                **base,
+                "extract_warehouse_lineage": True,
+                "cube_platform_mapping": {"Orders Cube": {"platform_instance": "x"}},
+            }
+        )
+    with pytest.raises(ValueError, match="requires extract_warehouse_lineage"):
+        MicroStrategyConfig.model_validate(
+            {**base, "cube_platform_mapping": {"Orders Cube": {"platform": "mssql"}}}
+        )

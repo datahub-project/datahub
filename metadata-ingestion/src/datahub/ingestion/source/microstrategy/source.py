@@ -62,7 +62,10 @@ from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAuthError,
     MicroStrategyClient,
 )
-from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
+from datahub.ingestion.source.microstrategy.config import (
+    ConnectionPlatformConfig,
+    MicroStrategyConfig,
+)
 from datahub.ingestion.source.microstrategy.constants import (
     MICROSTRATEGY_PLATFORM,
     MSTR_CACHE_MEMORY_ENTRIES,
@@ -119,6 +122,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     sql_view_dataset_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
+    warehouse_context_from_mapping,
     warehouse_context_with_connection,
 )
 from datahub.ingestion.source.microstrategy.mapper import MicroStrategyMapper
@@ -361,6 +365,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         self._model_document_unavailable_projects: Set[str] = set()
         self._existing_report_dataset_ids: Set[str] = set()
+        self._cube_sql_statements: Dict[str, Optional[str]] = {}
         self._metric_model_lock = threading.Lock()
         # Upper-cased id to the id as fetched, for metric models that 404'd.
         self._metric_models_not_found: Dict[str, str] = {}
@@ -704,6 +709,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             resets.callback(self._spill_connection.close)
             resets.callback(self._metric_models.reset)
             resets.callback(self._release_report_caches)
+            resets.callback(self._cube_sql_statements.clear)
 
     def _count_project_reset(self) -> None:
         self.report.report_cache_project_reset()
@@ -2369,6 +2375,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     entry.from_report_pass,
                 )
         self._note_dataset_references(dataset, checkpoint)
+        if not cached_only:
+            self._attach_cube_sql_lineage(project_id, dataset, dataset_object, entry)
         dataset.source_dataset_urns = self._source_cube_urns(
             project_id, entry, cached_only
         )
@@ -2384,6 +2392,77 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             ),
             checkpoint,
         )
+
+    def _cube_mapping(
+        self, dataset_object: MicroStrategyObject
+    ) -> Optional[ConnectionPlatformConfig]:
+        mapping = self.config.cube_platform_mapping
+        return next(
+            (
+                detail
+                for key, detail in mapping.items()
+                if normalize_object_id(key) == normalize_object_id(dataset_object.id)
+            ),
+            mapping.get(dataset_object.name),
+        )
+
+    def _attach_cube_sql_lineage(
+        self,
+        project_id: str,
+        dataset: DatasetObject,
+        dataset_object: Optional[MicroStrategyObject],
+        entry: Optional["_ReportDatasetEntry"] = None,
+    ) -> None:
+        # Strategy does not say which connection a cube's SQL runs on, so only
+        # cubes the recipe maps to a warehouse are parsed.
+        if (
+            dataset_object is None
+            or (dataset_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
+            or (entry is not None and entry.lineage_resolved)
+        ):
+            return
+        detail = self._cube_mapping(dataset_object)
+        context = (
+            warehouse_context_from_mapping(detail, self.config.env) if detail else None
+        )
+        if context is None:
+            return
+        sql = self._cube_sql(project_id, dataset_object)
+        if sql:
+            self.report.report_cube_sql_views_scanned()
+            self._attach_sql_view_lineage(sql, dataset, context, entry)
+
+    def _cube_sql(
+        self, project_id: str, dataset_object: MicroStrategyObject
+    ) -> Optional[str]:
+        key = object_cache_key(project_id, dataset_object.id)
+        with self._cache_lock:
+            if key in self._cube_sql_statements:
+                return self._cube_sql_statements[key]
+        sql: Optional[str] = None
+        try:
+            sql = self.client.get_cube_sql_view(project_id, dataset_object.id)
+        except MicroStrategyAuthError:
+            raise
+        except MicroStrategyAPIError as error:
+            self._note_failure(project_id, dataset_object.id, error)
+            self.report.warning(
+                title="Mapped cube has no readable SQL",
+                message=(
+                    "A cube in cube_platform_mapping has no published SQL to "
+                    "parse, so it gets no warehouse lineage. Live-connect and "
+                    "file-import cubes answer 400 here; remove them from the "
+                    "mapping."
+                ),
+                context=(
+                    f"project_id={project_id}, cube_id={dataset_object.id}, "
+                    f"cube_name={dataset_object.name!r}"
+                ),
+                exc=error,
+            )
+        with self._cache_lock:
+            self._cube_sql_statements[key] = sql
+        return sql
 
     def _is_cube_entry(self, project_id: str, entry: "_ReportDatasetEntry") -> bool:
         # Cache only: the object lookups ran before the emission loop.
@@ -4984,6 +5063,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     predefined_folders,
                     checkpoint,
                 )
+                self._attach_cube_sql_lineage(project_id, dataset, dataset_object)
                 yield from self.mapper.gen_dataset_workunits(
                     project_id,
                     dashboard,
