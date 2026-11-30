@@ -5,6 +5,8 @@ import styled from 'styled-components';
 import { useDocumentTree } from '@app/document/DocumentTreeContext';
 import { canDropDocument } from '@app/document/utils/documentDragDrop.utils';
 
+const INTERACTIVE_SELECTOR = 'button, [role="button"], a[href], input, select, textarea';
+
 // Drop highlight uses an inset outline so the row's height and indent don't shift mid-drag.
 const DragDropWrap = styled.div<{ $isDragging: boolean; $isDropTarget: boolean }>`
     border-radius: 6px;
@@ -41,11 +43,17 @@ export function DraggableDocumentRow({ urn, children }: DraggableDocumentRowProp
         [setDragRef, setDropRef],
     );
 
-    // React bubbles events from portals (the ⋮ menu's Move dialog, tooltips) through this row,
-    // so only start a drag for pointer-downs that happened inside the row's own DOM.
     const handlePointerDown = useCallback(
         (event: React.PointerEvent<HTMLDivElement>) => {
-            if (!event.currentTarget.contains(event.target as Node)) return;
+            const row = event.currentTarget;
+            const target = event.target as Element;
+            // React bubbles events from portals (the ⋮ menu's Move dialog, tooltips) through this
+            // row, so only start a drag for pointer-downs inside the row's own DOM.
+            if (!row.contains(target)) return;
+            // Presses on the row's own controls (expand caret, ⋮, +) stay clicks: a drag would
+            // start after a few pixels of movement and dnd-kit would swallow the click.
+            const control = target.closest(INTERACTIVE_SELECTOR);
+            if (control && row.contains(control)) return;
             listeners?.onPointerDown?.(event);
         },
         [listeners],

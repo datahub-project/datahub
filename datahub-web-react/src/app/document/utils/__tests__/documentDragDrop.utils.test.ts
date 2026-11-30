@@ -1,5 +1,10 @@
 import { DocumentTreeNode } from '@app/document/DocumentTreeContext';
-import { DOCUMENT_ROOT_DROP_ID, canDropDocument, dropIdToParentUrn } from '@app/document/utils/documentDragDrop.utils';
+import {
+    DOCUMENT_ROOT_DROP_ID,
+    canDropDocument,
+    dropIdToParentUrn,
+    resolveDocumentDrop,
+} from '@app/document/utils/documentDragDrop.utils';
 
 // root-a
 //   child-a1
@@ -46,5 +51,18 @@ describe('dropIdToParentUrn', () => {
     it('maps the root drop zone to null and document ids to themselves', () => {
         expect(dropIdToParentUrn(DOCUMENT_ROOT_DROP_ID)).toBeNull();
         expect(dropIdToParentUrn('root-a')).toBe('root-a');
+    });
+});
+
+describe('resolveDocumentDrop', () => {
+    it('returns the parent to move under for an allowed drop', () => {
+        expect(resolveDocumentDrop('root-b', 'root-a', getNode)).toBe('root-a');
+        expect(resolveDocumentDrop('child-a1', DOCUMENT_ROOT_DROP_ID, getNode)).toBeNull();
+    });
+
+    it('returns undefined when dropped outside a target or onto a disallowed one', () => {
+        expect(resolveDocumentDrop('root-b', undefined, getNode)).toBeUndefined();
+        expect(resolveDocumentDrop('root-a', 'grandchild-a1x', getNode)).toBeUndefined();
+        expect(resolveDocumentDrop('root-b', DOCUMENT_ROOT_DROP_ID, getNode)).toBeUndefined();
     });
 });

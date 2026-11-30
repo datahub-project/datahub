@@ -37,3 +37,17 @@ export function canDropDocument(draggedUrn: string, targetParentUrn: string | nu
 export function dropIdToParentUrn(dropId: string): string | null {
     return dropId === DOCUMENT_ROOT_DROP_ID ? null : dropId;
 }
+
+/**
+ * The parent a finished drag should move `draggedId` under, or `undefined` when the drop
+ * should do nothing (dropped outside any target, or onto a target that isn't allowed).
+ */
+export function resolveDocumentDrop(
+    draggedId: string,
+    overId: string | undefined,
+    getNode: GetNode,
+): string | null | undefined {
+    if (overId === undefined) return undefined;
+    const targetParentUrn = dropIdToParentUrn(overId);
+    return canDropDocument(draggedId, targetParentUrn, getNode) ? targetParentUrn : undefined;
+}

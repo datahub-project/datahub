@@ -12,7 +12,7 @@ import styled from 'styled-components';
 
 import { useDocumentTree } from '@app/document/DocumentTreeContext';
 import { useMoveDocumentTreeMutation } from '@app/document/hooks/useDocumentTreeMutations';
-import { canDropDocument, dropIdToParentUrn } from '@app/document/utils/documentDragDrop.utils';
+import { resolveDocumentDrop } from '@app/document/utils/documentDragDrop.utils';
 
 // A small movement threshold keeps plain clicks (select / expand) working on draggable rows.
 const DRAG_ACTIVATION_DISTANCE_PX = 6;
@@ -52,13 +52,14 @@ export default function DocumentTreeDragDropProvider({ children }: Props) {
     const handleDragEnd = useCallback(
         (event: DragEndEvent) => {
             setActiveUrn(null);
-            const { active, over } = event;
-            if (!over) return;
-            const draggedUrn = String(active.id);
-            const targetParentUrn = dropIdToParentUrn(String(over.id));
-            if (!canDropDocument(draggedUrn, targetParentUrn, getNode)) return;
+            const draggedUrn = String(event.active.id);
+            const targetParentUrn = resolveDocumentDrop(
+                draggedUrn,
+                event.over ? String(event.over.id) : undefined,
+                getNode,
+            );
             // Optimistic tree update, toast and rollback all live in the shared move mutation.
-            moveDocument(draggedUrn, targetParentUrn);
+            if (targetParentUrn !== undefined) moveDocument(draggedUrn, targetParentUrn);
         },
         [getNode, moveDocument],
     );
