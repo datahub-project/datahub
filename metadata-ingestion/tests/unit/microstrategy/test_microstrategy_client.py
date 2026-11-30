@@ -1409,3 +1409,21 @@ def test_retry_wait_with_a_stop_event_wakes_when_auth_is_lost() -> None:
     client._wait_before_retry(60.0, stop, "GET", "/api/model/metrics/m-1")
 
     assert time.monotonic() - started < 5
+
+
+def test_retry_backoff_wakes_when_another_worker_loses_auth(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda **_: StatusResponse(503, headers={"Retry-After": "60"}),
+    )
+    threading.Timer(0.1, client._auth_dead.set).start()
+
+    started = time.monotonic()
+    with pytest.raises(MicroStrategyAuthError):
+        client._request("GET", "/api/projects")
+
+    assert time.monotonic() - started < 5
