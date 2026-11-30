@@ -339,6 +339,13 @@ MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE = re.compile(
     r"^\s*(drop\s|\[|with\s+parameters\s*:)",
     re.IGNORECASE,
 )
+# The same commentary glued to the end of the last SQL pass (the statement
+# splitter only breaks before a new SQL keyword), where it makes sqlglot read
+# the whole statement as unparseable and return no tables.
+MSTR_ENGINE_COMMENTARY_RE = re.compile(
+    r"^[ \t]*\[Analytical engine calculation steps:.*?^[ \t]*\]",
+    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
 # Captures the target name of a CREATE ... TABLE statement, tolerating any
 # modifiers between CREATE and TABLE (VOLATILE, MULTISET, SET, GLOBAL TEMPORARY,
 # TEMP, ...). Group 1 is the (optionally dotted/quoted) created table name; its

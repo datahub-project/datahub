@@ -443,6 +443,22 @@ def test_warehouse_lineage_reports_error_carried_in_parse_result() -> None:
     assert len(extractor.report.sql_parse_failures) == 1
 
 
+def test_engine_commentary_after_the_last_pass_does_not_hide_its_tables() -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n"
+        "ORDER BY 1\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Perform cross-tabbing\n]\n"
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
+    assert result.field_upstreams["Region"] == [
+        f"urn:li:schemaField:({_FACT_SALES},region_number)"
+    ]
+
+
 def test_warehouse_upstream_urns_from_multipass_sql_excludes_intermediates() -> None:
     extractor = _extractor()
     context = WarehouseLineageContext(
