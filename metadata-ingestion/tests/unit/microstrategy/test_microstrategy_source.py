@@ -67,6 +67,7 @@ from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import (
     MicroStrategySource,
     _LazyProjectLineage,
+    _report_dataset_key,
     _ReportDatasetEntry,
     _ReportObjectLookup,
     _ReportSqlOutcome,
@@ -7183,3 +7184,67 @@ def test_cube_mapping_needs_a_platform_and_warehouse_lineage() -> None:
         MicroStrategyConfig.model_validate(
             {**base, "cube_platform_mapping": {"Orders Cube": {"platform": "mssql"}}}
         )
+
+
+class _CubeDefinitionClient(_CubeObjectClient):
+    def __init__(self) -> None:
+        self.definitions: List[str] = []
+
+    def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+        self.definitions.append(cube_id)
+        return {
+            "definition": {
+                "availableObjects": {
+                    "metrics": [{"id": "metric-1", "name": "Amount", "type": "metric"}]
+                }
+            }
+        }
+
+
+def _register(source: MicroStrategySource, source_id: str) -> None:
+    source._register_source_cube(
+        _PROJECT.id,
+        MicroStrategyObject.model_validate(
+            {"id": "report-on-cube", "name": "Report On Cube"}
+        ),
+        ReportDefinition(
+            id="report-on-cube", name="Report On Cube", source_id=source_id
+        ),
+    )
+
+
+def test_cube_only_a_view_report_reads_is_emitted_with_its_schema() -> None:
+    source = _per_report_source()
+    client = _CubeDefinitionClient()
+    source.client = client  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and source._emits_report_dataset(entry)
+    assert entry.dataset.object_ids == ["metric-1"]
+    assert client.definitions == ["cube-1"]
+
+
+def test_cube_a_dashboard_already_registered_is_not_read_again() -> None:
+    source = _per_report_source()
+    client = _CubeDefinitionClient()
+    source.client = client  # type: ignore[assignment]
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "cube-1")] = (
+        _ReportDatasetEntry(dataset=DatasetObject(id="cube-1", name="Cube"))
+    )
+
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.referenced_by_report
+    assert client.definitions == []
+
+
+def test_report_sourced_from_another_report_registers_nothing() -> None:
+    source = _per_report_source()
+    source.client = _CubeDefinitionClient()  # type: ignore[assignment]
+
+    _register(source, "report-base")
+
+    assert source._report_dataset_entry(_PROJECT.id, "report-base") is None

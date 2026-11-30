@@ -136,6 +136,7 @@ from datahub.ingestion.source.microstrategy.models import (
     DatasourceConnection,
     DatasourceReference,
     MetricEnrichment,
+    MicroStrategyDict,
     MicroStrategyObject,
     PersonalFolderResolution,
     PredefinedFolderResolution,
@@ -2132,7 +2133,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _emits_report_dataset(self, entry: "_ReportDatasetEntry") -> bool:
         return entry.from_report_pass or (
-            entry.referenced_by_dashboard and self.config.extract_cubes
+            (entry.referenced_by_dashboard or entry.referenced_by_report)
+            and self.config.extract_cubes
         )
 
     def _gen_report_datasets_after_error(
@@ -2463,6 +2465,62 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         with self._cache_lock:
             self._cube_sql_statements[key] = sql
         return sql
+
+    def _register_source_cube(
+        self,
+        project_id: str,
+        report_object: MicroStrategyObject,
+        report_definition: ReportDefinition,
+    ) -> None:
+        # A cube only a view report reads is emitted too, so the report has an
+        # upstream and the cube is in the catalog even without lineage of its own.
+        source_id = report_definition.source_id
+        if not self.config.extract_cubes or not source_id:
+            return
+        if normalize_object_id(source_id) == normalize_object_id(report_object.id):
+            return
+        cube_object = self._dataset_object_info(project_id, source_id)
+        if cube_object is None or (
+            (cube_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
+        ):
+            return
+        cache_key = _report_dataset_key(project_id, source_id)
+        with self._cache_lock:
+            entry = self._report_datasets.get(cache_key)
+            if entry is not None:
+                entry.referenced_by_report = True
+                return
+        available_objects: MicroStrategyDict = {}
+        try:
+            available_objects = ReportDefinition.from_api_response(
+                source_id,
+                cube_object.name,
+                self.client.get_cube_definition(project_id, source_id),
+            ).available_objects
+        except MicroStrategyAuthError:
+            raise
+        except MicroStrategyAPIError as error:
+            self._note_failure(project_id, source_id, error)
+            self.report.warning(
+                title="Cube definition unavailable",
+                message=(
+                    "A cube that a report reads is emitted without its schema "
+                    "because its definition could not be read."
+                ),
+                context=(
+                    f"project_id={project_id}, cube_id={source_id}, "
+                    f"cube_name={cube_object.name!r}"
+                ),
+                exc=error,
+            )
+        dataset = DatasetObject.from_available_objects(
+            source_id, cube_object.name, cube_object.description, available_objects
+        )
+        with self._cache_lock:
+            entry = self._report_datasets.setdefault(
+                cache_key, _ReportDatasetEntry(dataset=dataset)
+            )
+            entry.referenced_by_report = True
 
     def _is_cube_entry(self, project_id: str, entry: "_ReportDatasetEntry") -> bool:
         # Cache only: the object lookups ran before the emission loop.
@@ -3294,6 +3352,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 return _PrefetchedReport(report_object=report_object, unchanged=True)
 
         report_definition = self._fetch_report_definition(project_id, report_object)
+        if self.config.per_report and report_definition is not None:
+            self._register_source_cube(project_id, report_object, report_definition)
         if self.config.per_report:
             preview_dataset = DatasetObject.from_available_objects(
                 report_object.id,
@@ -5123,6 +5183,8 @@ class _ReportDatasetEntry(BaseModel):
     report_definition: Optional[ReportDefinition] = None
     lineage_resolved: bool = False
     referenced_by_dashboard: bool = False
+    # A cube a view report reads, emitted even when no dashboard embeds it.
+    referenced_by_report: bool = False
     # Every dashboard that read this dataset, including ones that then failed.
     bound_dashboard_ids: Set[str] = Field(default_factory=set)
     # An API failure left part of this run's read out.
