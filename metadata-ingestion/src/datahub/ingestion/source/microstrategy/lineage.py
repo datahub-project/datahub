@@ -1268,6 +1268,7 @@ def _physical_table_name(
         or context.schema,
         name_parts=_platform_name_parts(context.platform),
     )
+    # A database with no schema leaves a bare table name on 3-part platforms.
     return name if len(name.split(".")) >= _min_name_parts(context.platform) else None
 
 
