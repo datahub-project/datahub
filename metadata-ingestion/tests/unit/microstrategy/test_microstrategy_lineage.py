@@ -2421,7 +2421,7 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
 
 _ORACLE = WarehouseLineageContext(platform="oracle", env="PROD")
 _AIRFLOW_ORDERS = (
-    "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.orders_snapshot,PROD)"
+    "urn:li:dataset:(urn:li:dataPlatform:oracle,FINANCE.orders_snapshot,PROD)"
 )
 
 
@@ -2452,7 +2452,7 @@ def test_warehouse_table_takes_the_casing_of_its_one_datahub_match() -> None:
     graph = _graph_with_datasets(_AIRFLOW_ORDERS, fields=["Amount"])
 
     lineage = extractor.warehouse_lineage_from_sql(
-        "select AMOUNT from JCPRMS.ORDERS_SNAPSHOT", _ORACLE, ["AMOUNT"], graph=graph
+        "select AMOUNT from FINANCE.ORDERS_SNAPSHOT", _ORACLE, ["AMOUNT"], graph=graph
     )
 
     assert lineage.upstream_urns == [_AIRFLOW_ORDERS]
@@ -2465,7 +2465,7 @@ def test_warehouse_table_takes_the_casing_of_its_one_datahub_match() -> None:
 def test_model_table_takes_the_casing_of_its_one_datahub_match() -> None:
     extractor = _extractor()
     graph = _graph_with_datasets(_AIRFLOW_ORDERS)
-    context = WarehouseLineageContext(platform="oracle", env="PROD", schema="JCPRMS")
+    context = WarehouseLineageContext(platform="oracle", env="PROD", schema="FINANCE")
 
     assert extractor.warehouse_dataset_urn(context, "ORDERS_SNAPSHOT", graph) == (
         _AIRFLOW_ORDERS
@@ -2479,7 +2479,7 @@ def test_model_table_takes_the_casing_of_its_one_datahub_match() -> None:
             _ORACLE,
             [
                 _AIRFLOW_ORDERS,
-                "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.Orders_Snapshot,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:oracle,FINANCE.Orders_Snapshot,PROD)",
             ],
             1,
         ),
@@ -2500,32 +2500,32 @@ def test_warehouse_table_keeps_its_fallback_casing_without_one_match(
     graph = _graph_with_datasets(*datasets)
 
     lineage = extractor.warehouse_lineage_from_sql(
-        "select AMOUNT from JCPRMS.ORDERS_SNAPSHOT", context, [], graph=graph
+        "select AMOUNT from FINANCE.ORDERS_SNAPSHOT", context, [], graph=graph
     )
 
     # The SQL parser's own fallback for a table DataHub has no schema for.
     assert lineage.upstream_urns == [
-        "urn:li:dataset:(urn:li:dataPlatform:oracle,jcprms.orders_snapshot,PROD)"
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,finance.orders_snapshot,PROD)"
     ]
     assert extractor.report.warehouse_urns_ambiguous_case == ambiguous
 
 
 def test_connection_entry_without_casing_keeps_the_datasource_entry_casing() -> None:
     datasource = DatasourceReference.model_validate(
-        {"id": "source-1", "name": "Oracle HPCM", "database": {"type": "oracle"}}
+        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
     )
     mapping = {
-        "Oracle HPCM": ConnectionPlatformConfig(convert_urns_to_lowercase=False),
-        "Oracle HPCM Connection": ConnectionPlatformConfig(platform_instance="hpcm"),
+        "Oracle Finance": ConnectionPlatformConfig(convert_urns_to_lowercase=False),
+        "Oracle Finance Connection": ConnectionPlatformConfig(platform_instance="finance"),
     }
     context = warehouse_context_from_datasource(datasource, "PROD", mapping)
     assert context is not None
     connection = DatasourceConnection.model_validate(
-        {"id": "conn-1", "name": "Oracle HPCM Connection", "driverType": "odbc"}
+        {"id": "conn-1", "name": "Oracle Finance Connection", "driverType": "odbc"}
     )
 
     result = warehouse_context_with_connection(context, connection, datasource, mapping)
 
-    assert result.platform_instance == "hpcm"
+    assert result.platform_instance == "finance"
     assert result.convert_urns_to_lowercase is False
     assert not result.matches_urn_casing
