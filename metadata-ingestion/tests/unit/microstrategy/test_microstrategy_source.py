@@ -1061,10 +1061,12 @@ def test_model_document_failure_scope(
         "Modeling document API unavailable"
         if project_wide
         else "MicroStrategy dossier model unreadable"
+        if status == 500
+        else "MicroStrategy dossier model not read"
     )
     assert any("dashboard_name='Sales'" in context for context in warning.context)
-    # Per-document failures stay in the report without a log line each.
-    assert bool(caplog.records) == project_wide
+    # The persistent per-document 500 stays in the report without a log line each.
+    assert bool(caplog.records) == (status != 500)
 
 
 @pytest.mark.parametrize(
@@ -6934,6 +6936,41 @@ def test_datasets_and_charts_are_linked_to_the_metrics_they_use(
         for urn, aspect in links.items()
     } == {_DATASET_URN: [_REVENUE_URN], _CHART_URN: []}
     assert source.report.metric_consumer_edges_emitted == 1
+
+
+def test_metric_links_are_cleared_when_the_project_has_no_model_tables() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+
+    workunits = list(
+        source._process_project_semantic_model(
+            _PROJECT, _FixedTablesLineage(source, [])
+        )
+    )
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    assert {urn: aspect.metrics for urn, aspect in links.items()} == {_DATASET_URN: []}
+
+
+def test_object_without_a_read_definition_keeps_its_metric_links() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Report"}
+    )
+
+    source.mapper.record_metric_consumer(_DATASET_URN, [])
+    list(
+        source.mapper.gen_report_workunits(
+            "project-1",
+            report_object,
+            ReportDefinition.from_search_result(report_object),
+            None,
+            source.mapper.project_key("project-1"),
+            definition_read=False,
+        )
+    )
+
+    assert source.mapper.take_metric_consumers() == {}
 
 
 def test_metric_consumers_are_not_recorded_without_semantic_model_entities() -> None:

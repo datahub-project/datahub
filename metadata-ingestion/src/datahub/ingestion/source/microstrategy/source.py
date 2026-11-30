@@ -1282,6 +1282,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 ),
                 context=f"project_id={project.id}",
             )
+            # The project has no metrics now, so links to earlier ones are cleared.
+            yield from self._gen_metric_consumer_workunits(metric_consumers, {})
             return
         semantic_model_mapper = MicroStrategySemanticModelMapper(
             config=self.config,
@@ -3406,6 +3408,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             source_dataset,
             parent_key,
             fingerprint=checkpoint.fingerprint if checkpoint is not None else None,
+            definition_read=prefetched.report_definition is not None,
         )
 
     def _process_report_as_dataset(
@@ -3645,7 +3648,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=context,
                     exc=error,
                 )
-            elif not project_wide:
+            elif isinstance(error, MicroStrategyAPIError) and error.status_code == 500:
                 # Repeats for the same dossiers every run, so the report lists
                 # them under one title without a log line each.
                 self.report.warning(
@@ -3665,6 +3668,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=context,
                     exc=error,
                     log=False,
+                )
+            elif not project_wide:
+                # A 404, an exhausted retry or a timeout: not the persistent
+                # server error above, and a transient one is retried next run.
+                self.report.warning(
+                    title="MicroStrategy dossier model not read",
+                    message=(
+                        "GET /api/model/documents/{id} failed for this dossier or "
+                        "document, so its document-level derived metrics and "
+                        "derived attributes are missing this run, and its "
+                        "visualizations are matched to datasets by object and name."
+                    ),
+                    context=context,
+                    exc=error,
                 )
         slot.key = key
         slot.value = model_document

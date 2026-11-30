@@ -699,6 +699,10 @@ class MicroStrategyMapper:
         if not self.tracks_metric_consumers:
             return
         normalized = {normalize_object_id(object_id) for object_id in object_ids}
+        if not normalized:
+            # No objects means the definition was not read, not that the object
+            # uses no metric; a full write would clear its existing links.
+            return
         with self._metric_consumers_lock:
             self._metric_consumers.setdefault(urn, set()).update(normalized)
 
@@ -824,11 +828,13 @@ class MicroStrategyMapper:
         source_dataset: Optional[DatasetObject],
         parent_key: ProjectKey,
         fingerprint: Optional[str] = None,
+        definition_read: bool = True,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_report_scanned()
         self.report.report_chart_scanned()
         report_urn = self.report_urn(project_id, report_object.id)
-        if report_definition is not None:
+        # A search-result stand-in for a failed definition read lists no metrics.
+        if report_definition is not None and definition_read:
             self.record_metric_consumer(report_urn, report_definition.object_ids)
         input_urn: Optional[str] = None
         if self.config.extract_lineage and source_dataset is not None:

@@ -361,6 +361,9 @@ def test_table_with_no_usable_fields_is_skipped_with_warning() -> None:
 
     assert workunits == []
     assert mapper.report.warnings
+    # No metric is emitted, so links to earlier ones may be cleared.
+    assert mapper.metrics_complete
+    assert mapper.metric_urns == {}
 
 
 def test_role_playing_logical_tables_get_distinct_dataset_identities() -> None:
