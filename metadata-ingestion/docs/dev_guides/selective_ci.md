@@ -49,7 +49,7 @@ When a file in a shared directory has no entry-point match (e.g. `source/sql/sql
 
 ## Affected connectors
 
-Besides the test matrix, the script reports `affected_connectors`: the `setup.py` plugin names whose source changed in the PR, directly or through an import. The list includes connectors that have no integration tests in this repository. For example, changing `source/aws/glue.py` lists `glue` while the test matrix stays empty. Integration test and golden file changes are not counted, and the list is empty when the full suite runs.
+Besides the test matrix, the script reports `affected_connectors`: the `setup.py` plugin names whose source changed in the PR, directly or through an import. The list includes connectors that have no integration tests in this repository. For example, changing `source/aws/glue.py` lists `glue` while the test matrix stays empty. Integration test and golden file changes are not counted, and the list is empty when the full suite runs. Selection follows the import graph at the source-directory level, so a change to a shared helper (e.g. `source/aws/aws_common.py`) lists every plugin in the dependent directories, not only the ones that call the changed code.
 
 The connector tests trigger (`.github/workflows/connector-tests-trigger.yml`) maps these names to the connectors tested in `acryldata/connector-tests`. When that repository adds a connector, add its plugin names to that mapping.
 

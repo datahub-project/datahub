@@ -224,7 +224,7 @@ jobs:
             while IFS= read -r name; do
               case "$name" in
                 athena)                                  echo "athena" ;;
-                azure-data-factory|azure_data_factory)   echo "azure_data_factory" ;;
+                azure-data-factory|azure_data_factory)   echo "azure_data_factory" ;;  # azure_data_factory: legacy
                 bigquery|bigquery_v2)                    echo "bigquery" ;;  # bigquery_v2: legacy
                 dataplex)                                echo "dataplex" ;;
                 dbt-cloud)                               echo "dbt_cloud" ;;
@@ -233,7 +233,7 @@ jobs:
                 fivetran)                                echo "fivetran" ;;
                 glue)                                    echo "glue" ;;
                 looker|lookml)                           echo "looker" ;;
-                powerbi|powerbi-report-server)           echo "powerbi" ;;
+                powerbi)                                 echo "powerbi" ;;
                 redshift)                                echo "redshift" ;;
                 s3)                                      echo "s3" ;;
                 sigma)                                   echo "sigma" ;;
