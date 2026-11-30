@@ -109,11 +109,8 @@ class CatalogLineageResult:
 
 def start_jvm_for_java_regex() -> None:
     """Start the JVM that Java-regex matching (topics.regex, Debezium include/exclude
-    lists, RegexRouter transforms) runs on, if it is not running yet.
-
-    Callers that evaluate those regexes must call this first: nothing starts the JVM
-    at import time, because a JVM still alive at interpreter shutdown can abort a
-    process that never needed it."""
+    lists, RegexRouter transforms) runs on, if it is not running yet. Nothing starts
+    it at import time, so callers that evaluate those regexes must call this first."""
     if jpype.isJVMStarted():
         return
     try:

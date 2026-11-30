@@ -28,16 +28,8 @@ logger = logging.getLogger(__name__)
 
 @lru_cache(maxsize=1)
 def _java_pattern_class() -> Optional[Any]:
-    """Return java.util.regex.Pattern (a dynamic JPype proxy, hence Any), or None
-    when no JVM can be started.
-
-    The JVM is started on first use, not at import. Importing this module (plugin
-    discovery, pytest collection) must not leave a JVM running in a process that
-    never evaluates a Java regex: a JVM still alive at interpreter shutdown can
-    call back into the finalized interpreter from a GC thread and abort the
-    process. prepare_jvm_settings prefers a system JVM and only falls back to
-    jdk4py (pip-installable JVM) when none is discoverable.
-    """
+    """Return java.util.regex.Pattern (a dynamic JPype proxy, hence Any), starting
+    the JVM on first use, or None when no JVM can be started."""
     try:
         import jpype
         import jpype.imports  # enables `from java... import`
