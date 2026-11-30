@@ -1324,9 +1324,15 @@ class MicroStrategyMapper:
         dataset: DatasetObject,
         model_lineage_index: ModelLineageIndex,
     ) -> Dict[str, List[str]]:
+        # The report SQL names the tables a dataset read, which narrows the model's
+        # candidates. Without it, only fields the model maps to a single table are used.
         allowed_upstream_urns = set(dataset.warehouse_upstream_urns)
-        if not allowed_upstream_urns:
-            return {}
+        unambiguous_only = not allowed_upstream_urns
+
+        def narrowed(urns: List[str]) -> List[str]:
+            if unambiguous_only:
+                return urns
+            return _filter_schema_field_upstreams(urns, allowed_upstream_urns)
 
         field_upstreams: Dict[str, List[str]] = {}
         for spec in _iter_dataset_fields(dataset):
@@ -1335,11 +1341,11 @@ class MicroStrategyMapper:
                 continue
             if spec.kind == "metric":
                 enrichment = _metric_enrichment_for(dataset, spec.item)
-                upstreams = _filter_schema_field_upstreams(
+                upstreams = narrowed(
                     model_lineage_index.fact_field_urns(
-                        enrichment.fact_ids if enrichment else []
-                    ),
-                    allowed_upstream_urns,
+                        enrichment.fact_ids if enrichment else [],
+                        unambiguous_only,
+                    )
                 )
             else:
                 attribute = spec.item
@@ -1347,12 +1353,12 @@ class MicroStrategyMapper:
                 attribute_id = str(
                     attribute.get("id") or attribute.get("objectId") or ""
                 )
-                upstreams = _filter_schema_field_upstreams(
+                upstreams = narrowed(
                     model_lineage_index.attribute_field_urns(
                         attribute_id,
                         _field_name(form),
-                    ),
-                    allowed_upstream_urns,
+                        unambiguous_only,
+                    )
                 )
             if upstreams:
                 field_upstreams[spec.field_path] = upstreams

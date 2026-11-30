@@ -11,6 +11,7 @@ from typing import (
     List,
     MutableMapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
     TypeVar,
@@ -305,39 +306,46 @@ class ModelLineageIndex:
     attribute_upstreams: Dict[str, List[ModelFieldLineage]]
     attribute_form_upstreams: Dict[Tuple[str, str], List[ModelFieldLineage]]
 
-    def fact_field_urns(self, fact_ids: Iterable[str]) -> List[str]:
-        upstreams: List[str] = []
-        for fact_id in fact_ids:
-            for lineage in self.fact_upstreams.get(normalize_object_id(fact_id), []):
-                upstreams.extend(lineage.upstream_field_urns)
-        return _dedupe_sorted(upstreams)
+    def fact_field_urns(
+        self, fact_ids: Iterable[str], unambiguous_only: bool = False
+    ) -> List[str]:
+        lineages = [
+            lineage
+            for fact_id in fact_ids
+            for lineage in self.fact_upstreams.get(normalize_object_id(fact_id), [])
+        ]
+        return _field_urns(lineages, unambiguous_only)
 
     def attribute_field_urns(
         self,
         attribute_id: str,
         form_name: Optional[str] = None,
+        unambiguous_only: bool = False,
     ) -> List[str]:
         normalized_attribute_id = normalize_object_id(attribute_id)
-        upstreams: List[str] = []
+        lineages: List[ModelFieldLineage] = []
         if form_name:
-            upstreams.extend(
-                field_urn
-                for lineage in self.attribute_form_upstreams.get(
-                    (normalized_attribute_id, _normalize_lineage_key(form_name)),
-                    [],
-                )
-                for field_urn in lineage.upstream_field_urns
+            lineages = self.attribute_form_upstreams.get(
+                (normalized_attribute_id, _normalize_lineage_key(form_name)), []
             )
-        if not upstreams:
-            upstreams.extend(
-                field_urn
-                for lineage in self.attribute_upstreams.get(
-                    normalized_attribute_id,
-                    [],
-                )
-                for field_urn in lineage.upstream_field_urns
-            )
-        return _dedupe_sorted(upstreams)
+        if not lineages:
+            lineages = self.attribute_upstreams.get(normalized_attribute_id, [])
+        return _field_urns(lineages, unambiguous_only)
+
+
+def _field_urns(
+    lineages: Sequence[ModelFieldLineage], unambiguous_only: bool
+) -> List[str]:
+    # An attribute or fact mapped in several tables says nothing about which one
+    # a report read, so without the report SQL only a single table is trusted.
+    if (
+        unambiguous_only
+        and len({lineage.upstream_dataset_urn for lineage in lineages}) > 1
+    ):
+        return []
+    return _dedupe_sorted(
+        field_urn for lineage in lineages for field_urn in lineage.upstream_field_urns
+    )
 
 
 class MicroStrategyLineageExtractor:
