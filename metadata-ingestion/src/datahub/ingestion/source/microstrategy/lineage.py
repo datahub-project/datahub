@@ -104,15 +104,24 @@ class WarehouseLineageContext:
     platform_instance: Optional[str] = None
     database: Optional[str] = None
     schema: Optional[str] = None
-    convert_urns_to_lowercase: bool = True
+    # None: match the casing of the dataset in DataHub, else lowercase.
+    convert_urns_to_lowercase: Optional[bool] = None
     # The connection lookup failed, so database and schema may be missing.
     connection_unavailable: bool = False
     convert_column_urns_to_lowercase: Optional[bool] = None
 
     @property
+    def matches_urn_casing(self) -> bool:
+        return self.convert_urns_to_lowercase is None
+
+    @property
+    def lowercase_urns(self) -> bool:
+        return self.convert_urns_to_lowercase is not False
+
+    @property
     def lowercase_columns(self) -> bool:
         if self.convert_column_urns_to_lowercase is None:
-            return self.convert_urns_to_lowercase
+            return self.lowercase_urns
         return self.convert_column_urns_to_lowercase
 
 
@@ -702,7 +711,8 @@ class MicroStrategyLineageExtractor:
             )
 
         table_upstreams = [
-            self.match_urn_casing(urn, graph, known(urn)) for urn in table_upstreams
+            self.match_urn_casing(urn, context, graph, known(urn))
+            for urn in table_upstreams
         ]
         column_upstreams: Dict[str, List[str]] = {}
         if want_columns:
@@ -733,7 +743,7 @@ class MicroStrategyLineageExtractor:
         graph: Optional[DataHubGraph],
         known: bool,
     ) -> str:
-        table = self.match_urn_casing(ref.table, graph, known)
+        table = self.match_urn_casing(ref.table, context, graph, known)
         if table == ref.table:
             return builder.make_schema_field_urn(ref.table, ref.column)
         # Matched ignoring case, so its columns take that dataset's casing too.
@@ -919,18 +929,20 @@ class MicroStrategyLineageExtractor:
             platform=context.platform,
             platform_instance=context.platform_instance,
             env=context.env,
-            name=qualified_name.lower()
-            if context.convert_urns_to_lowercase
-            else qualified_name,
+            name=qualified_name.lower() if context.lowercase_urns else qualified_name,
         )
-        return self.match_urn_casing(urn, graph)
+        return self.match_urn_casing(urn, context, graph)
 
     def match_urn_casing(
-        self, urn: str, graph: Optional[DataHubGraph], known: bool = False
+        self,
+        urn: str,
+        context: WarehouseLineageContext,
+        graph: Optional[DataHubGraph],
+        known: bool = False,
     ) -> str:
         """The DataHub dataset urn that matches `urn` ignoring case, when exactly
-        one does; otherwise `urn` with the casing its mapping configured."""
-        if known or graph is None or not self.config.match_warehouse_urn_casing:
+        one does and the mapping sets no casing; otherwise `urn`."""
+        if known or graph is None or not context.matches_urn_casing:
             return urn
         with self._urn_casing_lock:
             cached = self._urn_casing.get(urn)
@@ -1213,9 +1225,7 @@ def warehouse_context_from_datasource(
         or next((d.default_database for d in details if d.default_database), None),
         schema=datasource.schema_name
         or next((d.default_schema for d in details if d.default_schema), None),
-        convert_urns_to_lowercase=(
-            detail.convert_urns_to_lowercase if detail else True
-        ),
+        convert_urns_to_lowercase=detail.convert_urns_to_lowercase if detail else None,
         convert_column_urns_to_lowercase=(
             detail.convert_column_urns_to_lowercase if detail else None
         ),
@@ -1250,14 +1260,15 @@ def warehouse_context_with_connection(
         or datasource.schema_name
         or (detail.default_schema if detail else None)
         or context.schema,
+        # An entry that leaves a casing unset falls back to the datasource's.
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase
-            if detail
+            if detail and detail.convert_urns_to_lowercase is not None
             else context.convert_urns_to_lowercase
         ),
         convert_column_urns_to_lowercase=(
             detail.convert_column_urns_to_lowercase
-            if detail
+            if detail and detail.convert_column_urns_to_lowercase is not None
             else context.convert_column_urns_to_lowercase
         ),
     )
