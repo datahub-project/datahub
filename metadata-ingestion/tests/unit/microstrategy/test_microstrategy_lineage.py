@@ -2191,10 +2191,10 @@ def test_model_lineage_skips_a_table_with_a_database_but_no_schema() -> None:
             WarehouseLineageContext(
                 platform="oracle",
                 env="PROD",
-                schema="JCPRMS",
+                schema="FINANCE",
                 convert_urns_to_lowercase=False,
             ),
-            "urn:li:dataset:(urn:li:dataPlatform:oracle,JCPRMS.ORDERS,PROD)",
+            "urn:li:dataset:(urn:li:dataPlatform:oracle,FINANCE.ORDERS,PROD)",
         ),
         (
             WarehouseLineageContext(platform="snowflake", env="PROD", schema="SALES"),
