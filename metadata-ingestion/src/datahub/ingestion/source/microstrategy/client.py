@@ -1,6 +1,5 @@
 import logging
 import threading
-import time
 from typing import (
     Any,
     Dict,
@@ -121,7 +120,8 @@ class MicroStrategyClient:
         self.report = report
         self.base_url = config.base_url
         self._auth_lock = threading.RLock()
-        self._auth_dead = False
+        # An event, so retry backoff on every worker wakes as soon as auth dies.
+        self._auth_dead = threading.Event()
         self._visualization_limit_rejected = False
         self.session = requests.Session()
         ensure_session_pool_size(self.session, max(16, config.max_workers * 2))
@@ -170,7 +170,8 @@ class MicroStrategyClient:
     def close(self) -> None:
         with self._auth_lock:
             no_live_session = (
-                self._auth_dead or MSTR_AUTH_TOKEN_HEADER not in self.session.headers
+                self._auth_dead.is_set()
+                or MSTR_AUTH_TOKEN_HEADER not in self.session.headers
             )
         if no_live_session:
             # No live session to close: never logged in, or auth was lost.
@@ -1015,7 +1016,7 @@ class MicroStrategyClient:
         )
 
     def _raise_if_auth_dead(self, method: str, path: str) -> None:
-        if self._auth_dead:
+        if self._auth_dead.is_set():
             # A failed re-login means every further call would 401; refusing
             # immediately lets the source abort the run instead of failing
             # every remaining project one API call at a time.
@@ -1076,7 +1077,7 @@ class MicroStrategyClient:
                 # non-retryable 4xx responses fail fast.
                 last_error = error
                 if attempt < attempts - 1:
-                    time.sleep(min(2**attempt, _MAX_RETRY_DELAY_SECONDS))
+                    self._auth_dead.wait(min(2**attempt, _MAX_RETRY_DELAY_SECONDS))
                     attempt += 1
                     continue
                 self.report.report_api_error()
@@ -1103,7 +1104,7 @@ class MicroStrategyClient:
                     reauth_attempted = True
                 continue
             if response.status_code in retry_statuses and attempt < attempts - 1:
-                time.sleep(self._retry_delay(response, attempt))
+                self._auth_dead.wait(self._retry_delay(response, attempt))
                 attempt += 1
                 continue
             try:
@@ -1135,7 +1136,7 @@ class MicroStrategyClient:
         with self._auth_lock:
             self._raise_if_auth_dead(method, path)
             if reauth_attempted:
-                self._auth_dead = True
+                self._auth_dead.set()
                 self.report.report_api_error()
                 raise MicroStrategyAuthError(
                     "MicroStrategy rejected the request again immediately after "
@@ -1154,7 +1155,7 @@ class MicroStrategyClient:
             try:
                 self.login()
             except Exception as error:
-                self._auth_dead = True
+                self._auth_dead.set()
                 self.report.report_api_error()
                 raise MicroStrategyAuthError(
                     "MicroStrategy session was invalidated and re-login failed: "

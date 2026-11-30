@@ -1,3 +1,5 @@
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 from unittest import mock
 
@@ -605,7 +607,7 @@ def test_request_retries_transient_500_then_succeeds(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep") as fake_sleep:
+    with mock.patch.object(client._auth_dead, "wait") as fake_sleep:
         response = client._request("GET", "/api/projects")
 
     assert response.status_code == 200
@@ -627,7 +629,10 @@ def test_request_raises_after_exhausting_retries_on_persistent_503(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError):
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError),
+    ):
         client._request("GET", "/api/projects")
 
     assert call_count == 3
@@ -651,7 +656,7 @@ def test_request_retries_network_error_then_succeeds(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep") as fake_sleep:
+    with mock.patch.object(client._auth_dead, "wait") as fake_sleep:
         response = client._request("GET", "/api/projects")
 
     assert response.status_code == 200
@@ -672,7 +677,10 @@ def test_request_raises_after_exhausting_retries_on_network_errors(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError) as error:
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError) as error,
+    ):
         client._request("GET", "/api/projects")
 
     assert call_count == 3
@@ -696,12 +704,18 @@ def test_sql_view_and_instance_calls_use_a_single_attempt(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError):
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError),
+    ):
         client.get_report_sql_view("project-1", "report-1", "instance-1")
     assert call_count == 1
 
     call_count = 0
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError):
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError),
+    ):
         client.create_report_instance("project-1", "report-1")
     assert call_count == 1
     assert report.api_errors == 2
@@ -726,7 +740,10 @@ def test_metric_model_does_not_retry_500(
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep"), pytest.raises(MicroStrategyAPIError) as error:
+    with (
+        mock.patch.object(client._auth_dead, "wait"),
+        pytest.raises(MicroStrategyAPIError) as error,
+    ):
         client.get_metric_model("project-1", "metric-1")
 
     assert call_count == expected_calls
@@ -745,7 +762,10 @@ def test_request_fails_fast_on_non_retryable_404(monkeypatch: MonkeyPatch) -> No
 
     monkeypatch.setattr(client.session, "request", fake_request)
 
-    with mock.patch("time.sleep") as fake_sleep, pytest.raises(MicroStrategyAPIError):
+    with (
+        mock.patch.object(client._auth_dead, "wait") as fake_sleep,
+        pytest.raises(MicroStrategyAPIError),
+    ):
         client._request("GET", "/api/projects")
 
     assert call_count == 1
@@ -1352,3 +1372,21 @@ def test_get_dossier_visualization_does_not_retry_other_errors(
 
     with pytest.raises(MicroStrategyAPIError):
         client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
+
+
+def test_retry_backoff_wakes_when_another_worker_loses_auth(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    monkeypatch.setattr(
+        client.session,
+        "request",
+        lambda **_: StatusResponse(503, headers={"Retry-After": "60"}),
+    )
+    threading.Timer(0.1, client._auth_dead.set).start()
+
+    started = time.monotonic()
+    with pytest.raises(MicroStrategyAuthError):
+        client._request("GET", "/api/projects")
+
+    assert time.monotonic() - started < 5
