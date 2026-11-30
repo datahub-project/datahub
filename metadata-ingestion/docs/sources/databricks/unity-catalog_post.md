@@ -103,7 +103,7 @@ With `include_metric_views: true`, metric views can be ingested as [Semantic Mod
 Each metric view then becomes:
 
 - A **Semantic Model** holding the YAML as its definition and the `joins` as relationships.
-- A **logical dataset** (subtype `Semantic Model Dataset`) named `<metric view>.source` for the `source` table, and one named `<metric view>.<join name>` per join, nested joins included. Each has upstream lineage to the table it reads, with column-level lineage when `include_column_lineage` is on. A subquery `source` becomes the logical dataset's view definition instead.
+- A **logical dataset** (subtype `Semantic Model Dataset`) named `<metric view>.source` for the `source` table, and one named `<metric view>.<join name>` per join, nested joins included. Each has upstream lineage to the table it reads, with column-level lineage when `include_column_lineage` is on. A subquery `source` becomes the logical dataset's view definition. Its upstreams then come from Unity Catalog table lineage, provided it is the only table in the metric view that cannot be read as a table name; otherwise it has no upstreams and the report says so.
 - **Dimensions** as fields on the logical dataset their `expr` reads. Unqualified columns read `source`. A dimension reading columns from several tables is placed on `source`, the grain the metric view is computed at, and the report counts it.
 - A **Metric** per measure, upstream of the logical datasets its `expr` reads (`COUNT(1)` reads `source`). `MEASURE(name)` references become metric-to-metric `derivedFrom` lineage. The view's `filter` and a measure's `window` are kept as trailing comments on the expression, since neither is part of `expr`.
 
@@ -113,7 +113,7 @@ In this mode:
 
 - Previously ingested `Metric View` datasets are removed by stateful ingestion. Edits made to them in DataHub are not moved to the new entities.
 - Usage statistics and profiling are not collected for metric views.
-- Genie agents that use a metric view get lineage to its logical datasets.
+- Lineage that points at a metric view, from Unity Catalog table lineage, Genie agents and notebooks, points at its logical datasets instead. Column-level lineage from a dimension moves to the dimension's field; column-level lineage from a measure is dropped, since a measure is a Metric rather than a dataset field.
 - A metric view whose YAML cannot be read is still emitted as a `Metric View` dataset, and the report says so.
 
 #### Usage statistics

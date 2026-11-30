@@ -487,6 +487,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         # Global map of tables, for profiling
         self.tables: FileBackedDict[Table] = FileBackedDict()
+        # Semantic-model mode only: dataset URNs processed so far, and lineage
+        # held back because an upstream not processed yet may be a metric view.
+        self._processed_dataset_urns: Set[str] = set()
+        self._deferred_lineage: FileBackedDict[UpstreamLineageClass] = FileBackedDict()
         if self.ctx.graph:
             self.platform_resource_repository = UnityCatalogPlatformResourceRepository(
                 self.ctx.graph, platform_instance=self.platform_instance_name
@@ -662,6 +666,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 yield from self.process_notebooks()
 
         yield from self.process_metastores()
+        yield from self._gen_deferred_lineage()
 
         yield from self.get_view_lineage()
 
@@ -1088,6 +1093,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         lineage = self._with_federation_lineage(
             lineage, dataset_urn, table, schema_metadata
         )
+        lineage = self._redirect_metric_view_upstreams(dataset_urn, lineage)
 
         self._add_notebook_upstreams(table)
 
@@ -1322,22 +1328,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         self.report.ml_model_versions.processed(ml_model_version.id)
 
     def ingest_lineage(self, table: Table) -> Optional[UpstreamLineageClass]:
-        # Calculate datetime filters for lineage
-        lineage_start_time = None
+        lineage_start_time = (
+            None if self.config.ignore_start_time_lineage else self.config.start_time
+        )
         lineage_end_time = self.config.end_time
-
-        if self.config.ignore_start_time_lineage:
-            lineage_start_time = None  # Ignore start time to get all lineage
-        else:
-            lineage_start_time = self.config.start_time
-
-        if self.config.include_table_lineage:
-            self.unity_catalog_api_proxy.table_lineage(
-                table,
-                include_entity_lineage=self.config.include_notebooks,
-                start_time=lineage_start_time,
-                end_time=lineage_end_time,
-            )
+        self._fetch_table_lineage(table)
 
         if self.config.include_column_lineage and table.upstreams:
             if len(table.columns) > self.config.column_lineage_column_limit:
@@ -1356,6 +1351,63 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         return self._generate_lineage_aspect(self.gen_dataset_urn(table.ref), table)
+
+    def _fetch_table_lineage(self, table: Table) -> List[TableReference]:
+        if not self.config.include_table_lineage:
+            return []
+        self.unity_catalog_api_proxy.table_lineage(
+            table,
+            include_entity_lineage=self.config.include_notebooks,
+            start_time=(
+                None
+                if self.config.ignore_start_time_lineage
+                else self.config.start_time
+            ),
+            end_time=self.config.end_time,
+        )
+        return sorted(table.upstreams)
+
+    def _redirect_metric_view_upstreams(
+        self, dataset_urn: str, lineage: Optional[UpstreamLineageClass]
+    ) -> Optional[UpstreamLineageClass]:
+        mapper = self._metric_view_semantic_model_mapper
+        if mapper is None:
+            return lineage
+        self._processed_dataset_urns.add(dataset_urn)
+        if lineage is None:
+            return None
+        own_platform = f"urn:li:dataset:({make_data_platform_urn(self.platform)},"
+        if any(
+            upstream.dataset.startswith(own_platform)
+            and upstream.dataset not in self._processed_dataset_urns
+            and not mapper.is_redirected(upstream.dataset)
+            for upstream in lineage.upstreams
+        ):
+            # Emitted after every table is processed, once it is known whether
+            # the upstream is a metric view without a dataset of its own.
+            self._deferred_lineage[dataset_urn] = lineage
+            return None
+        return self._redirect_lineage(mapper, lineage)
+
+    def _redirect_lineage(
+        self,
+        mapper: UnityMetricViewSemanticModelMapper,
+        lineage: UpstreamLineageClass,
+    ) -> UpstreamLineageClass:
+        redirected = mapper.redirect_lineage(lineage)
+        if redirected is not lineage:
+            self.report.num_metric_view_lineage_redirected += 1
+        return redirected
+
+    def _gen_deferred_lineage(self) -> Iterable[MetadataWorkUnit]:
+        mapper = self._metric_view_semantic_model_mapper
+        if mapper is None:
+            return
+        for dataset_urn, lineage in self._deferred_lineage.items():
+            yield MetadataChangeProposalWrapper(
+                entityUrn=dataset_urn,
+                aspect=self._redirect_lineage(mapper, lineage),
+            ).as_workunit()
 
     def _generate_lineage_aspect(
         self, dataset_urn: str, table: Table
@@ -2300,13 +2352,25 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _resolve_semantic_model_emission(self) -> None:
         # Nothing to resolve when metric views are not enriched; skip the server
         # probe so it adds no GraphQL traffic or warnings.
+        recipe_value = self.config.emit_semantic_model_entities
         if not (
             self.config.include_metric_views
             and unity_proxy_types.metric_view_supported()
         ):
+            if recipe_value is True:
+                self.report.semantic_model_emission_effective = False
+                self.report.semantic_model_emission_reason = (
+                    "metric views are not ingested"
+                )
+                self.report.warning(
+                    title="emit_semantic_model_entities has no effect",
+                    message="emit_semantic_model_entities only applies to metric "
+                    "views, which are not ingested: include_metric_views is false "
+                    "or the installed databricks-sdk does not support metric views.",
+                    log=False,
+                )
             return
 
-        recipe_value = self.config.emit_semantic_model_entities
         decision = resolve_emit_semantic_model_entities(self.ctx.graph, recipe_value)
         self.report.semantic_model_emission_effective = decision.enabled
         self.report.semantic_model_emission_reason = decision.reason
@@ -2378,8 +2442,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             tags=tags.tags if tags else None,
             domain_urn=self._gen_domain_urn(table.ref.qualified_table_name),
         )
+        # Table lineage covers YAML sources that cannot be read as a table name
+        # and finds the notebooks that query the view.
         yield from self._metric_view_semantic_model_mapper.gen_workunits(
-            table, spec, context
+            table,
+            spec,
+            context,
+            table_lineage_upstreams=self._fetch_table_lineage(table),
         )
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
@@ -3203,6 +3272,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             yield mcp.as_workunit()
 
     def close(self):
+        self._deferred_lineage.close()
         if self.hive_metastore_proxy:
             self.hive_metastore_proxy.close()
         if self.sql_parsing_aggregator:

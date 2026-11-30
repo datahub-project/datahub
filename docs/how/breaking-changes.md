@@ -174,7 +174,8 @@ view's `Metric View` dataset is replaced by a Semantic Model, one logical datase
 metric view reads, and a Metric per measure. Stateful ingestion removes the old datasets, and
 anything added to them in DataHub, such as owners, documentation or glossary terms, is not
 moved to the new entities. Usage statistics and profiling are no longer collected for metric
-views. **Action:** on DataHub Cloud, to keep `Metric View` datasets, set
+views. Lineage from tables, notebooks and Genie agents that read a metric view points at its
+logical datasets, and column-level lineage from a measure is dropped. **Action:** on DataHub Cloud, to keep `Metric View` datasets, set
 `emit_semantic_model_entities: false` in the Databricks recipe.
 
 ### Structured property writes follow the policy ([#21453](https://github.com/datahub-project/datahub/pull/21453))

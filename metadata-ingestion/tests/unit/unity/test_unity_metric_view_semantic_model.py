@@ -28,6 +28,7 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
     UpstreamLineageClass,
 )
+from datahub.sdk._attribution import KnownAttribution, change_default_attribution
 
 VIEW = "c.s.revenue"
 
@@ -46,7 +47,12 @@ def source() -> Iterable[UnityCatalogSource]:
 
 
 def _source(**config: object) -> Iterable[UnityCatalogSource]:
-    with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
+    # Ingestion attribution, as in a pipeline: outside one the SDK parses a
+    # logical dataset's view definition for lineage itself.
+    with (
+        patch("datahub.ingestion.source.unity.source.create_workspace_client"),
+        change_default_attribution(KnownAttribution.INGESTION),
+    ):
         instance = UnityCatalogSource(
             ctx=PipelineContext(run_id="test-run"),
             config=UnityCatalogSourceConfig.model_validate(
@@ -69,21 +75,31 @@ def _source(**config: object) -> Iterable[UnityCatalogSource]:
 def _metric_view(yaml_body: str, columns: Tuple[str, ...] = ()) -> Tuple[Table, Schema]:
     from databricks.sdk.service.catalog import TableType
 
+    return _table("revenue", TableType.METRIC_VIEW, yaml_body, columns)
+
+
+def _table(
+    name: str,
+    table_type: object,
+    view_definition: Optional[str] = None,
+    columns: Tuple[str, ...] = (),
+) -> Tuple[Table, Schema]:
     # No metastore keeps the URNs to catalog.schema.table.
     catalog = Catalog(
         id="c", name="c", metastore=None, comment=None, owner=None, type=None
     )
     schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
+    table_id = f"c.s.{name}"
     table = Table(
-        id=VIEW,
-        name="revenue",
+        id=table_id,
+        name=name,
         comment=None,
         schema=schema,
         columns=[
             Column(
-                id=f"{VIEW}.{name}",
-                name=name,
-                type_text="date" if name.endswith("_date") else "string",
+                id=f"{table_id}.{column}",
+                name=column,
+                type_text="date" if column.endswith("_date") else "string",
                 type_name=None,
                 type_precision=None,
                 type_scale=None,
@@ -91,11 +107,11 @@ def _metric_view(yaml_body: str, columns: Tuple[str, ...] = ()) -> Tuple[Table, 
                 nullable=True,
                 comment=None,
             )
-            for name in columns
+            for column in columns
         ],
         storage_location=None,
         data_source_format=None,
-        table_type=TableType.METRIC_VIEW,
+        table_type=table_type,  # type: ignore[arg-type]
         owner=None,
         generation=None,
         created_at=None,
@@ -103,7 +119,7 @@ def _metric_view(yaml_body: str, columns: Tuple[str, ...] = ()) -> Tuple[Table, 
         updated_at=None,
         updated_by=None,
         table_id=None,
-        view_definition=yaml_body,
+        view_definition=view_definition,
         properties={},
     )
     return table, schema
@@ -128,7 +144,15 @@ def _aspects(workunits: List[MetadataWorkUnit], aspect_type: type) -> Dict[str, 
 
 
 def _dataset(alias: str) -> str:
-    return f"urn:li:dataset:(urn:li:dataPlatform:databricks,{VIEW}.{alias},PROD)"
+    return _physical(f"{VIEW}.{alias}")
+
+
+def _physical(name: str) -> str:
+    return f"urn:li:dataset:(urn:li:dataPlatform:databricks,{name},PROD)"
+
+
+def _ref(name: str) -> TableReference:
+    return TableReference(metastore=None, catalog="c", schema="s", table=name)
 
 
 def _metric(name: str) -> str:
@@ -398,3 +422,135 @@ def test_notebook_reading_a_metric_view_points_at_logical_datasets() -> None:
         assert sorted(u.dataset for u in lineage.upstreams) == sorted(
             [_dataset("source"), _dataset("customer"), _dataset("nation")]
         )
+
+
+def _report_titles(source: UnityCatalogSource) -> List[str]:
+    return [str(w.title) for w in source.report.warnings]
+
+
+@pytest.mark.parametrize("metric_view_first", [True, False])
+def test_table_reading_a_metric_view_points_at_logical_datasets(
+    metric_view_first: bool,
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    for instance in _source(
+        emit_semantic_model_entities=True, include_column_lineage=True
+    ):
+        view, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+        downstream, _ = _table("summary", TableType.MANAGED, columns=("a", "b"))
+        downstream.upstreams = {
+            _ref("revenue"): {"a": ["region"], "b": ["revenue"]},
+            _ref("other"): {},
+        }
+        tables = [view, downstream] if metric_view_first else [downstream, view]
+        instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=tables))
+        workunits = list(instance.process_tables(schema))
+        workunits += list(instance._gen_deferred_lineage())
+
+        lineage = _aspects(workunits, UpstreamLineageClass)[_physical("c.s.summary")]
+        assert isinstance(lineage, UpstreamLineageClass)
+        assert sorted(u.dataset for u in lineage.upstreams) == sorted(
+            [
+                _dataset("source"),
+                _dataset("customer"),
+                _dataset("nation"),
+                _physical("c.s.other"),
+            ]
+        )
+        # The dimension's lineage moves to its field; the measure's is dropped.
+        assert [fgl.upstreams for fgl in lineage.fineGrainedLineages or []] == [
+            [f"urn:li:schemaField:({_dataset('customer')},region)"]
+        ]
+        assert instance.report.num_metric_view_lineage_redirected == 1
+
+
+def test_subquery_source_takes_upstreams_from_table_lineage(
+    source: UnityCatalogSource,
+) -> None:
+    yaml_body = """
+version: 1.1
+source: SELECT * FROM c.s.orders WHERE amount > 0
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id
+dimensions:
+  - name: region
+    expr: customer.region
+measures:
+  - name: revenue
+    expr: SUM(amount)
+"""
+    table, schema = _metric_view(yaml_body)
+
+    def table_lineage(t: Table, **_: object) -> None:
+        t.upstreams = {_ref("orders"): {}, _ref("customers"): {}}
+
+    source.unity_catalog_api_proxy = Mock(
+        tables=Mock(return_value=[table]), table_lineage=table_lineage
+    )
+    lineages = _aspects(list(source.process_tables(schema)), UpstreamLineageClass)
+
+    source_lineage = lineages[_dataset("source")]
+    assert isinstance(source_lineage, UpstreamLineageClass)
+    assert [u.dataset for u in source_lineage.upstreams] == [_physical("c.s.orders")]
+    customer_lineage = lineages[_dataset("customer")]
+    assert isinstance(customer_lineage, UpstreamLineageClass)
+    assert [u.dataset for u in customer_lineage.upstreams] == [
+        _physical("c.s.customers")
+    ]
+
+
+def test_ambiguous_table_lineage_is_reported_not_guessed(
+    source: UnityCatalogSource,
+) -> None:
+    yaml_body = """
+version: 1.1
+source: SELECT * FROM c.s.orders
+joins:
+  - name: customer
+    source: SELECT * FROM c.s.customers
+    on: source.customer_id = customer.id
+"""
+    table, schema = _metric_view(yaml_body)
+
+    def table_lineage(t: Table, **_: object) -> None:
+        t.upstreams = {_ref("orders"): {}, _ref("customers"): {}}
+
+    source.unity_catalog_api_proxy = Mock(
+        tables=Mock(return_value=[table]), table_lineage=table_lineage
+    )
+    workunits = list(source.process_tables(schema))
+
+    assert not _aspects(workunits, UpstreamLineageClass)
+    assert source.report.num_metric_view_datasets_without_upstreams == 2
+    assert "Metric view table has no upstream lineage" in _report_titles(source)
+
+
+def test_malformed_joins_are_reported(source: UnityCatalogSource) -> None:
+    yaml_body = """
+version: 1.1
+source: c.s.orders
+joins:
+  - just a string
+  - source: c.s.customers
+  - name: customer
+    source: c.s.customers
+  - name: customer
+    source: c.s.other
+"""
+    workunits = _emit(source, yaml_body)
+
+    assert _aspects(workunits, SemanticModelInfoClass)
+    assert source.report.num_metric_view_joins_skipped == 3
+    assert "Metric view YAML entries skipped" in _report_titles(source)
+
+
+def test_semantic_model_setting_without_metric_views_warns() -> None:
+    for instance in _source(
+        emit_semantic_model_entities=True, include_metric_views=False
+    ):
+        assert instance._metric_view_semantic_model_mapper is None
+        assert instance.report.semantic_model_emission_effective is False
+        assert "emit_semantic_model_entities has no effect" in _report_titles(instance)

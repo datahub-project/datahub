@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import re
@@ -31,7 +32,7 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
 )
-from datahub.metadata.urns import SemanticModelUrn
+from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     AiContextInput,
@@ -93,11 +94,22 @@ class _LogicalTable:
     raw_source: Optional[str]
     ref: Optional[TableReference]
     join: Optional[Dict[str, Any]] = None
+    # Upstreams from Unity Catalog table lineage, used when `ref` cannot be read
+    # from the YAML (a subquery or a 1-part name).
+    lineage_fallback: List[TableReference] = field(default_factory=list)
     fields: Dict[str, SemanticFieldInput] = field(default_factory=dict)
     # Field path -> the expression it was declared with, used to match join keys
     # onto an existing dimension rather than adding a duplicate field.
     field_exprs: Dict[str, str] = field(default_factory=dict)
     lineages: List[FineGrainedLineageClass] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _ViewRedirect:
+    dataset_urns: List[str]
+    # Lowercased dimension name -> schemaField URN on the logical dataset holding
+    # it. Measures are metrics, not fields, so they have no entry.
+    field_urns: Dict[str, str]
 
 
 class UnityMetricViewSemanticModelMapper:
@@ -132,18 +144,70 @@ class UnityMetricViewSemanticModelMapper:
         self._dataset_urn = dataset_urn_builder
         self._resolve_source = resolve_source
         self._parse_expression_columns = parse_expression_columns
-        # str(view ref) -> logical dataset URNs, so Genie agents that use a metric
-        # view can point their lineage at datasets this run actually emitted.
-        self._logical_dataset_urns: Dict[str, List[str]] = {}
+        # The metric view's own dataset URN, which this mode does not emit, ->
+        # what lineage pointing at it should point at instead.
+        self._redirects: Dict[str, _ViewRedirect] = {}
 
     def logical_dataset_urns(self, view_ref: TableReference) -> Optional[List[str]]:
-        return self._logical_dataset_urns.get(str(view_ref))
+        redirect = self._redirects.get(self._dataset_urn(view_ref))
+        return redirect.dataset_urns if redirect else None
+
+    def is_redirected(self, dataset_urn: str) -> bool:
+        return dataset_urn in self._redirects
+
+    def redirect_lineage(self, lineage: UpstreamLineageClass) -> UpstreamLineageClass:
+        """Point upstreams on a semantic-model metric view at its logical datasets.
+
+        Column lineage from a dimension moves to that dimension's field; column
+        lineage from a measure is dropped, as a measure is not a dataset field.
+        """
+        if not any(self.is_redirected(u.dataset) for u in lineage.upstreams):
+            return lineage
+
+        upstreams: List[UpstreamClass] = []
+        seen: Set[str] = set()
+        for upstream in lineage.upstreams:
+            redirect = self._redirects.get(upstream.dataset)
+            for urn in redirect.dataset_urns if redirect else [upstream.dataset]:
+                if urn in seen:
+                    continue
+                seen.add(urn)
+                moved = copy.deepcopy(upstream)
+                moved.dataset = urn
+                upstreams.append(moved)
+
+        fine_grained: List[FineGrainedLineageClass] = []
+        for fgl in lineage.fineGrainedLineages or []:
+            columns = [
+                urn
+                for urn in (self._redirect_field(u) for u in fgl.upstreams or [])
+                if urn is not None
+            ]
+            if columns:
+                moved_fgl = copy.deepcopy(fgl)
+                moved_fgl.upstreams = columns
+                fine_grained.append(moved_fgl)
+
+        redirected = copy.deepcopy(lineage)
+        redirected.upstreams = upstreams
+        redirected.fineGrainedLineages = (
+            fine_grained if lineage.fineGrainedLineages is not None else None
+        )
+        return redirected
+
+    def _redirect_field(self, schema_field_urn: str) -> Optional[str]:
+        parsed = SchemaFieldUrn.from_string(schema_field_urn)
+        redirect = self._redirects.get(parsed.parent)
+        if redirect is None:
+            return schema_field_urn
+        return redirect.field_urns.get(parsed.field_path.lower())
 
     def gen_workunits(
         self,
         table: Table,
         spec: Dict[str, Any],
         context: MetricViewEntityContext,
+        table_lineage_upstreams: Optional[List[TableReference]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         view_ref = table.ref
         model_path = self._model_path(view_ref)
@@ -152,7 +216,19 @@ class UnityMetricViewSemanticModelMapper:
         )
         view_name = view_ref.qualified_table_name
 
-        logical_tables = self._logical_tables(table, spec)
+        shape_issues: List[str] = []
+        logical_tables = self._logical_tables(table, spec, shape_issues)
+        if shape_issues:
+            self.report.num_metric_view_joins_skipped += len(shape_issues)
+            self.report.warning(
+                title="Metric view YAML entries skipped",
+                message="Parts of the metric view's YAML could not be mapped, so "
+                "they are missing from the semantic model.",
+                context=f"{view_name}: {'; '.join(shape_issues)}",
+            )
+        self._attach_lineage_fallback(
+            logical_tables, table_lineage_upstreams, view_name
+        )
         alias_map = {
             key: lt.ref for key, lt in logical_tables.items() if lt.ref is not None
         }
@@ -247,7 +323,16 @@ class UnityMetricViewSemanticModelMapper:
         for metric in metrics:
             yield from metric.as_workunits()
 
-        self._logical_dataset_urns[str(view_ref)] = [str(ds.urn) for ds in datasets]
+        dimension_names = {entry["name"] for entry in dimensions}
+        self._redirects[self._dataset_urn(view_ref)] = _ViewRedirect(
+            dataset_urns=[str(ds.urn) for ds in datasets],
+            field_urns={
+                field_path.lower(): make_schema_field_urn(dataset_urns[key], field_path)
+                for key, lt in logical_tables.items()
+                for field_path in lt.fields
+                if field_path in dimension_names
+            },
+        )
         self.report.semantic_models_emitted += 1
         self.report.semantic_model_datasets_emitted += len(datasets)
         self.report.metrics_emitted += len(metrics)
@@ -278,10 +363,14 @@ class UnityMetricViewSemanticModelMapper:
         return f"{view_ref}.{alias}"
 
     def _logical_tables(
-        self, table: Table, spec: Dict[str, Any]
+        self, table: Table, spec: Dict[str, Any], shape_issues: List[str]
     ) -> Dict[str, _LogicalTable]:
         raw_source = spec.get("source")
         source_str = raw_source if isinstance(raw_source, str) else None
+        if raw_source is not None and source_str is None:
+            shape_issues.append(
+                f"`source` is {type(raw_source).__name__}, expected str"
+            )
         tables: Dict[str, _LogicalTable] = {
             _SOURCE_KEY: _LogicalTable(
                 alias=SOURCE_ALIAS,
@@ -291,7 +380,7 @@ class UnityMetricViewSemanticModelMapper:
                 ref=self._resolve_source(source_str, table) if source_str else None,
             )
         }
-        self._add_joins(table, spec.get("joins"), _SOURCE_KEY, tables)
+        self._add_joins(table, spec.get("joins"), _SOURCE_KEY, tables, shape_issues)
         return tables
 
     def _add_joins(
@@ -300,20 +389,26 @@ class UnityMetricViewSemanticModelMapper:
         joins: object,
         parent_key: str,
         tables: Dict[str, _LogicalTable],
+        shape_issues: List[str],
     ) -> None:
+        if joins is None:
+            return
         if not isinstance(joins, list):
+            shape_issues.append(f"`joins` is {type(joins).__name__}, expected list")
             return
         for join in joins:
             if not isinstance(join, dict):
+                shape_issues.append("join entry is not a mapping")
                 continue
             name = join.get("name")
             raw = join.get("source")
             if not isinstance(name, str) or not name:
+                shape_issues.append("join has no name")
                 continue
             key = name.lower()
             if key in tables or key == SOURCE_ALIAS:
-                # The legacy path already reports malformed joins; a repeated name
-                # would merge two tables onto one logical dataset.
+                # A repeated name would merge two tables onto one logical dataset.
+                shape_issues.append(f"join name {name!r} is used twice")
                 continue
             raw_source = raw if isinstance(raw, str) else None
             tables[key] = _LogicalTable(
@@ -324,7 +419,36 @@ class UnityMetricViewSemanticModelMapper:
                 ref=self._resolve_source(raw_source, table) if raw_source else None,
                 join=join,
             )
-            self._add_joins(table, join.get("joins"), key, tables)
+            self._add_joins(table, join.get("joins"), key, tables, shape_issues)
+
+    def _attach_lineage_fallback(
+        self,
+        logical_tables: Dict[str, _LogicalTable],
+        table_lineage_upstreams: Optional[List[TableReference]],
+        view_name: str,
+    ) -> None:
+        unresolved = [lt for lt in logical_tables.values() if lt.ref is None]
+        if not unresolved:
+            return
+        resolved = {str(lt.ref) for lt in logical_tables.values() if lt.ref}
+        remaining: Dict[str, TableReference] = {}
+        for ref in table_lineage_upstreams or []:
+            if str(ref) not in resolved:
+                remaining.setdefault(str(ref), ref)
+        # Table lineage lists the metric view's upstreams without saying which
+        # join read them, so they are only attached when one table is unresolved.
+        if len(unresolved) == 1 and remaining:
+            unresolved[0].lineage_fallback = [remaining[k] for k in sorted(remaining)]
+            return
+        self.report.num_metric_view_datasets_without_upstreams += len(unresolved)
+        self.report.warning(
+            title="Metric view table has no upstream lineage",
+            message="The YAML `source` of these metric view tables is a subquery "
+            "or a name that is not 2- or 3-part, and Unity Catalog table lineage "
+            "could not say which table each one reads, so their logical datasets "
+            "have no upstream lineage.",
+            context=f"{view_name}: {sorted(lt.alias for lt in unresolved)}",
+        )
 
     def _add_dimension(
         self,
@@ -557,14 +681,20 @@ class UnityMetricViewSemanticModelMapper:
         context: MetricViewEntityContext,
         browse_path: List[BrowsePathEntryClass],
     ) -> SemanticModelDataset:
+        upstream_refs = (
+            [logical_table.ref]
+            if logical_table.ref is not None
+            else logical_table.lineage_fallback
+        )
         upstreams: Optional[UpstreamLineageClass] = None
-        if logical_table.ref is not None:
+        if upstream_refs:
             upstreams = UpstreamLineageClass(
                 upstreams=[
                     UpstreamClass(
-                        dataset=self._dataset_urn(logical_table.ref),
+                        dataset=self._dataset_urn(ref),
                         type=DatasetLineageTypeClass.VIEW,
                     )
+                    for ref in upstream_refs
                 ],
                 fineGrainedLineages=logical_table.lineages or None,
             )
