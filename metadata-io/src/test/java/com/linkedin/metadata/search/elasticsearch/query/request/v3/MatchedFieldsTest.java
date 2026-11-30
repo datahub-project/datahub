@@ -302,6 +302,53 @@ public class MatchedFieldsTest {
   }
 
   /**
+   * A prefix of a word glued from camelCase parts counts with the parts, so a value that holds the
+   * query as a word wins over the key. The whole glued word still counts as a word, and a prefix
+   * that no part holds still matches.
+   */
+  @Test
+  public void testAPrefixOfAGluedCamelCaseWordCountsWithItsParts() {
+    Map<String, Object> group = new HashMap<>();
+    group.put("name", "DataEngineering");
+    group.put("displayName", "Data Engineering");
+    Map<String, List<String>> paths = Map.of("name", List.of("name", "displayName"));
+    assertEquals(
+        new MatchedFields("data", 3).firstPerName(group, paths, false).matched().get(0).getValue(),
+        "Data Engineering");
+    assertEquals(
+        new MatchedFields("dataengineering", 3)
+            .firstPerName(group, paths, false)
+            .matched()
+            .get(0)
+            .getValue(),
+        "DataEngineering");
+    assertEquals(
+        names(
+            new MatchedFields("dataeng", 3)
+                .find(Map.of("name", "DataEngineering"), List.of("name"))),
+        List.of("name"));
+  }
+
+  /**
+   * When no query word is long enough for the analyzers, the hit matched on a keyword clause, so a
+   * value that equals the query or starts with it matches at the typed level, ahead of a synonym.
+   */
+  @Test
+  public void testAShortQueryMatchesTheValuesTheKeywordClausesMatch() {
+    // s3 is shorter than the minimum word length; s3 and s_3 are one equivalence line
+    Map<String, Object> source = new HashMap<>();
+    source.put("name", "s_3");
+    source.put("displayName", "S3");
+    source.put("qualifiedName", "s3_exports.daily");
+    source.put("description", "copied from s3");
+    assertEquals(
+        names(
+            new MatchedFields("s3", 3)
+                .find(source, List.of("name", "displayName", "qualifiedName", "description"))),
+        List.of("displayName", "qualifiedName", "name"));
+  }
+
+  /**
    * Words fold as the analyzers fold them: ASCII folding keeps the vowel signs of an Indic word and
    * turns ß into ss.
    */

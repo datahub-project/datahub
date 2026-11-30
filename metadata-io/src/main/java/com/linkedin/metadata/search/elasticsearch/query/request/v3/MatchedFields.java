@@ -4,6 +4,7 @@ import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2Legac
 
 import com.linkedin.metadata.search.MatchedField;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields;
+import com.linkedin.metadata.search.elasticsearch.query.request.CustomizedQueryHandler;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchHitMatches;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSynonyms;
 import com.linkedin.metadata.search.utils.ESUtils;
@@ -39,14 +40,17 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * the query, as the shared fields' {@code stemmed} subfields do, or starts with the last word of
  * the query, as their phrase prefix does; an identifier such as {@code customer_id} also matches by
  * its parts, and a stored word such as {@code stgOrders} by the words inside it at a change from
- * lower to upper case, as the index analyzers keep them, though a field reports such a part only
- * when none of its values holds a typed word as a word. A one-word synonym of a word or phrase of
- * the query, from the equivalence lines of the synonym files, matches a word with the same stem,
- * but a field reports it only when no typed word matched that field. As in the analyzers' synonym
- * graph, the longest phrase at each word wins, such as {@code data platform}, and its words get no
- * synonyms of their own. This is best effort: multi-word synonyms and explicit synonym rules are
- * not applied, words are split on what is not a letter, a digit or an underscore even when a main
- * tokenizer is configured, and as on V2 only the first matching value of a field is reported.
+ * lower to upper case, as the index analyzers keep them, though a field reports such a part, or a
+ * prefix of the glued word, only when none of its values holds a typed word as a word. When no word
+ * of the query is long enough for the analyzers, a value instead matches when, folded, it equals
+ * the query or starts with it, as the keyword clauses compare them. A one-word synonym of a word or
+ * phrase of the query, from the equivalence lines of the synonym files, matches a word with the
+ * same stem, but a field reports it only when no typed word matched that field. As in the
+ * analyzers' synonym graph, the longest phrase at each word wins, such as {@code data platform},
+ * and its words get no synonyms of their own. This is best effort: multi-word synonyms and explicit
+ * synonym rules are not applied, words are split on what is not a letter, a digit or an underscore
+ * even when a main tokenizer is configured, and as on V2 only the first matching value of a field
+ * is reported.
  *
  * <p>One instance serves one query, for the hits of one response, from one thread.
  */
@@ -71,6 +75,8 @@ public final class MatchedFields {
   private final Set<String> synonymStems;
   // The forms of the query's last word, which match as a prefix
   private final List<String> lastQueryForms;
+  // The query as the keyword clauses compare it with a whole value: unquoted and folded
+  private final String keywordQuery;
   private final List<String> queryTokens;
   private final List<List<String>> queryWordForms;
 
@@ -117,11 +123,15 @@ public final class MatchedFields {
     synonymStems.removeAll(queryStems);
     this.synonymStems = Set.copyOf(synonymStems);
     this.lastQueryForms = queryWords.isEmpty() ? List.of() : queryWords.get(queryWords.size() - 1);
+    this.keywordQuery = ESUtils.keywordNormalize(CustomizedQueryHandler.unquote(query).trim());
     this.queryWordForms = List.copyOf(queryWords);
     this.queryTokens = List.copyOf(tokens);
   }
 
-  /** The fields among {@code fields}, in that order, whose value in {@code source} matches. */
+  /**
+   * The fields among {@code fields} whose value in {@code source} matches, the best matches first
+   * and then in the order of {@code fields}.
+   */
   @Nonnull
   public List<MatchedField> find(
       @Nonnull final Map<String, Object> source, @Nonnull final Collection<String> fields) {
@@ -178,7 +188,8 @@ public final class MatchedFields {
     final List<MatchEvidence> evidence = new ArrayList<>();
     final Set<String> matchedNames = new HashSet<>();
     for (Level level : Level.values()) {
-      if (level.synonym && synonymStems.isEmpty()) {
+      // With no typed word, only the keyword match at the typed word level and synonyms can match
+      if (level.synonym ? synonymStems.isEmpty() : level.part && lastQueryForms.isEmpty()) {
         continue;
       }
       final Set<String> levelNames = new HashSet<>();
@@ -352,21 +363,57 @@ public final class MatchedFields {
    * so that a long value is scanned only up to its first match.
    */
   private int firstMatch(@Nonnull final String text, @Nonnull final Level level) {
+    if (level == Level.TYPED_WORD && lastQueryForms.isEmpty()) {
+      // No query word is long enough for the analyzers, so a hit matched on a keyword clause: the
+      // whole value, folded, equals the query or starts with it
+      return !keywordQuery.isEmpty()
+              && ESUtils.keywordNormalize(text.trim()).startsWith(keywordQuery)
+          ? 0
+          : -1;
+    }
     final Matcher matcher = WORD.matcher(text);
     while (matcher.find()) {
-      final String word = matcher.group();
-      for (String form : level.part ? partForms(word) : forms(word)) {
-        if (level.synonym ? synonymStems.contains(stem(form)) : isTyped(form)) {
-          return matcher.start();
-        }
+      if (matches(matcher.group(), level)) {
+        return matcher.start();
       }
     }
     return -1;
   }
 
-  /** Whether a form stems like a query word, or starts with the last one, as a phrase prefix. */
-  private boolean isTyped(@Nonnull final String form) {
-    return lastQueryForms.stream().anyMatch(form::startsWith) || queryStems.contains(stem(form));
+  /**
+   * Whether one word of a value matches at {@code level}. A prefix of a word glued from camelCase
+   * parts, such as {@code data} in {@code DataEngineering}, counts with the parts, so a value that
+   * holds the query as a word wins; the glued word itself, or its stem, still counts as a word.
+   */
+  private boolean matches(@Nonnull final String word, @Nonnull final Level level) {
+    if (level.synonym) {
+      for (String form : level.part ? partForms(word) : forms(word)) {
+        if (synonymStems.contains(stem(form))) {
+          return true;
+        }
+      }
+      return false;
+    }
+    final boolean glued = !camelParts(word).isEmpty();
+    if (!level.part) {
+      for (String form : forms(word)) {
+        if (queryStems.contains(stem(form)) || (!glued && isPrefix(form))) {
+          return true;
+        }
+      }
+      return false;
+    }
+    for (String form : partForms(word)) {
+      if (isPrefix(form) || queryStems.contains(stem(form))) {
+        return true;
+      }
+    }
+    return glued && forms(word).stream().anyMatch(this::isPrefix);
+  }
+
+  /** Whether a form starts with a form of the query's last word, as the phrase prefix matches. */
+  private boolean isPrefix(@Nonnull final String form) {
+    return lastQueryForms.stream().anyMatch(form::startsWith);
   }
 
   /**
