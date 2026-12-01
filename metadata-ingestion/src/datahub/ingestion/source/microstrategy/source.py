@@ -219,6 +219,9 @@ _MODEL_TABLES_NON_RETRYABLE_STATUSES = frozenset({403, 501})
 # project), so they must not keep an unchanged object from being skipped.
 _TRANSIENT_FAILURE_STATUSES = frozenset({429, 502, 503, 504})
 
+# Client errors that a later request may not get again.
+_RETRYABLE_CLIENT_STATUSES = frozenset({408, 429})
+
 
 class _PredefinedFoldersUnavailable(Exception):
     """Predefined folders could not be resolved, so the project's dashboards
@@ -444,6 +447,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._metric_search_lock = threading.Lock()
         self._connection_fetches: Dict[Tuple[str, str], threading.Event] = {}
         self._failed_connection_keys: Set[Tuple[str, str]] = set()
+        self._skipped_datasource_keys: Set[Tuple[str, str]] = set()
         self._owner_thread = threading.current_thread()
         self._worker_graphs_lock = threading.Lock()
         self._idle_worker_graphs: List[DataHubGraph] = []
@@ -590,7 +594,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     exc=error,
                 )
             finally:
-                self._reset_project_caches()
+                try:
+                    self._reset_project_caches()
+                except Exception as error:
+                    # Releasing one project's caches must not stop the others.
+                    self.report.warning(
+                        title="Failed to Release MicroStrategy Project Caches",
+                        message="Memory or temporary disk may grow until the run ends.",
+                        context=f"project_id={project.id}",
+                        exc=error,
+                    )
         if self.config.extract_usage_statistics and not auth_lost:
             yield from self._process_usage_statistics(projects)
 
@@ -1433,8 +1446,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            # A default schema alone qualifies names on Oracle, Athena and
-            # Teradata, so it is enough there without a database.
+            # Without the connection's database the datasource is skipped,
+            # unless its defaults already give a bare table name every part
+            # its platform's names need (e.g. schema.table platforms).
             if context.database or qualifies_bare_table_names(context):
                 with self._connection_lock:
                     failed = (
@@ -1444,7 +1458,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 return (
                     replace(context, connection_unavailable=True) if failed else context
                 )
-            self.report.report_datasource_skipped_without_database()
+            # Without a database the table URNs would be guesses. Every table and
+            # SQL view on the datasource lands here; count the datasource once.
+            skipped = (
+                project_id,
+                normalize_object_id(datasource.id or datasource.name or ""),
+            )
+            with self._connection_lock:
+                first = skipped not in self._skipped_datasource_keys
+                self._skipped_datasource_keys.add(skipped)
+            if first:
+                self.report.report_datasource_skipped_without_database()
             return None
         return warehouse_context_with_connection(
             context,
@@ -2212,11 +2236,27 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._changes.unread_linked_reports.add(normalized)
         if self._changes.report_plan is not None:
             self._changes.report_plan.keep_unread(normalized)
-        if self.config.per_report or not self._object_state.is_checkpointing_enabled():
-            return
-        previous = self._object_state.previous_report(project_id, report_id)
-        if previous is not None:
-            self._keep_report(project_id, report_id, _without_fingerprint(previous))
+        checkpointing = self._object_state.is_checkpointing_enabled()
+        if self.config.per_report:
+            # The dataset's last record is kept with the other unemitted
+            # datasets; only whether one exists matters here.
+            known = checkpointing and (
+                self._object_state.previous_report_dataset(project_id, report_id)
+                is not None
+            )
+        else:
+            previous = (
+                self._object_state.previous_report(project_id, report_id)
+                if checkpointing
+                else None
+            )
+            if previous is not None:
+                self._keep_report(project_id, report_id, _without_fingerprint(previous))
+            known = previous is not None
+        if not known and self.config.scopes_semantic_model_metrics:
+            self._report_unknown_metric_references(
+                f"project_id={project_id}, report_id={report_id}"
+            )
 
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
@@ -4869,9 +4909,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAuthError:
             raise
         except Exception as error:
-            if isinstance(error, MicroStrategyAPIError) and not _is_transient_failure(
-                error
-            ):
+            if _is_refusal(error):
                 self._refused_linked_report_keys.add(
                     object_cache_key(project_id, report_id)
                 )
@@ -5318,6 +5356,16 @@ def _enrichment_ids(dataset: DatasetObject) -> List[str]:
             for metric in _metric_items(dataset.available_objects)
         ),
     ]
+
+
+def _is_refusal(error: Exception) -> bool:
+    # A 4xx answers the same way every run; a 5xx or timeout may pass later.
+    return (
+        isinstance(error, MicroStrategyAPIError)
+        and error.status_code is not None
+        and 400 <= error.status_code < 500
+        and error.status_code not in _RETRYABLE_CLIENT_STATUSES
+    )
 
 
 def _is_transient_failure(error: Optional[Exception]) -> bool:
