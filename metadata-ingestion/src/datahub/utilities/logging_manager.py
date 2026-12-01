@@ -138,6 +138,17 @@ class _ColorLogFormatter(logging.Formatter):
         )
 
 
+class _HideSqlglotMessages(logging.Filter):
+    # sqlglot messages can quote the query, and this log is uploaded with the run's report.
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name.split(".")[0] == "sqlglot" and record.levelno >= logging.WARNING:
+            record.msg = (
+                "sqlglot message hidden: it can quote the query (shown with --debug)"
+            )
+            record.args = ()
+        return True
+
+
 class _DatahubLogFilter(logging.Filter):
     def __init__(self, debug: bool) -> None:
         self.debug = debug
@@ -307,6 +318,9 @@ def configure_logging(debug: bool, log_file: Optional[str] = None) -> Iterator[N
             file_handler,
             buffer_handler,
         ]
+        if not debug:
+            for handler in handlers:
+                handler.addFilter(_HideSqlglotMessages())
 
         # Configure the loggers.
         root_logger = logging.getLogger()
