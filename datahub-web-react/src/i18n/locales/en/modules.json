@@ -145,7 +145,7 @@
     "yourAssets.emptyLink": "Discover the assets you want to own",
     "yourAssets.emptyTitle": "No Owned Assets",
     "mcp.moduleName": "Connect AI Tools",
-    "mcp.moduleDescription": "Use DataHub in Claude, ChatGPT, Cursor, and other AI tools",
+    "mcp.moduleDescription": "Use DataHub in Claude, Codex, Cursor, and other AI tools",
     "mcp.intro": "Bring DataHub's context into the AI tools you already use. Pick one to see how to connect it.",
     "mcp.otherClient": "Other",
     "mcp.setupTitle": "Connect {{client}} to DataHub",

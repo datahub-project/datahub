@@ -57,9 +57,23 @@ describe('McpConnectCard', () => {
             mcpServers: { datahub: { url, headers: { Authorization: 'Bearer <your-access-token>' } } },
         });
 
-        fireEvent.click(screen.getByTestId('mcp-connect-client-claude-desktop'));
-        expect(snippet()).toContain('mcp-remote');
-        expect(screen.getByText(/runs the mcp-remote bridge on your machine/)).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('mcp-connect-client-codex'));
+        expect(snippet()).toBe(
+            ['[mcp_servers.datahub]', `url = "${url}"`, 'bearer_token_env_var = "DATAHUB_TOKEN"'].join('\n'),
+        );
+        expect(screen.getByTestId('mcp-connect-token-env-var')).toHaveTextContent('DATAHUB_TOKEN');
+        expect(screen.getByTestId('mcp-connect-codex-app')).toHaveTextContent('Bearer token env var');
+    });
+
+    it('never suggests a local npx bridge', () => {
+        renderCard();
+
+        const tabs = screen.getAllByTestId(/^mcp-connect-client-/).map((tab) => tab.getAttribute('data-testid'));
+        expect(tabs).not.toContain('mcp-connect-client-claude-desktop');
+        tabs.forEach((tab) => {
+            fireEvent.click(screen.getByTestId(tab as string));
+            expect(document.body.textContent).not.toMatch(/npx|mcp-remote/);
+        });
     });
 
     it('sets clients up without a token, and warns that calls run as the system user, when token auth is off', () => {
@@ -74,6 +88,10 @@ describe('McpConnectCard', () => {
         expect(JSON.parse(snippet())).toEqual({
             servers: { datahub: { type: 'http', url: `${window.location.origin}/mcp` } },
         });
+
+        fireEvent.click(screen.getByTestId('mcp-connect-client-codex'));
+        expect(snippet()).toBe(`[mcp_servers.datahub]\nurl = "${window.location.origin}/mcp"`);
+        expect(screen.queryByTestId('mcp-connect-token-env-var')).not.toBeInTheDocument();
     });
 
     it('keeps the base path DataHub is served under in the URL and the token link', () => {
@@ -112,49 +130,14 @@ describe('McpConnectCard', () => {
         expect(screen.getByText('No sign-in')).toBeInTheDocument();
     });
 
-    it('points to the local bridge when Anthropic cannot reach the URL', () => {
+    it('points to Claude Code when Anthropic cannot reach the URL', () => {
         (window.location as { origin: string }).origin = 'http://localhost:9002';
         renderCard();
         fireEvent.click(screen.getByTestId('mcp-connect-client-claude-connector'));
 
         expect(screen.getByTestId('mcp-connect-connector-private')).toBeInTheDocument();
-        fireEvent.click(screen.getAllByTestId('mcp-connect-use-local')[0]);
-        expect(snippet()).toContain('mcp-remote');
-    });
-
-    it("explains that ChatGPT can't connect, without steps, when token auth is on", () => {
-        (window.location as { origin: string }).origin = 'https://datahub.example.com';
-        renderCard();
-        fireEvent.click(screen.getByTestId('mcp-connect-client-chatgpt'));
-
-        expect(screen.getByTestId('mcp-connect-chatgpt-token-auth')).toBeInTheDocument();
-        expect(screen.queryByTestId('mcp-connect-chatgpt-url')).not.toBeInTheDocument();
-        fireEvent.click(screen.getByTestId('mcp-connect-chatgpt-use-claude'));
-        expect(screen.getByTestId('mcp-connect-connector-url')).toHaveTextContent('https://datahub.example.com/mcp');
-    });
-
-    it('walks through adding ChatGPT with no authentication, and warns the URL is open, on a public HTTPS URL with token auth off', () => {
-        (window.location as { origin: string }).origin = 'https://datahub.example.com';
-        mockAuthConfig.tokenAuthEnabled = false;
-        renderCard();
-        fireEvent.click(screen.getByTestId('mcp-connect-client-chatgpt'));
-
-        expect(screen.getByTestId('mcp-connect-no-auth')).toBeInTheDocument();
-        expect(screen.getByTestId('mcp-connect-chatgpt-public-no-auth')).toBeInTheDocument();
-        expect(screen.getByTestId('mcp-connect-chatgpt-url')).toHaveTextContent('https://datahub.example.com/mcp');
-        expect(screen.getByText('No authentication')).toBeInTheDocument();
-    });
-
-    it("says ChatGPT can't reach a private URL with token auth off", () => {
-        (window.location as { origin: string }).origin = 'http://localhost:9002';
-        mockAuthConfig.tokenAuthEnabled = false;
-        renderCard();
-        fireEvent.click(screen.getByTestId('mcp-connect-client-chatgpt'));
-
-        expect(screen.getByTestId('mcp-connect-chatgpt-private')).toBeInTheDocument();
-        expect(screen.queryByTestId('mcp-connect-chatgpt-url')).not.toBeInTheDocument();
-        fireEvent.click(screen.getByTestId('mcp-connect-chatgpt-use-cursor'));
-        expect(screen.getByText('Add to ~/.cursor/mcp.json')).toBeInTheDocument();
+        fireEvent.click(screen.getAllByTestId('mcp-connect-use-claude-code')[0]);
+        expect(snippet()).toContain('claude mcp add --transport http datahub http://localhost:9002/mcp');
     });
 });
 

@@ -2,7 +2,7 @@ import { McpClient, preferredClaudeClient } from '@app/settingsV2/platform/ai/mc
 
 export const MCP_SETUP_DOCS_URL = 'https://docs.datahub.com/docs/features/feature-guides/mcp#connect-a-client';
 
-export type McpModuleClientKey = 'claude' | 'chatgpt' | 'cursor' | 'other';
+export type McpModuleClientKey = 'claude' | 'codex' | 'cursor' | 'other';
 
 /** A setup button on the module. Each opens the Connect setup at its client's tab. */
 export type McpModuleClient = {
@@ -15,13 +15,12 @@ export type McpModuleClient = {
 
 /**
  * The clients the module offers. Claude opens the custom connector when Anthropic's cloud can
- * reach `connectionUrl`, and the local mcp-remote bridge otherwise. Every other client, Claude
- * Code included, is one tab away, under "Other".
+ * reach `connectionUrl`, and Claude Code otherwise. Every other client is one tab away.
  */
 export function getMcpModuleClients(connectionUrl: string): McpModuleClient[] {
     return [
         { key: 'claude', name: 'Claude', client: preferredClaudeClient(connectionUrl) },
-        { key: 'chatgpt', name: 'ChatGPT', client: McpClient.ChatGpt },
+        { key: 'codex', name: 'Codex', client: McpClient.Codex },
         { key: 'cursor', name: 'Cursor', client: McpClient.Cursor },
         { key: 'other', client: McpClient.Other },
     ];
