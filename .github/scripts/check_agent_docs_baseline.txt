@@ -10,5 +10,5 @@ datahub-web-react/AGENTS.md	ref	parent/NewComponent/NewComponent.tsx
 datahub-web-react/AGENTS.md	ref	parent/SourceFile.components.tsx
 docs/.cursor/BUGBOT.md	ref	docs/wip
 metadata-integration/java/acryl-spark-lineage/AGENTS.md	ref	yyyy/MM/dd
-metadata-integration/java/acryl-spark-lineage/AGENTS.md	stack	67363
+metadata-integration/java/acryl-spark-lineage/AGENTS.md	stack	67265
 smoke-test/.cursor/BUGBOT.md	ref	smoke-test/tests/read_only

@@ -56,8 +56,12 @@ BASELINE_FILE = Path(".github/scripts/check_agent_docs_baseline.txt")
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 # [text](target), [text](target "title"), and reference definitions [label]: target
-MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
-REFERENCE_DEF_RE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+\"[^\"]*\")?\s*$")
+MARKDOWN_LINK_RE = re.compile(
+    r"\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)"
+)
+REFERENCE_DEF_RE = re.compile(
+    r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*$"
+)
 PATH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
 LINE_SUFFIX_RE = re.compile(r":\d+(-\d+)?$")
 GLOB_CHARS = set("*?[")
@@ -374,7 +378,11 @@ def referenced_tokens(
             marker = fence_match.group(1)
             if not in_fence:
                 in_fence, fence_marker, fence_line = True, marker, index
-            elif marker[0] == fence_marker[0] and len(marker) >= len(fence_marker):
+            elif (
+                marker[0] == fence_marker[0]
+                and len(marker) >= len(fence_marker)
+                and not line[fence_match.end() :].strip()  # a closing fence is bare
+            ):
                 in_fence, fence_marker = False, ""
             continue
         if in_fence:
@@ -389,7 +397,7 @@ def referenced_tokens(
         if ref_def:
             targets.append(ref_def.group(1))
         for target in targets:
-            if target.startswith(("#", "mailto:")) or "://" in target:
+            if target.startswith(("#", "mailto:", "//")) or "://" in target:
                 continue
             tokens.append((index, target, True))
     return tokens, (fence_line if in_fence else None)

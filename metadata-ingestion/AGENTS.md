@@ -49,8 +49,8 @@ symlinking it (Nix, immutable filesystems, Windows, some containers).
 
 Cross-module Python rules live in root `AGENTS.md`; the ingestion-specific ones in
 `developing.md` ("Code style", "Guidelines for Ingestion Configs"). Ruff, including isort,
-is configured in `pyproject.toml` under `[tool.ruff]`; `setup.cfg` holds only mypy, pytest
-markers and coverage. Connector conventions: `src/datahub/ingestion/source/AGENTS.md`.
+is configured in `pyproject.toml` under `[tool.ruff]`; `setup.cfg` holds mypy, pytest (paths,
+default args, markers) and coverage. Connector conventions: `src/datahub/ingestion/source/AGENTS.md`.
 
 ## Dependencies and Entry Points
 
@@ -58,7 +58,7 @@ markers and coverage. Connector conventions: `src/datahub/ingestion/source/AGENT
 (`entry_points["datahub.ingestion.source.plugins"]`). Everything in `pyproject.toml` above
 the `# ===== TOOL CONFIGURATION` marker, plus `uv.lock` and `constraints.txt`, is generated
 from it and overwritten by `updateLockFile`; only the `[tool.*]` sections below the marker
-(ruff, isort) are hand-maintained.
+(uv, ruff, isort) are hand-maintained.
 
 ```bash
 ../gradlew :metadata-ingestion:updateLockFile   # after any setup.py change

@@ -47,6 +47,7 @@ See [docs/lsp-setup.md](docs/lsp-setup.md) for installation and configuration.
 - `./gradlew :metadata-ingestion:lint` validates: `ruff check`, `ruff format --check` and mypy, as CI runs them. Run it before calling a change done; `lintFix` alone catches neither type errors nor what ruff cannot fix.
 - Not `python3 -m py_compile`: it misses style issues and type errors.
 - Not `ruff` or `mypy` directly: the Gradle tasks use the project's venv and config.
+- Other Python modules have their own `lint`/`lintFix` tasks; `./gradlew lintCheck` runs them all.
 
 ## Code Formatting and Linting
 
@@ -588,8 +589,8 @@ Gradle tasks manage all venvs automatically. Never create, activate, or pip-inst
 
 ## Maintaining AGENTS.md files
 
-Root holds cross-project rules; module-specific rules live in the nearest `AGENTS.md`
-(nearest file wins). Every guide is an `AGENTS.md`; the `CLAUDE.md` beside it is the one-line
+Root holds cross-project rules; nested `AGENTS.md` files add module rules (an agent loads the
+whole chain; a nested rule wins only on conflict). Every guide is an `AGENTS.md`; the `CLAUDE.md` beside it is the one-line
 `@AGENTS.md` shim and never carries content of its own.
 
 - While developing or reviewing a PR, when you make or receive an architectural or
@@ -611,9 +612,3 @@ Root holds cross-project rules; module-specific rules live in the nearest `AGENT
   budget, a missing or non-shim `CLAUDE.md`, or a backticked path or relative link that no
   longer exists. Known findings are tolerated via `.github/scripts/check_agent_docs_baseline.txt`,
   which only shrinks.
-
-## Important Notes
-
-- Entity Registry is defined in YAML, not code (`entity-registry.yml`)
-- All metadata changes flow through the event streaming system
-- GraphQL schema is generated from backend GMS APIs

@@ -1,7 +1,5 @@
 # metadata-ingestion Bugbot rules
 
-Review-time rules; authoring guides: `src/datahub/ingestion/source/AGENTS.md`, `tests/AGENTS.md`.
-
 ## Secrets
 
 If connector or ingestion code sets `os.environ[...]` (or otherwise writes secrets
@@ -21,8 +19,8 @@ If Python uses the stdlib `xml` package to parse untrusted XML, then:
 
 ## Packaging
 
-If `setup.py` changes but the generated dependency block of `pyproject.toml`,
-`uv.lock` or `constraints.txt` is not regenerated (or they are hand-edited), then:
+If the generated dependency block of `pyproject.toml`, `uv.lock` or `constraints.txt`
+is hand-edited, or `setup.py` changes without regenerating them, then:
 
 - High: CI `checkLockFile` will fail. Run the project's lockfile update task.
 
@@ -63,7 +61,8 @@ carries the raw exception, then:
 
 If connector code hand-rolls SQL lineage or per-connector sqlglot dialects instead
 of `SqlParsingAggregator` / `create_lineage_from_sql_statements` with a platform
-map, or emits column lineage without graph / known-URN schema resolution, then:
+map, or emits column lineage without graph / known-URN schema resolution or with
+case-sensitive column matching where peers match case-insensitively, then:
 
 - Medium–High. Prefer the central aggregator or a shared dialect fix.
 
@@ -114,7 +113,7 @@ If a PR touches LDAP/OIDC/Okta/user-provisioning emitters for `corpuser`, then:
 
 If comments contain agent signatures, a test imports inside a function with no
 stated reason, a source emits `dataPlatformInfo` for a platform it does not own,
-vendored code lacks its licence header and a `NOTICE` entry, or fixtures carry
+vendored code lacks its licence header or a `NOTICE` entry, or fixtures carry
 customer identifiers or ticket IDs, then:
 
 - Medium.

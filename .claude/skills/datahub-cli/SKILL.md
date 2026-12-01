@@ -14,11 +14,13 @@ profiles", and apply to every command here.
 ## Common operations
 
 These commands work against **any** DataHub instance — local dev, staging, or production.
-Provide connection details via environment variables:
+Always address the instance through a named profile (`--profile <name>` on every command, see
+the safety rules in root `AGENTS.md`). Environment variables are the fallback when no profile
+exists, for example in CI; use `https://` for anything that is not localhost:
 
 ```bash
-export DATAHUB_GMS_URL=http://localhost:8080  # or your instance URL
-export DATAHUB_GMS_TOKEN=<your-token>         # omit if auth is not required
+export DATAHUB_GMS_URL='https://your-instance.example.com'  # http://localhost:8080 for a local stack
+export DATAHUB_GMS_TOKEN='your-token'                       # omit if auth is not required
 ```
 
 ### Init (setup authentication)
@@ -41,16 +43,16 @@ introspect the live schema to discover available operations.
 
 ```bash
 # Discover what's available
-datahub graphql --list-operations --format json
+datahub --profile local graphql --list-operations --format json
 
 # Inspect a specific operation's arguments
-datahub graphql --describe dataset --format json
+datahub --profile local graphql --describe dataset --format json
 
 # Preview a query before executing
-datahub graphql --query "{ me { corpUser { urn } } }" --dry-run
+datahub --profile local graphql --query "{ me { corpUser { urn } } }" --dry-run
 
-# Execute a query
-datahub graphql --query "{ me { corpUser { urn username } } }" --format json
+# Execute a query (before a mutation: `datahub profile current --format json`, confirm the server)
+datahub --profile local graphql --query "{ me { corpUser { urn username } } }" --format json
 ```
 
 For full agent best practices (discovery, dry-run, error codes, common recipes):

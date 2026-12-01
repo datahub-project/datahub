@@ -117,12 +117,12 @@ eval $(scripts/dev/datahub-dev.sh shell-env)
 
 **Port assignment** — each instance gets a slot; ports = base + slot × 1000:
 
-| Slot | GMS   | Frontend | Notes                     |
-| ---- | ----- | -------- | ------------------------- |
-| 0    | 8080  | 9002     | First local instance      |
-| 1    | 9080  | 10002    | Second local instance     |
-| 2    | 10080 | 11002    | First remote instance     |
-| …    | …     | …        | Each worktree is isolated |
+| Slot | GMS   | Frontend | Notes                                                |
+| ---- | ----- | -------- | ---------------------------------------------------- |
+| 0    | 8080  | 9002     | First local instance                                 |
+| 1    | 9080  | 10002    | Second local instance                                |
+| …    | …     | …        | Up to `max_docker_instances` (default 4) local slots |
+| 12   | 20080 | 21002    | First remote slot: `max_docker_instances × 3`        |
 
 **Backwards compatibility / opting out of isolation** — if the new per-worktree
 project names cause problems (lost data in old volumes, tooling that expects

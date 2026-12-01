@@ -288,7 +288,8 @@ optional first pass only.
    git merge-file -p \
      src/main/java/io/openlineage/$f \
      patches/upstream-<old-version>/$f \
-     patches/upstream-<new-version>/$f > /tmp/merged && mv /tmp/merged src/main/java/io/openlineage/$f
+     patches/upstream-<new-version>/$f > /tmp/merged
+   status=$?; mv /tmp/merged src/main/java/io/openlineage/$f   # conflicts stay in the file
    ```
 
    Files upstream didn't touch merge cleanly (empty delta). Resolve any conflict markers by hand.
@@ -364,7 +365,7 @@ workflow, so an upgrade that passes them locally is what CI will verify.
 
 ### Spark 4.x compatibility (`sparkSmoke4Test`)
 
-Spark 4 is **Scala 2.13 + Java 17 only**, so its smoke test lives in its own `src/sparkSmoke4`
+Spark 4 is **Scala 2.13 + Java 17+**, so its smoke test lives in its own `src/sparkSmoke4`
 source set and runs against the real shaded `shadowJar_2_13` jar (where our bundled deps are
 relocated under `io.acryl.shaded`, avoiding clashes with Spark 4's own antlr/jackson). It forces
 `antlr4-runtime` to 4.13.x for Spark 4's `SqlBaseLexer` (the repo otherwise pins 4.9.3) and is
@@ -436,11 +437,11 @@ To see resolved dependencies for each Scala version:
 
 ```bash
 # Build all shadow JARs (both Scala 2.12 and 2.13)
-./gradlew -PjavaClassVersionDefault=8 :metadata-integration:java:acryl-spark-lineage:shadowJar
+./gradlew :metadata-integration:java:acryl-spark-lineage:shadowJar
 
 # Build specific Scala version
-./gradlew -PjavaClassVersionDefault=8 :metadata-integration:java:acryl-spark-lineage:shadowJar_2_12
-./gradlew -PjavaClassVersionDefault=8 :metadata-integration:java:acryl-spark-lineage:shadowJar_2_13
+./gradlew :metadata-integration:java:acryl-spark-lineage:shadowJar_2_12
+./gradlew :metadata-integration:java:acryl-spark-lineage:shadowJar_2_13
 
 # Run tests
 ./gradlew :metadata-integration:java:acryl-spark-lineage:test
@@ -452,7 +453,7 @@ To see resolved dependencies for each Scala version:
 ./gradlew :metadata-integration:java:acryl-spark-lineage:build
 ```
 
-**Note:** Java 8 is required to build this project, specified via `-PjavaClassVersionDefault=8`. The shadow JARs are output to `build/libs/` with filenames like:
+**Note:** builds on the repo's provisioned JDK toolchain (see `build.gradle`); no separate Java install is needed. The shadow JARs are output to `build/libs/` with filenames like:
 
 - `acryl-spark-lineage_2.12-<version>.jar`
 - `acryl-spark-lineage_2.13-<version>.jar`

@@ -6,8 +6,9 @@ principles shared by every module (value over coverage, anti-patterns to avoid):
 
 ## Where things go
 
-- `tests/unit/`: fast, no Docker, no network. `tests/integration/`: Docker or recorded
-  services. `tests/conftest.py` adds the `integration` marker and assigns batches by weight;
+- `tests/unit/`: fast, no Docker, no network. `tests/integration/`: source-boundary and golden
+  tests, Docker-backed, recorded or fixture-driven. `tests/conftest.py` adds the `integration`
+  marker and assigns batches by weight;
   do not hand-write `integration_batch_N` unless pinning with `integration_no_balance`.
 - Mirror the source tree and split by concern (`test_<source>_config.py`, `_lineage.py`,
   `_usage.py`) instead of growing one module.
@@ -41,7 +42,7 @@ principles shared by every module (value over coverage, anti-patterns to avoid):
 
 ## Hygiene
 
-- `pytest`, not `unittest`: plain classes or functions, `assert x`, `assert not x`,
+- New tests use `pytest`, not `unittest`: plain classes or functions, `assert x`, `assert not x`,
   `assert result is None`. Imports at module top; an import inside a test function needs a
   stated reason (optional dependency, import side effect) or reviewers will ask for one.
 - Keep tests concise; shared setup goes in fixtures, not copy-pasted blocks.

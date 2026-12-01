@@ -5,7 +5,7 @@ The public docs site assembles each connector's final page by combining these fi
 
 ```
 README.md                    → Platform-level Overview + Concept Mapping
-[Auto-generated]             → Module heading + support badge + Important Capabilities table
+[Auto-generated]             → Module heading + support badge + Important Capabilities (table when metadata exists)
 {connector}_pre.md           → Module narrative before injected sections
 [Auto-generated]            → Install command
 {connector}_recipe.yml      → Starter recipe
@@ -45,7 +45,8 @@ Everything under the generated docs tree is produced at build time and will be o
 The heading contract below is enforced by `validate_source_doc_headings` in
 `scripts/docgen.py`, which `tests/unit/test_source_doc_headings.py` runs over every
 authored file. The generated platform page reads: `# Platform Name`, the platform
-`README.md` (`## Overview`, `## Concept Mapping`), then per module the auto-generated
+`README.md` (`## Overview`, `## Concept Mapping`; multi-module platforms also get an
+auto-generated module index), then per module the auto-generated
 `## Module` heading and `### Important Capabilities`, the `_pre.md` sections, the injected
 `Install the Plugin` / `Starter Recipe` / `Config Details`, the `_post.md` sections, and
 `### Code Coordinates`.

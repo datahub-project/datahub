@@ -121,7 +121,7 @@ Key commands during development:
 ./gradlew :metadata-ingestion:testQuick
 
 # Run a single test file
-pytest tests/unit/myconnector/test_myconnector_source.py -v
+../gradlew :metadata-ingestion:testSingle -PtestFile=tests/unit/myconnector/test_myconnector_source.py
 ```
 
 See the [developing guide](./developing.md) for the complete command reference.

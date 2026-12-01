@@ -63,7 +63,8 @@ def test_existing_paths_resolve_from_file_parents_and_root(tmp_path: Path) -> No
         "- See `source/sql/config.py:12` and `sql/config.py`.\n"
         "- Repo doc: [guide](../../../../docs/how/guide.md#section) and `docs/how/guide.md`.\n"
         '- Root-anchored [g](/docs/how/guide.md?plain=1), [t](sql/config.py "title"),\n'
-        "  encoded [s](../../../../docs/how/my%20file.md).\n"
+        "  encoded [s](../../../../docs/how/my%20file.md), [q](sql/config.py 'single'),\n"
+        "  protocol-relative [cdn](//cdn.example.com/x.js).\n"
         "- Not paths: `report.failures`, `exc=`, `/tmp/*.env`, `:mod:lint`, `@AGENTS.md`.\n"
         "- URL: `https://example.com/x` and [site](https://example.com/y).\n"
         "\n[ref]: ../../../../docs/how/guide.md\n",
@@ -133,7 +134,8 @@ def test_fenced_code_is_ignored_and_an_open_fence_is_a_finding(tmp_path: Path) -
     closed = _write(
         tmp_path,
         "AGENTS.md",
-        "```bash\ncat src/missing/in/fence.py\n`also/missing.py`\n```\n",
+        "```bash\ncat src/missing/in/fence.py\n`also/missing.py`\n```\n"
+        "````markdown\n```python\n`nested/missing.py`\n```\n````\n",
     )
     left_open = _write(
         tmp_path,

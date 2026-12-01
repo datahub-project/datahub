@@ -74,7 +74,7 @@ DataHub internal connectors: use `img/datahub-logo-color-mark.svg` (shared logo)
 
 1. Create/edit the markdown file in `docs/`
 2. Add an entry in `docs-website/sidebars.js` (the doc ID is the file path minus `.md`)
-3. Run `scripts/dev/datahub-dev.sh docs` to preview (root `AGENTS.md`, "Working on Docs")
+3. Run `scripts/dev/datahub-dev.sh docs --build` to regenerate and preview (plain `docs` reuses the last build; root `AGENTS.md`, "Working on Docs")
 
 If `sidebars.js` is missing the entry, the build will warn about an unaccounted file.
 

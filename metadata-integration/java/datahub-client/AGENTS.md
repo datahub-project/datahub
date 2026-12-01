@@ -1,6 +1,6 @@
 # datahub-client — Agent Development Guide
 
-Java SDK V2 integration tests - guidance for Claude Code.
+Java SDK V2 integration tests - guidance for coding agents.
 
 ## Running Integration Tests
 
@@ -22,12 +22,12 @@ ADMIN_USERNAME=datahub ADMIN_PASSWORD=datahub ./gradlew :metadata-integration:ja
 
 ## Environment Variables
 
-| Variable         | Required | Default                 | Description                                    |
-| ---------------- | -------- | ----------------------- | ---------------------------------------------- |
-| `DATAHUB_SERVER` | Yes      | `http://localhost:8080` | DataHub GMS server URL                         |
-| `DATAHUB_TOKEN`  | No       | _auto-generated_        | Personal access token (skips auth if provided) |
-| `ADMIN_USERNAME` | No       | `datahub`               | Admin username for authentication              |
-| `ADMIN_PASSWORD` | No       | `datahub`               | Admin password for authentication              |
+| Variable         | Required     | Default                 | Description                                           |
+| ---------------- | ------------ | ----------------------- | ----------------------------------------------------- |
+| `DATAHUB_SERVER` | No (CI: yes) | `http://localhost:8080` | DataHub GMS server URL; CI skips the tests when unset |
+| `DATAHUB_TOKEN`  | No           | _auto-generated_        | Personal access token (skips auth if provided)        |
+| `ADMIN_USERNAME` | No           | `datahub`               | Admin username for authentication                     |
+| `ADMIN_PASSWORD` | No           | `datahub`               | Admin password for authentication                     |
 
 **Note:** `BaseIntegrationTest` automatically generates tokens from admin credentials if `DATAHUB_TOKEN` not provided.
 
@@ -53,7 +53,7 @@ public class MyEntityIntegrationTest extends BaseIntegrationTest {
 }
 ```
 
-**Important:** Use timestamp-based IDs to avoid conflicts. No cleanup needed - `BaseIntegrationTest` handles lifecycle.
+**Important:** Use timestamp-based IDs to avoid conflicts. `BaseIntegrationTest` only closes the client and revokes the token it generated; delete the entities a test creates when the environment is shared.
 
 ## Troubleshooting
 
@@ -72,11 +72,12 @@ export ADMIN_PASSWORD=datahub
 ```
 
 **Connection issues:** the tests default to `http://localhost:8080`; a per-worktree stack
-started by `scripts/dev/datahub-dev.sh` uses its own port, so export `DATAHUB_SERVER` from the
-`DATAHUB_GMS_URL` that `scripts/dev/datahub-dev.sh shell-env` prints. Then:
+started by `scripts/dev/datahub-dev.sh` uses its own port, so point the tests at it first:
 
 ```bash
-scripts/dev/datahub-dev.sh status                 # ports, containers, health
+eval "$(scripts/dev/datahub-dev.sh shell-env)"
+export DATAHUB_SERVER="$DATAHUB_GMS_URL"
 curl "$DATAHUB_SERVER/health"
-scripts/dev/datahub-dev.sh logs gms               # local mode; Docker: docker logs <container from status>
 ```
+
+Status, logs and recovery for the stack itself: `scripts/dev/AGENTS.md`.

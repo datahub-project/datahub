@@ -232,7 +232,7 @@ guide: `smoke-test/AGENTS.md`.
 8. **Guaranteed cleanup** -- fixture `yield` or `try/finally`
 9. **Multi-environment config** -- URLs via env vars, `USE_STATIC_SLEEP` fallback
 10. **Concurrent testing** -- thread-safe `run_concurrent_tests()`
-11. **Placement, logging, quality** -- `tests/e2e/<feature>/`, `logger.info()`, no customer identifiers
+11. **Placement, logging, quality** -- live-GMS tests in `tests/e2e/<feature>/` (unit, ZDU and OAuth suites keep their own directories), `logger.info()`, no customer identifiers
 
 ### Anti-Patterns (Automatic Blockers)
 
