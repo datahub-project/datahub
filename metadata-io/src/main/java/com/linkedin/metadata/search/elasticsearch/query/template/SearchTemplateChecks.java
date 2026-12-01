@@ -479,10 +479,7 @@ public final class SearchTemplateChecks {
     if (properties.getDialect() != SearchTemplateDialect.ELASTICSEARCH) {
       return;
     }
-    // A template that inherits a keywordRerank knn and adds a sort keeps keyword order on a sorted
-    // search, so an existing sorted child stays writable. Any other knn with a sort is rejected.
-    boolean knnRejectsSort = sample.knn() != null && !knnInherited;
-    checkRendered(sample, knnRejectsSort, maxLeafClauses, "");
+    checkRendered(sample, knnInherited, maxLeafClauses, "");
     // The search reads knn settings and the blend from knn rendered with the sample, so only the
     // sample checks them
     if (sample.knn() != null) {
@@ -495,7 +492,7 @@ public final class SearchTemplateChecks {
       for (Map<String, Object> oneWord : oneWordContexts(mustache)) {
         checkRendered(
             renderSections(sections, fragments, oneWord),
-            knnRejectsSort,
+            knnInherited,
             maxLeafClauses,
             " for a one-word query");
       }
@@ -554,14 +551,11 @@ public final class SearchTemplateChecks {
 
   /**
    * The checks on the sections as one context renders them, run for the sample and for each
-   * one-word context. {@code knnRejectsSort} is whether the template's knn cannot be combined with
-   * a sort. {@code shape} names the context in a message, empty for the sample.
+   * one-word context, since a search renders every section from one context. {@code shape} names
+   * the context in a message, empty for the sample.
    */
   private static void checkRendered(
-      @Nonnull Sections rendered,
-      boolean knnRejectsSort,
-      int maxLeafClauses,
-      @Nonnull String shape) {
+      @Nonnull Sections rendered, boolean knnInherited, int maxLeafClauses, @Nonnull String shape) {
     rejectForbidden(rendered.query(), "query");
     rejectForbidden(rendered.clauses(), "clauses");
     rejectForbidden(rendered.functionScore(), "functionScore");
@@ -583,7 +577,11 @@ public final class SearchTemplateChecks {
       throw new SearchTemplateException(
           "Search template rescore cannot be combined with sort" + shape);
     }
-    if (knnRejectsSort && SearchTemplateJson.sortClauseCount(rendered.sort()) > 0) {
+    // A template that inherits a keywordRerank knn and adds a sort keeps keyword order on a sorted
+    // search, so an existing sorted child stays writable. Any other knn with a sort is rejected.
+    if (rendered.knn() != null
+        && !knnInherited
+        && SearchTemplateJson.sortClauseCount(rendered.sort()) > 0) {
       throw new SearchTemplateException(
           "Search template knn cannot be combined with a sort that renders clauses at write time"
               + shape

@@ -377,6 +377,24 @@ public class SearchTemplateRenderTest {
     }
   }
 
+  /**
+   * A search renders knn and sort from one context, so the knn rule reads both from one render: a
+   * knn that only the one-word branch renders cannot sit beside a sort, and a one-word render
+   * without the knn may sort.
+   */
+  @Test
+  public void testWriteChecksReadKnnAndSortFromOneRender() {
+    String knn = "{ \"field\": \"embeddings.vector\", \"k\": 10 }";
+    SearchTemplateProperties oneWordKnn = template("OneWordKnn", "{ \"match_all\": {} }");
+    oneWordKnn.setKnn("{{#nameOnly}}" + knn + "{{/nameOnly}}");
+    oneWordKnn.setSort("[ { \"_score\": { \"order\": \"desc\" } } ]");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(oneWordKnn, 10));
+    SearchTemplateProperties sampleKnn = template("SampleKnn", "{ \"match_all\": {} }");
+    sampleKnn.setKnn("{{^nameOnly}}" + knn + "{{/nameOnly}}");
+    sampleKnn.setSort("[ {{#nameOnly}}{ \"_score\": { \"order\": \"desc\" } }{{/nameOnly}} ]");
+    SearchTemplateChecks.check(sampleKnn, 10);
+  }
+
   /** The one-word branch of nameOnly in aggregations and sort is parsed too. */
   @Test
   public void testWriteChecksRejectAMalformedOneWordBranchOfAggregationsAndSort() {
