@@ -1241,9 +1241,7 @@ _ORDERS_JOIN_CUSTOMERS = (
         ),
         (
             "select 'Open' as status from dual",
-            WarehouseLineageContext(
-                platform="snowflake", env="PROD", database="sales_db", schema="public"
-            ),
+            WarehouseLineageContext(platform="oracle", env="PROD", schema="sales"),
             [],
             0,
         ),
