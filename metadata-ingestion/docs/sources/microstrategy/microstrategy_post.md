@@ -37,6 +37,14 @@ Set `extract_report_sql_lineage: true` only when you also want optional coarse r
 
 A prompted report's SQL view is refused with HTTP 406 until its prompts are answered, so by default such a report gets no warehouse lineage and the run warns "Prompted Report Skipped for Warehouse Lineage". Set `answer_report_prompts_with_defaults: true` to answer each prompt that has a default (`PUT /api/reports/{id}/instances/{instance}/prompts/answers` with `useDefault`) and read the SQL view again; optional prompts without a default are left unanswered. A report is skipped when a required prompt has no default, when none of its prompts has a default, or when its SQL view is still refused after answering. Strategy does not document whether answering the last prompt starts the report's execution against the warehouse, so treat it like report instance creation: `warehouse_lineage_sql_timeout_seconds` and `max_consecutive_execution_timeouts` apply. The ingestion report counts `prompted_report_sql_views`, `prompted_reports_answered`, `prompted_reports_without_defaults` and `prompted_reports_still_prompted`.
 
+A prompted dashboard's visualizations are refused the same way, so they keep only what the dashboard definition gives and the run warns "Prompted Dashboard Visualization Not Read". Such a dashboard is still counted as read, so `skip_unchanged_objects` skips it while it is unchanged. Set `answer_dashboard_prompts: true` to answer the prompts once per dashboard and read the visualizations again. Each prompt is answered with its `dashboard_prompt_answers` entry (element names, keyed by prompt name or ID), else its default, else, for a required element prompt, the first element Strategy lists. Element prompts only filter data, so the answer does not change which attributes and metrics a visualization uses. Optional prompts without an answer are left unanswered, and a dashboard with a required prompt that cannot be answered is read without visualization details. Answering runs the dashboard against the warehouse. The ingestion report counts `dashboard_prompts_answered` and `visualizations_prompt_blocked`.
+
+```yaml
+answer_dashboard_prompts: true
+dashboard_prompt_answers:
+  "Enter Location": ["1020"]
+```
+
 #### Dataset Identity
 
 By default (`dataset_identity: per_dashboard`) a dataset is keyed by the dossier or document that embeds it, so a report used by several dashboards appears once per dashboard. Set `dataset_identity: per_report` to get one dataset per report per project, keyed `<project>.<report>`, which every visualization that uses the report links to. Independent reports under `per_report` need both `extract_reports` and `extract_independent_reports`. Under `per_report`:

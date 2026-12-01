@@ -1,0 +1,198 @@
+from typing import Dict, List, Optional
+
+from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.microstrategy.client import MicroStrategyAPIError
+from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
+from datahub.ingestion.source.microstrategy.models import (
+    DashboardDefinition,
+    MicroStrategyObject,
+    PromptElement,
+    ReportPrompt,
+)
+from datahub.ingestion.source.microstrategy.source import MicroStrategySource
+
+_LOCATION = ReportPrompt.model_validate(
+    {
+        "key": "P-LOC@0@10",
+        "id": "P-LOC",
+        "name": "Enter Location",
+        "type": "ELEMENTS",
+        "required": True,
+        "defaultAnswer": [],
+    }
+)
+_DIVISION = ReportPrompt.model_validate(
+    {
+        "key": "P-DIV@0@10",
+        "id": "P-DIV",
+        "name": "Enter Division",
+        "type": "ELEMENTS",
+        "required": False,
+        "defaultAnswer": [],
+    }
+)
+_STORES = [
+    PromptElement(id="h1;LOC", name="1"),
+    PromptElement(id="h1020;LOC", name="1020"),
+    PromptElement(id="h1037;LOC", name="1037"),
+]
+
+
+class _PromptedClient:
+    """Refuses visualizations with 406 until the prompts are answered."""
+
+    def __init__(
+        self,
+        prompts: List[ReportPrompt],
+        answer_error: Optional[MicroStrategyAPIError] = None,
+    ) -> None:
+        self.prompts = prompts
+        self.answer_error = answer_error
+        self.answers: Optional[List[Dict[str, object]]] = None
+
+    def create_document_instance(self, project_id: str, document_id: str) -> str:
+        return "inst-1"
+
+    def delete_dossier_instance(
+        self, project_id: str, dossier_id: str, instance_id: str
+    ) -> bool:
+        return True
+
+    def get_dossier_visualization(self, **kwargs: object) -> Dict[str, object]:
+        if self.answers is None:
+            raise MicroStrategyAPIError("open prompts", status_code=406)
+        return {"definition": {"grid": {"rows": [], "columns": []}}}
+
+    def get_document_instance_prompts(
+        self, project_id: str, document_id: str, instance_id: str
+    ) -> List[ReportPrompt]:
+        return self.prompts
+
+    def get_document_prompt_elements(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+        prompt_key: str,
+        offset: int,
+        limit: int,
+    ) -> List[PromptElement]:
+        return _STORES[offset : offset + limit]
+
+    def answer_document_prompts(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+        answers: List[Dict[str, object]],
+    ) -> None:
+        if self.answer_error is not None:
+            raise self.answer_error
+        self.answers = answers
+
+
+def _enrich(
+    client: _PromptedClient, config: Optional[Dict[str, object]] = None
+) -> tuple:
+    source = MicroStrategySource(
+        MicroStrategyConfig.model_validate(
+            {
+                "base_url": "https://mstr.example.com/MicroStrategyLibrary",
+                "page_size": 2,
+                **(config or {}),
+            }
+        ),
+        PipelineContext(run_id="test"),
+    )
+    source.client = client  # type: ignore[assignment]
+    dashboard = DashboardDefinition.model_validate(
+        {
+            "id": "dash-1",
+            "name": "OFO Summary",
+            "visualizations": [
+                {"key": "K1", "chapterKey": "C1", "name": "Grid 1"},
+                {"key": "K2", "chapterKey": "C1", "name": "Grid 2"},
+            ],
+        }
+    )
+    dashboard_object = MicroStrategyObject.model_validate(
+        {"id": "dash-1", "name": "OFO Summary", "type": 55, "subtype": 14081}
+    )
+    complete = source._enrich_visualization_details(
+        "project-1", dashboard_object, dashboard
+    )
+    return source, dashboard, complete
+
+
+def test_prompt_blocked_dashboard_still_counts_as_read() -> None:
+    client = _PromptedClient([_LOCATION])
+
+    source, dashboard, complete = _enrich(client)
+
+    assert complete
+    assert client.answers is None
+    assert all(viz.details_unread for viz in dashboard.visualizations)
+    assert source.report.visualizations_prompt_blocked == 2
+
+
+def test_required_element_prompt_is_answered_with_first_element() -> None:
+    client = _PromptedClient([_LOCATION, _DIVISION])
+
+    source, dashboard, complete = _enrich(client, {"answer_dashboard_prompts": True})
+
+    assert complete
+    assert client.answers == [
+        {
+            "key": "P-LOC@0@10",
+            "id": "P-LOC",
+            "type": "ELEMENTS",
+            "answers": [{"id": "h1;LOC", "name": "1"}],
+        },
+        {"key": "P-DIV@0@10", "id": "P-DIV", "type": "ELEMENTS", "answers": []},
+    ]
+    assert not any(viz.details_unread for viz in dashboard.visualizations)
+    assert source.report.dashboard_prompts_answered == 1
+
+
+def test_configured_answer_is_looked_up_across_element_pages() -> None:
+    client = _PromptedClient([_LOCATION])
+
+    _enrich(
+        client,
+        {
+            "answer_dashboard_prompts": True,
+            "dashboard_prompt_answers": {"Enter Location": ["1037"]},
+        },
+    )
+
+    assert client.answers is not None
+    assert client.answers[0]["answers"] == [{"id": "h1037;LOC", "name": "1037"}]
+
+
+def test_unknown_configured_answer_leaves_prompts_unanswered() -> None:
+    client = _PromptedClient([_LOCATION])
+
+    source, _, complete = _enrich(
+        client,
+        {
+            "answer_dashboard_prompts": True,
+            "dashboard_prompt_answers": {"P-LOC": ["9999"]},
+        },
+    )
+
+    assert complete
+    assert client.answers is None
+    assert source.report.visualizations_prompt_blocked == 2
+
+
+def test_failed_answer_is_retried_next_run() -> None:
+    client = _PromptedClient(
+        [_LOCATION],
+        answer_error=MicroStrategyAPIError("server error", status_code=500),
+    )
+
+    source, dashboard, complete = _enrich(client, {"answer_dashboard_prompts": True})
+
+    assert not complete
+    assert all(viz.details_unread for viz in dashboard.visualizations)
+    assert source.report.visualizations_prompt_blocked == 0

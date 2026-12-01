@@ -54,6 +54,7 @@ from datahub.ingestion.source.microstrategy.models import (
     ModelTablesResponse,
     PredefinedFolder,
     Project,
+    PromptElement,
     ReportPrompt,
     SqlView,
 )
@@ -751,6 +752,61 @@ class MicroStrategyClient:
             project_id=project_id,
             expected_statuses={200, 204},
             json={"prompts": [prompt.default_answer_payload() for prompt in prompts]},
+            timeout_seconds=self.config.warehouse_lineage_sql_timeout_seconds,
+            max_attempts=1,
+        )
+
+    def get_document_instance_prompts(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+    ) -> List[ReportPrompt]:
+        """Prompts of a dashboard instance; the document endpoint serves dossiers too."""
+        payload = self._get_json(
+            f"/api/documents/{document_id}/instances/{instance_id}/prompts",
+            project_id=project_id,
+        )
+        return [
+            ReportPrompt.model_validate(prompt)
+            for prompt in self._extract_list(payload, "prompts")
+            if isinstance(prompt, dict)
+        ]
+
+    def get_document_prompt_elements(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+        prompt_key: str,
+        offset: int,
+        limit: int,
+    ) -> List[PromptElement]:
+        payload = self._get_json(
+            f"/api/documents/{document_id}/instances/{instance_id}"
+            f"/prompts/{prompt_key}/elements",
+            project_id=project_id,
+            params={"offset": offset, "limit": limit},
+        )
+        return [
+            PromptElement.model_validate(element)
+            for element in self._extract_list(payload, "elements")
+            if isinstance(element, dict) and element.get("id")
+        ]
+
+    def answer_document_prompts(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+        answers: List[Dict[str, object]],
+    ) -> None:
+        self._request(
+            "PUT",
+            f"/api/documents/{document_id}/instances/{instance_id}/prompts/answers",
+            project_id=project_id,
+            expected_statuses={200, 204},
+            json={"prompts": answers},
             timeout_seconds=self.config.warehouse_lineage_sql_timeout_seconds,
             max_attempts=1,
         )
