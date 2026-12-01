@@ -234,6 +234,9 @@ _MODEL_TABLES_NON_RETRYABLE_STATUSES = frozenset({403, 501})
 # project), so they must not keep an unchanged object from being skipped.
 _TRANSIENT_FAILURE_STATUSES = frozenset({429, 502, 503, 504})
 
+# Client errors that a later request may not get again.
+_RETRYABLE_CLIENT_STATUSES = frozenset({408, 429})
+
 
 class _PredefinedFoldersUnavailable(Exception):
     """Predefined folders could not be resolved, so the project's dashboards
@@ -468,6 +471,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._metric_search_lock = threading.Lock()
         self._connection_fetches: Dict[Tuple[str, str], threading.Event] = {}
         self._failed_connection_keys: Set[Tuple[str, str]] = set()
+        self._skipped_datasource_keys: Set[Tuple[str, str]] = set()
         self._owner_thread = threading.current_thread()
         self._worker_graphs_lock = threading.Lock()
         self._idle_worker_graphs: List[DataHubGraph] = []
@@ -615,7 +619,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 )
             finally:
                 self._report_missing_metric_models(project.id)
-                self._reset_project_caches()
+                try:
+                    self._reset_project_caches()
+                except Exception as error:
+                    # Releasing one project's caches must not stop the others.
+                    self.report.warning(
+                        title="Failed to Release MicroStrategy Project Caches",
+                        message="Memory or temporary disk may grow until the run ends.",
+                        context=f"project_id={project.id}",
+                        exc=error,
+                    )
         if self.config.extract_usage_statistics and not auth_lost:
             yield from self._process_usage_statistics(projects)
 
@@ -931,10 +944,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _keep_entities(self, previous: CheckpointRecord) -> None:
+        # With the semantic model turned off its metrics are soft-deleted, so a
+        # kept chart or dataset (skipped, or its read failed) drops its links too.
+        clears_links = (
+            self.mapper.tracks_metric_consumers
+            and not self.config.emit_semantic_model_entities
+        )
         for urn in previous.urns:
-            self.stale_entity_removal_handler.add_entity_to_state(
-                guess_entity_type(urn), urn
-            )
+            entity_type = guess_entity_type(urn)
+            self.stale_entity_removal_handler.add_entity_to_state(entity_type, urn)
+            if clears_links and entity_type in ("chart", "dataset"):
+                self.mapper.record_metric_consumer(urn, [])
         for target in previous.usage_targets:
             self._register_usage_target(target.object_id, target.kind, target.urn)
         if not self.config.scopes_semantic_model_metrics:
@@ -1560,8 +1580,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            # A default schema alone qualifies names on Oracle, Athena and
-            # Teradata, so it is enough there without a database.
+            # Without the connection's database the datasource is skipped,
+            # unless its defaults already give a bare table name every part
+            # its platform's names need (e.g. schema.table platforms).
             if context.database or qualifies_bare_table_names(context):
                 with self._connection_lock:
                     failed = (
@@ -1571,7 +1592,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 return (
                     replace(context, connection_unavailable=True) if failed else context
                 )
-            self.report.report_datasource_skipped_without_database()
+            # Without a database the table URNs would be guesses. Every table and
+            # SQL view on the datasource lands here; count the datasource once.
+            skipped = (
+                project_id,
+                normalize_object_id(datasource.id or datasource.name or ""),
+            )
+            with self._connection_lock:
+                first = skipped not in self._skipped_datasource_keys
+                self._skipped_datasource_keys.add(skipped)
+            if first:
+                self.report.report_datasource_skipped_without_database()
             return None
         return warehouse_context_with_connection(
             context,
@@ -2401,6 +2432,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             report_id in self._changes.unread_linked_reports
             or self._changes.failed_dashboards.intersection(previous.dashboard_ids)
             or self._changes.failed_reports.intersection(previous.reader_report_ids)
+            or self._changes.unread_report_definitions.intersection(
+                previous.reader_report_ids
+            )
         )
 
     def _keep_unread_linked_report(self, project_id: str, report_id: str) -> None:
@@ -2408,11 +2442,27 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._changes.unread_linked_reports.add(normalized)
         if self._changes.report_plan is not None:
             self._changes.report_plan.keep_unread(normalized)
-        if self.config.per_report or not self._object_state.is_checkpointing_enabled():
-            return
-        previous = self._object_state.previous_report(project_id, report_id)
-        if previous is not None:
-            self._keep_report(project_id, report_id, _without_fingerprint(previous))
+        checkpointing = self._object_state.is_checkpointing_enabled()
+        if self.config.per_report:
+            # The dataset's last record is kept with the other unemitted
+            # datasets; only whether one exists matters here.
+            known = checkpointing and (
+                self._object_state.previous_report_dataset(project_id, report_id)
+                is not None
+            )
+        else:
+            previous = (
+                self._object_state.previous_report(project_id, report_id)
+                if checkpointing
+                else None
+            )
+            if previous is not None:
+                self._keep_report(project_id, report_id, _without_fingerprint(previous))
+            known = previous is not None
+        if not known and self.config.scopes_semantic_model_metrics:
+            self._report_unknown_metric_references(
+                f"project_id={project_id}, report_id={report_id}"
+            )
 
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
@@ -2699,7 +2749,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if entry is not None:
                 entry.referenced_by_report = True
                 entry.reader_report_ids.add(reader_id)
-                return
+                # A transient failure left the schema out; this reader retries.
+                if not entry.cube_definition_retryable:
+                    return
         available_objects: MicroStrategyDict = {}
         definition_failed = False
         definition_failed_transiently = False
@@ -2739,10 +2791,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # failed read that registered first must not hide the schema.
             if entry.dataset.definition_unread and not definition_failed:
                 entry.dataset = dataset
+                entry.cube_definition_retryable = False
             elif definition_failed_transiently and entry.dataset.definition_unread:
                 # The schema-less cube must not be stamped, or it stays empty
                 # until the cube changes.
-                entry.incomplete = True
+                entry.cube_definition_retryable = True
+            elif definition_failed:
+                # A refusal repeats for every later reader, so stop retrying.
+                entry.cube_definition_retryable = False
             entry.referenced_by_report = True
             entry.reader_report_ids.add(reader_id)
 
@@ -2802,6 +2858,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             embedders.update(previous.dashboard_ids)
         return (
             entry.incomplete
+            or entry.cube_definition_retryable
             or normalize_object_id(entry.dataset.id) in changes.failed_reports
             or bool(failed_dashboards.intersection(embedders))
             or (
@@ -4234,10 +4291,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         try:
             response = self._report_v2_payload(project_id, report_object.id)
         except MicroStrategyAPIError as error:
-            if self.config.per_report and _is_transient_failure(error):
-                # The report may still read a cube it registers; until a read
-                # succeeds it counts as a failed reader, so the cube is kept.
-                self._changes.failed_reports.add(normalize_object_id(report_object.id))
+            if self.config.per_report:
+                # The report may still read a cube it registers, so the cube is
+                # kept. Only a failure that may pass next run marks the report
+                # itself to be read again.
+                report_id = normalize_object_id(report_object.id)
+                self._changes.unread_report_definitions.add(report_id)
+                if _is_transient_failure(error):
+                    self._changes.failed_reports.add(report_id)
             self.report.report_report_definition_api_failure()
             self.report.warning(
                 title="Failed to Fetch Report Definition",
@@ -5435,9 +5496,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAuthError:
             raise
         except Exception as error:
-            if isinstance(error, MicroStrategyAPIError) and not _is_transient_failure(
-                error
-            ):
+            if _is_refusal(error):
                 self._refused_linked_report_keys.add(
                     object_cache_key(project_id, report_id)
                 )
@@ -5586,6 +5645,8 @@ class _ProjectChangeState(BaseModel):
     metric_search_failed: bool = False
     # Linked reports whose lookup failed: their last read stays.
     unread_linked_reports: Set[str] = Field(default_factory=set)
+    # Reports whose definition read failed, so the cube they read is unknown.
+    unread_report_definitions: Set[str] = Field(default_factory=set)
 
 
 class _ReportDatasetKey(BaseModel):
@@ -5613,6 +5674,8 @@ class _ReportDatasetEntry(BaseModel):
     incomplete: bool = False
     # The report definition was not read, so the metrics it uses are unknown.
     references_unknown: bool = False
+    # A transient failure left this cube's schema out; a later reader retries.
+    cube_definition_retryable: bool = False
 
     @property
     def from_report_pass(self) -> bool:
@@ -5948,6 +6011,16 @@ def _enrichment_ids(dataset: DatasetObject) -> List[str]:
             for metric in _metric_items(dataset.available_objects)
         ),
     ]
+
+
+def _is_refusal(error: Exception) -> bool:
+    # A 4xx answers the same way every run; a 5xx or timeout may pass later.
+    return (
+        isinstance(error, MicroStrategyAPIError)
+        and error.status_code is not None
+        and 400 <= error.status_code < 500
+        and error.status_code not in _RETRYABLE_CLIENT_STATUSES
+    )
 
 
 def _is_transient_failure(error: Optional[Exception]) -> bool:

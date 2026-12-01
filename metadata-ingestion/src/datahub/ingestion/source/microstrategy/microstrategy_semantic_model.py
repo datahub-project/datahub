@@ -459,7 +459,7 @@ class MicroStrategySemanticModelMapper:
             self.report.report_semantic_model_table_without_warehouse_name()
             return SqlViewLineage()
         sql = physical_table.get("sqlStatement")
-        if not isinstance(sql, str):
+        if not isinstance(sql, str) or not sql.strip():
             self.report.report_semantic_model_table_without_warehouse_name()
             return SqlViewLineage()
         # Fact and attribute expressions name the view's output columns, so the

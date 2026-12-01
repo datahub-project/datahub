@@ -313,6 +313,11 @@ class ModelLineageIndex:
     fact_upstreams: Dict[str, List[ModelFieldLineage]]
     attribute_upstreams: Dict[str, List[ModelFieldLineage]]
     attribute_form_upstreams: Dict[Tuple[str, str], List[ModelFieldLineage]]
+    # Every table each fact or attribute is on, including tables with no
+    # resolvable warehouse, so a field shared with one of those is not unique.
+    fact_tables: Dict[str, Set[str]] = field(default_factory=dict)
+    attribute_tables: Dict[str, Set[str]] = field(default_factory=dict)
+    attribute_form_tables: Dict[Tuple[str, str], Set[str]] = field(default_factory=dict)
 
     def fact_field_urns(
         self, fact_ids: Iterable[str], unambiguous_only: bool = False
@@ -325,6 +330,7 @@ class ModelLineageIndex:
             for field_urn in _field_urns(
                 self.fact_upstreams.get(normalize_object_id(fact_id), []),
                 unambiguous_only,
+                self.fact_tables.get(normalize_object_id(fact_id), set()),
             )
         )
 
@@ -335,24 +341,33 @@ class ModelLineageIndex:
         unambiguous_only: bool = False,
     ) -> List[str]:
         normalized_attribute_id = normalize_object_id(attribute_id)
-        lineages: List[ModelFieldLineage] = []
         if form_name:
-            lineages = self.attribute_form_upstreams.get(
-                (normalized_attribute_id, _normalize_lineage_key(form_name)), []
-            )
-        if not lineages:
-            lineages = self.attribute_upstreams.get(normalized_attribute_id, [])
-        return _field_urns(lineages, unambiguous_only)
+            form_key = (normalized_attribute_id, _normalize_lineage_key(form_name))
+            form_lineages = self.attribute_form_upstreams.get(form_key, [])
+            if form_lineages:
+                # A form is unique by the tables that carry that form, not by
+                # every table its attribute is on.
+                return _field_urns(
+                    form_lineages,
+                    unambiguous_only,
+                    self.attribute_form_tables.get(form_key, set()),
+                )
+        return _field_urns(
+            self.attribute_upstreams.get(normalized_attribute_id, []),
+            unambiguous_only,
+            self.attribute_tables.get(normalized_attribute_id, set()),
+        )
 
 
 def _field_urns(
-    lineages: Sequence[ModelFieldLineage], unambiguous_only: bool
+    lineages: Sequence[ModelFieldLineage],
+    unambiguous_only: bool,
+    tables: Set[str],
 ) -> List[str]:
     # An attribute or fact mapped in several tables says nothing about which one
     # a report read, so without the report SQL only a single table is trusted.
-    if (
-        unambiguous_only
-        and len({lineage.upstream_dataset_urn for lineage in lineages}) > 1
+    if unambiguous_only and (
+        len({lineage.upstream_dataset_urn for lineage in lineages} | tables) > 1
     ):
         return []
     return _dedupe_sorted(
@@ -813,24 +828,55 @@ class MicroStrategyLineageExtractor:
         fact_upstreams: Dict[str, List[ModelFieldLineage]] = {}
         attribute_upstreams: Dict[str, List[ModelFieldLineage]] = {}
         attribute_form_upstreams: Dict[Tuple[str, str], List[ModelFieldLineage]] = {}
+        fact_tables: Dict[str, Set[str]] = {}
+        attribute_tables: Dict[str, Set[str]] = {}
+        attribute_form_tables: Dict[Tuple[str, str], Set[str]] = {}
 
-        for table in model_tables:
+        for index, table in enumerate(model_tables):
             if not isinstance(table, dict):
                 continue
             physical_table = table.get("physicalTable")
-            if not isinstance(physical_table, dict):
-                continue
-            table_context = table_context_resolver(table)
-            if table_context is None:
-                continue
-            physical_table_name = _physical_table_name(physical_table, table_context)
-            if not physical_table_name:
-                self.report.report_model_table_without_schema_skipped()
-                continue
-            upstream_dataset_urn = self.warehouse_dataset_urn(
-                table_context,
-                physical_table_name,
+            table_context = (
+                table_context_resolver(table)
+                if isinstance(physical_table, dict)
+                else None
             )
+            physical_table_name = (
+                _physical_table_name(physical_table, table_context)
+                if isinstance(physical_table, dict) and table_context is not None
+                else None
+            )
+            if table_context is not None and not physical_table_name:
+                self.report.report_model_table_without_schema_skipped()
+            upstream_dataset_urn = (
+                self.warehouse_dataset_urn(table_context, physical_table_name)
+                if table_context is not None and physical_table_name
+                else None
+            )
+            # A table with no warehouse URN still holds its fields, so it is
+            # counted under its own key.
+            table_key = upstream_dataset_urn or f"unresolved-table-{index}"
+            for fact in _coerce_dicts(table.get("facts")):
+                fact_id = _object_id(fact.get("information"))
+                if fact_id:
+                    fact_tables.setdefault(normalize_object_id(fact_id), set()).add(
+                        table_key
+                    )
+            for attribute in _coerce_dicts(table.get("attributes")):
+                attribute_id = _object_id(attribute.get("information"))
+                if attribute_id:
+                    normalized_attribute_id = normalize_object_id(attribute_id)
+                    attribute_tables.setdefault(normalized_attribute_id, set()).add(
+                        table_key
+                    )
+                    for form in _coerce_dicts(attribute.get("forms")):
+                        form_name = _form_name(form)
+                        if form_name:
+                            attribute_form_tables.setdefault(
+                                (normalized_attribute_id, form_name), set()
+                            ).add(table_key)
+            if table_context is None or upstream_dataset_urn is None:
+                continue
 
             for fact in _coerce_dicts(table.get("facts")):
                 fact_id = _object_id(fact.get("information"))
@@ -883,6 +929,9 @@ class MicroStrategyLineageExtractor:
             fact_upstreams=fact_upstreams,
             attribute_upstreams=attribute_upstreams,
             attribute_form_upstreams=attribute_form_upstreams,
+            fact_tables=fact_tables,
+            attribute_tables=attribute_tables,
+            attribute_form_tables=attribute_form_tables,
         )
 
     def warehouse_dataset_urn(
@@ -1127,6 +1176,22 @@ def matching_datasource(
     return None
 
 
+def _schema_with_default(
+    platform: str,
+    named_database: Optional[str],
+    named_schema: Optional[str],
+    default_schema: Optional[str],
+) -> Optional[str]:
+    if named_schema:
+        return named_schema
+    if platform == "teradata" and named_database:
+        # Teradata has one namespace, which _schema_slot_default reads from
+        # the schema before the database: a default schema there would replace
+        # the database MicroStrategy names instead of filling a gap.
+        return None
+    return default_schema
+
+
 def warehouse_context_from_datasource(
     datasource: DatasourceReference,
     env: str,
@@ -1147,8 +1212,12 @@ def warehouse_context_from_datasource(
         # still supply defaults the connection entry leaves unset.
         database=datasource.database_name
         or next((d.default_database for d in details if d.default_database), None),
-        schema=datasource.schema_name
-        or next((d.default_schema for d in details if d.default_schema), None),
+        schema=_schema_with_default(
+            platform,
+            datasource.database_name,
+            datasource.schema_name,
+            next((d.default_schema for d in details if d.default_schema), None),
+        ),
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase if detail else True
         ),
@@ -1188,6 +1257,12 @@ def warehouse_context_with_connection(
         or datahub_platform_for_connection(connection)
         or context.platform
     )
+    schema = _schema_with_default(
+        platform,
+        connection.database_name or datasource.database_name,
+        connection.schema_name or datasource.schema_name,
+        (detail.default_schema if detail else None) or context.schema,
+    )
     return WarehouseLineageContext(
         platform=platform,
         env=(detail.env if detail and detail.env else context.env),
@@ -1198,10 +1273,7 @@ def warehouse_context_with_connection(
         or datasource.database_name
         or (detail.default_database if detail else None)
         or context.database,
-        schema=connection.schema_name
-        or datasource.schema_name
-        or (detail.default_schema if detail else None)
-        or context.schema,
+        schema=schema,
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase
             if detail
@@ -1336,6 +1408,10 @@ def _sql_defaults_for_platform(
         return None, _schema_slot_default(
             context.platform, context.database, context.schema
         )
+    if _platform_name_parts(context.platform) <= 2:
+        # MySQL-style database.table names have no schema layer, so the
+        # database fills the parser's schema slot, as on the model path.
+        return None, context.database
     return context.database, context.schema
 
 
@@ -1807,7 +1883,9 @@ def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
     without the intermediate tables it creates. None when a statement does not
     parse, so a dialect that cannot read the SQL never narrows the choice."""
     read: Set[SqlSourceTable] = set()
-    created: Set[str] = set()
+    # Matched on the whole name, so a created temp table never hides a real
+    # table of the same leaf name in another schema or database.
+    created: Set[SqlSourceTable] = set()
     try:
         dialect = get_dialect_str(platform)
         statements = list(_sql_statements(sql, platform))
@@ -1836,23 +1914,22 @@ def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
             name = table.name.lower()
             if not name:
                 continue
+            identity = SqlSourceTable(
+                catalog=table.catalog.lower() or None,
+                schema_name=table.db.lower() or None,
+                name=name,
+            )
             if id(table) in into_targets:
-                created.add(name)
+                created.add(identity)
                 continue
             if id(table) in targets:
                 if isinstance(tree, exp.Create):
-                    created.add(name)
+                    created.add(identity)
                 continue
             if not table.db and name in cte_names:
                 continue
-            read.add(
-                SqlSourceTable(
-                    catalog=table.catalog.lower() or None,
-                    schema_name=table.db.lower() or None,
-                    name=name,
-                )
-            )
-    return {table for table in read if table.name not in created}
+            read.add(identity)
+    return read - created
 
 
 def model_table_read_by_sql(
