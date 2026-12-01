@@ -40,8 +40,10 @@ from datahub.ingestion.source.microstrategy.lineage import (
 from datahub.ingestion.source.microstrategy.models import (
     MicroStrategyObject,
     normalize_object_id,
+    object_cache_key,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.spill_cache import SpillCache
 from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     BrowsePathsV2Class,
@@ -59,6 +61,7 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.sentinels import Unset
 
 # MicroStrategy's attribute-relationship API states cardinality parent-to-child
 # (e.g. "one_to_many" == one parent value maps to many child values). The
@@ -138,12 +141,15 @@ class MicroStrategySemanticModelMapper:
         report: MicroStrategyReport,
         client: MicroStrategyClient,
         lineage: MicroStrategyLineageExtractor,
+        metric_model_cache: Optional[SpillCache[Optional[Dict[str, object]]]] = None,
         graph: Optional[DataHubGraph] = None,
     ) -> None:
         self.config = config
         self.report = report
         self.client = client
         self.lineage = lineage
+        # A cached None is retried here, so the failure is reported against the metric.
+        self.metric_model_cache = metric_model_cache
         self.graph = graph
 
     def emit(
@@ -630,8 +636,10 @@ class MicroStrategySemanticModelMapper:
                     project_id,
                 )
             try:
-                model = self.client.get_metric_model(project_id, metric_object.id)
-                consecutive_failures = 0
+                model, fetched_live = self._metric_model(project_id, metric_object.id)
+                # A cached model says nothing about whether Modeling is up now.
+                if fetched_live:
+                    consecutive_failures = 0
             except MicroStrategyAPIError as error:
                 failed += 1
                 consecutive_failures += 1
@@ -800,6 +808,19 @@ class MicroStrategySemanticModelMapper:
             if self.graph is None
             else MSTR_REASON_PRESENCE_CHECK_FAILED
         )
+
+    def _metric_model(
+        self, project_id: str, metric_id: str
+    ) -> Tuple[Dict[str, object], bool]:
+        """The metric's model, and whether it was fetched live."""
+        # Last pass to need a model, so a fetch here is not written back.
+        if self.metric_model_cache is not None:
+            cached = self.metric_model_cache.get(
+                object_cache_key(project_id, metric_id)
+            )
+            if not isinstance(cached, Unset) and cached is not None:
+                return cached, False
+        return self.client.get_metric_model(project_id, metric_id), True
 
     def _metric_presence(self, metric_urn: str) -> MetricPresence:
         if self.graph is None:

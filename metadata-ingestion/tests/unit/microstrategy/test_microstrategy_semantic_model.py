@@ -21,6 +21,7 @@ from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import 
 )
 from datahub.ingestion.source.microstrategy.models import MicroStrategyObject
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.spill_cache import SpillConnection
 from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     ContainerClass,
@@ -37,6 +38,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.metadata.urns import SchemaFieldUrn
+from datahub.utilities.sentinels import unset
 
 
 class _ProjectKey(ContainerKey):
@@ -110,7 +112,7 @@ def _mapper(
         config=config,
         report=report,
         client=client,  # type: ignore[arg-type]
-        lineage=MicroStrategyLineageExtractor(config, report),
+        lineage=MicroStrategyLineageExtractor(config, report, SpillConnection()),
     )
 
 
@@ -1036,3 +1038,30 @@ def test_table_context_resolver_sets_each_dataset_upstream_from_its_own_warehous
         "urn:li:dataset:(urn:li:dataPlatform:snowflake,snow_db.snow.snow_sales,PROD)"
     ]
     assert upstreams("UNLINKED_SALES") == []
+
+
+def test_cached_metric_models_do_not_reset_the_consecutive_failure_count() -> None:
+    limit = MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT
+    ids = [f"M{index}" for index in range(2 * limit + 2)]
+    cached_ids = set(ids[::2])
+    client = _FlakyMetricClient(
+        metrics=[_metric_object(metric_id, metric_id) for metric_id in ids],
+        failing_ids=set(ids) - cached_ids,
+    )
+    mapper = _mapper(client)
+    mapper.graph = _graph_with_exists(False)
+    metric_model_cache = mock.Mock()
+    metric_model_cache.get.side_effect = lambda key: (
+        {"expression": {"text": "Sum(Revenue)"}}
+        if key.split(":")[-1] in cached_ids
+        else unset
+    )
+    mapper.metric_model_cache = metric_model_cache
+
+    _emit_metrics(mapper)
+
+    # Cached hits between live failures must not hide a Modeling outage.
+    assert len(client.metric_model_calls) == limit
+    assert "MicroStrategy Metric Models Unavailable" in [
+        failure.title for failure in mapper.report.failures
+    ]

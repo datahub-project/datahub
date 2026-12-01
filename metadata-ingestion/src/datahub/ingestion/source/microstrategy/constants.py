@@ -577,6 +577,15 @@ class MicroStrategyDatasetIdentity(StrEnum):
     PER_REPORT = "per_report"
 
 
+class MicroStrategyCache(StrEnum):
+    SQL_PARSE = "sql_parse"
+    REPORT_SQL = "report_sql"
+    REPORT_OBJECT = "report_object"
+    REPORT_DERIVED_METRIC = "report_derived_metric"
+    METRIC_MODEL = "metric_model"
+    REPORT_DEFINITION = "report_definition"
+
+
 class MetricPresence(StrEnum):
     PRESENT = "present"
     ABSENT = "absent"
@@ -593,9 +602,11 @@ MSTR_MODEL_API_MIN_TIMEOUT_SECONDS = 120
 MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS = 25
 MSTR_PROGRESS_LOG_INTERVAL_METRICS = 1000
 
-# Per-project report SQL and parsed SQL lineage entries kept in memory before
-# older ones spill to a temporary local file.
+# Entries each per-project cache keeps in memory before older ones spill to a
+# temporary local file. Full JSON payloads (report v2 definitions, metric
+# models) can be large, so those caches keep fewer.
 MSTR_CACHE_MEMORY_ENTRIES = 2000
+MSTR_PAYLOAD_CACHE_MEMORY_ENTRIES = 200
 
 MSTR_SQLGLOT_LOGGER = "sqlglot"
 # One warning per generated statement; they fill the executor's bounded log.

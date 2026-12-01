@@ -3,6 +3,7 @@ import json
 import logging
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterable,
     Iterator,
@@ -24,6 +25,7 @@ from datahub.configuration.common import ConfigurationError
 from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.microstrategy import spill_cache
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
@@ -49,6 +51,7 @@ from datahub.ingestion.source.microstrategy.models import (
     Project,
     ReportDefinition,
     SqlView,
+    object_cache_key,
 )
 from datahub.ingestion.source.microstrategy.source import (
     MicroStrategySource,
@@ -72,6 +75,8 @@ from datahub.metadata.schema_classes import (
     _Aspect,
 )
 from datahub.sql_parsing.sqlglot_lineage import create_lineage_from_sql_statements
+from datahub.utilities.file_backed_collections import FileBackedDict
+from datahub.utilities.sentinels import Unset
 
 
 def _source(extra_config: dict | None = None) -> MicroStrategySource:
@@ -1487,11 +1492,17 @@ def test_unrecognized_model_tables_payload_is_not_retried() -> None:
 
 
 def _fill_project_caches(source: MicroStrategySource) -> None:
-    source._report_sql_cache.put("report", "select 1")
-    source._dataset_object_cache[("project-1", "dataset")] = None
-    source._report_derived_metric_cache[("project-1", "report")] = None
-    source._metric_model_cache[("project-1", "metric")] = {}
-    source._report_objects[("project-1", "report")] = None
+    key = object_cache_key("project-1", "report")
+    source._report_sql_cache.put(key, "select 1")
+    source._failed_dataset_object_keys.add(key)
+    source._report_derived_metric_cache.put(key, None)
+    source._metric_model_cache.put(key, {})
+    source._report_object_cache.put(
+        key,
+        MicroStrategyObject.model_validate(
+            {"id": "report", "name": "Report", "type": "3"}
+        ),
+    )
     source.lineage.warehouse_lineage_from_sql(
         "select a from t",
         WarehouseLineageContext(platform="snowflake", env="PROD"),
@@ -1500,11 +1511,12 @@ def _fill_project_caches(source: MicroStrategySource) -> None:
 
 
 def _assert_project_caches_empty(source: MicroStrategySource) -> None:
-    assert "report" not in source._report_sql_cache
-    assert not source._dataset_object_cache
-    assert not source._report_derived_metric_cache
-    assert not source._metric_model_cache
-    assert not source._report_objects
+    key = object_cache_key("project-1", "report")
+    assert key not in source._report_sql_cache
+    assert not source._failed_dataset_object_keys
+    assert key not in source._report_derived_metric_cache
+    assert key not in source._metric_model_cache
+    assert key not in source._report_object_cache
     executed = source.report.sql_parses_executed
     source.lineage.warehouse_lineage_from_sql(
         "select a from t",
@@ -1523,11 +1535,58 @@ def test_project_reset_empties_every_per_project_cache() -> None:
     _assert_project_caches_empty(source)
 
 
+def test_failed_cache_release_does_not_stop_later_projects() -> None:
+    source = _source(
+        {"extract_source_warehouses": False, "emit_semantic_model_entities": False}
+    )
+    second = Project.model_validate({"id": "project-2", "name": "Project Two"})
+    processed: List[str] = []
+
+    class FakeClient:
+        def list_projects(self) -> List[Project]:
+            return [_PROJECT, second]
+
+    def content(
+        project: Project, lineage_context: _LazyProjectLineage
+    ) -> Iterator[MetadataWorkUnit]:
+        processed.append(project.id)
+        yield from ()
+
+    source.client = FakeClient()  # type: ignore[assignment]
+    source._process_project_content = content  # type: ignore[method-assign]
+    lineage_resets: List[int] = []
+    with (
+        mock.patch.object(
+            source._spill_connection,
+            "close",
+            side_effect=[OSError("temp dir busy"), None],
+        ),
+        mock.patch.object(
+            source.lineage,
+            "reset_project_caches",
+            side_effect=lambda: lineage_resets.append(len(processed)),
+        ),
+    ):
+        list(source._process_projects())
+
+    assert processed == [_PROJECT.id, "project-2"]
+    # The other releases still ran for the project whose close failed.
+    assert lineage_resets[:2] == [1, 2]
+    assert any(
+        warning.title == "Failed to Release MicroStrategy Project Caches"
+        for warning in source.report.warnings
+    )
+
+
 def test_project_caches_are_reset_when_project_content_raises() -> None:
     source = _source(
         {"extract_source_warehouses": False, "emit_semantic_model_entities": False}
     )
     _fill_project_caches(source)
+
+    class FakeClient:
+        def list_projects(self) -> List[Project]:
+            return [_PROJECT]
 
     def failing_content(
         project: Project, lineage_context: _LazyProjectLineage
@@ -1535,38 +1594,54 @@ def test_project_caches_are_reset_when_project_content_raises() -> None:
         raise RuntimeError("project failed")
         yield
 
+    source.client = FakeClient()  # type: ignore[assignment]
     source._process_project_content = failing_content  # type: ignore[method-assign]
 
-    with pytest.raises(RuntimeError):
-        list(source._process_project(_PROJECT))
+    list(source._process_projects())
 
     assert source.report.cache_project_resets == 1
     _assert_project_caches_empty(source)
 
 
-def test_semantic_model_runs_after_the_project_caches_are_released() -> None:
-    source = _source(
-        {
-            "emit_semantic_model_entities": True,
-            "extract_dashboards": False,
-            "extract_reports": False,
-            "extract_source_warehouses": False,
-        }
-    )
-    resets_at_semantic_model: List[int] = []
+def test_semantic_model_keeps_metric_models_but_not_report_caches() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    metric_key = object_cache_key("project-1", "METRIC-1")
+    report_key = object_cache_key("project-1", "REPORT-1")
+    source._metric_model_cache.put(metric_key, {"id": "metric-1"})
+    source._report_sql_cache.put(report_key, "select 1")
+    caches_at_emit: List[Tuple[bool, bool]] = []
 
-    def fake_process_project_semantic_model(
-        project: Project, lineage_context: _LazyProjectLineage
-    ) -> Iterator[MetadataWorkUnit]:
-        resets_at_semantic_model.append(source.report.cache_project_resets)
+    def fake_emit(**kwargs: object) -> Iterator[MetadataWorkUnit]:
+        caches_at_emit.append(
+            (
+                metric_key in source._metric_model_cache,
+                report_key in source._report_sql_cache,
+            )
+        )
         return iter([])
 
-    source._process_project_semantic_model = (  # type: ignore[method-assign]
-        fake_process_project_semantic_model
-    )
-    list(source._process_project(_PROJECT))
+    class FakeLineageContext:
+        def model_tables_retrying_failure(self) -> List[Dict[str, object]]:
+            return [{"physicalTable": {"tableName": "T1"}}]
 
-    assert resets_at_semantic_model == [1]
+        warehouse_context = None
+        table_context_resolver = None
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.source."
+        "MicroStrategySemanticModelMapper.emit",
+        side_effect=fake_emit,
+    ):
+        list(
+            source._process_project_semantic_model(
+                _PROJECT,
+                FakeLineageContext(),  # type: ignore[arg-type]
+            )
+        )
+    source._reset_project_caches()
+
+    assert caches_at_emit == [(True, False)]
+    assert isinstance(source._metric_model_cache.get(metric_key), Unset)
     assert source.report.cache_project_resets == 1
 
 
@@ -3812,12 +3887,15 @@ def test_project_caches_are_dropped_at_the_project_boundary() -> None:
     client = _DocumentClient(documents={"doc-1": ["rep-1"]})
     source.client = client  # type: ignore[assignment]
     _run_dashboards(source)
+    metric_key = object_cache_key("project-1", "METRIC-1")
+    source._metric_model_cache.put(metric_key, {})
 
     source._reset_project_caches()
     _run_dashboards(source)
 
     assert client.report_instances_created == ["rep-1", "rep-1"]
     assert source.report.sql_parses_executed == 2
+    assert isinstance(source._metric_model_cache.get(metric_key), Unset)
     assert source.report.cache_project_resets == 1
 
 
@@ -4470,6 +4548,20 @@ def test_per_report_failed_dashboard_is_not_recorded_on_the_shared_dataset() -> 
     assert shared.customProperties["microstrategyDashboardCount"] == "1"
     assert source.report.reports_deduplicated == 0
     assert len(source.report.warnings) == 1
+
+
+def test_report_definition_is_fetched_once_for_both_of_its_readers() -> None:
+    source = _per_report_source({"extract_report_definitions": True})
+    client = _SharedReportClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "rep-1", "name": "Sales Report", "type": "3"}
+    )
+
+    assert source._fetch_report_definition(_PROJECT.id, report_object) is not None
+    source._report_v2_payload(_PROJECT.id, "rep-1")
+
+    assert client.report_definitions == ["rep-1"]
 
 
 def test_per_report_each_project_gets_its_own_dataset() -> None:
@@ -5417,6 +5509,246 @@ def test_run_installs_the_sqlglot_filter_only_while_running() -> None:
 
     assert seen_during_run == [len(filters_before) + 1]
     assert sqlglot_logger.filters == filters_before
+
+
+# One metric's model endpoint always fails.
+class _MetricModelClient:
+    def __init__(self) -> None:
+        self.metric_model_calls: List[str] = []
+
+    def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, object]:
+        self.metric_model_calls.append(metric_id)
+        if metric_id.upper() == "M-BROKEN":
+            raise MicroStrategyAPIError("404 Not Found", status_code=404)
+        return {"expression": {"text": f"Sum({metric_id})"}}
+
+    def search_metrics(self, project_id: str) -> Iterator[MicroStrategyObject]:
+        return iter(
+            MicroStrategyObject.model_validate({"id": metric_id, "name": metric_id})
+            for metric_id in ("m-net", "M-BROKEN", "M-CATALOG")
+        )
+
+
+class _SemanticModelLineageContext:
+    warehouse_context = None
+    table_context_resolver = None
+
+    def model_tables_retrying_failure(self) -> List[Dict[str, object]]:
+        return [
+            {
+                "physicalTable": {"tableName": "T1"},
+                "facts": [{"information": {"objectId": "F1", "name": "Revenue"}}],
+            }
+        ]
+
+
+def test_semantic_model_reuses_metric_models_from_dashboard_enrichment() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    client = _MetricModelClient()
+    source.client = client  # type: ignore[assignment]
+    dataset = DatasetObject.model_validate(
+        {
+            "id": "ds-1",
+            "name": "Sales Cube",
+            "availableObjects": {
+                "metrics": [
+                    {"id": "M-NET", "name": "Net Sales"},
+                    {"id": "M-BROKEN", "name": "Broken"},
+                ]
+            },
+        }
+    )
+
+    source._enrich_dataset_metric_expressions("project-1", dataset)
+    source._enrich_dataset_metric_expressions("project-1", dataset)
+    workunits = list(
+        source._process_project_semantic_model(
+            _PROJECT,
+            _SemanticModelLineageContext(),  # type: ignore[arg-type]
+        )
+    )
+
+    # M-NET is fetched once for both passes; the failed M-BROKEN is retried by
+    # the semantic model and skipped, since DataHub presence is unknown without
+    # a graph, and only the metric the dashboards never saw is new.
+    assert client.metric_model_calls == ["M-NET", "M-BROKEN", "M-BROKEN", "M-CATALOG"]
+    assert not source.report.failures
+    assert "MicroStrategy Metric Model Unavailable" in {
+        warning.title for warning in source.report.warnings
+    }
+    assert source.report.semantic_model_metrics_emitted == 2
+    assert source.report.metrics_skipped_after_model_failure == 1
+    metric_urns = {
+        workunit.get_urn()
+        for workunit in workunits
+        if workunit.get_urn().startswith("urn:li:metric:")
+    }
+    assert metric_urns == {
+        "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-NET)",
+        "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-CATALOG)",
+    }
+
+
+class _ObjectInfoClient(_ReportSearchClient):
+    def get_object_info(
+        self, project_id: str, object_id: str, object_type: int
+    ) -> MicroStrategyObject:
+        self.object_info_calls.append(object_id)
+        return MicroStrategyObject.model_validate(
+            {"id": object_id, "name": object_id, "type": "3", "subtype": "768"}
+        )
+
+    def get_report_object(self, project_id: str, report_id: str) -> MicroStrategyObject:
+        return self.get_object_info(project_id, report_id, 3)
+
+
+def test_report_object_lookups_are_shared_between_a_dataset_and_its_link() -> None:
+    source = _report_scope_source({"extract_independent_reports": True})
+    client = _ObjectInfoClient()
+    source.client = client  # type: ignore[assignment]
+
+    dataset_object = source._dataset_object_info("project-1", "report-9")
+    linked_object = source._linked_report_object("project-1", "REPORT-9")
+
+    assert client.object_info_calls == ["report-9"]
+    assert linked_object == dataset_object
+    assert source.report.dataset_object_lookups == 1
+
+
+class _FailsFirstObjectInfoClient(_ObjectInfoClient):
+    def __init__(self, failures: int) -> None:
+        super().__init__()
+        self.failures_left = failures
+
+    def get_object_info(
+        self, project_id: str, object_id: str, object_type: int
+    ) -> MicroStrategyObject:
+        if self.failures_left > 0:
+            self.failures_left -= 1
+            self.object_info_calls.append(object_id)
+            raise RuntimeError("lookup failed")
+        return super().get_object_info(project_id, object_id, object_type)
+
+
+def test_failed_dataset_lookup_does_not_hide_a_linked_report() -> None:
+    source = _report_scope_source({"extract_independent_reports": True})
+    client = _FailsFirstObjectInfoClient(failures=1)
+    source.client = client  # type: ignore[assignment]
+
+    assert source._dataset_object_info("project-1", "report-9") is None
+    linked_object = source._linked_report_object("project-1", "REPORT-9")
+
+    assert client.object_info_calls == ["report-9", "REPORT-9"]
+    assert linked_object is not None and linked_object.id == "REPORT-9"
+    assert source.report.dataset_object_lookup_failures == 1
+
+
+def test_failed_linked_report_lookup_does_not_hide_a_dataset() -> None:
+    source = _report_scope_source({"extract_independent_reports": True})
+    client = _FailsFirstObjectInfoClient(failures=1)
+    source.client = client  # type: ignore[assignment]
+
+    assert source._linked_report_object("project-1", "report-9") is None
+    dataset_object = source._dataset_object_info("project-1", "REPORT-9")
+
+    assert client.object_info_calls == ["report-9", "REPORT-9"]
+    assert dataset_object is not None and dataset_object.id == "REPORT-9"
+    assert "Failed to Fetch Linked Report" in {
+        warning.title for warning in source.report.warnings
+    }
+
+
+def test_linked_report_lookup_warns_after_a_failed_dataset_lookup() -> None:
+    source = _report_scope_source({"extract_independent_reports": True})
+    client = _FailsFirstObjectInfoClient(failures=2)
+    source.client = client  # type: ignore[assignment]
+
+    assert source._dataset_object_info("project-1", "report-9") is None
+    assert source._linked_report_object("project-1", "report-9") is None
+    assert source._linked_report_object("project-1", "report-9") is None
+
+    assert client.object_info_calls == ["report-9", "report-9"]
+    assert [warning.title for warning in source.report.warnings].count(
+        "Failed to Fetch Linked Report"
+    ) == 1
+
+
+def test_report_v2_definition_is_fetched_once_for_derived_metrics_and_reports() -> None:
+    source = _source(
+        {
+            "extract_warehouse_lineage": False,
+            "extract_visualization_details": False,
+            "extract_dashboard_dependencies": False,
+            "extract_metric_expressions": False,
+            "extract_model_lineage": False,
+            "extract_reports": True,
+        }
+    )
+    client = _ModelEmptyClient()
+    source.client = client  # type: ignore[assignment]
+
+    _run_dashboards(source)
+    shared = source._get_report_definition(
+        "project-1",
+        MicroStrategyObject.model_validate(
+            {"id": "DS-SHARED", "name": "Retail Sales Yesterday"}
+        ),
+    )
+    other = source._get_report_definition(
+        "project-1",
+        MicroStrategyObject.model_validate({"id": "rep-2", "name": "Other"}),
+    )
+
+    # The derived-metric fallback's v2 payload serves the report pass too.
+    assert client.v2_calls == ["ds-shared", "rep-2"]
+    assert shared is not None and shared.available_objects
+    assert other is not None
+    assert source.report.report_definition_api_failures == 0
+
+
+def test_project_failure_still_closes_every_spill_cache() -> None:
+    source = _source()
+    created: List[FileBackedDict[object]] = []
+    real_factory: Callable[..., FileBackedDict[object]] = spill_cache.FileBackedDict
+
+    def recording_factory(**kwargs: object) -> FileBackedDict[object]:
+        store = real_factory(**kwargs)
+        created.append(store)
+        return store
+
+    def failing_project(project: Project) -> Iterator[MetadataWorkUnit]:
+        metric_key = object_cache_key("project-1", "M-1")
+        report_key = object_cache_key("project-1", "R-1")
+        source._metric_model_cache.put(metric_key, {})
+        source._report_object_cache.put(
+            report_key, MicroStrategyObject.model_validate({"id": "R-1", "name": "R"})
+        )
+        source._report_sql_cache.put(report_key, "select 1")
+        source._report_v2_payload_cache.put(report_key, {})
+        source._report_derived_metric_cache.put(report_key, [])
+        source.lineage.warehouse_lineage_from_sql(
+            "select * from fact_sales",
+            WarehouseLineageContext(platform="snowflake", env="PROD"),
+            [],
+        )
+        raise RuntimeError("project blew up")
+        yield
+
+    with (
+        mock.patch.object(spill_cache, "FileBackedDict", side_effect=recording_factory),
+        mock.patch.object(source.client, "login"),
+        mock.patch.object(source.client, "close"),
+        mock.patch.object(source.client, "list_projects", return_value=[_PROJECT]),
+        mock.patch.object(source, "_process_project", side_effect=failing_project),
+    ):
+        assert list(source.get_workunits_internal()) == []
+
+    assert len(created) == 6
+    assert all(store.closed for store in created)
+    assert [failure.title for failure in source.report.failures] == [
+        "Failed to Process Project"
+    ]
+    assert source.report.cache_project_resets == 1
 
 
 def _model_table(
