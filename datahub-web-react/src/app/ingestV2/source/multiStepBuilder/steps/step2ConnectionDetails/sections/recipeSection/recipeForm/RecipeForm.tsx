@@ -1,4 +1,4 @@
-import { LegacyForm as Form, LegacyFormInstance as FormInstance, spacing, toast } from '@components';
+import { Form, FormInstance, spacing, toast } from '@components';
 import i18next from 'i18next';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import styled from 'styled-components/macro';
@@ -46,7 +46,7 @@ function getInitialValues(displayRecipe: string, allFields: RecipeField[]) {
 interface Props {
     state: MultiStepSourceBuilderState;
     displayRecipe: string;
-    form: FormInstance<any>;
+    form: FormInstance;
     runFormValidation: () => void;
     sourceConfigs?: SourceConfig;
     setStagedRecipe: (recipe: string) => void;

@@ -7,36 +7,9 @@ import styled, { useTheme } from 'styled-components/macro';
 
 import GlossaryColoredIcon from '@app/glossaryV2/GlossaryColoredIcon';
 import { useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
-import { Card, Tooltip } from '@src/alchemy-components';
+import { Card, Pill, Tooltip } from '@src/alchemy-components';
 
 import { DisplayProperties } from '@types';
-
-const GlossaryItemCount = styled.span<{ count: number }>`
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    border-radius: 20px;
-    background: ${(props) => props.theme.colors.bgSurface};
-    color: ${(props) => (props.count > 0 ? props.theme.colors.textSecondary : props.theme.colors.textDisabled)};
-    padding: 5px 10px;
-    width: max-content;
-    svg {
-        height: 14px;
-        width: 14px;
-        path {
-            fill: ${(props) => (props.count > 0 ? props.theme.colors.icon : props.theme.colors.iconDisabled)};
-        }
-    }
-    border: 1px solid transparent;
-    :hover {
-        border: 1px solid ${(props) => (props.count > 0 ? props.theme.colors.borderHover : 'transparent')};
-    }
-`;
-
-const CountText = styled.span`
-    font-size: 10px;
-    font-weight: 400;
-`;
 
 const Icons = styled.div`
     display: flex;
@@ -119,24 +92,20 @@ const GlossaryNodeCard = (props: Props) => {
                     placement="top"
                     showArrow={false}
                 >
-                    <GlossaryItemCount count={nodeCount}>
-                        <BookmarksSimple />
-                        <CountText>
-                            {' '}
-                            {nodeCount}
-                            {isExceedingMaxDepth && `+`}
-                        </CountText>
-                    </GlossaryItemCount>
+                    <Pill
+                        label={`${nodeCount ?? 0}${isExceedingMaxDepth ? `+` : ''}`}
+                        leftIcon={BookmarksSimple}
+                        size="sm"
+                        color="gray"
+                    />
                 </Tooltip>
                 <Tooltip title={t('card.termCountTooltip', { count: termCount })} placement="top" showArrow={false}>
-                    <GlossaryItemCount count={termCount}>
-                        <BookmarkSimple />
-                        <CountText>
-                            {' '}
-                            {termCount}
-                            {isExceedingMaxDepth && `+`}
-                        </CountText>
-                    </GlossaryItemCount>
+                    <Pill
+                        label={`${termCount ?? 0}${isExceedingMaxDepth ? `+` : ''}`}
+                        leftIcon={BookmarkSimple}
+                        size="sm"
+                        color="gray"
+                    />
                 </Tooltip>
             </Icons>
         </Card>

@@ -1,5 +1,5 @@
+import { Card, Divider, Icon, Text } from '@components';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
-import { Divider } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -13,41 +13,12 @@ const Container = styled.div`
     padding: 28px;
 `;
 
-const TitleText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
+const TitleText = styled(Text)`
     margin-bottom: 20px;
-    letter-spacing: 1px;
 `;
 
 const ThinDivider = styled(Divider)`
-    && {
-        padding: 0px;
-        margin: 0px;
-    }
-`;
-
-const Header = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    letter-spacing; 4px;
-    padding-top: 8px;
-    padding: 12px;
-    background-color: ${(props) => props.theme.colors.bgSurface};
-`;
-
-const Body = styled.div`
-    padding: 12px;
-`;
-
-const Footer = styled.div`
-    padding-top: 8px;
-    padding: 12px;
-    background-color: ${(props) => props.theme.colors.bgSurface};
-`;
-
-const SummaryContainer = styled.div`
-    width: 100%;
-    border-radius: 8px;
-    box-shadow: ${(props) => props.theme.colors.shadowXs};
+    margin: 0px;
 `;
 
 type Props = {
@@ -63,28 +34,32 @@ export const FreshnessContractSummary = ({ contracts, showAction = false }: Prop
 
     return (
         <Container>
-            <TitleText>{t('contractSection.freshness')}</TitleText>
-            <SummaryContainer>
-                <Header>
-                    <Clock style={{ marginRight: 8 }} />
-                    {t('freshnessContract.updateFrequency')}
-                </Header>
-                <Body>
-                    {!assertionDefinition && <>{t('freshnessContract.noContractFound')}</>}
-                    <b>{assertionDefinition && <FreshnessScheduleSummary definition={assertionDefinition} />}</b>
-                </Body>
+            <TitleText type="div" color="textTertiary">
+                {t('contractSection.freshness')}
+            </TitleText>
+            <Card
+                width="100%"
+                isCardClickable={false}
+                icon={<Icon icon={Clock} size="lg" color="gray" />}
+                title={t('freshnessContract.updateFrequency')}
+            >
+                {assertionDefinition ? (
+                    <Text type="div" weight="bold">
+                        <FreshnessScheduleSummary definition={assertionDefinition} />
+                    </Text>
+                ) : (
+                    <Text type="div">{t('freshnessContract.noContractFound')}</Text>
+                )}
                 <ThinDivider />
-                <Footer>
-                    <DataContractSummaryFooter
-                        assertions={(firstContract && [firstContract?.assertion]) || []}
-                        passingText={t('contractStatus.passingText.freshness')}
-                        failingText={t('contractStatus.failingText.freshness')}
-                        errorText={t('contractStatus.errorText.freshness')}
-                        actionText={t('contractStatus.action.viewFreshness')}
-                        showAction={showAction}
-                    />
-                </Footer>
-            </SummaryContainer>
+                <DataContractSummaryFooter
+                    assertions={(firstContract && [firstContract?.assertion]) || []}
+                    passingText={t('contractStatus.passingText.freshness')}
+                    failingText={t('contractStatus.failingText.freshness')}
+                    errorText={t('contractStatus.errorText.freshness')}
+                    actionText={t('contractStatus.action.viewFreshness')}
+                    showAction={showAction}
+                />
+            </Card>
         </Container>
     );
 };

@@ -1,28 +1,11 @@
-import { Card, Typography } from 'antd';
+import { Card, Text } from '@components';
 import React, { useMemo } from 'react';
-import styled, { useTheme } from 'styled-components';
+import { useTheme } from 'styled-components';
 
 import { ChartContainer } from '@app/analyticsDashboardV2/components/ChartContainer';
 import { TimeSeriesChart } from '@app/analyticsDashboardV2/components/TimeSeriesChart';
 
 import { DateInterval, DateRange } from '@types';
-
-const ChartTitle = styled(Typography.Text)`
-    && {
-        text-align: left;
-        font-size: 12px;
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
-`;
-
-/**
- * Exported this styled card to enable width adjustment for better fit within the sidebar also for boxShadow.
- * This approach allows style updates without the need for unnecessary props.
- */
-export const ChartCard = styled(Card)<{ visible: boolean }>`
-    box-shadow: ${(props) => props.theme.colors.shadowSm};
-    visibility: ${(props) => (props.visible ? 'visible' : 'hidden')};
-`;
 
 type Point = {
     timeMs: number;
@@ -43,6 +26,7 @@ type Props = {
     width?: number;
     height?: number;
     lineColor?: string;
+    padding?: string;
 };
 
 const DEFAULT_AXIS_WIDTH = 2;
@@ -60,6 +44,7 @@ export default function StatChart({
     width = 360,
     height = 300,
     lineColor,
+    padding = '24px',
 }: Props) {
     const theme = useTheme();
     const resolvedLineColor = lineColor || theme.colors.chartsSeafoamHigh;
@@ -78,9 +63,11 @@ export default function StatChart({
     );
 
     return (
-        <ChartCard visible={visible}>
+        <Card padding={padding} style={{ visibility: visible ? 'visible' : 'hidden' }}>
             <ChartContainer>
-                <ChartTitle>{title}</ChartTitle>
+                <Text type="span" size="sm" color="textSecondary">
+                    {title}
+                </Text>
                 <TimeSeriesChart
                     style={{
                         lineColor: resolvedLineColor,
@@ -105,6 +92,6 @@ export default function StatChart({
                     yAxis={yAxis}
                 />
             </ChartContainer>
-        </ChartCard>
+        </Card>
     );
 }

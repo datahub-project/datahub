@@ -23,10 +23,6 @@ const TimeRow = styled.div`
     width: fit-content;
 `;
 
-const TimeText = styled(Text)`
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
 interface DocumentChangeTimelineContentProps {
     change: DocumentChange;
     documentUrn: string;
@@ -71,9 +67,9 @@ export const DocumentChangeTimelineContent: React.FC<DocumentChangeTimelineConte
                 {/* eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) dayjs date format token, not user-facing copy */}
                 <Popover content={timestamp.format('ll LTS')} placement="right">
                     <TimeRow>
-                        <TimeText type="span" size="sm">
+                        <Text type="span" size="sm" color="textSecondary">
                             {timestamp.fromNow()}
-                        </TimeText>
+                        </Text>
                     </TimeRow>
                 </Popover>
             </Content>

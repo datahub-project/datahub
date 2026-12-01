@@ -1,4 +1,4 @@
-import { Button, Icon, Tooltip } from '@components';
+import { Button, Icon, Text, Tooltip } from '@components';
 import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
 import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
 import { TreeStructure } from '@phosphor-icons/react/dist/csr/TreeStructure';
@@ -37,19 +37,18 @@ const Section = styled.div`
     color: ${(props) => props.theme.colors.textSecondary};
 `;
 
-const DirectionText = styled.div`
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 20px;
+const DirectionText = styled(Text).attrs({
+    type: 'div',
+    size: 'xs',
+    weight: 'bold',
+    color: 'textSecondary',
+    lineHeight: 'sm',
+})`
     letter-spacing: 0.48px;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
-const SummaryText = styled.div`
+const SummaryText = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'semiBold', lineHeight: 'sm' })`
     text-wrap: wrap;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 20px;
 `;
 
 const DirectionIcon = styled.span`
@@ -58,15 +57,12 @@ const DirectionIcon = styled.span`
     align-items: center;
 `;
 
-const DirectionHeader = styled.div`
+const DirectionHeader = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold', color: 'textTertiary' })`
     display: flex;
     align-items: center;
     justify-content: start;
-    font-weight: bold;
-    font-size: 12px;
     letter-spacing: 1px;
     height: 20px;
-    color: ${(props) => props.theme.colors.textTertiary};
     min-width: 100px;
     margin-right: 6px;
 `;

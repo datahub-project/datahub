@@ -1,4 +1,4 @@
-import { Pill, Popover } from '@components';
+import { Pill, Popover, Text } from '@components';
 import capitalize from 'lodash/capitalize';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -22,25 +22,8 @@ const StatContainer = styled.div`
     justify-content: center;
 `;
 
-const PopoverContent = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 0.8rem;
-`;
-
-const Title = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    border-bottom: none;
-    font-size: 0.8rem;
-    font-weight: 600;
-`;
-
-const popoverStyles = {
-    overlayInnerStyle: {
-        borderRadius: '10px',
-    },
-    overlayStyle: {
-        margin: '5px',
-    },
+const POPOVER_OVERLAY_STYLE = {
+    margin: '5px',
 };
 
 export default function DataProcessInstanceInfo(lastRunEvent: DataProcessRunEvent) {
@@ -55,22 +38,36 @@ export default function DataProcessInstanceInfo(lastRunEvent: DataProcessRunEven
         <>
             {!!startTime && (
                 <Popover
-                    content={<PopoverContent>{toLocalDateTimeString(startTime)}</PopoverContent>}
-                    title={<Title>{t('dataProcessInstance.startTimeTitle')}</Title>}
+                    content={
+                        <Text size="sm" color="textSecondary">
+                            {toLocalDateTimeString(startTime)}
+                        </Text>
+                    }
+                    title={
+                        <Text size="sm" weight="semiBold" color="textSecondary">
+                            {t('dataProcessInstance.startTimeTitle')}
+                        </Text>
+                    }
                     trigger="hover"
-                    overlayInnerStyle={popoverStyles.overlayInnerStyle}
-                    overlayStyle={popoverStyles.overlayStyle}
+                    overlayStyle={POPOVER_OVERLAY_STYLE}
                 >
                     <StatContainer>{toRelativeTimeString(startTime)}</StatContainer>
                 </Popover>
             )}
             {!!duration && (
                 <Popover
-                    content={<PopoverContent>{formatDetailedDuration(duration)}</PopoverContent>}
-                    title={<Title>{t('dataProcessInstance.durationTitle')}</Title>}
+                    content={
+                        <Text size="sm" color="textSecondary">
+                            {formatDetailedDuration(duration)}
+                        </Text>
+                    }
+                    title={
+                        <Text size="sm" weight="semiBold" color="textSecondary">
+                            {t('dataProcessInstance.durationTitle')}
+                        </Text>
+                    }
                     trigger="hover"
-                    overlayInnerStyle={popoverStyles.overlayInnerStyle}
-                    overlayStyle={popoverStyles.overlayStyle}
+                    overlayStyle={POPOVER_OVERLAY_STYLE}
                 >
                     <StatContainer>{formatDuration(duration)}</StatContainer>
                 </Popover>

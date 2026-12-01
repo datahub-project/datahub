@@ -1,5 +1,4 @@
-import { Avatar } from '@components';
-import { Skeleton } from 'antd';
+import { Avatar, Skeleton } from '@components';
 import React, { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -77,12 +76,8 @@ const UserIcon = styled.div`
 `;
 
 const SkeletonButton = styled(Skeleton.Button)`
-    &&& {
-        margin-top: 3px;
-        width: 44px;
-        height: 44px;
-        margin-bottom: 10px;
-    }
+    margin-top: 3px;
+    margin-bottom: 10px;
 `;
 
 const DEFAULT_LOGO = 'assets/logos/acryl-dark-mark.svg';
@@ -90,11 +85,11 @@ const DEFAULT_LOGO = 'assets/logos/acryl-dark-mark.svg';
 const NavSkeleton = () => {
     return (
         <>
-            <SkeletonButton active shape="circle" />
-            <SkeletonButton active shape="circle" style={{ height: '380px', borderRadius: '48px' }} />
+            <SkeletonButton active shape="circle" width={44} height={44} />
+            <SkeletonButton active shape="round" width={44} height={380} />
             <Spacer />
             <UserIcon>
-                <SkeletonButton active shape="circle" />
+                <SkeletonButton active shape="circle" width={44} height={44} />
             </UserIcon>
         </>
     );

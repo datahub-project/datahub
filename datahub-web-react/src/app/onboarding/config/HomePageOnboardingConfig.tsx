@@ -1,8 +1,6 @@
-import { Heading, Text } from '@components';
-import { Image } from 'antd';
+import { Alert, Heading, LoadedImage, Text } from '@components';
 import React from 'react';
 import { Trans } from 'react-i18next';
-import styled from 'styled-components';
 
 import { OnboardingStep } from '@app/onboarding/types';
 
@@ -18,27 +16,12 @@ const HOME_PAGE_MOST_POPULAR_ID = 'home-page-most-popular';
 const HOME_PAGE_SEARCH_BAR_ID = 'home-page-search-bar';
 export const HOME_PAGE_ONBOARDING_CARDS_ID = 'home-page-onboarding-cards';
 
-const InfoBox = styled.div`
-    background-color: ${({ theme }) => theme.colors.bgSurfaceDarker};
-    opacity: 0.7;
-    border-radius: 4px;
-    height: 40px;
-    display: flex;
-    align-items: center;
-`;
-
 export const HomePageOnboardingConfig: OnboardingStep[] = [
     {
         id: GLOBAL_WELCOME_TO_DATAHUB_ID,
         content: (
             <div>
-                <Image
-                    preview={false}
-                    height={184}
-                    width={500}
-                    style={{ marginLeft: '50px' }}
-                    src={dataHubFlowDiagram}
-                />
+                <LoadedImage src={dataHubFlowDiagram} alt="" width="500px" showErrorDetails={false} />
                 <Heading type="h3" size="2xl" weight="bold">
                     <Trans i18nKey="onboarding:home.welcomeTitle" />
                 </Heading>
@@ -69,13 +52,10 @@ export const HomePageOnboardingConfig: OnboardingStep[] = [
                     <p>
                         <Trans i18nKey="onboarding:home.letsGetStarted" />
                     </p>
-                    <InfoBox>
-                        {/* eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) decorative emoji */}
-                        <span style={{ paddingLeft: '5px' }}>💡</span>
-                        <span style={{ paddingLeft: '10px' }}>
-                            <Trans i18nKey="onboarding:home.tutorialHotkey" components={{ bold: <strong /> }} />
-                        </span>
-                    </InfoBox>
+                    <Alert
+                        variant="gray"
+                        title={<Trans i18nKey="onboarding:home.tutorialHotkey" components={{ bold: <strong /> }} />}
+                    />
                 </Text>
             </div>
         ),

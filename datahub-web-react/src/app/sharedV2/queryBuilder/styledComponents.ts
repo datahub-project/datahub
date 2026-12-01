@@ -31,16 +31,7 @@ export const ToolbarContainer = styled.div`
     padding: 8px 16px;
 `;
 
-export const OperationButton = styled(Button)<{ isSelected: boolean }>`
-    color: ${(props) => (props.isSelected ? props.theme.colors.textSelected : props.theme.colors.textSecondary)};
-    background-color: ${(props) => (props.isSelected ? props.theme.colors.bgSelected : 'transparent')};
-    padding: 10px 12px;
-
-    &:focus {
-        background-color: ${(props) => (props.isSelected ? props.theme.colors.bgSelected : 'transparent')};
-        box-shadow: none;
-    }
-`;
+export const OperationButton = Button;
 
 export const ActionsContainer = styled.div`
     display: flex;

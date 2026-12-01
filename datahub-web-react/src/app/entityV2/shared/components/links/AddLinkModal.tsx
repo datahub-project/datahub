@@ -1,4 +1,4 @@
-import { useForm } from 'antd/es/form/Form';
+import { Form } from '@components';
 import React from 'react';
 
 import AddEditLinkModal from '@app/entityV2/shared/components/links/AddEditLinkModal';
@@ -10,7 +10,7 @@ type Props = {
 };
 
 export default function AddLinkModal({ setShowAddLinkModal }: Props) {
-    const [form] = useForm<LinkFormData>();
+    const [form] = Form.useForm();
     const { handleAddLink, showInAssetPreview, setShowInAssetPreview } = useLinkUtils();
 
     const handleClose = () => {
@@ -19,7 +19,7 @@ export default function AddLinkModal({ setShowAddLinkModal }: Props) {
 
     const handleAdd = () => {
         form.validateFields()
-            .then((values) => handleAddLink(values))
+            .then((values) => handleAddLink(values as LinkFormData))
             .then(() => handleClose());
     };
 

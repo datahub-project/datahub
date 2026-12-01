@@ -1,7 +1,6 @@
-import { Button, EmptyState, Pagination, Text } from '@components';
+import { Button, EmptyState, Pagination, Table, Text } from '@components';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import * as QueryString from 'query-string';
-import { AlignType } from 'rc-table/lib/interface';
 import React, { useEffect, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router';
@@ -11,7 +10,6 @@ import CreateDomainModal from '@app/domainV2/CreateDomainModal';
 import DomainIcon from '@app/domainV2/DomainIcon';
 import { DomainListMenuColumn, DomainNameColumn, DomainOwnersColumn } from '@app/domainV2/DomainListColumns';
 import { addToListDomainsCache, removeFromListDomainsCache } from '@app/domainV2/utils';
-import { StyledTable } from '@app/entityV2/shared/components/styled/StyledTable';
 import TabToolbar from '@app/entityV2/shared/components/styled/TabToolbar';
 import { getElasticCappedTotalValueText } from '@app/entityV2/shared/constants';
 import { OnboardingTour } from '@app/onboarding/OnboardingTour';
@@ -22,7 +20,7 @@ import { scrollToTop } from '@app/sharedV2/searchUtils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { useListDomainsQuery } from '@graphql/domain.generated';
-import { EntityType } from '@types';
+import { Domain, EntityType, Maybe, Ownership } from '@types';
 
 const DomainsContainer = styled.div``;
 
@@ -37,11 +35,16 @@ const DomainsPaginationContainer = styled.div`
     align-items: center;
 `;
 
-const PaginationInfo = styled(Text)`
-    padding: 0px;
-`;
-
 const DEFAULT_PAGE_SIZE = 25;
+
+type DomainRow = {
+    urn: string;
+    name: string;
+    entities: string;
+    ownership?: Maybe<Ownership>;
+    url: string;
+    domain?: Domain;
+};
 
 export const DomainsList = () => {
     const { t } = useTranslation('governance.domain');
@@ -90,9 +93,8 @@ export const DomainsList = () => {
     const allColumns = [
         {
             title: tl('name'),
-            dataIndex: '',
             key: 'name',
-            sorter: (sourceA, sourceB) => {
+            sorter: (sourceA: DomainRow, sourceB: DomainRow) => {
                 return sourceA.name.localeCompare(sourceB.name);
             },
             render: DomainNameColumn(
@@ -107,22 +109,20 @@ export const DomainsList = () => {
         },
         {
             title: tl('owners'),
-            dataIndex: 'ownership',
             width: '10%',
             key: 'ownership',
-            render: DomainOwnersColumn,
+            render: (record: DomainRow) => DomainOwnersColumn(record.ownership ?? null),
         },
         {
             title: '',
-            dataIndex: '',
             width: '5%',
-            align: 'right' as AlignType,
+            alignment: 'right' as const,
             key: 'menu',
             render: DomainListMenuColumn(handleDelete),
         },
     ];
 
-    const tableData = domains.map((domain) => {
+    const tableData: DomainRow[] = domains.map((domain) => {
         const displayName = entityRegistry.getDisplayName(EntityType.Domain, domain);
         const totalEntitiesText = getElasticCappedTotalValueText(domain.entities?.total || 0);
         const url = entityRegistry.getEntityUrl(EntityType.Domain, domain.urn);
@@ -131,8 +131,10 @@ export const DomainsList = () => {
             urn: domain.urn,
             name: displayName,
             entities: totalEntitiesText,
-            ownership: domain.ownership,
+            // The list query selects a subset of Ownership; the owners column only reads that subset.
+            ownership: domain.ownership as Maybe<Ownership>,
             url,
+            domain: domain as Domain,
         };
     });
 
@@ -169,15 +171,14 @@ export const DomainsList = () => {
                         hideRecommendations
                     />
                 </TabToolbar>
-                <StyledTable
+                <Table
                     columns={allColumns}
-                    dataSource={tableData}
+                    data={tableData}
                     rowKey="urn"
-                    pagination={false}
-                    locale={{ emptyText: <EmptyState title={t('list.empty')} size="sm" /> }}
+                    emptyState={<EmptyState title={t('list.empty')} size="sm" />}
                 />
                 <DomainsPaginationContainer>
-                    <PaginationInfo>
+                    <Text>
                         <Trans
                             t={t}
                             i18nKey="list.paginationRange"
@@ -188,7 +189,7 @@ export const DomainsList = () => {
                             }}
                             components={{ bold: <b /> }}
                         />
-                    </PaginationInfo>
+                    </Text>
                     <Pagination
                         currentPage={page}
                         itemsPerPage={pageSize}

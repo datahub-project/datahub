@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -8,12 +8,9 @@ import { Carousel } from '@src/app/sharedV2/carousel/Carousel';
 
 import { PostContent } from '@types';
 
-const Title = styled.div<{ hasAction: boolean }>`
-    ${(props) => props.hasAction && `:hover { cursor: pointer; }`}
+const Title = styled(Text)<{ $hasAction: boolean }>`
+    ${(props) => props.$hasAction && `:hover { cursor: pointer; }`}
     margin-bottom: 8px;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 600;
-    font-size: 16px;
 `;
 
 type Props = {
@@ -36,7 +33,13 @@ export const PinnedLinkList = ({ title, tip, links, onClickTitle }: Props) => {
     return (
         <>
             {title ? (
-                <Title hasAction={onClickTitle !== undefined} onClick={onClickTitle}>
+                <Title
+                    type="div"
+                    size="lg"
+                    weight="semiBold"
+                    $hasAction={onClickTitle !== undefined}
+                    onClick={onClickTitle}
+                >
                     <Tooltip title={tip} showArrow={false} placement="right">
                         {title}
                     </Tooltip>

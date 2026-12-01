@@ -1,5 +1,4 @@
-import { Modal } from '@components';
-import { Form, Typography } from 'antd';
+import { Form, Modal, Text } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -9,20 +8,10 @@ import { ModalButton } from '@components/components/Modal/Modal';
 import { Editor } from '@app/sharedV2/editor/Editor';
 import type { Props as EditorProps } from '@app/sharedV2/editor/Editor';
 
-const FormLabel = styled(Typography.Text)`
-    font-size: 10px;
-    font-weight: bold;
-`;
-
-const StyledViewer = styled(Editor)`
-    .remirror-editor.ProseMirror,
-    .datahub-editor-content {
-        padding: 0;
-    }
-`;
-
 const OriginalDocumentation = styled(Form.Item)`
-    margin-bottom: 12px;
+    && {
+        margin-bottom: 12px;
+    }
 `;
 
 const EditorContainer = styled.div`
@@ -83,13 +72,25 @@ export default function UpdateDescriptionModal({
         >
             <Form layout="vertical">
                 {!isAddDesc && description && original && (
-                    <OriginalDocumentation label={<FormLabel>{t('legacy.original')}</FormLabel>}>
-                        <StyledViewer content={original || ''} readOnly />
+                    <OriginalDocumentation
+                        label={
+                            <Text type="span" size="xs" weight="bold">
+                                {t('legacy.original')}
+                            </Text>
+                        }
+                    >
+                        <Editor content={original || ''} readOnly />
                     </OriginalDocumentation>
                 )}
                 {!isAddDesc && description && propagatedDescription && (
-                    <OriginalDocumentation label={<FormLabel>{t('legacy.propagated')}</FormLabel>}>
-                        <StyledViewer content={propagatedDescription || ''} readOnly />
+                    <OriginalDocumentation
+                        label={
+                            <Text type="span" size="xs" weight="bold">
+                                {t('legacy.propagated')}
+                            </Text>
+                        }
+                    >
+                        <Editor content={propagatedDescription || ''} readOnly />
                     </OriginalDocumentation>
                 )}
                 <Form.Item>

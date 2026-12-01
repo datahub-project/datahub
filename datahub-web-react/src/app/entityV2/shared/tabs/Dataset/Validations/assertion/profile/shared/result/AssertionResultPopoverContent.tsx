@@ -1,7 +1,6 @@
-import { Icon } from '@components';
+import { ClampedText, Divider, Icon, Link, Text } from '@components';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { TreeStructure } from '@phosphor-icons/react/dist/csr/TreeStructure';
-import { Divider, Typography } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -23,7 +22,6 @@ import { safeUrl } from '@utils/urlUtils';
 
 import { Assertion, AssertionResult, AssertionResultErrorType, AssertionResultType, AssertionRunEvent } from '@types';
 
-const EXPAND_SYMBOL = 'more';
 const UNKNOWN_PLATFORM_NAME = 'unknown';
 
 const HeaderRow = styled.div`
@@ -60,29 +58,18 @@ const TimestampContainer = styled.div`
     flex-direction: column;
 `;
 
-const LastResultsRow = styled.div`
-    font-size: 14px;
+const LastResultsRow = styled(Text)`
     display: flex;
     align-items: center;
-    font-weight: 500;
 `;
-const LastRunRow = styled.div`
-    font-size: 10px;
+const LastRunRow = styled(Text)`
     display: flex;
     align-items: center;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.textTertiary};
-    .anticon-clock-circle {
-        font-size: 10px;
-    }
 `;
 
 const ReasonRow = styled.div``;
 
-const SecondaryHeader = styled.div`
-    font-size: 10px;
-    color: ${(props) => props.theme.colors.textTertiary};
-`;
+const SecondaryHeader = styled(Text).attrs({ type: 'div', size: 'xs', color: 'textTertiary' })``;
 
 const ReasonText = styled.div``;
 
@@ -92,22 +79,22 @@ const ExpectedText = styled.div``;
 
 const PlatformRow = styled.div``;
 
-const StyledClockCircleOutlined = styled(Clock)`
+const ClockIcon = styled(Icon)`
     margin-right: 4px;
-    font-size: 12px;
 `;
 
 const PartitionRow = styled.div`
     display: flex;
     align-items: center;
     gap: 4px;
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textSecondary};
+`;
+
+const BoldText = styled(Text).attrs({ type: 'span', weight: 'semiBold', color: 'text', size: 'inherit' })`
+    word-break: break-word;
 `;
 
 const ThinDivider = styled(Divider)`
     margin: 12px 0px;
-    padding: 0px;
 `;
 
 type Props = {
@@ -141,16 +128,16 @@ const PopoverHeader = ({
         <HeaderRow>
             <TimestampContainer>
                 {/* NOTE: we don't show the assertion title in the header because the assertion's current title may not accurately represent the assertion that actually ran at this point in time. */}
-                <LastResultsRow>
+                <LastResultsRow type="div" weight="medium">
                     {(timestamp && (
                         <>
-                            <StyledClockCircleOutlined />{' '}
+                            <ClockIcon icon={Clock} size="sm" />{' '}
                             {t('resultPopover.ran', { date: toReadableLocalDateTimeString(timestamp.getTime()) })}
                         </>
                     )) || <>{t('resultPopover.noResultsYet')}</>}
                 </LastResultsRow>
                 {reportedTimestamp && (
-                    <LastRunRow>
+                    <LastRunRow type="div" size="xs" weight="medium" color="textTertiary">
                         {t('resultPopover.reported', { date: toReadableLocalDateTimeString(reportedTimestamp) })}
                     </LastRunRow>
                 )}
@@ -218,10 +205,10 @@ const PartitionSection = ({ partition }: { partition?: string | null }) => {
         <>
             <ThinDivider />
             <PartitionRow>
-                <Icon icon={TreeStructure} size="md" />
-                <span>
+                <Icon icon={TreeStructure} size="md" color="gray" />
+                <Text type="span" size="sm" color="textSecondary">
                     <strong>{t('resultPopover.partition')}:</strong> {partition}
-                </span>
+                </Text>
             </PartitionRow>
         </>
     );
@@ -258,23 +245,22 @@ const MessageSection = ({
             <ThinDivider />
             <ContextRow>
                 <SecondaryHeader>{t('resultPopover.message')}</SecondaryHeader>
-                <Typography.Paragraph
-                    ellipsis={{
-                        expandable: true,
-                        symbol: EXPAND_SYMBOL,
-                        rows: 3,
-                        onExpand: (e) => e.stopPropagation(),
-                    }}
+                {/* Keep clicks (e.g. the expand toggle) from reaching the popover's trigger. */}
+                <ClampedText
+                    type="p"
+                    lineClamp={3}
+                    expandable={{ collapsible: false }}
+                    onClick={(e) => e.stopPropagation()}
                 >
                     {errorMessage}
-                </Typography.Paragraph>
+                </ClampedText>
             </ContextRow>
             {recommendedAction && (
                 <ContextRow>
                     <SecondaryHeader>
                         {t('resultPopover.recommendedAction', { defaultValue: 'Recommended action' })}
                     </SecondaryHeader>
-                    <Typography.Paragraph>{recommendedAction}</Typography.Paragraph>
+                    <Text type="p">{recommendedAction}</Text>
                 </ContextRow>
             )}
         </>
@@ -292,7 +278,7 @@ const ExternalResultsSection = ({ assertion, result }: { assertion: Assertion; r
             <PlatformRow key="external-results">
                 {sortNativeResults(result.nativeResults).map((entry) => (
                     <div key={entry.key}>
-                        <Typography.Text strong>{entry.key}</Typography.Text>: {entry.value}
+                        <BoldText>{entry.key}</BoldText>: {entry.value}
                     </div>
                 ))}
             </PlatformRow>,
@@ -305,11 +291,11 @@ const ExternalResultsSection = ({ assertion, result }: { assertion: Assertion; r
             externalResultsSections.push(
                 <ThinDivider key="external-results-link-divider" />,
                 <PlatformRow key="external-results-link">
-                    <a href={safeUrl(result.externalUrl)} target="_blank" rel="noopener noreferrer">
+                    <Link href={safeUrl(result.externalUrl)}>
                         {platform
                             ? t('resultPopover.viewExternal', { platform })
                             : t('resultPopover.viewExternalFallback')}
-                    </a>
+                    </Link>
                 </PlatformRow>,
             );
         }

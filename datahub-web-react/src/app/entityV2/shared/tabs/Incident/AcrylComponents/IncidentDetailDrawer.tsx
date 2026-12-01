@@ -1,4 +1,4 @@
-import { Drawer } from 'antd';
+import { Drawer } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -10,8 +10,6 @@ import { EntityStagedForIncident, IncidentTableRow } from '@app/entityV2/shared/
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 import ClickOutside from '@src/app/sharedV2/ClickOutside';
 import { EntityPrivileges, Incident } from '@src/types.generated';
-
-const modalBodyStyle = { padding: 0, fontFamily: 'Mulish, sans-serif' };
 
 type IncidentDetailDrawerProps = {
     entity: EntityStagedForIncident;
@@ -50,14 +48,7 @@ export const IncidentDetailDrawer = ({
 
     return (
         <ClickOutside onClickOutside={onCloseModal} wrapperClassName="incident-monitor-builder-modal">
-            <Drawer
-                width={600}
-                placement="right"
-                closable={false}
-                open
-                bodyStyle={modalBodyStyle}
-                onClose={onCloseModal}
-            >
+            <Drawer width={600} open showHeader={false} bodyPadding={0} onClose={onCloseModal}>
                 <IncidentDrawerHeader
                     mode={mode}
                     onClose={onCancel}

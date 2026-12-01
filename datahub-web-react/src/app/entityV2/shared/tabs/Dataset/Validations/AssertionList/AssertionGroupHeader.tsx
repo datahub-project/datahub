@@ -18,21 +18,10 @@ const TextContainer = styled.div`
     display: flex;
     align-items: center;
     justify-content: left;
-    font-size: 14px;
-`;
-
-const Title = styled(Text)`
-    && {
-        padding-bottom: 0px;
-        margin-bottom: 0px;
-    }
 `;
 
 const Message = styled(Text)`
-    && {
-        font-size: 12px;
-        margin-left: 8px;
-    }
+    margin-left: 8px;
 `;
 
 type Props = {
@@ -53,10 +42,10 @@ export const AssertionGroupHeader = ({ group }: Props) => {
     return (
         <Container>
             <TextContainer>
-                <Title type="span" weight="bold">
+                <Text type="span" weight="bold">
                     {group.name}
-                </Title>
-                <Message type="span" color="textSecondary">
+                </Text>
+                <Message type="span" size="sm" color="textSecondary">
                     {summaryMessage}
                 </Message>
             </TextContainer>

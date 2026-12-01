@@ -1,49 +1,11 @@
-import { Button, Pill, StructuredPopover, Switch } from '@components';
+import { Button, Card, Divider, Pill, StructuredPopover, Switch, Text } from '@components';
 import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
-import { Card, Divider } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-const StyledCard = styled(Card)`
-    && {
-        border-radius: 12px;
-        border: 1px solid ${(props) => props.theme.colors.border};
-        box-shadow: ${(props) => props.theme.colors.shadowXs};
-        margin-bottom: 24px;
-
-        .ant-card-body {
-            padding: 16px;
-        }
-    }
-`;
-
-const Title = styled.div`
-    font-size: 16px;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.textSecondary};
-    display: flex;
-    align-items: center;
-    gap: 8px;
-`;
-
-const TitleDescriptionText = styled.div`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
-const SettingTitle = styled.div`
-    display: flex;
-    align-items: start;
-    font-size: 14px;
-    flex-direction: column;
+const CardSpacer = styled.div`
     margin-bottom: 24px;
-`;
-
-const FeatureRow = styled.div`
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
 `;
 
 const FeatureOptionRow = styled.div`
@@ -53,10 +15,6 @@ const FeatureOptionRow = styled.div`
     &:not(:last-child) {
         margin-bottom: 8px;
     }
-`;
-
-const StyledDivider = styled(Divider)`
-    color: ${(props) => props.theme.colors.border};
 `;
 
 const SettingsOptionRow = styled.div`
@@ -70,18 +28,10 @@ const SettingsOptionRow = styled.div`
     }
 `;
 
-const DescriptionText = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-`;
-
 const OptionTitle = styled.div`
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-weight: 600;
 `;
 
 export interface FeatureType {
@@ -113,16 +63,13 @@ export const Feature = ({ key, title, description, settings, options, isNew, lea
     const { t } = useTranslation('settings.features');
 
     return (
-        <StyledCard key={key}>
-            <FeatureRow>
-                <SettingTitle>
-                    <Title>
-                        {title} {isNew && <Pill color="blue" size="sm" label={t('newLabel')} />}
-                    </Title>
-                    <TitleDescriptionText>{description}</TitleDescriptionText>
-                </SettingTitle>
-                <div>
-                    {learnMoreLink && (
+        <CardSpacer key={key}>
+            <Card
+                title={title}
+                subTitle={description}
+                pill={isNew ? <Pill color="blue" size="sm" label={t('newLabel')} /> : undefined}
+                button={
+                    learnMoreLink ? (
                         <Button
                             variant="text"
                             onClick={() => window.open(learnMoreLink, '_blank')}
@@ -131,79 +78,87 @@ export const Feature = ({ key, title, description, settings, options, isNew, lea
                         >
                             {t('learnMore')}
                         </Button>
-                    )}
-                </div>
-            </FeatureRow>
-            <StyledCard>
-                {options.map((option, index) => (
+                    ) : undefined
+                }
+                isCardClickable={false}
+            >
+                <Card isCardClickable={false} padding="16px">
+                    {options.map((option, index) => (
+                        <>
+                            <FeatureOptionRow key={option.key}>
+                                <span>
+                                    <OptionTitle>
+                                        <Text weight="semiBold" color="textSecondary">
+                                            {option.title}
+                                        </Text>
+                                        {!option.isAvailable && (
+                                            <Pill color="primary" size="sm" label={t('onlyOnCloud')} />
+                                        )}
+                                    </OptionTitle>
+                                    <Text size="sm" color="textSecondary">
+                                        {option.description}
+                                    </Text>
+                                </span>
+                                {option.disabledMessage ? (
+                                    <StructuredPopover
+                                        title={option.disabledMessage}
+                                        placement="top"
+                                        showArrow
+                                        mouseEnterDelay={0.1}
+                                        mouseLeaveDelay={0.1}
+                                    >
+                                        <span style={{ cursor: 'default' }}>
+                                            <Switch
+                                                label=""
+                                                checked={option.checked}
+                                                onChange={(e) =>
+                                                    option.onChange ? option.onChange(e.target.checked) : null
+                                                }
+                                                disabled={!option.isAvailable || option.isDisabled}
+                                            />
+                                        </span>
+                                    </StructuredPopover>
+                                ) : (
+                                    <Switch
+                                        label=""
+                                        checked={option.checked}
+                                        onChange={(e) => (option.onChange ? option.onChange(e.target.checked) : null)}
+                                        disabled={!option.isAvailable || option.isDisabled}
+                                    />
+                                )}
+                            </FeatureOptionRow>
+                            {index !== options.length - 1 && <Divider />}
+                        </>
+                    ))}
+                </Card>
+                {settings.map((option) => (
                     <>
-                        <FeatureOptionRow key={option.key}>
+                        <SettingsOptionRow key={option.key}>
                             <span>
                                 <OptionTitle>
-                                    <span>{option.title}</span>
-                                    {!option.isAvailable && <Pill color="primary" size="sm" label={t('onlyOnCloud')} />}
+                                    <Text weight="semiBold" color="textSecondary">
+                                        {option.title}
+                                    </Text>
+                                    <Pill color="primary" size="sm" label={t('cloudLabel')} />
                                 </OptionTitle>
-                                <div>
-                                    <DescriptionText>{option.description}</DescriptionText>
-                                </div>
                             </span>
-                            {option.disabledMessage ? (
-                                <StructuredPopover
-                                    title={option.disabledMessage}
-                                    placement="top"
-                                    showArrow
-                                    mouseEnterDelay={0.1}
-                                    mouseLeaveDelay={0.1}
-                                >
-                                    <span style={{ cursor: 'default' }}>
-                                        <Switch
-                                            label=""
-                                            checked={option.checked}
-                                            onChange={(e) =>
-                                                option.onChange ? option.onChange(e.target.checked) : null
-                                            }
-                                            disabled={!option.isAvailable || option.isDisabled}
-                                        />
-                                    </span>
-                                </StructuredPopover>
-                            ) : (
-                                <Switch
-                                    label=""
-                                    checked={option.checked}
-                                    onChange={(e) => (option.onChange ? option.onChange(e.target.checked) : null)}
-                                    disabled={!option.isAvailable || option.isDisabled}
-                                />
-                            )}
-                        </FeatureOptionRow>
-                        {index !== options.length - 1 && <StyledDivider />}
+                            <StructuredPopover
+                                title={option.isAvailable ? '' : t('onlyOnCloud')}
+                                placement="left"
+                                showArrow
+                                mouseEnterDelay={0.1}
+                                mouseLeaveDelay={0.1}
+                            >
+                                <span>
+                                    <Button onClick={option.onClick} disabled={!option.isAvailable}>
+                                        {option.buttonText}
+                                    </Button>
+                                </span>
+                            </StructuredPopover>
+                        </SettingsOptionRow>
                     </>
                 ))}
-            </StyledCard>
-            {settings.map((option) => (
-                <>
-                    <SettingsOptionRow key={option.key}>
-                        <span>
-                            <OptionTitle>
-                                <span>{option.title}</span>
-                                <Pill color="primary" size="sm" label={t('cloudLabel')} />
-                            </OptionTitle>
-                        </span>
-                        <StructuredPopover
-                            title={option.isAvailable ? '' : t('onlyOnCloud')}
-                            placement="left"
-                            showArrow
-                            mouseEnterDelay={0.1}
-                            mouseLeaveDelay={0.1}
-                        >
-                            <span>
-                                <Button onClick={option.onClick} disabled={!option.isAvailable}>
-                                    {option.buttonText}
-                                </Button>
-                            </span>
-                        </StructuredPopover>
-                    </SettingsOptionRow>
-                </>
-            ))}
-        </StyledCard>
+            </Card>
+        </CardSpacer>
     );
 };

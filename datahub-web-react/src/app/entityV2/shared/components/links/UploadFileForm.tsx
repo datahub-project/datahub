@@ -1,5 +1,4 @@
-import { FileDragAndDropArea } from '@components';
-import { Form } from 'antd';
+import { FileDragAndDropArea, Form } from '@components';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -37,7 +36,7 @@ export function UploadFileForm({ initialValues, fontSize: _fontSize }: Props) {
     const [isFileUploading, setIsFileUploading] = useState<boolean>(false);
     const [fileName, setFileName] = useState<string>(getFileNameFromUrl(initialValues?.fileUrl ?? '') ?? '');
 
-    const form = Form.useFormInstance<LinkFormData>();
+    const form = Form.useFormInstance();
     const variant = Form.useWatch('variant', form);
     const label = Form.useWatch('label', form);
     const fileUrl = Form.useWatch('fileUrl', form);
@@ -88,7 +87,7 @@ export function UploadFileForm({ initialValues, fontSize: _fontSize }: Props) {
     return (
         <FileWrapper>
             <Form.Item
-                data-testid="link-form-modal-file-url"
+                dataTestId="link-form-modal-file-url"
                 name="fileUrl"
                 initialValue={initialValues?.fileUrl}
                 rules={[

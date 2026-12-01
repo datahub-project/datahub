@@ -23,7 +23,7 @@ export class SchemaScalePage extends BasePage {
   readonly tableContainer: Locator;
   /** The table's scroll container: the element that actually scrolls and that the virtualiser watches. */
   readonly scrollBody: Locator;
-  /** antd pagination controls; the schema table is virtualised and must never show them. */
+  /** Pagination controls; the schema table is virtualised and must never show them. */
   readonly paginationControls: Locator;
   readonly fieldDrawer: Locator;
   readonly metadataErrorBanner: Locator;
@@ -107,7 +107,7 @@ export class SchemaScalePage extends BasePage {
   /** Properties are grouped by namespace and collapsed; expand one group by its name. */
   async expandDrawerPropertyGroup(namespace: string, timeout: number): Promise<void> {
     this.logger?.step('expandDrawerPropertyGroup', { namespace });
-    // The Properties table is the alchemy Table; group rows expand via its tree caret button.
+    // The alchemy Table's tree caret, labelled by its aria-label.
     await this.fieldDrawer
       .getByRole('row', { name: new RegExp(`\\b${namespace} \\(\\d+\\)`) })
       .getByRole('button', { name: 'Expand row' })

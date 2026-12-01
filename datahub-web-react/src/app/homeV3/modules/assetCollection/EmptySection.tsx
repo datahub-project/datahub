@@ -1,4 +1,4 @@
-import { Text } from '@components';
+import { EmptyState } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -8,7 +8,7 @@ const EmptySection = () => {
     const { t } = useTranslation('modules');
     return (
         <EmptyContainer>
-            <Text>{t('assetCollection.noAssetsFound')}</Text>
+            <EmptyState size="sm" title={t('assetCollection.noAssetsFound')} />
         </EmptyContainer>
     );
 };

@@ -92,6 +92,7 @@ export const PropertiesTab = ({ renderType = TabRenderType.DEFAULT, properties }
         {
             title: tc('value'),
             key: 'value',
+            ellipsis: true,
             render: (propertyRow) => (
                 <ValuesColumn
                     propertyRow={propertyRow}

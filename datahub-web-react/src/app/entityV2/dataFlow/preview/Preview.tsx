@@ -1,4 +1,4 @@
-import { Typography } from 'antd';
+import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -22,8 +22,8 @@ import {
     SubTypes,
 } from '@types';
 
-const StatText = styled(Typography.Text)`
-    color: ${(props) => props.theme.colors.textSecondary};
+const StatText = styled(Text).attrs({ type: 'span', size: 'inherit', color: 'textSecondary' })`
+    line-height: inherit;
 `;
 
 export const Preview = ({

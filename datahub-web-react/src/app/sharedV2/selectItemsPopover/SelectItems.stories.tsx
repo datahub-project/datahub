@@ -1,6 +1,6 @@
 import { MockedProvider } from '@apollo/client/testing';
+import { Button } from '@components';
 import { Meta, StoryObj } from '@storybook/react';
-import { Button } from 'antd';
 import React from 'react';
 
 import { SelectItemPopover, SelectItemPopoverProps } from '@app/sharedV2/selectItemsPopover/SelectItemPopover';

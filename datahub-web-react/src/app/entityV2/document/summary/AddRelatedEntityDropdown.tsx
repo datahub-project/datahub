@@ -15,27 +15,6 @@ const ActionsContainer = styled.div`
     justify-content: flex-end;
 `;
 
-const AddButton = styled(Button)`
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    margin: 0;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: ${(props) => props.theme.colors.textTertiary};
-    cursor: pointer;
-    transition: all 0.2s ease;
-
-    svg {
-        width: 20px;
-        height: 20px;
-    }
-`;
-
 interface AddRelatedEntityDropdownProps {
     entityTypes: EntityType[];
     existingUrns: Set<string>;
@@ -106,8 +85,10 @@ export const AddRelatedEntityDropdown: React.FC<AddRelatedEntityDropdownProps> =
 
     const triggerButton = (
         <Tooltip title={t('document.linkRelatedTooltip')} placement="bottom">
-            <AddButton
+            <Button
                 variant="text"
+                color="gray"
+                size="sm"
                 isCircle
                 icon={{ icon: Plus }}
                 aria-label={t('document.addRelatedEntity')}

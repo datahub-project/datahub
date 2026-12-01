@@ -1,8 +1,10 @@
-import { Tooltip } from '@components';
+import { Pill, Tooltip } from '@components';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import styled, { useTheme } from 'styled-components';
+
+import { ColorOptions } from '@components/theme/config';
 
 import { EntityTabPath } from '@app/entityV2/shared/constants';
 import { getAssertionSummaryCardHeaderByStatus } from '@app/entityV2/shared/tabs/Dataset/Validations/AssertionList/AcrylAssertionListConstants';
@@ -12,14 +14,12 @@ import { useEntityData } from '@src/app/entityV2/shared/EntityContext';
 import { useEntityRegistry } from '@src/app/useEntityRegistry';
 import { EntityType } from '@src/types.generated';
 
-const StyledSummaryLabel = styled.div<{ background: string; color: string }>`
-    background: ${({ background }) => background};
-    color: ${({ color }) => color};
-    font-weight: bold;
-    padding: 4px 12px;
-    border-radius: 16px;
-    font-size: 12px;
-`;
+const STATUS_PILL_COLORS: Record<string, ColorOptions> = {
+    passing: 'green',
+    failing: 'red',
+    erroring: 'yellow',
+    initializing: 'blue',
+};
 
 const SummaryContainer = styled.div`
     display: flex;
@@ -83,9 +83,11 @@ export const AcrylAssertionSummarySection: React.FC<SummarySectionProps> = ({ gr
                     >
                         <SummaryContainer>
                             <Link to={url} onClick={(event) => event.stopPropagation()}>
-                                <StyledSummaryLabel background={status.backgroundColor} color={status.color}>
-                                    {group.summary[key]} {status.text}
-                                </StyledSummaryLabel>{' '}
+                                <Pill
+                                    label={`${group.summary[key]} ${status.text}`}
+                                    variant="filled"
+                                    color={STATUS_PILL_COLORS[key] ?? 'gray'}
+                                />{' '}
                             </Link>
                         </SummaryContainer>
                     </Tooltip>

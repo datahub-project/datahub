@@ -1,16 +1,20 @@
-import { Tooltip } from '@components';
-import { Image, Typography } from 'antd';
+import { Text, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { LinkWrapper } from '@app/sharedV2/LinkWrapper';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { DataPlatform, EntityType } from '@types';
 
 const PlatformContainer = styled.div<{ noRightMargin?: boolean }>`
     margin-right: ${(props) => (props.noRightMargin ? '0px' : '8px')};
+`;
+
+const PlatformName = styled(Text)`
+    word-break: break-word;
 `;
 
 type Props = {
@@ -22,26 +26,21 @@ type Props = {
 export const AssertionPlatformAvatar = ({ platform, externalUrl, noRightMargin }: Props) => {
     const { t } = useTranslation('entity.profile.validations');
     const entityRegistry = useEntityRegistry();
+    const platformName = entityRegistry.getDisplayName(EntityType.DataPlatform, platform);
     return (
         <Tooltip
             title={t('profile.runByPlatform', {
-                platformName: entityRegistry.getDisplayName(EntityType.DataPlatform, platform),
+                platformName,
             })}
         >
             <PlatformContainer noRightMargin={noRightMargin}>
                 <LinkWrapper to={externalUrl} target="_blank" onClick={(e) => e.stopPropagation()}>
                     {(platform.properties?.logoUrl && (
-                        <Image
-                            preview={false}
-                            height={24}
-                            width={24}
-                            src={platform.properties?.logoUrl}
-                            style={{ objectFit: 'fill', borderRadius: 12 }}
-                        />
+                        <PlatformIcon platform={platform} size={16} alt={platformName} />
                     )) || (
-                        <Typography.Text>
-                            {entityRegistry.getDisplayName(EntityType.DataPlatform, platform)}
-                        </Typography.Text>
+                        <PlatformName type="span" color="text" size="inherit">
+                            {platformName}
+                        </PlatformName>
                     )}
                 </LinkWrapper>
             </PlatformContainer>

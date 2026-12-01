@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -32,14 +33,9 @@ const ActionsWrapper = styled.div`
     padding: 8px 0px;
 `;
 
-const Title = styled.div`
+const Title = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold' })`
     flex: 1;
-    font-size: 16px;
-    font-weight: 600;
     margin-right: 16px;
-    . * {
-        text-overflow: ellipsis;
-    }
 `;
 
 type Props = {

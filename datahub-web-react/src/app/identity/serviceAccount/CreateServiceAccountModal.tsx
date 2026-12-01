@@ -22,14 +22,6 @@ const FormGroup = styled.div`
     gap: 8px;
 `;
 
-const FormLabel = styled(Text)`
-    color: ${(props) => props.theme.colors.text};
-`;
-
-const FormDescription = styled(Text)`
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
 type Props = {
     visible: boolean;
     onClose: () => void;
@@ -152,10 +144,12 @@ export default function CreateServiceAccountModal({ visible, onClose, onCreateSe
         >
             <FormContainer>
                 <FormGroup>
-                    <FormLabel size="md" weight="semiBold">
+                    <Text color="text" size="md" weight="semiBold">
                         {t('serviceAccounts.createModal.name.label')}
-                    </FormLabel>
-                    <FormDescription size="sm">{t('serviceAccounts.createModal.name.description')}</FormDescription>
+                    </Text>
+                    <Text color="textSecondary" size="sm">
+                        {t('serviceAccounts.createModal.name.description')}
+                    </Text>
                     <Input
                         value={displayName}
                         setValue={setDisplayName}
@@ -166,12 +160,12 @@ export default function CreateServiceAccountModal({ visible, onClose, onCreateSe
                     />
                 </FormGroup>
                 <FormGroup>
-                    <FormLabel size="md" weight="semiBold">
+                    <Text color="text" size="md" weight="semiBold">
                         {t('serviceAccounts.createModal.description.label')}
-                    </FormLabel>
-                    <FormDescription size="sm">
+                    </Text>
+                    <Text color="textSecondary" size="sm">
                         {t('serviceAccounts.createModal.description.description')}
-                    </FormDescription>
+                    </Text>
                     <TextArea
                         value={description}
                         onChange={(e) => setDescription(e.target.value)}

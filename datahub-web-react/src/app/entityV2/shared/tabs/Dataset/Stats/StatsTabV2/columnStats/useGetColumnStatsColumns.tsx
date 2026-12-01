@@ -1,4 +1,4 @@
-import { Typography } from 'antd';
+import { OverflowText } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -10,8 +10,9 @@ import { Button } from '@src/alchemy-components';
 import { AlignmentOptions } from '@src/alchemy-components/theme/config';
 import { capitalizeFirstLetter } from '@src/app/sharedV2/textUtil';
 
-const ColumnName = styled(Typography.Text)`
-    color: ${(props) => props.theme.colors.text};
+// OverflowText only truncates single-line content.
+const ColumnName = styled(OverflowText)`
+    white-space: nowrap;
 `;
 
 const ViewButton = styled.div`
@@ -73,7 +74,7 @@ export const useGetColumnStatsColumns = ({ tableData, searchQuery, setExpandedDr
             title: t('columnStatsTable.columnHeader'),
             key: 'column',
             render: (record) => (
-                <ColumnName ellipsis={{ tooltip: record.column }}>
+                <ColumnName tooltip={record.column}>
                     <Highlight search={searchQuery}>{record.column}</Highlight>
                 </ColumnName>
             ),

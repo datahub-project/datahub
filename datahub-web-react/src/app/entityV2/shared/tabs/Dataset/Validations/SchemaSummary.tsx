@@ -1,21 +1,13 @@
+import { Icon, Table, Text } from '@components';
 import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
-import { Table } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { SchemaMetadata } from '@types';
+import { SchemaField, SchemaMetadata } from '@types';
 
-const TitleText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
+const TitleText = styled(Text)`
     margin-bottom: 20px;
-    letter-spacing; 4px;
-
-`;
-
-const ColumnHeader = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    letter-spacing; 4px;
 `;
 
 const Container = styled.div`
@@ -29,10 +21,8 @@ const SummaryContainer = styled.div`
     align-items: center;
 `;
 
-const StyledTable = styled(Table)`
+const TableWrapper = styled.div`
     width: 100%;
-    border-radius: 8px;
-    box-shadow: ${(props) => props.theme.colors.shadowXs};
     height: 100%;
 `;
 
@@ -44,16 +34,27 @@ export const SchemaSummary = ({ schema }: Props) => {
     const { t } = useTranslation('entity.profile.validations');
     const columns = [
         {
-            title: () => <ColumnHeader>{t('schemaSummary.nameColumn')}</ColumnHeader>,
-            render: (field) => <>{field.fieldPath}</>,
+            key: 'name',
+            title: (
+                <Text type="span" color="textSecondary">
+                    {t('schemaSummary.nameColumn')}
+                </Text>
+            ),
+            render: (field: SchemaField) => <>{field.fieldPath}</>,
         },
         {
-            title: () => <ColumnHeader>{t('schemaSummary.typeColumn')}</ColumnHeader>,
-            render: (field) => <>{field.nativeDataType}</>,
+            key: 'type',
+            title: (
+                <Text type="span" color="textSecondary">
+                    {t('schemaSummary.typeColumn')}
+                </Text>
+            ),
+            render: (field: SchemaField) => <>{field.nativeDataType}</>,
         },
         {
-            title: () => <DotsThreeVertical />,
-            render: (_) => undefined,
+            key: 'actions',
+            title: <Icon icon={DotsThreeVertical} size="md" />,
+            render: () => undefined,
         },
     ];
 
@@ -64,9 +65,13 @@ export const SchemaSummary = ({ schema }: Props) => {
 
     return (
         <Container>
-            <TitleText>{t('schemaSummary.schemaTitle')}</TitleText>
+            <TitleText type="div" color="textTertiary">
+                {t('schemaSummary.schemaTitle')}
+            </TitleText>
             <SummaryContainer>
-                <StyledTable pagination={false} columns={columns} dataSource={data} />
+                <TableWrapper>
+                    <Table columns={columns} data={data} rowKey="key" />
+                </TableWrapper>
             </SummaryContainer>
         </Container>
     );

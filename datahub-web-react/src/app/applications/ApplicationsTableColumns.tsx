@@ -1,4 +1,4 @@
-import { Button, Menu } from '@components';
+import { Button, Menu, Text } from '@components';
 import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import { DotsThreeVertical } from '@phosphor-icons/react/dist/csr/DotsThreeVertical';
 import { Eye } from '@phosphor-icons/react/dist/csr/Eye';
@@ -16,10 +16,7 @@ import Highlight from '@app/sharedV2/text/Highlight';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { EntityType, Ownership } from '@src/types.generated';
 
-const ApplicationName = styled.div`
-    font-size: 14px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
+const ApplicationName = styled(Text).attrs({ type: 'div', weight: 'semiBold', color: 'text' })`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -29,12 +26,8 @@ const ApplicationName = styled.div`
     }
 `;
 
-const ApplicationDescription = styled.div`
-    font-size: 14px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
+const ApplicationDescription = styled(Text).attrs({ type: 'div', color: 'textSecondary' })`
     white-space: normal;
-    line-height: 1.4;
 `;
 
 const ColumnContainer = styled.div`

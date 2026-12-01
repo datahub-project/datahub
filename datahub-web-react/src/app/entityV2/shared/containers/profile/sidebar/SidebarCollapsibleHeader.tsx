@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React, { useContext } from 'react';
 import styled from 'styled-components';
 
@@ -26,19 +27,10 @@ const Title = styled.div`
     width: 100%;
 `;
 
-const TabTitle = styled.span`
-    font-size: 14px;
-    font-weight: 800;
-    line-height: 20px;
-    color: ${(props) => props.theme.colors.text};
-`;
+const TabTitle = styled(Text).attrs({ type: 'span', size: 'md', weight: 'bold', color: 'text', lineHeight: 'sm' })``;
 
 // eslint-disable-next-line @typescript-eslint/naming-convention
-const _TitleDescription = styled.span`
-    font-size: 12px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
+const _TitleDescription = styled(Text).attrs({ type: 'span', size: 'sm', weight: 'normal', color: 'textSecondary' })``;
 
 const Top = styled.div`
     display: flex;

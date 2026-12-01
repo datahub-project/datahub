@@ -1,21 +1,13 @@
+import { Link } from '@components';
 import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
-import { Button } from 'antd';
 import React, { ReactNode } from 'react';
 import styled from 'styled-components/macro';
 
-const UrlButtonContainer = styled.span`
-    font-size: 12px;
-`;
-
-const StyledButton = styled(Button)`
-    > :hover {
-        text-decoration: underline;
-    }
-    &&& {
-        padding-bottom: 0px;
-    }
-    padding-left: 12px;
-    padding-right: 12px;
+const StyledLink = styled(Link)`
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 12px 0 12px;
 `;
 
 interface Props {
@@ -28,10 +20,10 @@ const NOOP = () => {};
 
 export default function UrlButton({ href, children, onClick = NOOP }: Props) {
     return (
-        <UrlButtonContainer>
-            <StyledButton type="link" href={href} target="_blank" rel="noreferrer noopener" onClick={onClick}>
+        <span>
+            <StyledLink href={href} target="_blank" rel="noreferrer noopener" onClick={onClick}>
                 {children} <ArrowRight style={{ fontSize: 12 }} />
-            </StyledButton>
-        </UrlButtonContainer>
+            </StyledLink>
+        </span>
     );
 }

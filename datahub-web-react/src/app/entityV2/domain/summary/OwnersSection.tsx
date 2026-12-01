@@ -1,5 +1,5 @@
+import { Text } from '@components';
 import { User } from '@phosphor-icons/react/dist/csr/User';
-import { Typography } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -10,12 +10,6 @@ import { getOwnershipTypeName } from '@app/entityV2/shared/containers/profile/si
 import { SummaryTabHeaderTitle } from '@app/entityV2/shared/summary/HeaderComponents';
 
 import { Owner, OwnershipTypeEntity } from '@types';
-
-const OwnershipTypeNameText = styled(Typography.Text)`
-    font-weight: 500;
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
 
 const OwnersContainer = styled.div`
     display: flex;
@@ -75,7 +69,9 @@ const OwnersSection = () => {
                     const owners = ownersByTypeMap.get(ownershipTypeName) as Owner[];
                     return (
                         <OwnershipContainer>
-                            <OwnershipTypeNameText>{ownershipTypeName}</OwnershipTypeNameText>
+                            <Text type="span" size="sm" weight="medium" color="textSecondary">
+                                {ownershipTypeName}
+                            </Text>
                             <OwnersContainer>
                                 {owners.map((owner) => (
                                     <OwnerDetail owner={owner} />

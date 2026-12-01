@@ -1,9 +1,8 @@
-import { Icon, Tooltip } from '@components';
+import { Divider, Icon, Tooltip } from '@components';
 import { Phone } from '@phosphor-icons/react/dist/csr/Phone';
 import { SlackLogo } from '@phosphor-icons/react/dist/csr/SlackLogo';
 import { UserCircle } from '@phosphor-icons/react/dist/csr/UserCircle';
 import { UsersThree } from '@phosphor-icons/react/dist/csr/UsersThree';
-import { Divider } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';

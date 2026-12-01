@@ -66,11 +66,6 @@ const HandleCell = styled.div`
 
 const DragButton = styled(Button)<{ $isDragging: boolean }>`
     cursor: ${(props) => (props.$isDragging ? 'grabbing' : 'grab')};
-    color: ${(props) => props.theme.colors.textTertiary};
-
-    &:hover {
-        color: ${(props) => props.theme.colors.text};
-    }
 `;
 
 const ValueCell = styled.div`
@@ -124,6 +119,7 @@ const SortableAllowedValue = ({ id, isDisabled, dragLabel, valueInput, descripti
                         {...listeners}
                         aria-label={dragLabel}
                         variant="text"
+                        color="gray"
                         isCircle
                         icon={{ icon: DotsSixVertical, size: 'lg' }}
                         $isDragging={isDragging}

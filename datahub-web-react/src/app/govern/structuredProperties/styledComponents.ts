@@ -53,12 +53,8 @@ const truncatedTextStyles = `
     white-space: nowrap;
 `;
 
-export const PropName = styled(Text)`
+export const PropName = styled(Text).attrs({ size: 'md', weight: 'semiBold', color: 'text' })`
     ${truncatedTextStyles}
-    font-size: 14px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
-    line-height: normal;
 
     :hover {
         cursor: pointer;
@@ -66,12 +62,8 @@ export const PropName = styled(Text)`
     }
 `;
 
-export const PropDescription = styled(Text)`
+export const PropDescription = styled(Text).attrs({ size: 'md', color: 'textSecondary' })`
     ${truncatedTextStyles}
-    font-size: 14px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
-    line-height: normal;
 `;
 
 export const NameColumn = styled.div`
@@ -168,15 +160,11 @@ export const AllowedValuesSection = styled.div`
 
 // A repeating list has no single input to hang a native label on, and the list starts empty, so
 // the section owns its label. Mirrors the Alchemy Input label so it matches the fields around it.
-export const AllowedValuesLabel = styled.div`
-    color: ${(props) => props.theme.colors.text};
+export const AllowedValuesLabel = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold', color: 'text' })`
     display: flex;
     align-items: center;
     gap: 4px;
     margin-bottom: 4px;
-    font-family: ${typography.fonts.body};
-    font-size: ${typography.fontSizes.sm};
-    font-weight: ${typography.fontWeights.bold};
 `;
 
 export const AllowedValuesRequired = styled.span`
@@ -204,10 +192,8 @@ export const FormContainer = styled.div`
     gap: 24px;
 `;
 
-export const FieldError = styled.div`
+export const FieldError = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textError' })`
     margin-top: 4px;
-    font-size: ${typography.fontSizes.sm};
-    color: ${(props) => props.theme.colors.textError};
 `;
 
 export const EmptyContainer = styled.div`

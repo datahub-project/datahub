@@ -32,7 +32,7 @@ export default function FieldTerms({ expandedField, editableSchemaMetadata }: Pr
                 title={t('fieldTerms.sectionTitle')}
                 content={termRenderer(expandedField.globalTags as GlobalTags, expandedField)}
             />
-            <StyledDivider dashed />
+            <StyledDivider />
         </>
     );
 }

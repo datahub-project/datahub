@@ -1,4 +1,4 @@
-import { Avatar, Tooltip, toast } from '@components';
+import { Avatar, Button, Tooltip, toast } from '@components';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import React, { useRef, useState } from 'react';
@@ -36,21 +36,6 @@ const Container = styled.div`
     align-items: center;
     gap: 4px;
     cursor: pointer;
-`;
-
-const AddButton = styled.div`
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    height: 24px;
-    width: 24px;
-    color: ${(props) => props.theme.colors.icon};
-    border-radius: 100px;
-    transition: all 0.2s;
-    &:hover {
-        color: ${(props) => props.theme.colors.text};
-        background-color: ${(props) => props.theme.colors.bgSurface};
-    }
 `;
 
 type Props = {
@@ -192,7 +177,14 @@ export const AcrylAssertionOwnerColumn = ({ record, refetch }: Props) => {
             <Container onClick={handleContainerClick}>
                 {ownerAvatars}
                 <Tooltip title={t('builder.details.ownersTooltip')}>
-                    <AddButton>{owners.length > 0 ? <PencilSimple /> : <Plus />}</AddButton>
+                    <Button
+                        variant="text"
+                        color="gray"
+                        size="sm"
+                        isCircle
+                        type="button"
+                        icon={{ icon: owners.length > 0 ? PencilSimple : Plus }}
+                    />
                 </Tooltip>
             </Container>
         </SelectItemPopover>

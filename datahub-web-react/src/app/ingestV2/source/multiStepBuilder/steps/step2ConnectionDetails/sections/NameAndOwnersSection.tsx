@@ -1,6 +1,4 @@
-import { Input, spacing } from '@components';
-import { Form } from 'antd';
-import useFormInstance from 'antd/es/form/hooks/useFormInstance';
+import { Form, Input, spacing } from '@components';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -43,7 +41,7 @@ export function NameAndOwnersSection({
     const { t } = useTranslation('ingestion.sourceBuilder');
     const me = useUserContext();
 
-    const form = useFormInstance<FormData>();
+    const [form] = Form.useForm();
     const [hasInitializedOwners, setHasInitializedOwners] = useState(false);
 
     const existingOwners = useMemo(() => source?.ownership?.owners || [], [source]);
@@ -81,7 +79,7 @@ export function NameAndOwnersSection({
     const areOwnersReady = hasInitializedOwners || !!ownerUrns?.length;
 
     return (
-        <Form form={form} layout="vertical" onValuesChange={(_, values) => onValuesChange(values)}>
+        <Form form={form} layout="vertical" onValuesChange={(_, values) => onValuesChange(values as FormData)}>
             <Container>
                 <CustomLabelFormItem
                     label={t('multiStep.connection.sourceName.label')}

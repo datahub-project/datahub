@@ -1,13 +1,8 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
 
 import { formatNumber } from '@app/sharedV2/formatNumber';
-
-const Container = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 12px;
-`;
 
 interface Props {
     queryCountLast30Days?: number | null;
@@ -16,12 +11,12 @@ interface Props {
 const QueryStat = ({ queryCountLast30Days }: Props) => {
     const { t } = useTranslation('entity.preview');
     return (
-        <Container>
+        <Text type="div" size="sm" color="textTertiary">
             {t('queriesCount', {
                 count: queryCountLast30Days ?? 0,
                 formattedCount: formatNumber(queryCountLast30Days),
             })}
-        </Container>
+        </Text>
     );
 };
 

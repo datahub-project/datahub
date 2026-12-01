@@ -1,3 +1,4 @@
+import { Button, Text } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import React from 'react';
@@ -22,34 +23,7 @@ const HeaderWrapper = styled.div`
     bottom: 0px;
 `;
 
-const StyledIcon = styled.div`
-    font-size: 12px;
-    padding: 0;
-    height: 26px;
-    width: 26px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: transparent;
-    border: none;
-
-    &&:hover {
-        cursor: pointer;
-        stroke: ${(props) => props.theme.colors.textSecondary};
-        stroke-width: 1px;
-    }
-
-    svg {
-        height: 20px;
-        width: 20px;
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
-`;
-
-const FieldIndexText = styled.span`
-    font-size: 12px;
-    font-weight: 800;
-    color: ${(props) => props.theme.colors.text};
+const FieldIndexText = styled(Text)`
     margin: 0 8px;
 `;
 
@@ -76,19 +50,15 @@ export default function DrawerFooter({
     return (
         <HeaderWrapper>
             <ButtonsWrapper>
-                <StyledIcon onClick={selectPreviousField}>
-                    <CaretUp />
-                </StyledIcon>
-                <FieldIndexText>
+                <Button variant="text" color="gray" isCircle icon={{ icon: CaretUp }} onClick={selectPreviousField} />
+                <FieldIndexText type="span" size="sm" weight="bold" color="text">
                     {t('fieldDrawer.fieldNavigation', {
                         count: displayedRows.length,
                         current: expandedFieldIndex + 1,
                         total: displayedRows.length,
                     })}
                 </FieldIndexText>
-                <StyledIcon onClick={selectNextField}>
-                    <CaretDown />
-                </StyledIcon>
+                <Button variant="text" color="gray" isCircle icon={{ icon: CaretDown }} onClick={selectNextField} />
             </ButtonsWrapper>
         </HeaderWrapper>
     );

@@ -1,7 +1,6 @@
-import { Skeleton } from 'antd';
+import { Skeleton, SkeletonButtonProps } from '@components';
 import React, { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
 
 import analytics, { EventType, HomePageModule } from '@app/analytics';
 import { useUserContext } from '@app/context/useUserContext';
@@ -14,12 +13,7 @@ import { HOME_PAGE_PLATFORMS_ID } from '@app/onboarding/config/HomePageOnboardin
 import { useUpdateEducationStepsAllowList } from '@app/onboarding/useUpdateEducationStepsAllowList';
 import { Carousel } from '@app/sharedV2/carousel/Carousel';
 
-const SkeletonCard = styled(Skeleton.Button)<{ width: string }>`
-    &&& {
-        height: 83px;
-        width: 180px;
-    }
-`;
+const SkeletonCard = (props: SkeletonButtonProps) => <Skeleton.Button {...props} width={180} height={83} />;
 
 export const Platforms = () => {
     const { t } = useTranslation('home.v2');

@@ -4,6 +4,8 @@ import styled, { CSSObject } from 'styled-components';
 
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import GlossaryEntityIcon from '@app/glossaryV2/GlossaryEntityIcon';
+import GlossaryTermPill from '@app/glossaryV2/GlossaryTermPill';
+import { getGlossaryTermColor, useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
 import { HoverEntityTooltip } from '@app/recommendations/renderer/component/HoverEntityTooltip';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { IconStyleType } from '@src/app/entityV2/Entity';
@@ -24,8 +26,6 @@ const Container = styled.div<{ showHover: boolean; entity: GenericEntityProperti
     border-radius: 8px;
     cursor: pointer;
     width: ${(props) => props.entity.type === EntityType.GlossaryTerm && 'fit-content'};
-    border: ${(props) =>
-        props.entity.type === EntityType.GlossaryTerm ? `1px solid ${props.theme.colors.border}` : 'none'};
 
     :hover {
         ${(props) => props.showHover && `background-color: ${props.theme.colors.bgHover};`}
@@ -58,14 +58,13 @@ const LinkButton = styled(Link)<{ $includePadding: boolean }>`
     }
 `;
 
-const DisplayNameText = styled.span<{ entity: GenericEntityProperties }>`
+const DisplayNameText = styled.span`
     color: ${(props) => props.theme.colors.textSecondary};
     font-family: Mulish;
     font-size: 12px;
     font-style: normal;
     font-weight: 600;
     line-height: normal;
-    padding: ${(props) => props.entity.type === EntityType.GlossaryTerm && '8px 10px 8px 0px'};
 
     overflow: hidden;
     text-overflow: ellipsis;
@@ -99,6 +98,7 @@ export const EntityLink = ({
 }: Props) => {
     const entityRegistry = useEntityRegistry();
     const linkProps = useEmbeddedProfileLinkProps();
+    const generateGlossaryColor = useGenerateGlossaryColorFromPalette();
 
     if (!entity?.urn || !entity.type) return null;
 
@@ -146,10 +146,18 @@ export const EntityLink = ({
                             onClick={onClick}
                             {...linkProps}
                         >
-                            {getPlatformIcon(entity)}
-                            <DisplayNameText entity={entity} style={{ ...displayTextStyle }}>
-                                {displayName}
-                            </DisplayNameText>
+                            {entity.type === EntityType.GlossaryTerm ? (
+                                <GlossaryTermPill
+                                    name={displayName}
+                                    color={getGlossaryTermColor(entity as GlossaryTerm, generateGlossaryColor)}
+                                    clickable
+                                />
+                            ) : (
+                                <>
+                                    {getPlatformIcon(entity)}
+                                    <DisplayNameText style={{ ...displayTextStyle }}>{displayName}</DisplayNameText>
+                                </>
+                            )}
                         </LinkButton>
                     </HoverEntityTooltip>
                     {entity?.deprecation?.deprecated && showDeprecatedIcon ? (

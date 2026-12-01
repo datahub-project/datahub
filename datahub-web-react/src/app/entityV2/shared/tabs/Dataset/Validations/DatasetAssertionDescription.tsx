@@ -1,5 +1,4 @@
-import { Popover } from '@components';
-import { Button, Typography } from 'antd';
+import { Button, OverflowText, Popover, Text } from '@components';
 import React, { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -20,9 +19,14 @@ import {
     StringMapEntry,
 } from '@types';
 
+// inline-flex keeps the click target to the label, as antd's inline-block Button did
 const ViewLogicButton = styled(Button)`
-    padding: 0px;
+    display: inline-flex;
     margin: 0px;
+`;
+
+const BoldText = styled(Text).attrs({ type: 'span', weight: 'semiBold', color: 'text', size: 'inherit' })`
+    word-break: break-word;
 `;
 
 const AssertionDetailsContainer = styled.div`
@@ -40,10 +44,14 @@ const TypographyContainer = styled.div`
     word-wrap: break-word;
 `;
 
-const StyledLastRunText = styled(Typography.Text)`
-    font-size: 10px;
+const EllipsisText = styled(OverflowText)`
+    white-space: nowrap;
+`;
+
+const StyledLastRunText = styled(Text).attrs({ type: 'span', color: 'text', size: 'xs' })`
     display: flex;
     align-items: center;
+    word-break: break-word;
 `;
 
 /**
@@ -101,7 +109,7 @@ type OperatorKey =
     | 'fallback';
 
 // Shared <Trans> components map; `bold` matches the <bold> tags in the description translation keys.
-const boldComponents = { bold: <Typography.Text strong /> };
+const boldComponents = { bold: <BoldText /> };
 
 /**
  * Resolves the aggregation portion of the description key, plus the column value(s) it interpolates.
@@ -213,6 +221,11 @@ export const getOperatorKey = (op: AssertionStdOperator | undefined): OperatorKe
 
 const TOOLTIP_MAX_WIDTH = 440;
 
+// The surrounding Popover already shows the details, so the truncated text gets no tooltip of its own.
+function DescriptionText({ ellipsis, children }: { ellipsis?: boolean; children: React.ReactNode }) {
+    return ellipsis ? <EllipsisText showTooltip={false}>{children}</EllipsisText> : <Text type="span">{children}</Text>;
+}
+
 /**
  * A human-readable description of a structured assertion (legacy DATASET or structured CUSTOM).
  *
@@ -241,7 +254,7 @@ export const DatasetAssertionDescription = ({
     const descriptionFragment = (
         <>
             {description || (
-                <Typography.Text ellipsis={ellipsis ? { tooltip: false } : undefined}>
+                <DescriptionText ellipsis={ellipsis}>
                     <Trans
                         t={t}
                         i18nKey={`datasetDescription.${agg.key}.${operatorKey}`}
@@ -256,7 +269,7 @@ export const DatasetAssertionDescription = ({
                         }}
                         components={boldComponents}
                     />
-                </Typography.Text>
+                </DescriptionText>
             )}
         </>
     );
@@ -264,13 +277,13 @@ export const DatasetAssertionDescription = ({
     return (
         <Popover
             overlayStyle={{ maxWidth: TOOLTIP_MAX_WIDTH }}
-            title={<Typography.Text strong>{tc('details')}</Typography.Text>}
+            title={<BoldText>{tc('details')}</BoldText>}
             content={
                 <>
                     <AssertionDetailsContainer>
                         {lastEvaluation?.lastObservedMillis && (
                             <LastRunSection>
-                                <Typography.Text strong>{t('datasetDescription.popover.reported')}</Typography.Text>
+                                <BoldText>{t('datasetDescription.popover.reported')}</BoldText>
                                 <StyledLastRunText>
                                     {lastEvaluation?.lastObservedMillis &&
                                         toReadableLocalDateTimeString(lastEvaluation.lastObservedMillis)}
@@ -279,12 +292,11 @@ export const DatasetAssertionDescription = ({
                         )}
                         <TypographyContainer>
                             <div>
-                                <Typography.Text strong>{t('datasetDescription.popover.type')}</Typography.Text>:{' '}
-                                {nativeType || tc('na')}
+                                <BoldText>{t('datasetDescription.popover.type')}</BoldText>: {nativeType || tc('na')}
                             </div>
                             {nativeParameters?.map((parameter) => (
                                 <div key={parameter.key}>
-                                    <Typography.Text strong>{parameter.key}</Typography.Text>: {parameter.value}
+                                    <BoldText>{parameter.key}</BoldText>: {parameter.value}
                                 </div>
                             ))}
                         </TypographyContainer>
@@ -295,7 +307,7 @@ export const DatasetAssertionDescription = ({
             <div>{descriptionFragment}</div>
             {logic && (
                 <div>
-                    <ViewLogicButton onClick={() => setIsLogicVisible(true)} type="link">
+                    <ViewLogicButton onClick={() => setIsLogicVisible(true)} variant="link">
                         {t('datasetDescription.popover.viewLogic')}
                     </ViewLogicButton>
                 </div>

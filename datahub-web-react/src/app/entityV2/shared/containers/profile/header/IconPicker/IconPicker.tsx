@@ -1,4 +1,4 @@
-import { Input } from '@components';
+import { Input, Text } from '@components';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -75,14 +75,12 @@ const CellContainer = styled.div<{ $color?: string; selected?: boolean }>`
     }
 `;
 
-const StatusState = styled.div`
+const StatusState = styled(Text).attrs({ type: 'div', size: 'md', color: 'textTertiary' })`
     height: 100%;
     min-height: ${GRID_HEIGHT - 16}px;
     display: flex;
     align-items: center;
     justify-content: center;
-    color: ${({ theme }) => theme.colors.textTertiary};
-    font-size: 14px;
 `;
 
 const Cell = ({

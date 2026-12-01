@@ -1,4 +1,4 @@
-import { Pill, SimpleSelect } from '@components';
+import { Pill, SimpleSelect, Text } from '@components';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -16,10 +16,13 @@ import { Entity, EntityType, Tag } from '@types';
 
 export const CREATE_TAG_VALUE = '____reserved____.createTagValue';
 
-const CreateOptionLabel = styled.span`
-    color: ${(props) => props.theme.colors.textBrand};
-    font-weight: 500;
-`;
+const CreateOptionLabel = styled(Text).attrs({
+    type: 'span',
+    size: 'inherit',
+    weight: 'medium',
+    color: 'textBrand',
+    lineHeight: 'normal',
+})``;
 
 // Validation pattern for tag names - no forbidden URN characters
 const isValidTagName = (name: string): boolean => name.length > 0 && !FORBIDDEN_URN_CHARS_REGEX.test(name);

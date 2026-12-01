@@ -1,5 +1,5 @@
+import { Text } from '@components';
 import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
-import { Typography } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { VerticalTimeline, VerticalTimelineElement } from 'react-vertical-timeline-component';
@@ -38,21 +38,6 @@ const TimeLine = styled(VerticalTimeline)`
         top: 0;
         margin-left: 0;
     }
-`;
-
-const DateText = styled(Typography.Text)`
-    font-size: 10px;
-    font-style: normal;
-    font-weight: 500;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
-const Event = styled(Typography.Text)`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: -0.12px;
 `;
 
 export const SchemaTimelineSection = () => {
@@ -110,9 +95,14 @@ export const SchemaTimelineSection = () => {
                     >
                         {entry.title && (
                             <>
-                                <DateText> {entry.time}</DateText>
+                                <Text type="span" size="xs" weight="medium" color="textSecondary" lineHeight="xs">
+                                    {' '}
+                                    {entry.time}
+                                </Text>
                                 <div>
-                                    <Event>{entry.title} </Event>
+                                    <Text type="span" size="sm" weight="medium" color="textSecondary">
+                                        {entry.title}{' '}
+                                    </Text>
                                 </div>
                             </>
                         )}

@@ -105,29 +105,18 @@ const RECOMMENDED_FILTER_NAME_MAP = {
     },
 };
 
+const GroupSummaryContainer = styled.div`
+    display: flex;
+    align-items: center;
+    justify-content: left;
+`;
+
+const GroupSummaryMessage = styled(Text)`
+    margin-left: 8px;
+`;
+
 // Create Group's Summary to name and number of records for each group
 const getGroupNameBySummary = (record) => {
-    const TextContainer = styled.div`
-        display: flex;
-        align-items: center;
-        justify-content: left;
-        font-size: 14px;
-    `;
-
-    const Title = styled(Text)`
-        && {
-            padding-bottom: 0px;
-            margin-bottom: 0px;
-        }
-    `;
-
-    const Message = styled(Text)`
-        && {
-            font-size: 12px;
-            margin-left: 8px;
-        }
-    `;
-
     const newSummary = record.summary;
     const list: string[] = [];
     Object.keys(newSummary).forEach((key) => {
@@ -137,16 +126,16 @@ const getGroupNameBySummary = (record) => {
     });
 
     return (
-        <TextContainer>
-            <Title type="span" weight="bold">
+        <GroupSummaryContainer>
+            <Text type="span" weight="bold">
                 {getStatusGroupDisplayName(record.name)}
-            </Title>
-            <Message type="span" color="textSecondary">
+            </Text>
+            <GroupSummaryMessage type="span" size="sm" color="textSecondary">
                 {i18next.t('entity.profile.validations:assertionList.groupHeaderSummaryListTemplate', {
                     listItems: list,
                 })}
-            </Message>
-        </TextContainer>
+            </GroupSummaryMessage>
+        </GroupSummaryContainer>
     );
 };
 

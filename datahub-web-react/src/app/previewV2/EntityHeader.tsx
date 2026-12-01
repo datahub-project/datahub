@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Pill, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -30,32 +30,18 @@ const StyledLink = styled(Link)`
 `;
 
 const EntityTitle = styled.div<{ $titleSizePx?: number }>`
-    &&& {
-        font-size: ${(props) => props.$titleSizePx || 16}px;
-        font-weight: 500;
-        vertical-align: middle;
-
-        :hover {
-            color: ${(p) => p.theme.colors.textHover};
-        }
-    }
-
+    font-size: ${(props) => props.$titleSizePx || 16}px;
+    font-weight: 500;
+    vertical-align: middle;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-size: 13px;
     color: ${(p) => p.theme.colors.textBrand};
     height: 100%;
-`;
 
-const DegreeText = styled.div`
-    border-radius: 18px;
-    background: ${(props) => props.theme.colors.bgSurface};
-    padding: 3px 5px;
-    font-size: 12px;
-    font-weight: 700;
-    width: fit-content;
-    color: ${(props) => props.theme.colors.textTertiary};
+    :hover {
+        color: ${(p) => p.theme.colors.textHover};
+    }
 `;
 
 interface EntityHeaderProps {
@@ -102,7 +88,7 @@ const EntityHeader: React.FC<EntityHeaderProps> = ({
                         connectionName: connectionName || t('sourceEntityFallback'),
                     })}
                 >
-                    <DegreeText>{getNumberWithOrdinal(degree)}</DegreeText>
+                    <Pill label={getNumberWithOrdinal(degree)} size="sm" color="gray" clickable={false} />
                 </Tooltip>
             )}
             {deprecation?.deprecated && (

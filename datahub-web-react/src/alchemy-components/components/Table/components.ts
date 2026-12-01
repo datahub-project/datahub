@@ -37,10 +37,11 @@ export const TableContainer = styled.div<{
     },
 }));
 
-export const BaseTable = styled.table({
+// `$width` (e.g. 'max-content') lets the table grow wider than its container and scroll horizontally.
+export const BaseTable = styled.table<{ $width?: string }>(({ $width }) => ({
     borderCollapse: 'collapse',
-    width: '100%',
-});
+    width: $width || '100%',
+}));
 
 export const TableHeader = styled.thead(({ theme }) => ({
     backgroundColor: theme.colors.bgSurface,
@@ -305,3 +306,20 @@ export const RowDetailContent = styled.div({
     width: '100%',
     minWidth: 0,
 });
+
+export const HorizontalScrollContainer = styled(TableContainer)({
+    overflowX: 'auto',
+});
+
+export const EllipsisContent = styled.div({
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    minWidth: 0,
+});
+
+export const EmptyStateCell = styled.td(({ theme }) => ({
+    padding: `${spacing.lg} ${spacing.md}`,
+    textAlign: 'center',
+    color: theme.colors.textSecondary,
+}));

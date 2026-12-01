@@ -1,5 +1,4 @@
-import { Pill, Text } from '@components';
-import { Skeleton } from 'antd';
+import { Pill, Skeleton, Text } from '@components';
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -11,13 +10,6 @@ const HeaderContainer = styled.div`
     display: flex;
     flex-direction: row;
     gap: 8px;
-`;
-
-const PillSkeleton = styled(Skeleton.Button)`
-    && .ant-skeleton-button {
-        height: 28px;
-        width: 50px;
-    }
 `;
 
 type TimelineHeaderProps = {
@@ -38,7 +30,7 @@ export default function TimelineHeader({ day, numberOfChanges, loading }: Timeli
                 {formattedDay}
             </Text>
             {loading ? (
-                <PillSkeleton shape="round" active />
+                <Skeleton.Button width={50} height={28} shape="round" active />
             ) : (
                 <Pill
                     label={t('timelineHeader.changesCount', {

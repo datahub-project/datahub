@@ -1,6 +1,6 @@
 import { MockedProvider } from '@apollo/client/testing';
+import { Form } from '@components';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { Form } from 'antd';
 import i18next from 'i18next';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';

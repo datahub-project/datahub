@@ -1,9 +1,11 @@
 import { useApolloClient } from '@apollo/client';
+import { Loader, SimpleSelect, Text, Tooltip } from '@components';
 import { User } from '@phosphor-icons/react/dist/csr/User';
-import { Select, Spin, Tooltip } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
+
+import { SelectOption } from '@components/components/Select/types';
 
 import AssignRoleConfirmation from '@app/identity/user/AssignRoleConfirmation';
 import { mapRoleIcon } from '@app/identity/user/UserUtils';
@@ -25,9 +27,9 @@ type Props = {
     refetch?: () => void;
 };
 
-const RoleSelect = styled(Select)<{ color?: string }>`
-    min-width: 105px;
-    ${(props) => (props.color ? ` color: ${props.color};` : '')}
+const RoleSelectWrapper = styled.span<{ $isNoRole: boolean }>`
+    display: inline-block;
+    ${(props) => (props.$isNoRole ? `color: ${props.theme.colors.textDisabled};` : '')}
 `;
 
 const RoleIcon = styled.span`
@@ -39,15 +41,6 @@ const LoadMoreSentinel = styled.div`
     display: flex;
     justify-content: center;
     padding: 8px;
-`;
-
-const DropdownContainer = styled.div`
-    max-height: 300px;
-    overflow-y: auto;
-
-    .ant-select-item-option:hover {
-        background-color: ${(props) => props.theme.colors.bgHover};
-    }
 `;
 
 export default function SelectRole({
@@ -63,25 +56,25 @@ export default function SelectRole({
 }: Props) {
     const { t } = useTranslation('entity.identity');
     const client = useApolloClient();
-    const theme = useTheme();
     const noRoleText = t('users.noRole');
     const rolesMap: Map<string, DataHubRole> = new Map();
     selectRoleOptions.forEach((role) => {
         rolesMap.set(role.urn, role);
     });
     const allSelectRoleOptions = [{ urn: NO_ROLE_URN, name: noRoleText }, ...selectRoleOptions];
-    const selectOptions = allSelectRoleOptions.map((role) => {
-        return (
-            <Select.Option key={role.urn} value={role.urn}>
-                <Tooltip title={role.urn} placement="right">
-                    <span>
-                        <RoleIcon>{mapRoleIcon(role.name)}</RoleIcon>
-                        {role.name}
-                    </span>
-                </Tooltip>
-            </Select.Option>
-        );
-    });
+    const selectOptions: SelectOption[] = allSelectRoleOptions.map((role) => ({
+        value: role.urn,
+        label: role.name,
+    }));
+
+    const renderOptionText = (option: SelectOption) => (
+        <Tooltip title={option.value} placement="right">
+            <span>
+                <RoleIcon>{mapRoleIcon(option.label)}</RoleIcon>
+                {option.label}
+            </span>
+        </Tooltip>
+    );
 
     const defaultRoleUrn = userRoleUrn || NO_ROLE_URN;
     const [currentRoleUrn, setCurrentRoleUrn] = useState<string>(defaultRoleUrn);
@@ -115,43 +108,42 @@ export default function SelectRole({
         }
     };
 
-    const dropdownRender = (menu: React.ReactNode) => (
-        <DropdownContainer>
-            {menu}
-            {rolesHasMore && (
-                <LoadMoreSentinel ref={rolesObserverRef}>
-                    <Spin size="small" />
-                </LoadMoreSentinel>
-            )}
-        </DropdownContainer>
-    );
+    const renderOptionsFooter = () =>
+        rolesHasMore && (
+            <LoadMoreSentinel ref={rolesObserverRef}>
+                <Loader size="xs" />
+            </LoadMoreSentinel>
+        );
 
     // wait for available roles to load on initial render
     if (!selectRoleOptions.length && !rolesSearchQuery && rolesLoading) return null;
 
     return (
         <>
-            <RoleSelect
-                placeholder={
-                    <>
-                        <User style={{ marginRight: 6, fontSize: 12 }} />
-                        {noRoleText}
-                    </>
-                }
-                value={currentRoleUrn}
-                onChange={(e) => onSelectRole(e as string)}
-                color={currentRoleUrn === NO_ROLE_URN ? theme.colors.textDisabled : undefined}
-                showSearch
-                filterOption={false}
-                searchValue={rolesSearchQuery}
-                onSearch={setRolesSearchQuery}
-                onDropdownVisibleChange={handleDropdownVisibleChange}
-                dropdownRender={dropdownRender}
-                loading={rolesLoading}
-                notFoundContent={rolesLoading ? <Spin size="small" /> : t('users.noRolesFound')}
-            >
-                {selectOptions}
-            </RoleSelect>
+            <RoleSelectWrapper $isNoRole={currentRoleUrn === NO_ROLE_URN}>
+                <SimpleSelect
+                    placeholder={
+                        <>
+                            <User style={{ marginRight: 6, fontSize: 12 }} />
+                            {noRoleText}
+                        </>
+                    }
+                    values={[currentRoleUrn]}
+                    onUpdate={(values) => values[0] && onSelectRole(values[0])}
+                    options={selectOptions}
+                    renderCustomOptionText={renderOptionText}
+                    showSearch
+                    showClear={false}
+                    filterResultsByQuery={false}
+                    onSearchChange={setRolesSearchQuery}
+                    onOpenChange={handleDropdownVisibleChange}
+                    renderOptionsFooter={renderOptionsFooter}
+                    isLoading={rolesLoading && !selectRoleOptions.length}
+                    emptyState={<Text>{t('users.noRolesFound')}</Text>}
+                    width="fit-content"
+                    minWidth="105px"
+                />
+            </RoleSelectWrapper>
             <AssignRoleConfirmation
                 open={isViewingAssignRole}
                 roleToAssign={rolesMap.get(currentRoleUrn)}

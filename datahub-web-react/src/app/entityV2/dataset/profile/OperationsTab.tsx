@@ -30,7 +30,6 @@ import {
 import LoadingSvg from '@images/datahub-logo-color-loading_pendulum.svg?react';
 
 const ExternalUrlLink = styled.a`
-    font-size: 16px;
     color: ${(props) => props.theme.colors.textSecondary};
 `;
 
@@ -40,9 +39,8 @@ const PaginationControlContainer = styled.div`
     text-align: center;
 `;
 
-const LoadingText = styled.div`
+const LoadingText = styled(Text).attrs({ type: 'div', size: 'sm' })`
     margin-top: 18px;
-    font-size: 12px;
 `;
 
 const LoadingContainer = styled.div`
@@ -159,7 +157,7 @@ export const OperationsTab = () => {
                 record.externalUrl && (
                     <Tooltip title={t('shared.viewTaskRunDetails')}>
                         <ExternalUrlLink href={safeUrl(record.externalUrl)}>
-                            <ArrowSquareOut />
+                            <ArrowSquareOut size={16} />
                         </ExternalUrlLink>
                     </Tooltip>
                 ),

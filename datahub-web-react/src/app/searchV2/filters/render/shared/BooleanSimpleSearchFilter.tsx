@@ -1,4 +1,4 @@
-import { Checkbox } from '@components';
+import { Checkbox, Icon } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import * as React from 'react';
@@ -18,14 +18,6 @@ const Title = styled.div`
     display: flex;
     justify-content: space-between;
     cursor: pointer;
-`;
-
-const StyledUpOutlined = styled(CaretUp)`
-    font-size: 10px;
-`;
-
-const StyledDownOutlined = styled(CaretDown)`
-    font-size: 10px;
 `;
 
 const OptionRow = styled.div`
@@ -65,9 +57,9 @@ export const BooleanSimpleSearchFilter = ({
             <Title onClick={() => setAreFiltersVisible((prevState) => !prevState)}>
                 {title}
                 {areFiltersVisible ? (
-                    <StyledUpOutlined />
+                    <Icon icon={CaretUp} size="xs" />
                 ) : (
-                    <StyledDownOutlined data-testid={`expand-facet-${title}`} />
+                    <Icon icon={CaretDown} size="xs" data-testid={`expand-facet-${title}`} />
                 )}
             </Title>
             {areFiltersVisible && (

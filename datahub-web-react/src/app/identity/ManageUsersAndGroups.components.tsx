@@ -37,10 +37,6 @@ export const Content = styled.div`
     flex-direction: column;
     overflow: hidden;
     color: ${(props) => props.theme.colors.textSecondary};
-
-    &&& .ant-tabs-nav {
-        margin-bottom: 0;
-    }
 `;
 
 const TabTitle = styled.div`

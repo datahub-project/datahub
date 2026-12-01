@@ -53,18 +53,6 @@ const DisplayName = styled.span<{ $isSelected: boolean }>`
 
 const ButtonWrapper = styled.span<{ $addLeftPadding: boolean; $isSelected: boolean }>`
     margin-right: 4px;
-    font-size: 16px;
-
-    svg {
-        font-size: 16px !important;
-        color: ${(props) =>
-            props.$isSelected ? props.theme.colors.iconBrand : props.theme.colors.textSecondary} !important;
-    }
-
-    .ant-btn {
-        height: 16px;
-        width: 16px;
-    }
 `;
 
 const SelectRowWrapper = styled.div<{ $isSelected: boolean; isOpen?: boolean }>`
@@ -77,11 +65,6 @@ const SelectRowWrapper = styled.div<{ $isSelected: boolean; isOpen?: boolean }>`
     ${(props) => props.$isSelected && `background-color: ${props.theme.colors.bgSurfaceBrand};`}
     &:hover {
         background-color: ${(props) => props.theme.colors.bgHover};
-        ${ButtonWrapper} {
-            svg {
-                color: ${(props) => props.theme.colors.iconBrand} !important;
-            }
-        }
         ${DisplayName} {
             color: ${(props) => props.theme.colors.textHover};
         }

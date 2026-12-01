@@ -1,16 +1,14 @@
 import i18next from 'i18next';
 import React from 'react';
-import styled from 'styled-components';
 
 import { IconStyleType } from '@app/entityV2/Entity';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { EntityRegistry } from '@src/entityRegistryContext';
 
 import { EntityType, QuickFilter } from '@types';
 
-const StyledIcon = styled.img`
-    width: 14px;
-    height: 14px;
-`;
+// Sits inline with the quick filter label, so the logo renders without the shared icon's tile padding.
+const INLINE_ICON_STYLES = { padding: 0 };
 
 export enum QuickFilterField {
     Platform = 'platform',
@@ -25,7 +23,14 @@ export function getQuickFilterDetails(quickFilter: QuickFilter, entityRegistry: 
         const genericProps = entityRegistry.getGenericEntityProperties(EntityType.DataPlatform, quickFilter.entity);
         const logoUrl = genericProps?.platform?.properties?.logoUrl || '';
         if (logoUrl) {
-            icon = <StyledIcon alt={i18next.t('search:autoComplete.quickFilter.iconAlt')} src={logoUrl} />;
+            icon = (
+                <PlatformIcon
+                    platform={genericProps?.platform}
+                    size={14}
+                    alt={i18next.t('search:autoComplete.quickFilter.iconAlt')}
+                    styles={INLINE_ICON_STYLES}
+                />
+            );
         } else {
             icon = entityRegistry.getIcon(EntityType.DataPlatform, 14, IconStyleType.ACCENT, iconColor);
         }

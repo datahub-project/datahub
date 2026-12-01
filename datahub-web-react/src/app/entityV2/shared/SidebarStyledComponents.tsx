@@ -1,4 +1,4 @@
-import { Icon } from '@components';
+import { Icon, Text } from '@components';
 import { EnvelopeOpen } from '@phosphor-icons/react/dist/csr/EnvelopeOpen';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import React from 'react';
@@ -31,10 +31,7 @@ export const EmptyValue = styled.div<{ color?: string }>`
     }
 `;
 
-export const Name = styled.div`
-    font-size: 12px;
-    line-height: 18px;
-    color: ${(props) => props.theme.colors.text};
+export const Name = styled(Text).attrs({ type: 'div', size: 'sm', color: 'text' })`
     text-align: left;
     display: flex;
     align-items: center;
@@ -49,10 +46,7 @@ export const Name = styled.div`
     }
 `;
 
-export const TitleRole = styled.div`
-    font-size: 12px;
-    line-height: 18px;
-    color: ${(props) => props.theme.colors.text};
+export const TitleRole = styled(Text).attrs({ type: 'div', size: 'sm', color: 'text' })`
     text-align: left;
     white-space: wrap;
     @media only screen and (min-width: 1200px) {
@@ -60,15 +54,12 @@ export const TitleRole = styled.div`
     }
 `;
 
-export const RoleName = styled.div`
+export const RoleName = styled(Text).attrs({ type: 'div', size: 'xs', color: 'textOnFillBrand' })`
     text-align: center;
-    color: ${(props) => props.theme.colors.textOnFillBrand};
     border-radius: 30px;
     background-color: ${(props) => props.theme.colors.bgActive};
     padding: 3px 5px;
     text-transform: uppercase;
-    font-size: 7px;
-    line-height: 9px;
     position: relative;
     z-index: 2;
     @media only screen and (min-width: 1200px) {
@@ -76,47 +67,29 @@ export const RoleName = styled.div`
     }
 `;
 
-export const SocialDetails = styled.div`
+export const SocialDetails = styled(Text).attrs({ type: 'div', size: 'sm', color: 'text' })`
     display: flex;
     align-items: center;
     gap: 0.4rem;
-    font-size: 12px;
-    line-height: 20px;
-    color: ${(props) => props.theme.colors.text};
     text-align: left;
     span {
         text-overflow: ellipsis;
         overflow: hidden;
         white-space: nowrap;
     }
-    .ant-space-item {
-        display: flex;
-        align-items: center;
-    }
 `;
 
-export const AboutSection = styled.div`
+export const AboutSection = styled(Text).attrs({ type: 'div', size: 'md', weight: 'bold', color: 'text' })`
     text-align: left;
-    font-weight: bold;
-    font-size: 14px;
     line-height: 22px;
-    color: ${(props) => props.theme.colors.text};
 `;
 
-export const AboutSectionText = styled.div`
-    font-size: 12px;
-    font-weight: 100;
-    line-height: 15px;
-    color: ${(props) => props.theme.colors.textSecondary};
-
-    &&& .ant-typography {
-        margin-bottom: 0;
-    }
-    &&& .ant-typography-edit-content {
-        padding-left: 15px;
-        padding-top: 5px;
-    }
-`;
+export const AboutSectionText = styled(Text).attrs({
+    type: 'div',
+    size: 'sm',
+    weight: 'normal',
+    color: 'textSecondary',
+})``;
 
 export const TagsSection = styled.div`
     display: flex;
@@ -203,8 +176,7 @@ export const GradientContainer = styled.div<{ gradient?: string; height?: number
     }
 `;
 
-export const BasicDetailsContainer = styled.div`
-    font-size: 12px;
+export const BasicDetailsContainer = styled(Text).attrs({ type: 'div', size: 'sm' })`
     align-items: start;
     position: relative;
 `;
@@ -283,12 +255,9 @@ export const ShowMoreText = styled.div`
     text-align: left;
 `;
 
-export const CountStyle = styled.div`
+export const CountStyle = styled(Text).attrs({ type: 'div', size: 'xs', color: 'textSecondary' })`
     background-color: ${(props) => props.theme.colors.bgSurface};
     border-radius: 100px;
-    color: ${(props) => props.theme.colors.textSecondary};
     padding: 0px 10px;
     margin: 0px 5px;
-    font-size: 10px;
-    line-height: 18px;
 `;

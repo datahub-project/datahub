@@ -1,4 +1,4 @@
-import { Divider, Typography } from 'antd';
+import { Divider, Heading } from '@components';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -30,6 +30,12 @@ const StatSection = styled.div`
     margin-top: 12px;
 `;
 
+// Matches antd Typography.Title's bottom margin
+const SectionTitle = styled(Heading)`
+    margin-bottom: 8px;
+    word-break: break-word;
+`;
+
 const ColumnStatsHeader = styled.div`
     display: flex;
     justify-content: space-between;
@@ -42,7 +48,6 @@ const ChartRow = styled.div`
 `;
 
 const ChartDivider = styled(Divider)<{ height: number; width: number }>`
-    background-color: ${(props) => props.theme.colors.bg};
     height: ${(props) => props.height}px;
     width: ${(props) => props.width}px;
     margin: 20px;
@@ -166,13 +171,15 @@ export default function HistoricalStats({ urn, lookbackWindow }: Props) {
         <>
             {profilesLoading && <Message type="loading" content={tcf('loading')} style={{ marginTop: '10%' }} />}
             <StatSection>
-                <Typography.Title level={5}>{t('historicalStats.profilingRunsTitle')}</Typography.Title>
+                <SectionTitle type="h5" size="lg" weight="semiBold">
+                    {t('historicalStats.profilingRunsTitle')}
+                </SectionTitle>
                 <ProfilingRunsChart profiles={profiles} areAllProfilesPartitioned={areAllProfilesPartitioned} />
             </StatSection>
             <StatSection>
-                <Typography.Title level={5}>
+                <SectionTitle type="h5" size="lg" weight="semiBold">
                     {areAllProfilesPartitioned ? t('historicalStats.partitionStats') : t('historicalStats.tableStats')}
-                </Typography.Title>
+                </SectionTitle>
                 <ChartRow>
                     <StatChart
                         title={t('historicalStats.rowCountOverTime')}
@@ -203,7 +210,9 @@ export default function HistoricalStats({ urn, lookbackWindow }: Props) {
             </StatSection>
             <StatSection>
                 <ColumnStatsHeader>
-                    <Typography.Title level={5}>{t('historicalStats.columnStats')}</Typography.Title>
+                    <SectionTitle type="h5" size="lg" weight="semiBold">
+                        {t('historicalStats.columnStats')}
+                    </SectionTitle>
                     {columnSelectView}
                 </ColumnStatsHeader>
                 <ChartRow>

@@ -1,23 +1,20 @@
-import { Skeleton, Space } from 'antd';
+import { Skeleton } from '@components';
 import * as React from 'react';
 import styled from 'styled-components';
 
-const TypeSkeleton = styled(Skeleton.Input)`
-    &&& {
-        width: 60px;
-        height: 60px;
-        border-radius: 8px;
-        background-color: ${(props) => props.theme.colors.bgSurface};
-    }
+const Row = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 8px;
 `;
 
 export default function ContentSectionLoading() {
     return (
-        <Space direction="horizontal">
-            <TypeSkeleton active size="default" />
-            <TypeSkeleton active size="default" />
-            <TypeSkeleton active size="default" />
-            <TypeSkeleton active size="default" />
-        </Space>
+        <Row>
+            <Skeleton.Input width={60} height={60} />
+            <Skeleton.Input width={60} height={60} />
+            <Skeleton.Input width={60} height={60} />
+            <Skeleton.Input width={60} height={60} />
+        </Row>
     );
 }

@@ -1,4 +1,4 @@
-import { Typography } from 'antd';
+import { Heading, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -7,19 +7,6 @@ const AssertionTitleContainer = styled.div`
     display: flex;
     justify-content: space-between;
     align-items: center;
-    div {
-        border-bottom: 0px;
-    }
-`;
-const AssertionListTitle = styled(Typography.Title)`
-    && {
-        margin-bottom: 0px;
-    }
-`;
-
-const SubTitle = styled(Typography.Text)`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 export const AssertionListTitleContainer = () => {
@@ -27,8 +14,12 @@ export const AssertionListTitleContainer = () => {
     return (
         <AssertionTitleContainer>
             <div className="left-section">
-                <AssertionListTitle level={4}>{t('assertionList.assertionsTitle')}</AssertionListTitle>
-                <SubTitle>{t('assertionList.subtitle')}</SubTitle>
+                <Heading type="h4" size="2xl" weight="semiBold">
+                    {t('assertionList.assertionsTitle')}
+                </Heading>
+                <Text type="span" color="textSecondary">
+                    {t('assertionList.subtitle')}
+                </Text>
             </div>
         </AssertionTitleContainer>
     );

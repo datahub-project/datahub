@@ -1,5 +1,4 @@
-import { Column, Tooltip } from '@components';
-import { Typography } from 'antd';
+import { Column, Text, Tooltip } from '@components';
 import React, { Dispatch, SetStateAction, useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory, useLocation } from 'react-router';
@@ -22,27 +21,19 @@ import { getTimeFromNow } from '@src/app/sharedV2/time/timeUtils';
 import { AssertionResultType, AssertionType, DataContract } from '@src/types.generated';
 import dayjs from '@utils/dayjs';
 
-const CategoryType = styled.div`
-    font-family: Mulish;
-    color: ${(props) => props.theme.colors.text};
-    display: flex;
-    align-items: center;
+const CategoryType = styled(Text)`
     white-space: nowrap;
     width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
-    font-size: 14px;
 `;
 
-const LastRun = styled(Typography.Text)`
-    font-family: Mulish;
-    color: ${(props) => props.theme.colors.text};
+const LastRun = styled(Text)`
     white-space: nowrap;
     text-overflow: ellipsis;
     overflow: hidden;
     max-width: 120px;
     display: inline-block;
-    font-size: 14px;
 `;
 const DEFAULT_DATETIME_FORMAT = 'l @ LT (z)';
 
@@ -73,7 +64,11 @@ export const useAssertionsTableColumns = ({
         if (record.groupName || !record?.type) {
             return null;
         }
-        const category = <CategoryType key={record.urn}>{getAssertionGroupName(record.type)}</CategoryType>;
+        const category = (
+            <CategoryType key={record.urn} type="div" color="text">
+                {getAssertionGroupName(record.type)}
+            </CategoryType>
+        );
         const customType = getCustomAssertionType(record.assertion);
         return customType ? (
             <Tooltip key={record.urn} placement="topLeft" title={customType}>
@@ -88,7 +83,9 @@ export const useAssertionsTableColumns = ({
         (record: AssertionListTableRow) =>
             !record.groupName && (
                 <Tooltip placement="topLeft" title={dayjs(record.lastEvaluationTimeMs).format(DEFAULT_DATETIME_FORMAT)}>
-                    <LastRun key={record.urn}>{getTimeFromNow(record.lastEvaluationTimeMs)}</LastRun>
+                    <LastRun key={record.urn} type="span" color="text">
+                        {getTimeFromNow(record.lastEvaluationTimeMs)}
+                    </LastRun>
                 </Tooltip>
             ),
         [],

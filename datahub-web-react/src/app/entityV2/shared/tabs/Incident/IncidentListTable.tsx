@@ -124,9 +124,6 @@ export const IncidentListTable = ({ incidentData, filter, refetch, privileges }:
         };
     }, [groupBy, groups, collapsedKeys, t]);
 
-    const rowClassName = (record: IncidentTableRow) =>
-        record.urn === focusIncidentUrn ? 'acryl-selected-table-row' : 'acryl-incident-table-row';
-
     return (
         <>
             <StyledTableContainer style={{ height: '100vh', overflow: 'hidden' }}>
@@ -137,8 +134,9 @@ export const IncidentListTable = ({ incidentData, filter, refetch, privileges }:
                     showHeader
                     isScrollable
                     groupBy={tableGroupBy}
+                    // Highlight follows the open drawer, so closing it clears the row too.
+                    focusedRowKey={focusIncidentUrn}
                     onRowClick={(record) => setFocusIncidentUrn(record.urn)}
-                    rowClassName={rowClassName}
                     rowDataTestId={(record) => `incident-row-${record.title}`}
                 />
             </StyledTableContainer>

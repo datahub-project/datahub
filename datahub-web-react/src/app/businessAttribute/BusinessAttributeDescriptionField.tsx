@@ -1,6 +1,5 @@
 import { FetchResult } from '@apollo/client';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
-import { Typography, message } from 'antd';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -9,7 +8,7 @@ import analytics, { EntityActionType, EventType } from '@app/analytics';
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import UpdateDescriptionModal from '@app/entityV2/shared/components/legacy/DescriptionModal';
 import SchemaEditableContext from '@app/sharedV2/SchemaEditableContext';
-import { Button } from '@src/alchemy-components';
+import { Button, Text, toast } from '@src/alchemy-components';
 import CompactMarkdownViewer from '@src/app/entityV2/shared/tabs/Documentation/components/CompactMarkdownViewer';
 
 import { UpdateDatasetMutation } from '@graphql/dataset.generated';
@@ -18,10 +17,6 @@ import { UpdateDatasetMutation } from '@graphql/dataset.generated';
 // semantic theme tokens (bgSurfaceSuccess/Error would render a much paler / different shade),
 // so they are preserved verbatim to keep the original appearance of this deprecated component.
 /* eslint-disable rulesdir/no-hardcoded-colors -- (legacy-color) preserve original V1 appearance; semantic tokens differ visually */
-const DIFF_ADDED_BG = '#b7eb8f99';
-const DIFF_ADDED_BG_HOVER = '#b7eb8faa';
-const DIFF_REMOVED_BG = '#ffa39e99';
-const DIFF_REMOVED_BG_HOVER = '#ffa39eaa';
 /* eslint-enable rulesdir/no-hardcoded-colors */
 
 const EditIcon = styled(PencilSimple)`
@@ -55,28 +50,25 @@ const DescriptionContainer = styled.div`
         display: block;
     }
     & ins.diff {
-        background-color: ${DIFF_ADDED_BG};
+        background-color: ${(props) => props.theme.colors.bgSurfaceSuccess};
         text-decoration: none;
         &:hover {
-            background-color: ${DIFF_ADDED_BG_HOVER};
+            background-color: ${(props) => props.theme.colors.bgSurfaceSuccessHover};
         }
     }
     & del.diff {
-        background-color: ${DIFF_REMOVED_BG};
+        background-color: ${(props) => props.theme.colors.bgSurfaceError};
         text-decoration: line-through;
         /* original V1 selector typo ("&: hover") preserved intentionally to avoid changing rendered behavior */
         &: hover {
-            background-color: ${DIFF_REMOVED_BG_HOVER};
+            background-color: ${(props) => props.theme.colors.bgSurfaceErrorHover};
         }
     }
 `;
-const EditedLabel = styled(Typography.Text)`
+const EditedLabel = styled(Text)`
     position: absolute;
     right: -10px;
     top: -15px;
-    color: ${(props) => props.theme.colors.textTertiary};
-    opacity: 0.5;
-    font-style: italic;
 `;
 
 const EditButton = styled(Button)`
@@ -117,19 +109,16 @@ export default function BusinessAttributeDescriptionField({
     };
 
     const onUpdateModal = async (desc: string | null) => {
-        message.loading({ content: tf('updating') });
+        toast.loading(tf('updating'));
         try {
             await onUpdate(desc || '');
-            message.destroy();
-            message.success({ content: tf('updated'), duration: 2 });
+            toast.destroy();
+            toast.success(tf('updated'), { duration: 2 });
             sendAnalytics();
         } catch (e: unknown) {
-            message.destroy();
+            toast.destroy();
             if (e instanceof Error)
-                message.error({
-                    content: t('fieldDescription.updateFailed', { message: e.message || '' }),
-                    duration: 2,
-                });
+                toast.error(t('fieldDescription.updateFailed', { message: e.message || '' }), { duration: 2 });
         }
         onCloseModal();
     };
@@ -157,7 +146,11 @@ export default function BusinessAttributeDescriptionField({
                     )}
                 </DescriptionWrapper>
             </>
-            {isEdited && <EditedLabel>{t('fieldDescription.edited')}</EditedLabel>}
+            {isEdited && (
+                <EditedLabel type="span" size="sm" color="textTertiary">
+                    {t('fieldDescription.edited')}
+                </EditedLabel>
+            )}
             {showAddModal && (
                 <div>
                     <UpdateDescriptionModal

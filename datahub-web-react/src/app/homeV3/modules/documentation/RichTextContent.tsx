@@ -1,4 +1,4 @@
-import { Form, FormInstance } from 'antd';
+import { Form, FormInstance } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -35,7 +35,8 @@ const RichTextContent = ({ content, form }: Props) => {
 
     return (
         <Form form={form} initialValues={{ content }}>
-            <Form.Item name="content">
+            {/* initialValue too: the instance is shared with ModuleDetailsForm, whose Form may initialize the store first */}
+            <Form.Item name={CONTENT_FIELD_NAME} initialValue={content}>
                 <EditorContainer>
                     <Editor
                         content={content}

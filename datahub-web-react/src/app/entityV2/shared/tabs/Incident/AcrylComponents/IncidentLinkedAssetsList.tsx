@@ -21,7 +21,6 @@ import { useGetEntitiesLazyQuery } from '@src/graphql/entity.generated';
 const RESOURCE_URN_FIELD_NAME = 'resourceUrns';
 
 const StyledButton = styled(Button)`
-    padding: 4px;
     margin-top: 8px;
 `;
 
@@ -146,9 +145,8 @@ export const IncidentLinkedAssetsList = ({
                         type="button"
                         data-testid="add-linked-asset-incident-button"
                         onClick={() => setIsBatchAddAssetListModalVisible(true)}
-                    >
-                        <Plus />
-                    </StyledButton>
+                        icon={{ icon: Plus }}
+                    />
                 )}
             </AssetWrapper>
             {isBatchAddAssetListModalVisible && (

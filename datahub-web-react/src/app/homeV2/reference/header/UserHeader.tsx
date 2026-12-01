@@ -1,4 +1,4 @@
-import { Skeleton } from 'antd';
+import { Skeleton } from '@components';
 import React, { useContext } from 'react';
 import styled from 'styled-components';
 
@@ -28,29 +28,11 @@ const GreetingTextWrapper = styled.div`
     opacity: 0.8;
 `;
 
-const SmallSkeletonButton = styled(Skeleton.Button)<{ $isShowNavBarRedesign?: boolean }>`
-    &&& {
-        padding: 20px 20px 0 20px;
-        width: 100%;
-        min-height: 68px;
-        border-radius: ${(props) =>
-            props.$isShowNavBarRedesign ? props.theme.styles['border-radius-navbar-redesign'] : '16px'};
-    }
-`;
-
-const SkeletonButton = styled(Skeleton.Button)<{ $isShowNavBarRedesign?: boolean }>`
-    &&& {
-        width: 100%;
-        min-height: 240px;
-        border-top-left-radius: ${(props) =>
-            props.$isShowNavBarRedesign ? props.theme.styles['border-radius-navbar-redesign'] : '16px'};
-        border-top-right-radius: ${(props) =>
-            props.$isShowNavBarRedesign ? props.theme.styles['border-radius-navbar-redesign'] : '16px'};
-    }
+const SmallSkeletonButton = styled(Skeleton.Button)`
+    margin: 20px 20px 0 20px;
 `;
 
 export const UserHeader = () => {
-    const isShowNavBarRedesign = useShowNavBarRedesign();
     const entityRegistry = useEntityRegistry();
     const { user } = useUserContext();
     const photoUrl = user?.editableProperties?.pictureLink || undefined;
@@ -61,13 +43,7 @@ export const UserHeader = () => {
 
     if (showNavBarRedesign) {
         return isUserInitializing || !user ? (
-            <SmallSkeletonButton
-                shape="square"
-                size="large"
-                active
-                block
-                $isShowNavBarRedesign={isShowNavBarRedesign}
-            />
+            <SmallSkeletonButton shape="square" size="lg" active width="calc(100% - 40px)" height={48} />
         ) : (
             <GreetingText role={maybeRole} />
         );
@@ -76,7 +52,7 @@ export const UserHeader = () => {
     return (
         <Container>
             {isUserInitializing || !user ? (
-                <SkeletonButton shape="square" size="large" active block $isShowNavBarRedesign={isShowNavBarRedesign} />
+                <Skeleton.Button shape="square" size="lg" active block height={240} />
             ) : (
                 <>
                     <UserHeaderImage photoUrl={photoUrl} displayName={displayName || undefined} />

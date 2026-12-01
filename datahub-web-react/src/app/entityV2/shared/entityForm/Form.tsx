@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -34,10 +35,7 @@ const TabWrapper = styled.div`
     max-height: 100%;
 `;
 
-const IntroTitle = styled.div`
-    font-size: 20px;
-    font-weight: 600;
-`;
+const IntroTitle = styled(Text).attrs({ type: 'div', size: '2xl', weight: 'semiBold' })``;
 
 const HeaderWrapper = styled(PromptWrapper)``;
 

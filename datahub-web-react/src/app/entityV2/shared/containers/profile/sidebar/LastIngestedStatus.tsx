@@ -1,7 +1,6 @@
 import { green, orange, red } from '@ant-design/colors';
-import { Popover } from '@components';
+import { Popover, Text } from '@components';
 import { Question } from '@phosphor-icons/react/dist/csr/Question';
-import { Image } from 'antd';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -23,9 +22,7 @@ const StyledDot = styled.div<{ color: string }>`
     vertical-align: middle;
 `;
 
-const Title = styled.div`
-    font-size: 12px;
-    font-weight: bold;
+const Title = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold' })`
     display: flex;
     align-items: center;
     margin-bottom: 5px;
@@ -49,9 +46,7 @@ const RelativeDescription = styled.div`
     margin-bottom: 5px;
 `;
 
-const SubText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 10px;
+const SubText = styled(Text).attrs({ type: 'div', size: 'xs', color: 'textTertiary' })`
     font-style: italic;
 `;
 
@@ -77,15 +72,13 @@ const TooltipSection = styled.div`
     margin-bottom: 5px;
 `;
 
-const PreviewImage = styled(Image)`
-    /* antd 5 sizes .ant-image .ant-image-img with two classes; && keeps these sizes winning */
-    && {
-        max-height: 9px;
-        width: auto;
-        object-fit: contain;
-        background-color: transparent;
-        padding-left: 1px;
-    }
+// Inline platform logo inside the help header text; too small for LoadedImage's loading skeleton.
+const PreviewImage = styled.img`
+    max-height: 9px;
+    width: auto;
+    object-fit: contain;
+    background-color: transparent;
+    padding-left: 1px;
 `;
 
 function TooltipContent() {
@@ -169,11 +162,7 @@ function LastIngestedStatus({ lastIngested }: Props) {
                                     <strong>
                                         {platformLogoUrl && (
                                             <>
-                                                <PreviewImage
-                                                    preview={false}
-                                                    src={platformLogoUrl}
-                                                    alt={platformName}
-                                                />
+                                                <PreviewImage src={platformLogoUrl} alt={platformName} />
                                                 &nbsp;
                                             </>
                                         )}

@@ -1,4 +1,4 @@
-import { Badge, Icon, SearchBar } from '@components';
+import { Badge, Icon, SearchBar, Text } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import React, { useRef, useState } from 'react';
@@ -46,13 +46,10 @@ const Section = styled.div`
     gap: 16px;
 `;
 
-const SectionHeader = styled.div`
+const SectionHeader = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'bold', color: 'text' })`
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 16px;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 const CardsWrapper = styled.div`

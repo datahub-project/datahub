@@ -1,9 +1,7 @@
 import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
-import { FormInstance } from 'antd/es/form/Form';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTheme } from 'styled-components';
 
 import { SelectFormItem, SelectWrapper } from '@app/entityV2/shared/tabs/Incident/AcrylComponents/styledComponents';
 import { INCIDENT_OPTION_LABEL_MAPPING } from '@app/entityV2/shared/tabs/Incident/constant';
@@ -11,7 +9,7 @@ import { IncidentConstant } from '@app/entityV2/shared/tabs/Incident/types';
 import { IncidentPriorityLabel } from '@app/sharedV2/incidentPriorityLabel';
 import { IncidentStagePill } from '@app/sharedV2/incidentStagePill';
 import { getCapitalizeWord } from '@app/sharedV2/textUtil';
-import { SimpleSelect } from '@src/alchemy-components';
+import { FormInstance, Icon, SimpleSelect } from '@src/alchemy-components';
 import { IconLabel } from '@src/alchemy-components/components/IconLabel';
 import { IconType } from '@src/alchemy-components/components/IconLabel/types';
 import { NestedSelectOption } from '@src/alchemy-components/components/Select/Nested/types';
@@ -47,17 +45,16 @@ export const IncidentSelectField = ({
     isDisabled,
     value,
 }: IncidentSelectFieldProps) => {
-    const theme = useTheme();
     const { t } = useTranslation('entity.profile.incident');
 
     const IncidentStates = {
         [IncidentState.Active]: {
             label: IncidentState.Active,
-            icon: <Warning color={theme.colors.iconError} width={17} height={15} />,
+            icon: <Icon icon={Warning} color="red" size="lg" />,
         },
         [IncidentState.Resolved]: {
             label: IncidentState.Resolved,
-            icon: <Check color={theme.colors.iconSuccess} width={17} height={15} />,
+            icon: <Icon icon={Check} color="green" size="lg" />,
         },
     };
     const { label, name, key } = incidentLabelMap;
@@ -143,6 +140,8 @@ export const IncidentSelectField = ({
             label={label}
             name={name}
             rules={[{ required: isRequiredField, message: requiredMessage }]}
+            // The required mark was never shown for these selects; the rule still validates.
+            required={false}
             initialValue={value}
             customStyle={customStyle}
         >

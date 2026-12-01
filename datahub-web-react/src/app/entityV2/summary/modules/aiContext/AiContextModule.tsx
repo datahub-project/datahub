@@ -19,15 +19,12 @@ const Section = styled.div`
     margin-bottom: 12px;
 `;
 
-const SectionTitle = styled(Text).attrs({ weight: 'bold', size: 'sm' })`
+const SectionTitle = styled(Text).attrs({ weight: 'bold', size: 'sm', color: 'text' })`
     margin-bottom: 6px;
     display: block;
-    color: ${(props) => props.theme.colors.text};
 `;
 
-const BodyText = styled(Text).attrs({ size: 'md', weight: 'normal' })`
-    color: ${(props) => props.theme.colors.text};
-`;
+const BodyText = styled(Text).attrs({ size: 'md', weight: 'normal', color: 'text' })``;
 
 const ExampleList = styled.ul`
     margin: 0;

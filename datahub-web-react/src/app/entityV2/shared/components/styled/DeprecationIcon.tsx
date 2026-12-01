@@ -1,4 +1,4 @@
-import { Text, Tooltip } from '@components';
+import { Divider, Text, Tooltip } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -48,20 +48,12 @@ const LastEvaluatedAtLabel = styled(Text).attrs({
     align-items: center;
 `;
 
-const ThinDivider = styled.hr`
+const ThinDivider = styled(Divider)`
     margin: 8px 0;
-    border: none;
-    border-top: 1px solid ${(props) => props.theme.colors.border};
 `;
 
 const IconGroup = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.text};
-
-    &:hover {
-        color: ${(props) => props.theme.colors.textBrand};
-        cursor: pointer;
-    }
+    cursor: pointer;
 `;
 
 type Props = {

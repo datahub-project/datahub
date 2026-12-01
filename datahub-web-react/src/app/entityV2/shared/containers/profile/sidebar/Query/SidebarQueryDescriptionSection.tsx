@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -7,10 +8,7 @@ import { SidebarSection } from '@app/entityV2/shared/containers/profile/sidebar/
 
 import { QueryEntity } from '@types';
 
-const ContentWrapper = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
+const ContentWrapper = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textSecondary' })``;
 
 export default function SidebarQueryDescriptionSection() {
     const { t } = useTranslation('entity.shared.containers');

@@ -1,5 +1,5 @@
 import { FetchResult } from '@apollo/client';
-import { Button, Icon, Text, Tooltip, toast } from '@components';
+import { Button, Text, Tooltip, toast } from '@components';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -17,20 +17,14 @@ import CompactMarkdownViewer from '@src/app/entityV2/shared/tabs/Documentation/c
 import { UpdateDatasetMutation } from '@graphql/dataset.generated';
 import { MetadataAttribution } from '@types';
 
-const EditIconButton = styled.button`
-    cursor: pointer;
+// Hidden until the description row is hovered.
+const EditIconButton = styled(Button)`
     display: none;
-    background: none;
-    border: none;
-    padding: 0;
-    color: ${(props) => props.theme.colors.iconSuccess};
 `;
 
 const AddNewDescription = styled(Button)`
     display: flex;
     min-width: 140px;
-    background-color: ${(props) => props.theme.colors.bgSurface};
-    border-radius: 4px;
     align-items: center;
     justify-content: center;
 `;
@@ -39,7 +33,13 @@ const ExpandedActions = styled.div`
     height: 10px;
 `;
 
-const DescriptionContainer = styled.div`
+const DescriptionContainer = styled(Text).attrs({
+    type: 'div',
+    size: 'sm',
+    weight: 'normal',
+    color: 'text',
+    lineHeight: 'md',
+})`
     position: relative;
     display: inline-block;
     text-overflow: ellipsis;
@@ -47,10 +47,6 @@ const DescriptionContainer = styled.div`
     white-space: nowrap;
     width: 100%;
     min-height: 22px;
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 24px;
-    color: ${(props) => props.theme.colors.text};
     vertical-align: middle;
     &:hover ${EditIconButton} {
         display: inline-flex;
@@ -75,7 +71,6 @@ const DescriptionContainer = styled.div`
 const EditedLabel = styled(Text)`
     display: inline-block;
     margin-left: 8px;
-    color: ${(props) => props.theme.colors.textTertiary};
     font-style: italic;
     position: relative;
     top: -2px;
@@ -84,7 +79,6 @@ const EditedLabel = styled(Text)`
 const ReadLessText = styled(Text)`
     margin-right: 4px;
     cursor: pointer;
-    color: ${(props) => props.theme.colors.hyperlinks};
 `;
 
 const StyledViewer = styled(Editor)`
@@ -176,9 +170,15 @@ export default function DescriptionField({
     const enableEdits = isSchemaEditable && !isReadOnly;
     const EditButton =
         (enableEdits && description && (
-            <EditIconButton type="button" onClick={() => setShowAddModal(true)} aria-label={tc('edit')}>
-                <Icon icon={PencilSimple} size="md" color="inherit" />
-            </EditIconButton>
+            <EditIconButton
+                type="button"
+                variant="text"
+                color="green"
+                size="sm"
+                icon={{ icon: PencilSimple, size: 'md' }}
+                onClick={() => setShowAddModal(true)}
+                aria-label={tc('edit')}
+            />
         )) ||
         undefined;
 
@@ -195,6 +195,7 @@ export default function DescriptionField({
                                 <ReadLessText
                                     type="span"
                                     size="sm"
+                                    color="hyperlinks"
                                     onClick={(e) => {
                                         e.stopPropagation();
                                         handleExpanded(false);
@@ -221,7 +222,7 @@ export default function DescriptionField({
                                 scrollableY={false}
                             />
                             {isSchemaEditable && isEdited && (
-                                <EditedLabel type="span" size="sm">
+                                <EditedLabel type="span" size="sm" color="textTertiary">
                                     {t('dataset.editedLabel')}
                                 </EditedLabel>
                             )}
@@ -243,7 +244,7 @@ export default function DescriptionField({
             )}
             {showAddButton && (
                 <AddNewDescription
-                    variant="text"
+                    variant="secondary"
                     onClick={(e) => {
                         setShowAddModal(true);
                         e.stopPropagation();

@@ -1,6 +1,5 @@
-import { Text } from '@components';
+import { Button, Text } from '@components';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
-import { Typography } from 'antd';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -72,15 +71,7 @@ const NoElementButton = styled.div`
         margin-right: 8px;
     }
 
-    margin: 0px;
-    padding: 0px;
     flex-basis: 100%;
-    color: ${(props) => props.theme.colors.text};
-
-    :hover {
-        cursor: pointer;
-        color: ${(props) => props.theme.colors.hyperlinks};
-    }
 `;
 const TagTermWrapper = styled.div<{ $showOneAndCount?: boolean }>`
     display: flex;
@@ -91,47 +82,18 @@ const TagTermWrapper = styled.div<{ $showOneAndCount?: boolean }>`
     max-width: 100%;
 `;
 
-const TagText = styled.span`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 10px;
-    font-weight: 400;
-    line-height: 8px;
-`;
-
-const StyledPlusIcon = styled(Plus).attrs({ size: 10, weight: 'bold' })`
-    margin-right: 8px;
-`;
-
 const EmptyText = styled(Text)`
-    && {
-        margin-right: 8px;
-    }
-`;
-
-const Count = styled(Typography.Text)`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 24px;
-    overflow: hidden;
-    white-space: nowrap;
-`;
-
-const AddText = styled.span`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 16px;
-
-    :hover {
-        color: ${(props) => props.theme.colors.hyperlinks};
-    }
+    margin-right: 8px;
 `;
 
 // "+N" indicator for tags/terms hidden by showOneAndCount or maxShow. Renders nothing when none are hidden.
 function OverflowCount({ hidden, showOneAndCount }: { hidden: number; showOneAndCount?: boolean }) {
     if (hidden <= 0) return null;
-    return showOneAndCount ? <Count>{`+${hidden}`}</Count> : <TagText>{`+${hidden}`}</TagText>;
+    return (
+        <Text type="span" size={showOneAndCount ? 'sm' : 'xs'}>
+            {`+${hidden}`}
+        </Text>
+    );
 }
 
 export default function TagTermGroup({
@@ -301,27 +263,37 @@ export default function TagTermGroup({
                     /* eslint-enable i18next/no-literal-string */
                 )}
             {canAddTag && !readOnly && showAddButton && (
-                <NoElementButton
-                    onClick={() => {
-                        setAddModalType(EntityType.Tag);
-                        setShowAddModal(true);
-                    }}
-                    {...buttonProps}
-                >
-                    <StyledPlusIcon />
-                    <AddText data-testid="schema-field-add-tags-button">{t('addTagsButtonLower')}</AddText>
+                <NoElementButton {...buttonProps}>
+                    <Button
+                        variant="link"
+                        color="gray"
+                        size="sm"
+                        icon={{ icon: Plus }}
+                        onClick={() => {
+                            setAddModalType(EntityType.Tag);
+                            setShowAddModal(true);
+                        }}
+                        data-testid="schema-field-add-tags-button"
+                    >
+                        {t('addTagsButtonLower')}
+                    </Button>
                 </NoElementButton>
             )}
             {canAddTerm && !readOnly && showAddButton && (
-                <NoElementButton
-                    onClick={() => {
-                        setAddModalType(EntityType.GlossaryTerm);
-                        setShowAddModal(true);
-                    }}
-                    {...buttonProps}
-                >
-                    <StyledPlusIcon />
-                    <AddText data-testid="schema-field-add-terms-button">{t('addTermsButtonLower')}</AddText>
+                <NoElementButton {...buttonProps}>
+                    <Button
+                        variant="link"
+                        color="gray"
+                        size="sm"
+                        icon={{ icon: Plus }}
+                        onClick={() => {
+                            setAddModalType(EntityType.GlossaryTerm);
+                            setShowAddModal(true);
+                        }}
+                        data-testid="schema-field-add-terms-button"
+                    >
+                        {t('addTermsButtonLower')}
+                    </Button>
                 </NoElementButton>
             )}
             <AddTagTerm

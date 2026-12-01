@@ -1,4 +1,4 @@
-import { Icon, Text } from '@components';
+import { Pill, Text } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import React, { useCallback, useMemo } from 'react';
 import styled from 'styled-components';
@@ -6,28 +6,9 @@ import styled from 'styled-components';
 import { SimpleSelect } from '@src/alchemy-components';
 import { SelectOption } from '@src/alchemy-components/components/Select/types';
 
-const PillContainer = styled.div`
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 26px;
-    padding: 0 8px;
-    border-radius: 100em;
-    border: 1px solid ${(props) => props.theme.colors.border};
-    background-color: ${(props) => props.theme.colors.bg};
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 500;
+const PillContainer = styled.span`
     margin-top: 2px;
     margin-right: 2px;
-`;
-
-const CloseIcon = styled(Icon)`
-    cursor: pointer;
-
-    &:hover {
-        color: ${(props) => props.theme.colors.iconHover};
-    }
 `;
 
 export interface OwnershipTypesSelectProps {
@@ -103,12 +84,11 @@ export default function OwnershipTypesSelect({
                     e.stopPropagation();
                 }}
             >
-                <span>{ownershipTypesMap[option.value.toString()] || option.label}</span>
-                <CloseIcon
-                    icon={X}
+                <Pill
+                    label={ownershipTypesMap[option.value.toString()] || option.label}
                     size="sm"
-                    color="gray"
-                    onClick={(e) => {
+                    rightIcon={X}
+                    onClickRightIcon={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
                         onDeselectOwnershipTypeActor(option.value as string);

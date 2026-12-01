@@ -1,5 +1,4 @@
-// eslint-disable-next-line rulesdir/no-antd-imports -- no alchemy Skeleton exists
-import { Divider, Skeleton } from 'antd';
+import { Divider, Skeleton } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 

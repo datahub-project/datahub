@@ -1,22 +1,15 @@
-import { Image } from 'antd';
 import React from 'react';
-import styled from 'styled-components';
 
 import { IconStyleType } from '@app/entityV2/Entity';
 import { getPlatformName } from '@app/entityV2/shared/utils';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity } from '@types';
 
-const PreviewImage = styled(Image)`
-    /* antd 5 sizes .ant-image .ant-image-img with two classes; && keeps these sizes winning */
-    && {
-        height: 16px;
-        width: 16px;
-        object-fit: contain;
-        background-color: transparent;
-    }
-`;
+// Inline in the autocomplete row header beside the platform names, so the logo sits flush
+// without the shared icon's tile padding.
+const INLINE_ICON_STYLES = { padding: 0 };
 
 type Props = {
     entity: Entity;
@@ -26,10 +19,13 @@ const AutoCompleteEntityIcon = ({ entity }: Props) => {
     const entityRegistry = useEntityRegistry();
 
     const genericEntityProps = entityRegistry.getGenericEntityProperties(entity.type, entity);
-    const platformLogoUrl = genericEntityProps?.platform?.properties?.logoUrl;
-    const platformName = getPlatformName(genericEntityProps?.platform);
+    const platform = genericEntityProps?.platform;
+    const platformLogoUrl = platform?.properties?.logoUrl;
+    const platformName = getPlatformName(platform);
     return (
-        (platformLogoUrl && <PreviewImage preview={false} src={platformLogoUrl} alt={platformName || ''} />) ||
+        (platformLogoUrl && (
+            <PlatformIcon platform={platform} size={16} alt={platformName || ''} styles={INLINE_ICON_STYLES} />
+        )) ||
         entityRegistry.getIcon(entity.type, 12, IconStyleType.ACCENT)
     );
 };

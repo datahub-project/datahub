@@ -1,4 +1,4 @@
-import { message } from 'antd';
+import { toast } from '@components';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -39,7 +39,7 @@ export default function Prompt({ promptNumber, prompt, field, associatedUrn }: P
                 refetchForms?.();
             })
             .catch(() => {
-                message.error(t('submitError'));
+                toast.error(t('submitError'));
             });
     }
 

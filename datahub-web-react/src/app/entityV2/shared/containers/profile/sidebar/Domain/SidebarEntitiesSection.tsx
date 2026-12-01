@@ -1,3 +1,4 @@
+import { Button } from '@components';
 import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory } from 'react-router';
@@ -28,15 +29,8 @@ const SummaryText = styled.div`
     text-wrap: wrap;
 `;
 
-const ViewAllButton = styled.div`
-    display: flex;
-    align-items: center;
-    font-weight: bold;
-    padding: 0px 2px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    :hover {
-        cursor: pointer;
-    }
+const ViewAllButton = styled(Button)`
+    align-self: flex-start;
 `;
 
 const SidebarEntitiesSection = () => {
@@ -79,6 +73,9 @@ const SidebarEntitiesSection = () => {
                                         {getContentsSummaryText(contentsSummary as any, entityRegistry)}
                                     </SummaryText>
                                     <ViewAllButton
+                                        variant="text"
+                                        color="gray"
+                                        size="sm"
                                         onClick={() =>
                                             navigateToDomainEntities(urn, entityType, history, entityRegistry)
                                         }

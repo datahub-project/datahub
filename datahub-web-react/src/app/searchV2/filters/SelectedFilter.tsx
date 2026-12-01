@@ -57,11 +57,6 @@ const FilterName = styled.div`
     align-items: center;
 `;
 
-const RemoveButton = styled(Button)`
-    padding: 0px;
-    margin: 0px;
-`;
-
 // The values open a popover on click; Enter and Space do the same from the keyboard.
 const clickOnEnterOrSpace = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget) return;
@@ -139,7 +134,7 @@ export default function SelectedFilter({
                     </Values>
                 </ValueSelector>
             )}
-            <RemoveButton
+            <Button
                 variant="text"
                 color="gray"
                 size="xs"

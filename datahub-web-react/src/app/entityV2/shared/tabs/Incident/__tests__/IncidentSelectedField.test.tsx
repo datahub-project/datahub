@@ -1,6 +1,6 @@
 import { MockedProvider } from '@apollo/client/testing';
-import { render, screen } from '@testing-library/react';
-import { Form } from 'antd';
+import { Form } from '@components';
+import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterAll, beforeAll, vi } from 'vitest';
 
@@ -12,7 +12,7 @@ import TestPageContainer from '@utils/test-utils/TestPageContainer';
 // required-marker logic, which is keyed off the stable `key` of each field
 // (category / priority / stage / state). The rendered placeholder strings
 // ('Select category' / 'Select priority level' / 'Select stage') and the fact that
-// only the category field is marked required form the contract this test guards.
+// only the category field is required (submitting empty shows its error) form the contract this test guards.
 //
 // The inner SimpleSelect gates its trigger (and the placeholder) behind an
 // IntersectionObserver-driven visibility flag. The global test stub reports the
@@ -68,6 +68,7 @@ function renderField(incidentLabelMap: typeof INCIDENT_OPTION_LABEL_MAPPING.cate
                             form={form}
                             handleValuesChange={() => {}}
                         />
+                        <button type="submit">submit</button>
                     </Form>
                 </TestPageContainer>
             </MockedProvider>
@@ -77,29 +78,38 @@ function renderField(incidentLabelMap: typeof INCIDENT_OPTION_LABEL_MAPPING.cate
 }
 
 describe('IncidentSelectField - placeholder / required behavior', () => {
-    test('category field renders the "Select category" placeholder and is marked required', () => {
-        const { container } = renderField(INCIDENT_OPTION_LABEL_MAPPING.category);
+    test('category field renders the "Select category" placeholder and is marked required', async () => {
+        renderField(INCIDENT_OPTION_LABEL_MAPPING.category);
 
         expect(screen.getByText('Select category')).toBeInTheDocument();
 
-        // antd marks a required Form.Item by putting the ant-form-item-required class on
-        // the <label> inside its .ant-form-item-label cell.
-        expect(container.querySelector('.ant-form-item-label label.ant-form-item-required')).toBeInTheDocument();
+        fireEvent.click(screen.getByText('submit'));
+        expect(await screen.findByText('Please select category!')).toBeInTheDocument();
     });
 
-    test('priority field renders its "Priority" label, "Select priority level" placeholder, and is NOT required', () => {
-        const { container } = renderField(INCIDENT_OPTION_LABEL_MAPPING.priority);
+    test('priority field renders its "Priority" label, "Select priority level" placeholder, and is NOT required', async () => {
+        renderField(INCIDENT_OPTION_LABEL_MAPPING.priority);
 
         expect(screen.getByText('Priority')).toBeInTheDocument();
         expect(screen.getByText('Select priority level')).toBeInTheDocument();
-        expect(container.querySelector('.ant-form-item-label label.ant-form-item-required')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByText('submit'));
+        await new Promise((resolve) => {
+            setTimeout(resolve, 0);
+        });
+        expect(screen.queryByText('Please select priority!')).not.toBeInTheDocument();
     });
 
-    test('stage field renders its "Stage" label, "Select stage" placeholder, and is NOT required', () => {
-        const { container } = renderField(INCIDENT_OPTION_LABEL_MAPPING.stage);
+    test('stage field renders its "Stage" label, "Select stage" placeholder, and is NOT required', async () => {
+        renderField(INCIDENT_OPTION_LABEL_MAPPING.stage);
 
         expect(screen.getByText('Stage')).toBeInTheDocument();
         expect(screen.getByText('Select stage')).toBeInTheDocument();
-        expect(container.querySelector('.ant-form-item-label label.ant-form-item-required')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByText('submit'));
+        await new Promise((resolve) => {
+            setTimeout(resolve, 0);
+        });
+        expect(screen.queryByText('Please select stage!')).not.toBeInTheDocument();
     });
 });

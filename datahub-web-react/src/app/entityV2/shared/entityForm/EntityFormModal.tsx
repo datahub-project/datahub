@@ -1,5 +1,5 @@
+import { Modal } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
-import { Modal } from 'antd';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -7,18 +7,20 @@ import EntityForm from '@app/entityV2/shared/entityForm/EntityForm';
 import EntityFormContextProvider from '@src/app/entityV2/shared/entityForm/EntityFormContextProvider';
 import FormPageHeader from '@src/app/entityV2/shared/entityForm/FormHeader/FormPageHeader';
 
+// Full-screen layout: overrides the alchemy Modal's own header/body spacing.
 const StyledModal = styled(Modal)`
-    &&& .ant-modal-content {
+    &&&& .ant-modal-content {
         display: flex;
         flex-direction: column;
         height: calc(100vh);
     }
 
-    .ant-modal-header {
+    &&&& .ant-modal-header {
         padding: 0;
+        border-bottom: 0;
     }
 
-    .ant-modal-body {
+    &&&& .ant-modal-body {
         flex: 1;
         max-height: 100%;
         overflow: hidden;
@@ -51,6 +53,7 @@ export default function EntityFormModal({ selectedFormUrn, isFormVisible, hideFo
                 title={<FormPageHeader />}
                 closeIcon={<StyledClose />}
                 style={{ top: 0, height: '100vh', minWidth: '100vw' }}
+                centered={false}
                 destroyOnClose
             >
                 <EntityForm formUrn={selectedFormUrn || ''} />

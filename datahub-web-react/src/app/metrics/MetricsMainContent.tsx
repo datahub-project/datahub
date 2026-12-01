@@ -1,4 +1,4 @@
-import { Button, Card, EmptyState, borders } from '@components';
+import { Button, Card, EmptyState, Text, borders } from '@components';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { Cube } from '@phosphor-icons/react/dist/csr/Cube';
 import { Database } from '@phosphor-icons/react/dist/csr/Database';
@@ -50,16 +50,9 @@ const PageHeader = styled.div`
     gap: 4px;
 `;
 
-const HomeTitle = styled.div`
-    font-size: 22px;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.text};
-`;
+const HomeTitle = styled(Text).attrs({ type: 'div', size: '3xl', weight: 'bold', color: 'text' })``;
 
-const HomeBlurb = styled.div`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
+const HomeBlurb = styled(Text).attrs({ type: 'div', size: 'md', color: 'textSecondary' })``;
 
 const SummaryCards = styled.div`
     display: flex;
@@ -111,7 +104,6 @@ const MetricsModuleHeader = styled(ModuleHeader)`
 // button sitting below the scrollable content.
 const ShowMoreButton = styled(Button)`
     margin: 0 16px 0 auto;
-    padding-right: 8px;
 `;
 
 const EmptyListHint = styled.div`

@@ -1,8 +1,8 @@
+import { Drawer, Text } from '@components';
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import { ChartBar } from '@phosphor-icons/react/dist/csr/ChartBar';
 import { Code } from '@phosphor-icons/react/dist/csr/Code';
 import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
-import { Drawer, Typography } from 'antd';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -38,33 +38,10 @@ const SchemaFieldQueriesSidebarTab = lazyProfileComponent(
 
 const DEFAULT_SELECTED_TAB_KEY = 'About';
 
-const StyledDrawer = styled(Drawer)`
-    &&& .ant-drawer-body {
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        height: 100%;
-    }
-
-    &&& .ant-drawer-content-wrapper {
-        box-shadow: ${(props) => props.theme.colors.shadowLg};
-    }
-`;
-
 const DrawerContent = styled.div`
     display: flex;
     flex-direction: column;
     height: 100%;
-`;
-
-const TimelineHeader = styled(Typography.Text)`
-    font-size: 16px;
-    font-weight: 700;
-    line-height: 24px;
-    overflow: hidden;
-    display: block;
-    cursor: pointer;
 `;
 
 const TimelineHeaderWrapper = styled.div`
@@ -264,18 +241,21 @@ export default function SchemaFieldDrawer({
     return (
         <>
             {!openTimelineDrawer && (
-                <StyledDrawer
+                <Drawer
                     push={false}
                     open={!!expandedDrawerFieldPath}
                     onClose={() => setExpandedDrawerFieldPath(null)}
                     getContainer={() => document.getElementById('entity-profile-sidebar') as HTMLElement}
                     // The minWidth is calculated based on the width of the Chart's displayed in the Historical stats view
                     // And Insight Stats View Table to ensure consistent container width across various screen sizes.
-                    contentWrapperStyle={{ width: `fit-content`, minWidth: '560px', maxWidth: '560px' }}
+                    width="fit-content"
+                    minWidth="560px"
+                    maxWidth="560px"
                     mask={mask}
                     maskClosable={mask}
                     placement="right"
-                    closable={false}
+                    showHeader={false}
+                    bodyPadding={0}
                 >
                     {expandedField && (
                         <DrawerContent data-testid="schema-field-drawer-content">
@@ -312,27 +292,30 @@ export default function SchemaFieldDrawer({
                             )}
                         </DrawerContent>
                     )}
-                </StyledDrawer>
+                </Drawer>
             )}
             {!!openTimelineDrawer && (
-                <StyledDrawer
+                <Drawer
                     open={!!openTimelineDrawer}
                     onClose={() => setOpenTimelineDrawer?.(false)}
                     getContainer={() => document.getElementById('entity-profile-sidebar') as HTMLElement}
-                    contentWrapperStyle={{ width: '33%' }}
+                    width="33%"
                     mask={false}
                     maskClosable={false}
                     placement="right"
-                    closable={false}
+                    showHeader={false}
+                    bodyPadding={0}
                     autoFocus={false}
                 >
                     <DrawerContent>
                         <TimelineHeaderWrapper>
-                            <TimelineHeader>{t('fieldDrawer.timelineForTable')}</TimelineHeader>
+                            <Text size="lg" weight="bold" color="text">
+                                {t('fieldDrawer.timelineForTable')}
+                            </Text>
                         </TimelineHeaderWrapper>
                         <SchemaTimelineSection />
                     </DrawerContent>
-                </StyledDrawer>
+                </Drawer>
             )}
         </>
     );

@@ -64,7 +64,6 @@ const TableContainer = styled.div`
 `;
 
 const TextContainer = styled(Text)`
-    color: ${(props) => props.theme.colors.textSecondary};
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -235,7 +234,7 @@ export const SecretsList = ({ showCreateModal: isCreatingSecret, setShowCreateMo
             key: 'name',
             render: (record: TableDataType) => (
                 <Tooltip title={record.name} showArrow={false}>
-                    <TextContainer>{record.name}</TextContainer>
+                    <TextContainer color="textSecondary">{record.name}</TextContainer>
                 </Tooltip>
             ),
             sorter: (a: TableDataType, b: TableDataType) => a.name.localeCompare(b.name),
@@ -247,7 +246,7 @@ export const SecretsList = ({ showCreateModal: isCreatingSecret, setShowCreateMo
                 const description = record.description || t('secret.noDescription');
                 return (
                     <Tooltip title={description} showArrow={false}>
-                        <TextContainer>{description}</TextContainer>
+                        <TextContainer color="textSecondary">{description}</TextContainer>
                     </Tooltip>
                 );
             },

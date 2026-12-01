@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
@@ -13,10 +14,7 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { EntityType } from '@types';
 
-const EntityName = styled.div`
-    font-size: 16px;
-    font-weight: 700;
-    line-height: 24px;
+const EntityName = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'bold', lineHeight: 'md' })`
     margin-bottom: 8px;
 `;
 

@@ -1,8 +1,7 @@
-import { grey } from '@ant-design/colors';
 import { ApolloError } from '@apollo/client';
-import { Text } from '@components';
+import { Button, ClampedText, Divider, Heading, Text, TextArea, toast } from '@components';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
-import { Button, Divider, Typography, message } from 'antd';
 import ColorHash from 'color-hash';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChromePicker } from 'react-color';
@@ -47,25 +46,8 @@ type SearchResultsInterface = {
     facets?: Maybe<Array<FacetMetadata>>;
 };
 
-const TitleLabel = styled(Typography.Text)`
-    &&& {
-        color: ${grey[2]};
-        font-size: 12px;
-        display: block;
-        line-height: 20px;
-        font-weight: 700;
-    }
-`;
-
-const TitleText = styled(Typography.Text)`
-    &&& {
-        color: ${grey[10]};
-        font-weight: 700;
-        font-size: 20px;
-        line-height: 28px;
-        display: inline-block;
-        margin: 0px 7px;
-    }
+const TitleText = styled(Heading)`
+    margin: 0px 7px;
 `;
 
 const ColorPicker = styled.div`
@@ -85,22 +67,6 @@ const ColorPickerPopOver = styled.div`
     z-index: 100;
 `;
 
-const DescriptionLabel = styled(Typography.Text)`
-    &&& {
-        text-align: left;
-        font-weight: bold;
-        font-size: 14px;
-        line-height: 28px;
-        color: ${(props) => props.theme.colors.text};
-    }
-`;
-
-const EmptyValue = styled.span`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-style: italic;
-    font-weight: 100;
-`;
-
 const DetailsLayout = styled.div`
     display: flex;
     justify-content: space-between;
@@ -109,42 +75,6 @@ const DetailsLayout = styled.div`
 const StatsBox = styled.div`
     width: 180px;
     justify-content: left;
-`;
-
-const StatsLabel = styled(Typography.Text)`
-    &&& {
-        color: ${grey[10]};
-        font-size: 14px;
-        font-weight: 700;
-        line-height: 28px;
-    }
-`;
-
-const StatsButton = styled(Button)`
-    padding: 0px 0px;
-    margin-top: 0px;
-    font-weight: 700;
-    font-size: 12px;
-    line-height: 20px;
-`;
-
-const EmptyStatsText = styled(Typography.Text)`
-    font-size: 15px;
-    font-style: italic;
-`;
-
-const OwnerButtonEmptyTitle = styled.span`
-    font-weight: 700;
-    font-size: 12px;
-    line-height: 20px;
-    color: ${grey[10]};
-`;
-
-const OwnerButtonTitle = styled.span`
-    font-weight: 500;
-    font-size: 12px;
-    line-height: 20px;
-    color: ${grey[10]};
 `;
 
 const TagName = styled.div`
@@ -170,7 +100,70 @@ const OwnersContainer = styled.div`
     gap: 4px;
 `;
 
-const { Paragraph } = Typography;
+const DescriptionRow = styled.div`
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 5px 0px;
+`;
+
+type EditableDescriptionProps = {
+    value: string;
+    onSave: (value: string) => void;
+    emptyText: React.ReactNode;
+};
+
+// Inline-editable description: Enter or blur saves, Escape cancels.
+function EditableDescription({ value, onSave, emptyText }: EditableDescriptionProps) {
+    const { t: tcActions } = useTranslation('common.actions');
+    const [isEditing, setIsEditing] = useState(false);
+    const [draft, setDraft] = useState(value);
+
+    const startEditing = () => {
+        setDraft(value);
+        setIsEditing(true);
+    };
+
+    const save = () => {
+        setIsEditing(false);
+        onSave(draft.trim());
+    };
+
+    if (isEditing) {
+        return (
+            <TextArea
+                autoFocus
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={save}
+                onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                        setIsEditing(false);
+                    } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                        e.preventDefault();
+                        save();
+                    }
+                }}
+            />
+        );
+    }
+
+    return (
+        <DescriptionRow>
+            <ClampedText type="div" size="sm" lineClamp={2} expandable={{ expandLabel: tcActions('readMore') }}>
+                {value || emptyText}
+            </ClampedText>
+            <Button
+                variant="text"
+                color="gray"
+                size="sm"
+                icon={{ icon: PencilSimple }}
+                aria-label={tcActions('edit')}
+                onClick={startEditing}
+            />
+        </DescriptionRow>
+    );
+}
 
 type Props = {
     urn: string;
@@ -194,7 +187,6 @@ const generateColor = new ColorHash({
 export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSearchResults, renderActions }: Props) {
     const { t } = useTranslation('shared.tags');
     const { t: tcFeedback } = useTranslation('common.feedback');
-    const { t: tcActions } = useTranslation('common.actions');
     const { t: tcLabels } = useTranslation('common.labels');
     const history = useHistory();
     const entityRegistry = useEntityRegistry();
@@ -253,13 +245,13 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
                         colorHex: colorValue,
                     },
                 });
-                message.destroy();
-                message.success({ content: t('colorSaved'), duration: 2 });
+                toast.destroy();
+                toast.success(t('colorSaved'), { duration: 2 });
                 setDisplayColorPicker(false);
             } catch (e: unknown) {
-                message.destroy();
+                toast.destroy();
                 if (e instanceof Error) {
-                    message.error({ content: t('saveColorError', { error: e.message || '' }), duration: 2 });
+                    toast.error(t('saveColorError', { error: e.message || '' }), { duration: 2 });
                 }
             }
             refetch?.();
@@ -315,11 +307,11 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
 
     // Save the description
     const handleSaveDescription = async (desc: string) => {
-        message.loading({ content: tcFeedback('saving') });
+        toast.loading(tcFeedback('saving'));
         try {
             await updateDescriptionValue(desc);
-            message.destroy();
-            message.success({ content: t('descriptionUpdated'), duration: 2 });
+            toast.destroy();
+            toast.success(t('descriptionUpdated'), { duration: 2 });
             analytics.event({
                 type: EventType.EntityActionEvent,
                 actionType: EntityActionType.UpdateDescription,
@@ -327,9 +319,9 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
                 entityUrn: urn,
             });
         } catch (e: unknown) {
-            message.destroy();
+            toast.destroy();
             if (e instanceof Error) {
-                message.error({ content: t('updateDescriptionError', { error: e.message || '' }), duration: 2 });
+                toast.error(t('updateDescriptionError', { error: e.message || '' }), { duration: 2 });
             }
         }
         refetch?.();
@@ -341,12 +333,14 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
             {/* Tag Title */}
             <TagHeader>
                 <div>
-                    <TitleLabel>{t('tagLabel')}</TitleLabel>
+                    <Text size="sm" weight="bold" color="textTertiary">
+                        {t('tagLabel')}
+                    </Text>
                     <TagName>
                         <ColorPicker>
                             <ColorPickerButton style={{ backgroundColor: colorValue }} onClick={handlePickerClick} />
                         </ColorPicker>
-                        <TitleText>
+                        <TitleText type="h3" size="2xl" weight="bold">
                             {(data?.tag && entityRegistry.getDisplayName(EntityType.Tag, data?.tag)) || ''}
                         </TitleText>
                         {data?.tag?.deprecation?.deprecated && (
@@ -372,28 +366,24 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
             </TagHeader>
             <Divider />
             {/* Tag Description */}
-            <DescriptionLabel>{t('about')}</DescriptionLabel>
-            <Paragraph
-                style={{ fontSize: '12px', lineHeight: '15px', padding: '5px 0px' }}
-                editable={{ onChange: handleSaveDescription }}
-                ellipsis={{ rows: 2, expandable: true, symbol: tcActions('readMore') }}
-            >
-                {updatedDescription || <EmptyValue>{tcLabels('none')}</EmptyValue>}
-            </Paragraph>
+            <Text weight="bold">{t('about')}</Text>
+            <EditableDescription
+                value={updatedDescription}
+                onSave={handleSaveDescription}
+                emptyText={
+                    <Text type="span" size="sm" color="textTertiary">
+                        {tcLabels('none')}
+                    </Text>
+                }
+            />
             <Divider />
             {/* Tag Charts, Datasets and Owners */}
             <DetailsLayout>
                 <StatsBox>
-                    <StatsLabel>{t('appliedTo')}</StatsLabel>
-                    {facetLoading && (
-                        <div>
-                            <EmptyStatsText>{tcFeedback('loading')}</EmptyStatsText>
-                        </div>
-                    )}
+                    <Text weight="bold">{t('appliedTo')}</Text>
+                    {facetLoading && <Text color="textSecondary">{tcFeedback('loading')}</Text>}
                     {!facetLoading && aggregations && aggregations?.length === 0 && (
-                        <div>
-                            <EmptyStatsText>{t('noEntities')}</EmptyStatsText>
-                        </div>
+                        <Text color="textSecondary">{t('noEntities')}</Text>
                     )}
                     {!facetLoading &&
                         aggregations &&
@@ -403,7 +393,8 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
                             }
                             return (
                                 <div key={aggregation?.value}>
-                                    <StatsButton
+                                    <Button
+                                        size="sm"
                                         onClick={() =>
                                             navigateToSearchUrl({
                                                 filters: [
@@ -417,20 +408,20 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
                                                 history,
                                             })
                                         }
-                                        type="link"
+                                        variant="link"
                                     >
                                         <span data-testid={`stats-${aggregation?.value}`}>
                                             {aggregation?.count}{' '}
                                             {/* eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) interpolated entity collection name from registry; only the ">" separator is literal */}
                                             {entityRegistry.getCollectionName(aggregation?.value as EntityType)} &gt;
                                         </span>
-                                    </StatsButton>
+                                    </Button>
                                 </div>
                             );
                         })}
                 </StatsBox>
                 <div>
-                    <StatsLabel>{tcLabels('owners')}</StatsLabel>
+                    <Text weight="bold">{tcLabels('owners')}</Text>
                     <OwnersContainer>
                         {data?.tag?.ownership?.owners?.map((owner) => (
                             <ExpandedOwner entityUrn={urn} owner={owner as Owner} refetch={refetch} hideHoverCard />
@@ -441,13 +432,13 @@ export default function TagStyleEntity({ urn, useGetSearchResults = useWrappedSe
                                 {EMPTY_MESSAGES.owners.title}. {EMPTY_MESSAGES.owners.description}
                             </Text>
                         )}
-                        <Button type={ownersEmpty ? 'default' : 'text'} onClick={() => setShowAddModal(true)}>
-                            <Plus size={16} style={{ marginRight: 8 }} />
-                            {ownersEmpty ? (
-                                <OwnerButtonEmptyTitle>{t('addOwners')}</OwnerButtonEmptyTitle>
-                            ) : (
-                                <OwnerButtonTitle>{t('addOwners')}</OwnerButtonTitle>
-                            )}
+                        <Button
+                            variant={ownersEmpty ? 'outline' : 'text'}
+                            color="gray"
+                            icon={{ icon: Plus }}
+                            onClick={() => setShowAddModal(true)}
+                        >
+                            {t('addOwners')}
                         </Button>
                     </OwnersContainer>
                     <div>

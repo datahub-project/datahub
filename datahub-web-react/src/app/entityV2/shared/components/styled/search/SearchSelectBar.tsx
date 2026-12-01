@@ -20,10 +20,7 @@ const ActionsContainer = styled.div`
 `;
 
 const CancelButton = styled(Button)`
-    && {
-        margin-left: 8px;
-        padding: 0px;
-    }
+    margin-left: 8px;
 `;
 
 const SelectionText = styled(Text)`
@@ -32,12 +29,10 @@ const SelectionText = styled(Text)`
 
 const StyledCheckbox = styled(Checkbox)`
     margin-right: 12px;
-    padding-bottom: 0px;
 `;
 
 const StyledButton = styled(Button)`
     margin-left: 8px;
-    color: ${(props) => props.theme.colors.textBrand};
 `;
 
 type Props = {
@@ -108,6 +103,7 @@ export const SearchSelectBar = ({
                 {areAllEntitiesSelected && (
                     <StyledButton
                         variant="text"
+                        color="primary"
                         onClick={() => {
                             onChangeSelectAll(false);
                             setAreAllEntitiesSelected?.(false);

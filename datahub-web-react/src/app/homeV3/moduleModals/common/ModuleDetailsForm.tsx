@@ -1,5 +1,4 @@
-import { Input } from '@components';
-import { Form, FormInstance } from 'antd';
+import { Form, FormInstance, Input } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -21,6 +20,8 @@ const ModuleDetailsForm = ({ form, formValues }: Props) => {
         <Form form={form} initialValues={formValues} autoComplete="off">
             <NameInput
                 name="name"
+                initialValue={formValues?.name}
+                trigger="setValue"
                 rules={[
                     {
                         required: true,

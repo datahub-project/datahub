@@ -1,9 +1,15 @@
-import { Typography } from 'antd';
+import { Text } from '@components';
 import React from 'react';
+import styled from 'styled-components';
 
 import { useBuildAssertionDescriptionLabels } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/summary/utils';
 
 import { Assertion } from '@types';
+
+// size 'inherit' keeps the surrounding font-size, as antd Typography.Text did
+const InlineText = styled(Text).attrs({ type: 'span', color: 'text', size: 'inherit' })`
+    word-break: break-word;
+`;
 
 type Props = {
     assertion: Assertion;
@@ -26,9 +32,9 @@ export const AssertionDescription = ({ assertion, options }: Props) => {
             {primaryLabel}
             <div>
                 {!options?.hideSecondaryLabel && (
-                    <Typography.Text style={{ marginLeft: options?.noSecondarySpacing ? 0 : 0 }}>
+                    <InlineText style={{ marginLeft: options?.noSecondarySpacing ? 0 : 0 }}>
                         {secondaryLabel}
-                    </Typography.Text>
+                    </InlineText>
                 )}
             </div>
         </>

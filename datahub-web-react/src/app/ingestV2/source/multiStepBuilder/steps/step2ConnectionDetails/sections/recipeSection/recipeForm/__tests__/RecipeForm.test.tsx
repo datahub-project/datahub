@@ -1,4 +1,4 @@
-import { LegacyForm as Form } from '@components';
+import { Form } from '@components';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React, { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';

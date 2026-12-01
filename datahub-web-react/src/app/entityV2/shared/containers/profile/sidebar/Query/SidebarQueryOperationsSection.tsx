@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React, { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -47,13 +48,15 @@ const Section = styled.div`
     text-wrap: wrap;
 `;
 
-const SectionHeader = styled.div`
+const SectionHeader = styled(Text).attrs({
+    type: 'div',
+    size: 'sm',
+    weight: 'bold',
+    color: 'textSecondary',
+    lineHeight: 'sm',
+})`
     display: flex;
     height: 20px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 700;
-    line-height: 20px;
     letter-spacing: 0.04em;
 `;
 

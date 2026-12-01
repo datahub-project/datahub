@@ -1,4 +1,4 @@
-import { Form } from 'antd';
+import { Form } from '@components';
 import React, { useCallback } from 'react';
 
 import { useHierarchyFormContext } from '@app/homeV3/modules/hierarchyViewModule/components/form/HierarchyFormContext';
@@ -7,7 +7,6 @@ import {
     FORM_FIELD_SHOW_RELATED_ENTITIES,
 } from '@app/homeV3/modules/hierarchyViewModule/components/form/constants';
 import ShowRelatedEntitiesSwitch from '@app/homeV3/modules/hierarchyViewModule/components/form/sections/relatedEntities/components/ShowRelatedEntitiesToggler';
-import { HierarchyForm } from '@app/homeV3/modules/hierarchyViewModule/components/form/types';
 import FormItem from '@app/homeV3/modules/shared/Form/FormItem';
 import LogicalFiltersBuilder from '@app/sharedV2/queryBuilder/LogicalFiltersBuilder';
 import { LogicalOperatorType, LogicalPredicate } from '@app/sharedV2/queryBuilder/builder/types';
@@ -20,7 +19,7 @@ const EMPTY_FILTER: LogicalPredicate = {
 };
 
 export default function RelatedEntitiesSection() {
-    const form = Form.useFormInstance<HierarchyForm>();
+    const form = Form.useFormInstance();
 
     const {
         initialValues: { relatedEntitiesFilter: defaultRelatedEntitiesFilter },

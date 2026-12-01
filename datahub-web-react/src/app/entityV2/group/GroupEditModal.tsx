@@ -1,5 +1,4 @@
-import { Modal } from '@components';
-import { Form, Input, Typography, message } from 'antd';
+import { Form, Input, Modal, Text, toast } from '@components';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -64,10 +63,7 @@ export default function GroupEditModal({
             },
         })
             .then(() => {
-                message.success({
-                    content: tf('changesSaved'),
-                    duration: 3,
-                });
+                toast.success(tf('changesSaved'), { duration: 3 });
                 onSave(); // call the refetch function once save
                 // clear the values from edit profile form
                 setData({
@@ -78,8 +74,8 @@ export default function GroupEditModal({
                 });
             })
             .catch((e) => {
-                message.destroy();
-                message.error({ content: t('shared.saveChangesError', { error: e.message || '' }), duration: 3 });
+                toast.destroy();
+                toast.error(t('shared.saveChangesError', { error: e.message || '' }), { duration: 3 });
             });
         handleTitleUpdate(data?.name || '');
         onClose();
@@ -107,14 +103,8 @@ export default function GroupEditModal({
                 },
             ]}
         >
-            <Form
-                form={form}
-                initialValues={{ ...editModalData }}
-                autoComplete="off"
-                layout="vertical"
-                onFieldsChange={() =>
-                    setSaveButtonEnabled(form.getFieldsError().some((field) => field.errors.length > 0))
-                }
+            <div
+                role="presentation"
                 onKeyPress={(event) => {
                     if (event.key === 'Enter') {
                         event.preventDefault();
@@ -122,51 +112,77 @@ export default function GroupEditModal({
                     }
                 }}
             >
-                {canEditGroupName && (
-                    <Form.Item name="name" label={<Typography.Text strong>{tl('name')}</Typography.Text>}>
+                <Form
+                    form={form}
+                    autoComplete="off"
+                    initialValues={{ ...editModalData }}
+                    layout="vertical"
+                    onFieldsChange={() =>
+                        setSaveButtonEnabled(form.getFieldsError().some((field) => field.errors.length > 0))
+                    }
+                >
+                    {canEditGroupName && (
+                        <Form.Item
+                            name="name"
+                            trigger="setValue"
+                            label={
+                                <Text type="span" weight="semiBold">
+                                    {tl('name')}
+                                </Text>
+                            }
+                        >
+                            <Input
+                                inputTestId="group-profile-name-input"
+                                value={data.name}
+                                setValue={(value) => setData({ ...data, name: value })}
+                            />
+                        </Form.Item>
+                    )}
+                    <Form.Item
+                        name="email"
+                        trigger="setValue"
+                        label={
+                            <Text type="span" weight="semiBold">
+                                {t('shared.emailLabel')}
+                            </Text>
+                        }
+                        rules={[
+                            {
+                                type: 'email',
+                                message: t('shared.invalidEmailError'),
+                            },
+                            { whitespace: true },
+                            { min: 2, max: 50 },
+                        ]}
+                    >
                         <Input
-                            data-testid="group-profile-name-input"
-                            value={data.name}
-                            onChange={(event) => setData({ ...data, name: event.target.value })}
+                            inputTestId="group-profile-email-input"
+                            // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
+                            placeholder="engineering@example.com"
+                            value={data.email}
+                            setValue={(value) => setData({ ...data, email: value })}
                         />
                     </Form.Item>
-                )}
-                <Form.Item
-                    name="email"
-                    label={<Typography.Text strong>{t('shared.emailLabel')}</Typography.Text>}
-                    rules={[
-                        {
-                            type: 'email',
-                            message: t('shared.invalidEmailError'),
-                        },
-                        { whitespace: true },
-                        { min: 2, max: 50 },
-                    ]}
-                    hasFeedback
-                >
-                    <Input
-                        data-testid="group-profile-email-input"
-                        // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
-                        placeholder="engineering@example.com"
-                        value={data.email}
-                        onChange={(event) => setData({ ...data, email: event.target.value })}
-                    />
-                </Form.Item>
-                <Form.Item
-                    name="slack"
-                    label={<Typography.Text strong>{t('group.slackChannelLabel')}</Typography.Text>}
-                    rules={[{ whitespace: true }, { min: 2, max: 50 }]}
-                    hasFeedback
-                >
-                    <Input
-                        data-testid="group-profile-slack-input"
-                        // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
-                        placeholder="#engineering"
-                        value={data.slack}
-                        onChange={(event) => setData({ ...data, slack: event.target.value })}
-                    />
-                </Form.Item>
-            </Form>
+                    <Form.Item
+                        name="slack"
+                        trigger="setValue"
+                        label={
+                            <Text type="span" weight="semiBold">
+                                {t('group.slackChannelLabel')}
+                            </Text>
+                        }
+                        rules={[{ whitespace: true }, { min: 2, max: 50 }]}
+                    >
+                        <Input
+                            inputTestId="group-profile-slack-input"
+                            // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) example-value placeholder, intentionally English
+                            placeholder="#engineering"
+                            value={data.slack}
+                            setValue={(value) => setData({ ...data, slack: value })}
+                        />
+                    </Form.Item>
+                </Form>
+            </div>
         </Modal>
     );
 }

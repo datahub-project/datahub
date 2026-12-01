@@ -7,12 +7,16 @@ import { useTranslation } from 'react-i18next';
 import styled, { keyframes } from 'styled-components';
 
 import { Button } from '@components/components/Button';
+import { OverflowText } from '@components/components/OverflowText';
 import { StructuredPopover } from '@components/components/StructuredPopover';
 import { TableGroupHeaderRow } from '@components/components/Table/TableGroupHeaderRow';
 import {
     BaseTable,
+    EllipsisContent,
+    EmptyStateCell,
     FixedHeightCellContent,
     HeaderContainer,
+    HorizontalScrollContainer,
     LoadingContainer,
     RowDetailCell,
     RowDetailContent,
@@ -103,13 +107,19 @@ const getFixedOffsets = <T,>(columns: Column<T>[], measuredWidths: number[]): (n
     });
 };
 
+function applyEllipsis<T>(column: Column<T>, content: React.ReactNode): React.ReactNode {
+    if (!column.ellipsis) return content;
+    if (typeof content === 'string' || typeof content === 'number') return <OverflowText text={String(content)} />;
+    return <EllipsisContent>{content}</EllipsisContent>;
+}
+
 type CellContentProps = { column: Column<unknown>; row: unknown; index: number };
 
 // A virtualized table re-renders each time its window moves while scrolling, and a small table can
 // re-render with its parent. Memoizing cell content keeps those re-renders from re-running every
 // visible cell's render; a cell still updates when its row or its column (and so its render function) changes.
 const MemoizedCellContent = React.memo(({ column, row, index }: CellContentProps) => {
-    return <>{renderCell(column, row, index)}</>;
+    return <>{applyEllipsis(column, renderCell(column, row, index))}</>;
 });
 export const Table = <T,>({
     columns = tableDefaults.columns,
@@ -139,10 +149,19 @@ export const Table = <T,>({
     scrollToRowKey,
     rowDetail,
     size = 'md',
+    defaultSortColumn,
+    defaultSortOrder,
+    emptyState,
+    rowProps,
+    scrollX,
     ...props
 }: TableProps<T>) => {
     const { t } = useTranslation('alchemy');
-    const [internalSortState, setInternalSortState] = useState<TableSortState>(UNSORTED);
+    const [internalSortState, setInternalSortState] = useState<TableSortState>(() =>
+        defaultSortColumn
+            ? { sortColumn: defaultSortColumn, sortOrder: defaultSortOrder ?? SortingState.ASCENDING }
+            : UNSORTED,
+    );
     const { sortColumn, sortOrder } = sortState ?? internalSortState;
     // Internal click-to-focus (when `focusedRowKey` is not controlled): the row key, or its index without `rowKey`.
     const [internalFocusedRow, setInternalFocusedRow] = useState<string | null>(null);
@@ -351,6 +370,8 @@ export const Table = <T,>({
             : `row-${index}-${sortColumn ?? NO_SORT_KEY}-${sortOrder ?? NO_SORT_KEY}`;
         const focusId = rowKey ? item.key : String(index);
         const isFocused = focusedRowKey !== undefined ? focusedRowKey === item.key : internalFocusedRow === focusId;
+        const { className: extraClassName, onClick: extraOnClick, ...extraRowProps } = rowProps?.(row, index) ?? {};
+        const className = [rowClassName?.(row), extraClassName].filter(Boolean).join(' ') || undefined;
         return (
             <React.Fragment key={key}>
                 {/* Render the main row */}
@@ -360,10 +381,11 @@ export const Table = <T,>({
                             setInternalFocusedRow(internalFocusedRow === focusId ? null : focusId);
                         }
                         onRowClick?.(row); // Handle row click
+                        extraOnClick?.(e);
                         e.stopPropagation();
                     }}
                     isFocused={isFocused}
-                    className={rowClassName?.(row)} // Add row-specific class
+                    className={className}
                     ref={(el) => {
                         if (rowRefs && el) {
                             const currentRefs = rowRefs.current;
@@ -375,6 +397,7 @@ export const Table = <T,>({
                     data-row-key={rowKey ? item.key : undefined}
                     style={virtualization ? { height: virtualization.rowHeight } : undefined}
                     canHover
+                    {...extraRowProps}
                 >
                     {/* Render each cell in the row */}
 
@@ -382,7 +405,7 @@ export const Table = <T,>({
                         let content = shouldMemoizeCells ? (
                             <MemoizedCellContent column={column as Column<unknown>} row={row} index={index} />
                         ) : (
-                            renderCell(column, row, index)
+                            applyEllipsis(column, renderCell(column, row, index))
                         );
                         if (hasExpandableRows && i === primaryColumnIndex) content = renderTreeCell(item, content);
                         if (virtualization) {
@@ -469,15 +492,17 @@ export const Table = <T,>({
         );
     }
 
+    const Container = scrollX ? HorizontalScrollContainer : TableContainer;
+
     return (
-        <TableContainer
+        <Container
             ref={containerRef}
             isScrollable={isScrollable}
             maxHeight={maxHeight}
             isBorderless={isBorderless}
             isVirtualized={!!virtualization}
         >
-            <BaseTable {...props}>
+            <BaseTable $width={scrollX} {...props}>
                 {/* Render the table header if enabled */}
                 {showHeader && (
                     <TableHeader ref={theadRef}>
@@ -514,6 +539,11 @@ export const Table = <T,>({
                 )}
                 {/* Render table body with rows and cells */}
                 <tbody>
+                    {items.length === 0 && emptyState && (
+                        <tr>
+                            <EmptyStateCell colSpan={finalColumns.length}>{emptyState}</EmptyStateCell>
+                        </tr>
+                    )}
                     {renderSpacer(virtualWindow.paddingTop)}
                     {items
                         .slice(virtualWindow.start, virtualWindow.end)
@@ -527,6 +557,6 @@ export const Table = <T,>({
                     {footer}
                 </tbody>
             </BaseTable>
-        </TableContainer>
+        </Container>
     );
 };

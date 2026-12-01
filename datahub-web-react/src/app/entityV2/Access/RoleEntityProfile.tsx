@@ -1,4 +1,4 @@
-import { Divider, Typography } from 'antd';
+import { Divider, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
@@ -21,38 +21,15 @@ type RolePageParams = {
     urn: string;
 };
 
-const TitleLabel = styled(Typography.Text)`
-    &&& {
-        color: ${(props) => props.theme.colors.textTertiary};
-        font-size: 12px;
-        display: block;
-        line-height: 20px;
-        font-weight: 700;
-    }
+const TitleText = styled(Text)`
+    display: inline-block;
+    margin: 0px 7px;
 `;
 
-const DescriptionLabel = styled(Typography.Text)`
-    &&& {
-        text-align: left;
-        font-weight: bold;
-        font-size: 14px;
-        line-height: 28px;
-        color: ${(props) => props.theme.colors.text};
-    }
+const Paragraph = styled(Text)`
+    margin-bottom: 1em;
+    padding: 5px 0px;
 `;
-
-const TitleText = styled(Typography.Text)`
-    &&& {
-        color: ${(props) => props.theme.colors.text};
-        font-weight: 700;
-        font-size: 20px;
-        line-height: 28px;
-        display: inline-block;
-        margin: 0px 7px;
-    }
-`;
-
-const { Paragraph } = Typography;
 
 export default function RoleEntityProfile() {
     const { t } = useTranslation('entity.types');
@@ -64,14 +41,18 @@ export default function RoleEntityProfile() {
     return (
         <PageContainer>
             {loading && <LoadingMessage type="loading" content={tf('loading')} />}
-            <TitleLabel>{t('role.name')}</TitleLabel>
-            <TitleText>{data?.role?.properties?.name}</TitleText>
+            <Text type="div" size="sm" weight="bold" color="textTertiary">
+                {t('role.name')}
+            </Text>
+            <TitleText type="span" size="2xl" weight="bold" color="text">
+                {data?.role?.properties?.name}
+            </TitleText>
             <Divider />
             {/* Role Description */}
-            <DescriptionLabel>{t('tab.about')}</DescriptionLabel>
-            <Paragraph style={{ fontSize: '12px', lineHeight: '15px', padding: '5px 0px' }}>
-                {data?.role?.properties?.description}
-            </Paragraph>
+            <Text type="div" size="md" weight="bold" color="text">
+                {t('tab.about')}
+            </Text>
+            <Paragraph size="sm">{data?.role?.properties?.description}</Paragraph>
         </PageContainer>
     );
 }

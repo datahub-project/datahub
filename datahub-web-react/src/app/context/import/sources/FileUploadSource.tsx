@@ -1,4 +1,4 @@
-import { FileDragAndDropArea, FileNode } from '@components';
+import { FileDragAndDropArea, FileNode, Text } from '@components';
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -30,17 +30,13 @@ const FileList = styled.div`
     overflow-y: auto;
 `;
 
-const ErrorText = styled.span`
+const ErrorText = styled(Text).attrs({ type: 'span', size: 'sm', color: 'textError' })`
     display: block;
     margin-top: 8px;
-    color: ${({ theme }) => theme.colors.textError};
-    font-size: 12px;
 `;
 
-const SecondaryText = styled.span`
+const SecondaryText = styled(Text).attrs({ type: 'span', size: 'sm', color: 'textSecondary' })`
     display: block;
-    color: ${({ theme }) => theme.colors.textSecondary};
-    font-size: 12px;
 `;
 
 type FileUploadSourceProps = {

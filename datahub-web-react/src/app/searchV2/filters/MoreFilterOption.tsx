@@ -1,3 +1,4 @@
+import { Icon, OverflowText } from '@components';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import React, { useMemo, useRef } from 'react';
 import styled from 'styled-components';
@@ -10,9 +11,7 @@ import ValueSelector from '@app/searchV2/filters/value/ValueSelector';
 
 import { FacetFilterInput, FacetMetadata } from '@types';
 
-const OptionDisplayName = styled.span`
-    overflow: hidden;
-    text-overflow: ellipsis;
+const OptionDisplayName = styled(OverflowText)`
     white-space: nowrap;
     color: inherit;
 `;
@@ -68,10 +67,10 @@ export default function MoreFilterOption({ filter, filterPredicates, activeFilte
                 data-testid={`more-filter-${displayName?.replace(/\s/g, '-')}`}
                 ref={labelRef}
             >
-                <OptionDisplayName>
+                <OptionDisplayName tooltip={displayName} tooltipPlacement="left" showArrow={false}>
                     {displayName} {numActiveFilters ? `(${numActiveFilters}) ` : ''}
                 </OptionDisplayName>
-                <CaretRight size={12} />
+                <Icon icon={CaretRight} size="sm" />
             </MoreFilterOptionLabel>
         </ValueSelector>
     );

@@ -1,7 +1,7 @@
-import { Divider } from 'antd';
+import { Divider } from '@components';
 import styled from 'styled-components';
 
-export const StyledDivider = styled(Divider)`
-    border-color: ${(props) => props.theme.colors.border};
-    border-style: solid;
-`;
+// Solid unless the caller asks for dashed (callers elsewhere pass `dashed` / `type`).
+export const StyledDivider = styled(Divider).attrs((props: { dashed?: boolean }) => ({
+    dashed: props.dashed ?? false,
+}))``;

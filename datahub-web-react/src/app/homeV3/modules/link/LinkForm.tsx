@@ -1,5 +1,4 @@
-import { Input, TextArea } from '@components';
-import { Form, FormInstance } from 'antd';
+import { Form, FormInstance, Input, TextArea } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -16,8 +15,11 @@ export default function LinkForm({ form, formValues }: Props) {
     const { t } = useTranslation('modules');
     return (
         <Form form={form} initialValues={formValues}>
+            {/* initialValue on each item too: the instance is shared with ModuleDetailsForm, whose Form initializes the store first */}
             <Form.Item
                 name="linkUrl"
+                initialValue={formValues?.linkUrl}
+                trigger="setValue"
                 rules={[
                     {
                         required: true,
@@ -33,6 +35,8 @@ export default function LinkForm({ form, formValues }: Props) {
             </Form.Item>
             <Form.Item
                 name="imageUrl"
+                initialValue={formValues?.imageUrl ?? undefined}
+                trigger="setValue"
                 rules={[
                     {
                         type: 'url',
@@ -42,7 +46,7 @@ export default function LinkForm({ form, formValues }: Props) {
             >
                 <Input label={t('link.imageUrlLabel')} placeholder={t('link.imageUrlPlaceholder')} />
             </Form.Item>
-            <Form.Item name="description">
+            <Form.Item name="description" initialValue={formValues?.description ?? undefined}>
                 <TextArea label={t('link.descriptionLabel')} placeholder={t('link.descriptionPlaceholder')} />
             </Form.Item>
         </Form>

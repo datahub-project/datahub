@@ -1,4 +1,5 @@
-import { Checkbox, Pill } from '@components';
+import { Button, Checkbox, Pill } from '@components';
+import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import React, { useState } from 'react';
 import styled from 'styled-components';
@@ -63,21 +64,8 @@ const LabelCountWrapper = styled.div`
     align-items: center;
 `;
 
-const ArrowButton = styled.button<{ $isOpen: boolean }>`
+const ArrowButton = styled(Button)`
     margin-left: 4px;
-    background: none;
-    border: none;
-    cursor: pointer;
-    padding: 2px;
-    display: flex;
-    align-items: center;
-    color: ${(props) => props.theme.colors.icon};
-    transition: transform 0.2s ease;
-    ${(props) => props.$isOpen && 'transform: rotate(180deg);'}
-
-    &:hover {
-        color: ${(props) => props.theme.colors.iconHover};
-    }
 `;
 
 const ParentWrapper = styled.div`
@@ -154,14 +142,17 @@ export default function FilterOption({
                             )}
                             {nestedOptions && nestedOptions.length > 0 && (
                                 <ArrowButton
-                                    $isOpen={areChildrenVisible}
+                                    variant="text"
+                                    color="gray"
+                                    size="xs"
+                                    isCircle
+                                    icon={{ icon: areChildrenVisible ? CaretDown : CaretUp, size: 'sm' }}
                                     onClick={(e) => {
+                                        // The row toggles the filter on click; the arrow only expands children.
                                         e.stopPropagation();
                                         setAreChildrenVisible(!areChildrenVisible);
                                     }}
-                                >
-                                    <CaretUp size={18} />
-                                </ArrowButton>
+                                />
                             )}
                         </LabelCountWrapper>
                     </LabelWrapper>

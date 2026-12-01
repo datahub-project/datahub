@@ -7,7 +7,7 @@ import {
     LOGICAL_MODEL_COLUMN_TYPE_OPTIONS,
     columnsFromSchemaOrThrow,
 } from '@app/entityV2/shared/logicalModels/logicalModels.utils';
-import { Input, Modal, SimpleSelect, toast } from '@src/alchemy-components';
+import { Input, Modal, SimpleSelect, Text, toast } from '@src/alchemy-components';
 
 import { useGetLogicalModelColumnsLazyQuery, useUpdateLogicalModelSchemaMutation } from '@graphql/logical.generated';
 import { SchemaFieldDataType } from '@types';
@@ -16,10 +16,7 @@ const Field = styled.div`
     margin-bottom: 16px;
 `;
 
-const Warning = styled.div`
-    color: ${(props) => props.theme.colors.textWarning};
-    font-size: 12px;
-`;
+const Warning = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textWarning' })``;
 
 type Props = {
     datasetUrn: string;

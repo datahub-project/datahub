@@ -1,4 +1,4 @@
-import { ColorPicker, Input, Modal, Text, toast } from '@components';
+import { Button, ColorPicker, Input, Modal, Text, toast } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import DOMPurify from 'dompurify';
@@ -30,25 +30,12 @@ import { useCreateGlossaryNodeMutation, useCreateGlossaryTermMutation } from '@g
 import { useUpdateDisplayPropertiesMutation } from '@graphql/mutations.generated';
 import { Entity, EntityType, GlossaryNode } from '@types';
 
-const HelperText = styled(Text).attrs({ type: 'p' })`
-    color: ${(p) => p.theme.colors.textSecondary};
+const HelperText = styled(Text).attrs({ type: 'p', color: 'textSecondary' })`
     margin: 0 0 8px 0;
 `;
 
-const AdvancedHeader = styled.button`
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 0;
-    background: transparent;
-    border: 0;
-    color: ${(p) => p.theme.colors.textSecondary};
-    cursor: pointer;
-    font-size: 14px;
-
-    &:hover {
-        color: ${(p) => p.theme.colors.text};
-    }
+const AdvancedHeader = styled(Button)`
+    align-self: flex-start;
 `;
 
 const AdvancedBody = styled.div`
@@ -305,8 +292,13 @@ function CreateGlossaryEntityModal(props: Props) {
                     />
                 </Field>
             )}
-            <AdvancedHeader type="button" onClick={() => setShowAdvanced((prev) => !prev)}>
-                {showAdvanced ? <CaretDown size={14} /> : <CaretRight size={14} />}
+            <AdvancedHeader
+                type="button"
+                variant="text"
+                color="gray"
+                icon={{ icon: showAdvanced ? CaretDown : CaretRight }}
+                onClick={() => setShowAdvanced((prev) => !prev)}
+            >
                 {t('createGlossary.advanced')}
             </AdvancedHeader>
             {showAdvanced && (

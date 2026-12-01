@@ -1,10 +1,9 @@
-import { Popover } from '@components';
+import { Divider, Popover, Text } from '@components';
 import { ArrowBendDownLeft } from '@phosphor-icons/react/dist/csr/ArrowBendDownLeft';
 import { Rows } from '@phosphor-icons/react/dist/csr/Rows';
-import { Divider, Typography } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 const FIELD_PATH_SEPARATOR = '.';
 const MIRROR_X_TRANSFORM = 'scaleX(-1)';
@@ -18,27 +17,15 @@ const FieldPathWrapper = styled.div`
 const PopoverContentWrapper = styled.span`
     color: ${(props) => props.theme.colors.text};
 `;
-const FieldName = styled(Typography.Text)`
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 24px;
-    // padding-left: 15px;
-    overflow: hidden;
+const FieldName = styled(Text)`
     display: block;
+    overflow: hidden;
     cursor: pointer;
-`;
-const LevelNum = styled(Typography.Text)`
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 24px;
+    word-break: break-word;
 `;
 
 const StyledDivider = styled(Divider)`
-    margin: 5px;
-    margin-left: 0px;
-    height: 1px;
-    background: ${(props) => props.theme.colors.bgSurfaceDarker};
-    opacity: 0.1;
+    margin: 5px 5px 5px 0;
 `;
 const RowIconContainer = styled.div`
     position: relative;
@@ -56,12 +43,8 @@ const DepthContainer = styled.div`
     align-items: center;
 `;
 
-const DepthNumber = styled(Typography.Text)`
+const DepthNumber = styled(Text)`
     margin-left: 4px;
-    background: transparent;
-    color: ${(props) => props.theme.colors.textBrand};
-    font-size: 10px;
-    font-weight: 400;
 `;
 
 interface Props {
@@ -71,7 +54,6 @@ interface Props {
 
 export default function FieldPath({ displayName, setExpandedDrawerFieldPath }: Props) {
     const { t } = useTranslation('entity.profile.schema');
-    const theme = useTheme();
     const displayNameTokens = displayName.split('.');
     const isNestedField = displayNameTokens.length > 1;
     if (!isNestedField) {
@@ -79,10 +61,14 @@ export default function FieldPath({ displayName, setExpandedDrawerFieldPath }: P
     }
     const content = (
         <PopoverContentWrapper>
-            <LevelNum>{t('fieldPath.levelsNested', { count: displayNameTokens.length })}</LevelNum>
+            <Text type="span" size="sm">
+                {t('fieldPath.levelsNested', { count: displayNameTokens.length })}
+            </Text>
             <StyledDivider />
             {displayNameTokens.map((token, idx) => (
                 <FieldName
+                    type="span"
+                    size="sm"
                     onClick={() =>
                         setExpandedDrawerFieldPath(displayNameTokens.slice(0, idx + 1).join(FIELD_PATH_SEPARATOR))
                     }
@@ -104,19 +90,13 @@ export default function FieldPath({ displayName, setExpandedDrawerFieldPath }: P
     );
     return (
         <FieldPathWrapper>
-            <Popover
-                content={content}
-                overlayStyle={{ borderRadius: 10, minWidth: 200 }}
-                overlayInnerStyle={{
-                    borderRadius: 10,
-                    border: `1px solid ${theme.colors.border}`,
-                    background: theme.colors.bgSurface,
-                }}
-            >
+            <Popover content={content} overlayStyle={{ minWidth: 200 }}>
                 <RowIconContainer className="row-icon">
                     <Rows size={16} />
                     <DepthContainer className="depth-container">
-                        <DepthNumber className="depth-text">{displayNameTokens.length}</DepthNumber>
+                        <DepthNumber type="span" size="xs" color="textBrand" lineHeight="none" className="depth-text">
+                            {displayNameTokens.length}
+                        </DepthNumber>
                     </DepthContainer>
                 </RowIconContainer>
             </Popover>

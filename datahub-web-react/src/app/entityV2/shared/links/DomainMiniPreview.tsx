@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
@@ -26,22 +27,14 @@ const DomainInfoContainer = styled.div`
     margin-left: 8px;
 `;
 
-const DomainTitle = styled.div`
-    font-size: 12px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.text};
-    font-family: Mulish;
+const DomainTitle = styled(Text).attrs({ type: 'div', size: 'sm', color: 'text' })`
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
     max-width: 200px;
 `;
 
-const DomainContents = styled.div`
-    font-size: 12px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-family: Mulish;
+const DomainContents = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textTertiary' })`
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;

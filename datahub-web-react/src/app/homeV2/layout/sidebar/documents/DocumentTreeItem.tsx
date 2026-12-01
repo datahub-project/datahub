@@ -38,15 +38,6 @@ const IconWrapper = styled.div<{ $isSelected: boolean; $useGradientFill: boolean
     }
 `;
 
-const ActionButton = styled(Button)`
-    padding: 2px !important;
-    min-width: 0;
-
-    &:hover {
-        background-color: ${(props) => props.theme.colors.bgHover};
-    }
-`;
-
 const CheckboxSlot = styled.div`
     display: flex;
     align-items: center;
@@ -58,12 +49,6 @@ const ActionsWrap = styled.div`
     /* Visibility is owned by treeRowHoverChrome (.tree-row-hover-actions). */
     align-items: center;
     gap: 4px;
-
-    /* Tighten ⋮ / + hit padding so the pair reads as one control cluster. */
-    && button {
-        padding: 2px;
-        min-width: 0;
-    }
 `;
 
 interface DocumentTreeItemProps {
@@ -213,7 +198,8 @@ export const DocumentTreeItem: React.FC<DocumentTreeItemProps> = ({
                 )}
                 {!hideCreate && (
                     <Tooltip title={t('documents.newDocumentTooltip')} placement="bottom" showArrow={false}>
-                        <ActionButton
+                        <Button
+                            isCircle
                             data-testid="document-tree-create-child-button"
                             icon={{ icon: Plus, color: 'icon', size: 'md' }}
                             variant="text"

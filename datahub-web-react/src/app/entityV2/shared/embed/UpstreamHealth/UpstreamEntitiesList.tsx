@@ -1,4 +1,4 @@
-import { Divider } from 'antd';
+import { Divider, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -26,9 +26,7 @@ const StyledDivider = styled(Divider)`
     margin: 12px 0;
 `;
 
-const SubHeader = styled.div`
-    font-weight: 700;
-`;
+const SubHeader = styled(Text).attrs({ type: 'div', weight: 'bold' })``;
 
 const Content = styled.div`
     padding: 0 3px;
@@ -38,9 +36,6 @@ const ShowMoreWrapper = styled.div`
     margin-top: 5px;
     display: flex;
     justify-content: end;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 12px;
 `;
 
 const UpstreamEntitiesList = ({
@@ -69,7 +64,9 @@ const UpstreamEntitiesList = ({
                             onClickMore={loadMoreDirectEntities}
                             showMoreComponent={
                                 <ShowMoreWrapper>
-                                    {tc('showCountMoreCapitalized', { count: remainingDirectEntities })}
+                                    <Text type="span" size="sm" weight="semiBold" color="textTertiary">
+                                        {tc('showCountMoreCapitalized', { count: remainingDirectEntities })}
+                                    </Text>
                                 </ShowMoreWrapper>
                             }
                             showHealthIcon={showHealthIcon}
@@ -90,7 +87,9 @@ const UpstreamEntitiesList = ({
                             onClickMore={loadMoreIndirectEntities}
                             showMoreComponent={
                                 <ShowMoreWrapper>
-                                    {tc('showCountMoreCapitalized', { count: remainingIndirectEntities })}
+                                    <Text type="span" size="sm" weight="semiBold" color="textTertiary">
+                                        {tc('showCountMoreCapitalized', { count: remainingIndirectEntities })}
+                                    </Text>
                                 </ShowMoreWrapper>
                             }
                             showHealthIcon

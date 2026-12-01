@@ -1,8 +1,8 @@
-import { Affix } from 'antd';
 import * as QueryString from 'query-string';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Redirect, useHistory, useLocation, useParams } from 'react-router';
+import styled from 'styled-components';
 
 import { BrowseResults } from '@app/browse/BrowseResults';
 import { LegacyBrowsePath } from '@app/browse/LegacyBrowsePath';
@@ -14,6 +14,13 @@ import { PageRoutes } from '@conf/Global';
 import { BrowseCfg } from '@src/conf';
 
 import { useGetBrowseResultsQuery } from '@graphql/browse.generated';
+
+// Keeps the browse path pinned below the 60px header while the page scrolls.
+const StickyHeader = styled.div`
+    position: sticky;
+    top: 60px;
+    z-index: 10;
+`;
 
 type BrowseResultsPageParams = {
     type: string;
@@ -60,9 +67,9 @@ export const BrowseResultsPage = () => {
 
     return (
         <>
-            <Affix offsetTop={60}>
+            <StickyHeader>
                 <LegacyBrowsePath type={entityType} path={path} isBrowsable />
-            </Affix>
+            </StickyHeader>
             {error && <ErrorSection />}
             {loading && <Message type="loading" content={tf('loading')} style={{ marginTop: '10%' }} />}
             {data && data.browse && !loading && (

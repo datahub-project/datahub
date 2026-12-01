@@ -52,6 +52,15 @@ vi.mock('@components', () => ({
             <div data-testid="card-content">{children}</div>
         </div>
     ),
+    Pill: ({ label }: any) => <span data-testid="mock-pill">{label}</span>,
+    Button: ({ icon, onClick, ...props }: any) => {
+        const iconName = icon?.icon?.displayName || icon?.icon?.name || '';
+        return (
+            <button type="button" onClick={onClick} aria-label={props['aria-label']}>
+                <span data-testid={`icon-${iconName}`} data-icon={iconName} />
+            </button>
+        );
+    },
     Icon: ({ icon, ...props }: any) => {
         const iconName = typeof icon === 'string' ? icon : icon?.displayName || icon?.name || '';
         return <span data-testid={`icon-${iconName}`} data-icon={iconName} {...props} />;

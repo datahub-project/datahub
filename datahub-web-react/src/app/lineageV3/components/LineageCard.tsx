@@ -1,16 +1,17 @@
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import { Placeholder } from '@phosphor-icons/react/dist/csr/Placeholder';
-import { Skeleton } from 'antd';
 import React, { HTMLAttributes, forwardRef } from 'react';
 import styled from 'styled-components';
 
 import { Icon } from '@components/components/Icon';
+import { Skeleton } from '@components/components/Skeleton';
 
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import MultiLineSkeleton from '@app/lineageV3/components/MultiLineSkeleton';
 import { LINEAGE_HANDLE_OFFSET } from '@app/lineageV3/lineageLayout';
 import { GenericPropertiesContextPath } from '@app/previewV2/ContextPath';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import OverflowTitle from '@app/sharedV2/text/OverflowTitle';
 
 import { EntityType } from '@types';
@@ -112,33 +113,34 @@ const ColumnButtonWrapper = styled.div`
     :hover {
         background-color: ${(props) => props.theme.colors.bgSurface};
     }
-
-    // TODO: Fix
-
-    svg {
-        color: ${(props) => props.theme.colors.textTertiary};
-    }
 `;
 
-const StyledPlatformIcon = styled.img`
-    height: 16px;
-    width: 16px;
-`;
+const PLATFORM_ICON_STYLES = { padding: 0 };
 
-// Defaults to phosphor icon if the img fails to load for any reason
-const PlatformIcon = ({ src, alt }: { src: string; alt: string }) => {
+// Defaults to phosphor icon if the img fails to load for any reason. PlatformIcon retries once without
+// crossOrigin after its first error (logos served without CORS headers), so only fall back on the second.
+const LineagePlatformIcon = ({ src, alt }: { src: string; alt: string }) => {
     const [errored, setErrored] = React.useState(false);
+    const errorCount = React.useRef(0);
 
     if (errored) {
         return <Icon size="lg" icon={Placeholder} />;
     }
 
-    return <StyledPlatformIcon src={src} alt={alt} onError={() => setErrored(true)} />;
+    return (
+        <PlatformIcon
+            platform={null}
+            customLogoUrl={src}
+            alt={alt}
+            size={16}
+            styles={PLATFORM_ICON_STYLES}
+            onError={() => {
+                errorCount.current += 1;
+                if (errorCount.current > 1) setErrored(true);
+            }}
+        />
+    );
 };
-
-const PlatformIconSkeleton = styled(Skeleton.Avatar)`
-    line-height: 0;
-`;
 
 const Title = styled(OverflowTitle)`
     color: ${(props) => props.theme.colors.text};
@@ -212,7 +214,7 @@ function LineageCard(
                         {platformIcons.length === 0 && typeIcon}
                         {platformIcons.map((icon) => (
                             /* eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) internal alt fallback, not user-facing */
-                            <PlatformIcon key={icon} src={icon} alt="Platform" />
+                            <LineagePlatformIcon key={icon} src={icon} alt="Platform" />
                         ))}
                     </PlatformIconsWrapper>
                     <BodyWrapper>
@@ -240,7 +242,11 @@ function LineageCard(
                 : !!childrenText && (
                       <ColumnButtonWrapper data-testid="expand-contract-columns" onClick={toggleChildren}>
                           {childrenText}
-                          {childrenOpen ? <Icon icon={CaretUp} size="lg" /> : <Icon icon={CaretDown} size="lg" />}
+                          {childrenOpen ? (
+                              <Icon icon={CaretUp} size="lg" color="textTertiary" />
+                          ) : (
+                              <Icon icon={CaretDown} size="lg" color="textTertiary" />
+                          )}
                       </ColumnButtonWrapper>
                   )}
         </UnexpandedCardWrapper>
@@ -251,7 +257,7 @@ function CardSkeleton({ extraDetails }: Pick<Props, 'extraDetails'>) {
     return (
         <CardWrapper>
             <PlatformIconsWrapper>
-                <PlatformIconSkeleton active size={16} />
+                <Skeleton.Avatar active size={16} />
             </PlatformIconsWrapper>
             <BodyWrapper>
                 <MultiLineSkeleton numRows={extraDetails ? 3 : 2} />

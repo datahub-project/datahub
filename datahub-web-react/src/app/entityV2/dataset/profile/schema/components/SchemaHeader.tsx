@@ -32,23 +32,14 @@ const SchemaHeaderContainer = styled.div`
     width: 100%;
 `;
 
+const KEY_SCHEMA_TAB = 'key';
+const VALUE_SCHEMA_TAB = 'value';
+
 // Below styles are for buttons on the left side of the Schema Header
 const LeftButtonsGroup = styled.div`
-    &&& {
-        display: flex;
-        justify-content: left;
-        width: 100%;
-    }
-`;
-
-const KeyButton = styled(Button)<{ $highlighted: boolean }>`
-    border-radius: 8px 0px 0px 8px;
-    font-weight: ${(props) => (props.$highlighted ? '600' : '400')};
-`;
-
-const ValueButton = styled(Button)<{ $highlighted: boolean }>`
-    border-radius: 0px 8px 8px 0px;
-    font-weight: ${(props) => (props.$highlighted ? '600' : '400')};
+    display: flex;
+    justify-content: left;
+    width: 100%;
 `;
 
 const KeyValueButtonGroup = styled.div`
@@ -159,12 +150,15 @@ export default function SchemaHeader({
                 <LeftButtonsGroup>
                     {hasKeySchema && (
                         <KeyValueButtonGroup>
-                            <KeyButton $highlighted={showKeySchema} onClick={() => setShowKeySchema(true)}>
-                                {t('dataset.keyToggle')}
-                            </KeyButton>
-                            <ValueButton $highlighted={!showKeySchema} onClick={() => setShowKeySchema(false)}>
-                                {t('dataset.valueToggle')}
-                            </ValueButton>
+                            <TabButtons
+                                tabs={[
+                                    { key: KEY_SCHEMA_TAB, label: t('dataset.keyToggle') },
+                                    { key: VALUE_SCHEMA_TAB, label: t('dataset.valueToggle') },
+                                ]}
+                                activeTab={showKeySchema ? KEY_SCHEMA_TAB : VALUE_SCHEMA_TAB}
+                                onTabClick={(key) => setShowKeySchema(key === KEY_SCHEMA_TAB)}
+                                fit="hug"
+                            />
                         </KeyValueButtonGroup>
                     )}
                     {!showRaw && (

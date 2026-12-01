@@ -1,11 +1,10 @@
-import { Form, Input, Modal, message } from 'antd';
+import { Form, Modal, TextArea, toast } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { useTheme } from 'styled-components';
 
 import { IncidentSelectField } from '@app/entityV2/shared/tabs/Incident/AcrylComponents/IncidentSelectedField';
 import { INCIDENT_OPTION_LABEL_MAPPING, INCIDENT_RESOLUTION_STAGES } from '@app/entityV2/shared/tabs/Incident/constant';
-import { FormItem, ModalHeading, ModalTitleContainer } from '@app/entityV2/shared/tabs/Incident/styledComponents';
+import { FormItem } from '@app/entityV2/shared/tabs/Incident/styledComponents';
 import { IncidentTableRow } from '@app/entityV2/shared/tabs/Incident/types';
 import { Button } from '@src/alchemy-components';
 import analytics, { EntityActionType, EventType } from '@src/app/analytics';
@@ -21,35 +20,21 @@ type IncidentResolutionPopupProps = {
     handleClose: () => void;
 };
 
-const { TextArea } = Input;
-
-const modalBodyStyle = { fontFamily: 'Mulish, sans-serif' };
-
-const ModalTitle = () => {
-    const { t } = useTranslation('entity.profile.incident');
-    return (
-        <ModalTitleContainer>
-            <ModalHeading>{t('resolution.title')}</ModalHeading>
-        </ModalTitleContainer>
-    );
-};
-
 export const IncidentResolutionPopup = ({ incident, refetch, handleClose }: IncidentResolutionPopupProps) => {
     const { t } = useTranslation('entity.profile.incident');
     const { t: tc } = useTranslation('common.actions');
     const { t: tf } = useTranslation('common.feedback');
-    const theme = useTheme();
     const { urn, entityType } = useEntityData();
     const [updateIncidentStatusMutation] = useUpdateIncidentStatusMutation();
     const [form] = Form.useForm();
-    const formValues = Form.useWatch([], form);
+    const formValues = Form.useWatch(undefined, form);
 
     const handleValuesChange = (changedValues: any) => {
-        Object.keys(changedValues).forEach((fieldName) => form.setFields([{ name: fieldName, errors: [] }]));
+        Object.keys(changedValues).forEach((fieldName) => form.setFields([{ name: [fieldName], errors: [] }]));
     };
 
     const handleResolveIncident = (formData: any) => {
-        message.loading({ content: tf('updating') });
+        toast.loading(tf('updating'), { duration: 3 });
 
         updateIncidentStatusMutation({
             variables: {
@@ -58,14 +43,14 @@ export const IncidentResolutionPopup = ({ incident, refetch, handleClose }: Inci
             },
         })
             .then(() => {
-                message.destroy();
+                toast.destroy();
                 analytics.event({
                     type: EventType.EntityActionEvent,
                     entityType,
                     entityUrn: urn,
                     actionType: EntityActionType.ResolvedIncident,
                 });
-                message.success({ content: t('resolution.success'), duration: 2 });
+                toast.success(t('resolution.success'), { duration: 2 });
                 refetch();
                 handleClose?.();
             })
@@ -81,13 +66,11 @@ export const IncidentResolutionPopup = ({ incident, refetch, handleClose }: Inci
 
     return (
         <Modal
-            title={<ModalTitle />}
-            visible
+            title={t('resolution.title')}
             destroyOnClose
             onCancel={handleClose}
             centered
             width={500}
-            style={modalBodyStyle}
             footer={
                 <ModalButtonContainer>
                     <Button key="cancel" variant="text" onClick={handleClose}>
@@ -101,7 +84,7 @@ export const IncidentResolutionPopup = ({ incident, refetch, handleClose }: Inci
         >
             <Form
                 form={form}
-                name="resolveIncident"
+                id="resolveIncident"
                 onFinish={handleResolveIncident}
                 layout="vertical"
                 initialValues={{ status: IncidentStage.Fixed }}
@@ -126,7 +109,6 @@ export const IncidentResolutionPopup = ({ incident, refetch, handleClose }: Inci
                             message: t('resolution.noteRequired'),
                         },
                     ]}
-                    style={{ color: theme.colors.text }}
                 >
                     <TextArea
                         rows={4}

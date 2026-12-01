@@ -1,12 +1,11 @@
 import { Pill, Tooltip } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
-import { Spin } from 'antd';
 import React, { Dispatch, SetStateAction, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useHistory, useLocation } from 'react-router-dom';
 import { Handle, Position, useNodeId } from 'reactflow';
-import styled, { keyframes, useTheme } from 'styled-components';
+import styled, { css, keyframes, useTheme } from 'styled-components';
 
 import { EventType } from '@app/analytics';
 import analytics from '@app/analytics/analytics';
@@ -49,8 +48,22 @@ const spin = keyframes`
     to { transform: rotate(360deg); }
 `;
 
-const SpinningCircleNotch = styled(CircleNotch)`
-    animation: ${spin} 1s linear infinite;
+// Keeps the spinner hidden for `$delayMs` so quick fetches don't flash it.
+const appear = keyframes`
+    from { visibility: hidden; }
+    to { visibility: visible; }
+`;
+
+const SpinningCircleNotch = styled(CircleNotch)<{ $delayMs?: number }>`
+    display: inline-block;
+    width: 20px;
+    height: 20px;
+    animation: ${spin} 1s linear infinite
+        ${(props) =>
+            props.$delayMs &&
+            css`
+                , ${appear} 0s ${props.$delayMs}ms both
+            `};
 `;
 export const LoadingWrapper = styled.div`
     color: ${({ theme }) => theme.colors.iconBrand};
@@ -104,8 +117,6 @@ const ChildrenTextWrapper = styled.span`
 `;
 
 export const StyledVersioningBadge = styled(VersioningBadge)`
-    padding: 0 4px;
-    line-height: 1;
     max-width: 100px;
 `;
 
@@ -379,7 +390,7 @@ function NodeContents(props: Props & LineageEntity & DisplayedColumns) {
                                 <StyledVersioningBadge
                                     showPopover={false}
                                     versionProperties={entity.versionProperties}
-                                    size="inherit"
+                                    size="xs"
                                 />
                             )}
                         </>
@@ -453,18 +464,12 @@ function NodeContents(props: Props & LineageEntity & DisplayedColumns) {
                                 )}
                             {fetchStatus[LineageDirection.Upstream] === FetchStatus.LOADING && (
                                 <LoadingWrapper className="nodrag" style={{ left: -30 }}>
-                                    <Spin
-                                        delay={urn === rootUrn ? undefined : 500}
-                                        indicator={<SpinningCircleNotch />}
-                                    />
+                                    <SpinningCircleNotch $delayMs={urn === rootUrn ? undefined : 500} />
                                 </LoadingWrapper>
                             )}
                             {fetchStatus[LineageDirection.Downstream] === FetchStatus.LOADING && (
                                 <LoadingWrapper className="nodrag" style={{ right: -30 }}>
-                                    <Spin
-                                        delay={urn === rootUrn ? undefined : 500}
-                                        indicator={<SpinningCircleNotch />}
-                                    />
+                                    <SpinningCircleNotch $delayMs={urn === rootUrn ? undefined : 500} />
                                 </LoadingWrapper>
                             )}
                         </>

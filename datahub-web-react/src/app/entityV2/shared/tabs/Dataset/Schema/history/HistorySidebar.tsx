@@ -1,9 +1,10 @@
+import { Button, EmptyState } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
-import { Drawer } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
+import { Drawer } from '@components/components/Drawer';
 import { SearchBar } from '@components/components/SearchBar/SearchBar';
 import { SimpleSelect } from '@components/components/Select/SimpleSelect';
 
@@ -68,23 +69,9 @@ function extractVersionEntry(
 
 const MAX_CHANGE_TRANSACTIONS = 100;
 
-const StyledDrawer = styled(Drawer)`
-    &&& .ant-drawer-body {
-        padding: 0;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        height: 100%;
-        overflow-x: hidden;
-    }
-
-    &&& .ant-drawer-content-wrapper {
-        box-shadow: ${(props) => props.theme.colors.shadowXl};
-    }
-`;
-
 const DrawerContent = styled.div`
     height: 100%;
+    overflow-x: hidden;
 `;
 
 const FieldHeaderWrapper = styled.div`
@@ -113,14 +100,6 @@ const ChangeTransactionList = styled.div`
     overflow-y: auto;
     scrollbar-gutter: stable;
     flex: 1;
-`;
-
-const CloseIcon = styled.div`
-    display: flex;
-    &&:hover {
-        cursor: pointer;
-        stroke: ${(props) => props.theme.colors.textOnFillBrand};
-    }
 `;
 
 const HistoryFooter = styled.div`
@@ -217,11 +196,8 @@ const VersionCountBadge = styled.span`
     margin-left: 2px;
 `;
 
-const EmptyVersionHistory = styled.div`
-    padding: 24px 0;
-    text-align: center;
-    font-size: 13px;
-    color: ${({ theme }) => theme.colors.textTertiary};
+const EmptyVersionHistory = styled(EmptyState)`
+    margin: 24px 0;
 `;
 
 interface Props {
@@ -253,6 +229,7 @@ const HistorySidebar = ({
     defaultShowAllVersions,
 }: Props) => {
     const { t } = useTranslation('entity.profile.schema');
+    const { t: tc } = useTranslation('common.actions');
     const entityRegistry = useEntityRegistry();
     const buildEntityPath = useMemo(
         () => (entityUrn: string) => {
@@ -448,23 +425,31 @@ const HistorySidebar = ({
     const skippedVersionCount = entityTimelineData?.getTimeline?.skippedVersionCount ?? 0;
 
     return (
-        <StyledDrawer
+        <Drawer
             open={open}
             onClose={() => onClose()}
             getContainer={() => document.getElementById('entity-profile-sidebar') as HTMLElement}
-            contentWrapperStyle={{ width: '33%' }}
+            width="33%"
             mask={false}
             maskClosable={false}
             placement="right"
-            closable={false}
+            showHeader={false}
+            bodyPadding={0}
             autoFocus={false}
         >
             <DrawerContent data-testid="schema-blame-history-panel">
                 <FieldHeaderWrapper>
                     {t('historySidebar.changeHistory')}
-                    <CloseIcon data-testid="history-close-btn" onClick={() => onClose()}>
-                        <X />
-                    </CloseIcon>
+                    <Button
+                        variant="text"
+                        color="white"
+                        size="sm"
+                        isCircle
+                        icon={{ icon: X }}
+                        data-testid="history-close-btn"
+                        aria-label={tc('close')}
+                        onClick={() => onClose()}
+                    />
                 </FieldHeaderWrapper>
 
                 {versionSetUrn && (
@@ -587,7 +572,7 @@ const HistorySidebar = ({
                         ))
                         .reverse()}
                     {filteredEntries.length === 0 && showAllVersions && !hasError && (
-                        <EmptyVersionHistory>{t('historySidebar.noVersionHistory')}</EmptyVersionHistory>
+                        <EmptyVersionHistory title={t('historySidebar.noVersionHistory')} size="sm" />
                     )}
                 </ChangeTransactionList>
 
@@ -601,7 +586,7 @@ const HistorySidebar = ({
                     {!hasError && !mayBeTruncated && skippedVersionCount === 0 && t('historySidebar.completeHistory')}
                 </HistoryFooter>
             </DrawerContent>
-        </StyledDrawer>
+        </Drawer>
     );
 };
 

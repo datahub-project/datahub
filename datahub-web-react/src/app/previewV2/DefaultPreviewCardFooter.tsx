@@ -1,4 +1,4 @@
-import { Divider } from 'antd';
+import { Divider } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -37,10 +37,6 @@ const Container = styled.div`
     display: flex;
     justify-content: space-between;
     align-items: center;
-
-    .ant-btn-link {
-        padding: inherit;
-    }
 `;
 
 const RightSection = styled.div<{ isFullViewCard?: boolean }>`
@@ -51,10 +47,9 @@ const RightSection = styled.div<{ isFullViewCard?: boolean }>`
 `;
 
 const HorizontalDivider = styled(Divider)`
-    color: ${(props) => props.theme.colors.border};
     margin-top: 14px;
     margin-bottom: 8px;
-    width: calc(100% + 40px) !important;
+    width: calc(100% + 40px);
     margin-left: -20px;
 `;
 

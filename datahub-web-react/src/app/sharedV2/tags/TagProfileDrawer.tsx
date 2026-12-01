@@ -1,5 +1,5 @@
+import { Button, Drawer, Link } from '@components';
 import { Info } from '@phosphor-icons/react/dist/csr/Info';
-import { Button, Drawer, Space } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -16,9 +16,16 @@ type Props = {
     urn: string;
 };
 
+const DetailsLink = styled(Link)`
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+`;
+
 const DetailsLayout = styled.div`
     display: flex;
     justify-content: space-between;
+    align-items: center;
 `;
 
 export const TagProfileDrawer = ({ closeTagProfileDrawer, tagProfileDrawerVisible, urn }: Props) => {
@@ -30,22 +37,21 @@ export const TagProfileDrawer = ({ closeTagProfileDrawer, tagProfileDrawerVisibl
             <Drawer
                 width={500}
                 placement="right"
-                closable={false}
+                showHeader={false}
+                bodyPadding={24}
                 onClose={closeTagProfileDrawer}
                 open={tagProfileDrawerVisible}
                 footer={
                     <DetailsLayout>
-                        <Space>
-                            <Button type="text" onClick={closeTagProfileDrawer}>
-                                {tc('close')}
-                            </Button>
-                        </Space>
-                        <Space>
-                            {/* broken */}
-                            <Button href={resolveRuntimePath(entityRegistry.getEntityUrl(EntityType.Tag, urn))}>
-                                <Info /> {t('tagDetails')}
-                            </Button>
-                        </Space>
+                        <Button variant="text" color="gray" onClick={closeTagProfileDrawer}>
+                            {tc('close')}
+                        </Button>
+                        <DetailsLink
+                            href={resolveRuntimePath(entityRegistry.getEntityUrl(EntityType.Tag, urn))}
+                            target="_self"
+                        >
+                            <Info /> {t('tagDetails')}
+                        </DetailsLink>
                     </DetailsLayout>
                 }
             >

@@ -1,4 +1,4 @@
-import { Skeleton } from 'antd';
+import { Skeleton } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -10,21 +10,12 @@ const Container = styled.div`
     margin-left: 12px 0px 12px 0px;
 `;
 
-const CardSkeleton = styled(Skeleton.Input)`
-    &&& {
-        padding: 2px 12px 2px 0px;
-        height: 20px;
-        border-radius: 8px;
-        width: 100%;
-    }
-`;
-
 export const AssertionSummaryLoading = () => {
     return (
         <Container>
-            <CardSkeleton active size="large" />
-            <CardSkeleton active size="large" />
-            <CardSkeleton active size="large" />
+            <Skeleton.Input height={20} block />
+            <Skeleton.Input height={20} block />
+            <Skeleton.Input height={20} block />
         </Container>
     );
 };

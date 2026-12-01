@@ -7,7 +7,6 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import Loading from '@app/sharedV2/Loading';
 import { Button, Checkbox, Tooltip } from '@src/alchemy-components';
 
 import { Document } from '@types';
@@ -66,12 +65,6 @@ const Actions = styled.div`
     margin-left: 8px;
 `;
 
-const ActionButton = styled(Button)`
-    &:hover {
-        background-color: ${(props) => props.theme.colors.bgHover};
-    }
-`;
-
 const SearchResultContent = styled.div`
     display: flex;
     flex-direction: column;
@@ -118,23 +111,9 @@ const IconWrapper = styled.div<{ $isSelected: boolean }>`
     }
 `;
 
-const ExpandButton = styled.button`
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
+const ExpandButton = styled(Button)`
     margin-right: 4px;
-    padding: 0;
-    border: none;
-    background: transparent;
-    cursor: pointer;
-    color: inherit;
     flex-shrink: 0;
-
-    &:hover {
-        opacity: 0.7;
-    }
 `;
 
 const CheckboxSlot = styled.div`
@@ -238,15 +217,17 @@ export const SearchResultItem: React.FC<SearchResultItemProps> = ({
                 <LeftContent>
                     {showExpandButton && (
                         <ExpandButton
+                            variant="text"
+                            color="gray"
+                            size="xs"
+                            isCircle
+                            isLoading={isLoading}
+                            icon={{ icon: isExpanded ? CaretDown : CaretRight, size: 'md', weight: 'bold' }}
                             onClick={(e) => {
                                 e.stopPropagation();
                                 onToggleExpand();
                             }}
-                        >
-                            {isLoading && <Loading height={16} marginTop={0} alignItems="center" />}
-                            {!isLoading && isExpanded && <CaretDown size={16} weight="bold" />}
-                            {!isLoading && !isExpanded && <CaretRight size={16} weight="bold" />}
-                        </ExpandButton>
+                        />
                     )}
                     {showIcon && (
                         <IconWrapper $isSelected={isSelected}>
@@ -271,7 +252,7 @@ export const SearchResultItem: React.FC<SearchResultItemProps> = ({
                 {!multiSelect && onCreateChild && (
                     <Actions className="search-result-actions">
                         <Tooltip title={t('documents.newDocumentTooltip')} placement="bottom" showArrow={false}>
-                            <ActionButton icon={{ icon: Plus }} variant="text" onClick={handleAddChildClick} />
+                            <Button isCircle icon={{ icon: Plus }} variant="text" onClick={handleAddChildClick} />
                         </Tooltip>
                     </Actions>
                 )}

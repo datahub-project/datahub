@@ -1,7 +1,6 @@
-import { Tooltip } from '@components';
+import { Button, Icon, Tooltip } from '@components';
 import { CalendarBlank } from '@phosphor-icons/react/dist/csr/CalendarBlank';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
-import { Button, Space } from 'antd';
 import i18next from 'i18next';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -15,24 +14,6 @@ const { RangePicker } = DatePicker;
 
 export type Datetime = Dayjs | null;
 
-const TimeRangeTrigger = styled.button`
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    border: none;
-    background: none;
-    padding: 4px 8px;
-    font-size: 12px;
-    font-weight: 700;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.text};
-    cursor: pointer;
-`;
-
-const TriggerCaret = styled(CaretDown).attrs({ size: 12 })`
-    color: ${(props) => props.theme.colors.icon};
-`;
-
 const ConfirmButtonWrapper = styled.div`
     position: absolute;
     left: 0;
@@ -40,21 +21,16 @@ const ConfirmButtonWrapper = styled.div`
     width: 100%;
 `;
 
+const PickerStack = styled.div`
+    display: inline-flex;
+    flex-direction: column;
+    gap: 12px;
+`;
+
 const ConfirmButton = styled(Button)`
-    && {
-        border-radius: 15px;
-        border: 1px solid ${(props) => props.theme.colors.text};
-
-        position: absolute;
-        right: 10px;
-        bottom: 13px;
-        text-align: right;
-
-        :hover {
-            border-color: ${(props) => props.theme.colors.hyperlinks};
-            color: ${(props) => props.theme.colors.hyperlinks};
-        }
-    }
+    position: absolute;
+    right: 10px;
+    bottom: 13px;
 `;
 
 type Props = {
@@ -110,14 +86,20 @@ export default function LineageTimeSelector({ onChange, startTimeMillis, endTime
         <>
             {showText ? (
                 <Tooltip title={t('timeSelector.filterTooltip')} placement="topLeft" showArrow={false}>
-                    <TimeRangeTrigger type="button" onClick={() => handleOpenChange(true)}>
-                        <CalendarBlank size={16} />
+                    <Button
+                        type="button"
+                        variant="text"
+                        color="gray"
+                        size="sm"
+                        icon={{ icon: CalendarBlank }}
+                        onClick={() => handleOpenChange(true)}
+                    >
                         {getTimeRangeDescription(startDate, endDate)}
-                        <TriggerCaret />
-                    </TimeRangeTrigger>
+                        <Icon icon={CaretDown} size="sm" color="icon" />
+                    </Button>
                 </Tooltip>
             ) : (
-                <Space direction="vertical" size={12}>
+                <PickerStack>
                     <RangePicker
                         ref={ref}
                         open={isOpen}
@@ -130,21 +112,25 @@ export default function LineageTimeSelector({ onChange, startTimeMillis, endTime
                         }}
                         renderExtraFooter={() => (
                             <ConfirmButtonWrapper>
-                                <ConfirmButton type="text" onClick={() => handleOpenChange(false)}>
+                                <ConfirmButton
+                                    variant="outline"
+                                    color="gray"
+                                    size="sm"
+                                    onClick={() => handleOpenChange(false)}
+                                >
                                     {tcAction('confirm')}
                                 </ConfirmButton>
                             </ConfirmButtonWrapper>
                         )}
                         format="ll"
-                        presets={ranges.map(([start, end]) => ({
-                            label: getTimeRangeDescription(start, end),
-                            value: [start, end],
-                        }))}
+                        ranges={Object.fromEntries(
+                            ranges.map(([start, end]) => [getTimeRangeDescription(start, end), [start, end]]),
+                        )}
                         onChange={handleRangeChange}
                         onOpenChange={handleOpenChange}
                         onCalendarChange={() => handleOpenChange(true)}
                     />
-                </Space>
+                </PickerStack>
             )}
         </>
     );

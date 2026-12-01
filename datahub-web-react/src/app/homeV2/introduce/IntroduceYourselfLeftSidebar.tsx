@@ -1,4 +1,4 @@
-import { Image } from 'antd';
+import { Heading, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -15,26 +15,19 @@ const Container = styled.div`
     background: ${(props) => props.theme.colors.bgSurfaceDarker} url(${datahubPlatforms}) no-repeat bottom left;
 `;
 
-const Title = styled.div`
+const Title = styled(Heading)`
     max-width: 240px;
     margin-bottom: 30px;
-    color: ${(props) => props.theme.colors.text};
-    font: 700 35px/44px Mulish;
 `;
 
-const Subtitle = styled.div`
+const Subtitle = styled(Text)`
     width: 371px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font: 400 16px/24px Mulish;
 `;
 
 const AcrylTitle = styled.div`
     display: flex;
     align-items: center;
     justify-content: start;
-    font: 700 14px Mulish;
-    color: ${(props) => props.theme.colors.textOnFillDefault};
-    letter-spacing: 1px;
 `;
 
 export const IntroduceYourselfLeftSidebar = () => {
@@ -42,11 +35,15 @@ export const IntroduceYourselfLeftSidebar = () => {
     return (
         <Container>
             <AcrylTitle>
-                <Image src={dataHubIcon} preview={false} style={{ width: 36 }} />
+                <img src={dataHubIcon} alt="" style={{ width: 36, verticalAlign: 'middle' }} />
             </AcrylTitle>
             <div>
-                <Title>{t('introduceYourself.leftSidebar.title')}</Title>
-                <Subtitle>{t('introduceYourself.leftSidebar.subTitle')}</Subtitle>
+                <Title type="h1" size="4xl" weight="bold">
+                    {t('introduceYourself.leftSidebar.title')}
+                </Title>
+                <Subtitle size="lg" color="textSecondary">
+                    {t('introduceYourself.leftSidebar.subTitle')}
+                </Subtitle>
             </div>
         </Container>
     );

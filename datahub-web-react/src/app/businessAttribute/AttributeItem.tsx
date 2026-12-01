@@ -1,12 +1,17 @@
+import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
-const AttributeWrapper = styled.div`
-    font-weight: normal;
+const AttributeWrapper = styled(Text).attrs({
+    type: 'div',
+    size: 'inherit',
+    weight: 'normal',
+    color: 'text',
+    lineHeight: 'normal',
+})`
     margin-bottom: 4px;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 const nameStyles = `

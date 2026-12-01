@@ -1,38 +1,19 @@
+import { Pill, Text } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import styled, { DefaultTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import ChangeEventComponent from '@app/entityV2/shared/tabs/Dataset/Schema/history/ChangeEvent';
 import { resolveActorName } from '@app/entityV2/shared/tabs/Dataset/Schema/history/HistorySidebar.utils';
 import { formatTimestamp } from '@app/entityV2/shared/tabs/Dataset/Schema/history/historyUtils';
 import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
+import { ColorOptions } from '@src/alchemy-components/theme/config';
 
 import { ChangeTransaction, DataPlatform } from '@types';
 
 // ─── Shared timeline chrome ───────────────────────────────────────────────────
-
-const TitleText = styled.span`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 13px;
-    font-style: normal;
-    font-weight: 600;
-    line-height: 16px;
-`;
-
-const ChangeTransactionTimestamp = styled(TitleText)`
-    background: ${(props) => props.theme.colors.bgSurface};
-    border-radius: 20px;
-    padding: 5px 15px;
-`;
-
-const ActorText = styled.span`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 12px;
-    font-style: italic;
-    font-weight: 400;
-`;
 
 const ChangeTransactionContainer = styled.div`
     display: flex;
@@ -138,31 +119,6 @@ const VersionTagRow = styled.div`
     flex-wrap: wrap;
 `;
 
-const VersionTagChip = styled.span<{ isCurrent?: boolean }>`
-    display: inline-flex;
-    align-items: center;
-    background: ${({ isCurrent, theme }) => (isCurrent ? theme.colors.borderBrand : theme.colors.bgSurfaceBrandHover)};
-    color: ${({ isCurrent, theme }) => (isCurrent ? theme.colors.bgSurface : theme.colors.textBrand)};
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 9px;
-    border-radius: 100px;
-    letter-spacing: 0.03em;
-`;
-
-const VersionLabel = styled.span`
-    font-size: 12px;
-    font-weight: 600;
-    color: ${({ theme }) => theme.colors.text};
-`;
-
-const VersionComment = styled.span`
-    font-size: 11.5px;
-    color: ${({ theme }) => theme.colors.textSecondary};
-    font-style: italic;
-    line-height: 1.45;
-`;
-
 const VersionMetaRow = styled.div`
     display: flex;
     align-items: center;
@@ -170,37 +126,12 @@ const VersionMetaRow = styled.div`
     margin-top: 2px;
 `;
 
-/** Resolves the per-stage theme palette tuple. PUBLISHED maps to success-tinted surface,
- *  DEPRECATED to warning-tinted, anything else (DRAFT, unknown) to neutral.
- */
-function stageTokens(theme: DefaultTheme, stage?: string | null) {
-    if (stage === 'PUBLISHED')
-        return {
-            bg: theme.colors.bgSurfaceSuccess,
-            fg: theme.colors.textOnSurfaceSuccess,
-            border: theme.colors.borderSuccess,
-        };
-    if (stage === 'DEPRECATED')
-        return {
-            bg: theme.colors.bgSurfaceWarning,
-            fg: theme.colors.textOnSurfaceWarning,
-            border: theme.colors.borderWarning,
-        };
-    return { bg: theme.colors.bgSurface, fg: theme.colors.textTertiary, border: theme.colors.border };
+/** PUBLISHED reads as success, DEPRECATED as warning, anything else (DRAFT, unknown) as neutral. */
+function stageColor(stage?: string | null): ColorOptions {
+    if (stage === 'PUBLISHED') return 'green';
+    if (stage === 'DEPRECATED') return 'yellow';
+    return 'gray';
 }
-
-const VersionStageBadge = styled.span<{ stage?: string | null }>`
-    display: inline-flex;
-    align-items: center;
-    font-size: 10px;
-    font-weight: 700;
-    padding: 1px 7px;
-    border-radius: 100px;
-    letter-spacing: 0.04em;
-    background: ${({ stage, theme }) => stageTokens(theme, stage).bg};
-    color: ${({ stage, theme }) => stageTokens(theme, stage).fg};
-    border: 1px solid ${({ stage, theme }) => stageTokens(theme, stage).border};
-`;
 
 const ViewVersionLink = styled(Link)`
     display: inline-flex;
@@ -216,29 +147,6 @@ const ViewVersionLink = styled(Link)`
         color: ${({ theme }) => theme.colors.textHover};
         text-decoration: underline;
     }
-`;
-
-const CurrentBadge = styled.span`
-    font-size: 10px;
-    font-weight: 700;
-    color: ${({ theme }) => theme.colors.textBrand};
-    background: transparent;
-    padding: 0;
-`;
-
-// ─── Inline attribution tag (used in all-versions mode) ───────────────────────
-
-const InlineVersionTag = styled.span`
-    display: inline-flex;
-    align-items: center;
-    background: ${({ theme }) => theme.colors.bgSurfaceBrand};
-    color: ${({ theme }) => theme.colors.textBrand};
-    font-size: 10px;
-    font-weight: 700;
-    padding: 1px 7px;
-    border-radius: 100px;
-    letter-spacing: 0.03em;
-    border: 1px solid ${({ theme }) => theme.colors.borderBrand};
 `;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -313,31 +221,67 @@ function VersionMilestoneView({
                         <VersionMilestoneInner isCurrent={isCurrent} />
                     </VersionMilestoneCircle>
                     <ChangeTransactionTitle>
-                        <ChangeTransactionTimestamp>
-                            {formatTimestamp(transaction.timestampMillis)}
-                        </ChangeTransactionTimestamp>
-                        {actorName && <ActorText>{t('historyTransaction.byActor', { actorName })}</ActorText>}
+                        <Pill
+                            label={formatTimestamp(transaction.timestampMillis)}
+                            variant="filled"
+                            color="gray"
+                            size="sm"
+                            clickable={false}
+                        />
+                        {actorName && (
+                            <Text type="span" size="sm" color="textTertiary">
+                                {t('historyTransaction.byActor', { actorName })}
+                            </Text>
+                        )}
                     </ChangeTransactionTitle>
                 </TransactionDateHeader>
 
                 <VersionMilestoneCard isCurrent={isCurrent}>
                     <VersionTagRow>
-                        <VersionLabel>{t('versionMilestone.created')}</VersionLabel>
-                        <VersionTagChip isCurrent={isCurrent}>{tag}</VersionTagChip>
-                        {isCurrent && <CurrentBadge>{t('versionMilestone.viewing')}</CurrentBadge>}
+                        <Text type="span" size="sm" weight="semiBold" color="text">
+                            {t('versionMilestone.created')}
+                        </Text>
+                        <Pill
+                            label={tag}
+                            variant={isCurrent ? 'filled' : 'outline'}
+                            color="primary"
+                            size="sm"
+                            clickable={false}
+                        />
+                        {isCurrent && (
+                            <Text type="span" size="xs" weight="bold" color="textBrand">
+                                {t('versionMilestone.viewing')}
+                            </Text>
+                        )}
                         {entityPath && !isCurrent && (
                             <ViewVersionLink to={entityPath}>
                                 {t('versionMilestone.view')} <ArrowSquareOut size={11} />
                             </ViewVersionLink>
                         )}
                     </VersionTagRow>
-                    {comment && <VersionComment>{comment}</VersionComment>}
+                    {comment && (
+                        <Text type="span" size="sm" color="textSecondary">
+                            {comment}
+                        </Text>
+                    )}
                     <VersionMetaRow>
                         {stageSegment && (
-                            <VersionStageBadge stage={stageSegment}>{lifecycleLabel(stageSegment)}</VersionStageBadge>
+                            <Pill
+                                label={lifecycleLabel(stageSegment) ?? ''}
+                                variant="outline"
+                                color={stageColor(stageSegment)}
+                                size="sm"
+                                clickable={false}
+                            />
                         )}
                         {isLatest && !stageSegment && (
-                            <VersionStageBadge stage="PUBLISHED">{t('versionMilestone.latest')}</VersionStageBadge>
+                            <Pill
+                                label={t('versionMilestone.latest')}
+                                variant="outline"
+                                color={stageColor('PUBLISHED')}
+                                size="sm"
+                                clickable={false}
+                            />
                         )}
                     </VersionMetaRow>
                 </VersionMilestoneCard>
@@ -378,12 +322,30 @@ export default function ChangeTransactionView({
                     </ChangeEventCircle>
                     <ChangeTransactionTitle>
                         {platform && <PlatformIcon platform={platform} size={14} />}
-                        <ChangeTransactionTimestamp>
-                            {formatTimestamp(transaction.timestampMillis)}
-                        </ChangeTransactionTimestamp>
-                        {semanticVersion && <TitleText>{`(${semanticVersion})`}</TitleText>}
-                        {ownerVersion && <InlineVersionTag>{ownerVersion.tag}</InlineVersionTag>}
-                        {actorName && <ActorText>{t('historyTransaction.byActor', { actorName })}</ActorText>}
+                        <Pill
+                            label={formatTimestamp(transaction.timestampMillis)}
+                            variant="filled"
+                            color="gray"
+                            size="sm"
+                            clickable={false}
+                        />
+                        {semanticVersion && (
+                            <Text type="span" size="sm" weight="semiBold" color="text">{`(${semanticVersion})`}</Text>
+                        )}
+                        {ownerVersion && (
+                            <Pill
+                                label={ownerVersion.tag}
+                                variant="outline"
+                                color="primary"
+                                size="sm"
+                                clickable={false}
+                            />
+                        )}
+                        {actorName && (
+                            <Text type="span" size="sm" color="textTertiary">
+                                {t('historyTransaction.byActor', { actorName })}
+                            </Text>
+                        )}
                     </ChangeTransactionTitle>
                 </TransactionDateHeader>
                 <div>

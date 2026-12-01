@@ -1,7 +1,7 @@
 import styled from 'styled-components';
 
 import { VIEW_CARD_MIN_WIDTH } from '@app/entityV2/view/select/constants';
-import { typography } from '@src/alchemy-components';
+import { Text } from '@src/alchemy-components';
 
 export const ViewContainer = styled.div<{
     $selected?: boolean;
@@ -87,38 +87,40 @@ export const ViewContent = styled.div<{ $isShowNavBarRedesign?: boolean; $fixedW
     `}
 `;
 
-export const ViewLabel = styled.div<{ $isShowNavBarRedesign?: boolean }>`
-    ${(props) => props.$isShowNavBarRedesign && `color: ${props.theme.colors.text};`}
-    font-size: 14px;
-    font-weight: 400;
+type NavBarRedesignProps = { $isShowNavBarRedesign?: boolean };
+
+const ellipsis = `
     white-space: nowrap;
     text-overflow: ellipsis;
     overflow: hidden;
+`;
+
+export const ViewLabel = styled(Text).attrs<NavBarRedesignProps>((props) => ({
+    type: 'div',
+    size: 'md',
+    weight: 'normal',
+    color: props.$isShowNavBarRedesign ? 'text' : 'inherit',
+}))<NavBarRedesignProps>`
+    ${ellipsis}
     line-height: 18px;
 `;
 
-export const CardViewLabel = styled(ViewLabel)<{ $isShowNavBarRedesign?: boolean }>`
-    ${(props) =>
-        props.$isShowNavBarRedesign &&
-        `
-        font-family: ${typography.fonts.body};
-        font-size: 16px;
-        font-weight: 700;
-    `}
+export const CardViewLabel = styled(Text).attrs<NavBarRedesignProps>((props) => ({
+    type: 'div',
+    size: props.$isShowNavBarRedesign ? 'lg' : 'md',
+    weight: props.$isShowNavBarRedesign ? 'bold' : 'normal',
+    color: props.$isShowNavBarRedesign ? 'text' : 'inherit',
+}))<NavBarRedesignProps>`
+    ${ellipsis}
+    line-height: 18px;
 `;
 
-export const ViewDescription = styled.div<{ $isShowNavBarRedesign?: boolean }>`
-    font-weight: 400;
+export const ViewDescription = styled(Text).attrs<NavBarRedesignProps>((props) => ({
+    type: 'div',
+    size: props.$isShowNavBarRedesign ? 'md' : 'inherit',
+    weight: props.$isShowNavBarRedesign ? 'medium' : 'normal',
+    color: props.$isShowNavBarRedesign ? 'textSecondary' : 'inherit',
+}))<NavBarRedesignProps>`
     ${(props) => !props.$isShowNavBarRedesign && 'opacity: 0.5;'}
-    ${(props) =>
-        props.$isShowNavBarRedesign &&
-        `
-        font-size: 14px;
-        font-weight: 500;
-        color: ${props.theme.colors.textSecondary};
-        font-family: ${typography.fonts.body};
-    `}
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    overflow: hidden;
+    ${ellipsis}
 `;

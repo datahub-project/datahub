@@ -1,4 +1,4 @@
-import { Form } from 'antd';
+import { Form } from '@components';
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -19,7 +19,7 @@ export default function HierarchyViewModal() {
         moduleModalState: { position, close, isEditing, initialState },
     } = usePageTemplateContext();
 
-    const [form] = Form.useForm<HierarchyForm>();
+    const [form] = Form.useForm();
 
     const initialFormState: HierarchyForm = useMemo(() => {
         const originalAssetUrns = initialState?.properties?.params?.hierarchyViewParams?.assetUrns;

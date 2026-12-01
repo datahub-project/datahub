@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory } from 'react-router';
@@ -32,20 +32,16 @@ const Card = styled.div<{ $isShowNavBarRedesign?: boolean }>`
     gap: 14px;
 `;
 
-const Text = styled.div``;
+const TextBlock = styled.div``;
 
-const Name = styled.div`
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.textTertiary};
+const Name = styled(Text)`
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 160px;
     white-space: nowrap;
 `;
 
-const Count = styled.div`
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.textSecondary};
+const Count = styled(Text)`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -93,10 +89,17 @@ export const PlatformCard = ({ platform, count }: Props) => {
                         padding: '10px',
                     }}
                 />
-                <Text>
-                    <Name>{name}</Name>
-                    {(count !== undefined && <Count>{formatNumber(count)}</Count>) || null}
-                </Text>
+                <TextBlock>
+                    <Name size="lg" color="textTertiary">
+                        {name}
+                    </Name>
+                    {(count !== undefined && (
+                        <Count size="lg" color="textSecondary">
+                            {formatNumber(count)}
+                        </Count>
+                    )) ||
+                        null}
+                </TextBlock>
             </Card>
         </Tooltip>
     );

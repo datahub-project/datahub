@@ -636,3 +636,31 @@ export const SchemaTable = () => {
         </div>
     );
 };
+
+// Long text truncated to one line, with a tooltip when it overflows; `scrollX` lets the table outgrow its container.
+export const WithEllipsisAndScrollX = () => (
+    <div style={{ width: '480px' }}>
+        <Table
+            scrollX="max-content"
+            columns={[
+                { title: 'Name', key: 'name', dataIndex: 'name', fixed: 'left', width: '140px' },
+                { title: 'Description', key: 'description', dataIndex: 'description', width: '220px', ellipsis: true },
+                { title: 'Owner', key: 'owner', dataIndex: 'owner', width: '200px' },
+                { title: 'Updated', key: 'updated', dataIndex: 'updated', width: '200px' },
+            ]}
+            data={[
+                {
+                    name: 'orders',
+                    description: 'Every order placed through the storefront, including cancelled orders',
+                    owner: 'Data Platform',
+                    updated: '2024-11-20',
+                },
+                { name: 'customers', description: 'Customer profiles', owner: 'Growth', updated: '2024-11-18' },
+            ]}
+        />
+    </div>
+);
+
+export const WithEmptyState = () => (
+    <Table columns={[{ title: 'Column 1', key: 'column1', dataIndex: 'column1' }]} data={[]} emptyState="No rows" />
+);

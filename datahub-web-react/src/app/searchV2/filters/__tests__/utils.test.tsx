@@ -4,7 +4,6 @@ import React from 'react';
 import { IconStyleType } from '@app/entityV2/Entity';
 import { FieldType, FilterField } from '@app/searchV2/filters/types';
 import {
-    PlatformIcon,
     canCreateViewFromFilters,
     combineAggregations,
     deduplicateAggregations,
@@ -24,6 +23,7 @@ import {
     useFilterDisplayName,
 } from '@app/searchV2/filters/utils';
 import { ENTITY_SUB_TYPE_FILTER_NAME, STRUCTURED_PROPERTIES_FILTER_NAME } from '@app/searchV2/utils/constants';
+import SharedPlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { dataPlatform, dataPlatformInstance, dataset1, glossaryTerm1, user1 } from '@src/Mocks';
 import {
     DATE_TYPE_URN,
@@ -35,7 +35,7 @@ import {
 import { getTestEntityRegistry } from '@utils/test-utils/TestPageContainer';
 import { renderHook } from '@utils/test-utils/renderHook';
 
-import { AggregationMetadata, EntityType, FilterOperator } from '@types';
+import { AggregationMetadata, DataPlatform, EntityType, FilterOperator } from '@types';
 
 describe('filter utils - getNewFilters', () => {
     it('should get the correct list of filters when adding filters where the filter field did not already exist', () => {
@@ -176,7 +176,7 @@ describe('filter utils - getFilterIconAndLabel', () => {
     it('should get the correct icon and label for platform filters', () => {
         const { icon, label } = getFilterIconAndLabel('platform', dataPlatform.urn, mockEntityRegistry, dataPlatform);
 
-        expect(icon).toMatchObject(<PlatformIcon src={dataPlatform.properties.logoUrl} />);
+        expect(icon).toMatchObject(<SharedPlatformIcon platform={dataPlatform} />);
         expect(label).toBe(mockEntityRegistry.getDisplayName(EntityType.DataPlatform, dataPlatform));
     });
 
@@ -195,7 +195,7 @@ describe('filter utils - getFilterIconAndLabel', () => {
             dataPlatformInstance,
         );
 
-        expect(icon).toMatchObject(<PlatformIcon src={dataPlatformInstance.platform.properties.logoUrl} />);
+        expect(icon).toMatchObject(<SharedPlatformIcon platform={dataPlatformInstance.platform as DataPlatform} />);
         expect(label).toBe(dataPlatformInstance.instanceId);
     });
 

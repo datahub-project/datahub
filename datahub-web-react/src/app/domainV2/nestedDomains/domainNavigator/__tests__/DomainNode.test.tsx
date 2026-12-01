@@ -45,6 +45,9 @@ vi.mock('@app/entityV2/shared/links/DomainColoredIcon', () => ({
 
 vi.mock('@components', () => ({
     Pill: () => null,
+    Text: ({ children, className }: { children?: React.ReactNode; className?: string }) => (
+        <span className={className}>{children}</span>
+    ),
     Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 

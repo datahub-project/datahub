@@ -56,6 +56,7 @@ export const Pill = React.forwardRef<HTMLDivElement, PillProps>(
     (
         {
             label,
+            labelNode,
             size = pillDefaults.size,
             variant = pillDefaults.variant,
             clickable = pillDefaults.clickable,
@@ -198,7 +199,7 @@ export const Pill = React.forwardRef<HTMLDivElement, PillProps>(
                 className={className}
             >
                 {customIconRenderer ? customIconRenderer() : leftIcon && renderIcon(leftIcon, onClickLeftIcon)}
-                <PillText style={customStyle}>{label}</PillText>
+                <PillText style={customStyle}>{labelNode ?? label}</PillText>
                 {renderRightContent()}
             </PillContainer>
         );

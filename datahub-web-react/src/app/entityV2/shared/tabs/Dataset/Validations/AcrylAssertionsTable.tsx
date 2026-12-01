@@ -94,6 +94,7 @@ export const AcrylAssertionsTable = ({
         {
             title: '',
             key: 'details',
+            ellipsis: true,
             render: (record) => {
                 const selected = selectedUrns?.some((selectedUrn) => selectedUrn === record.urn);
                 return (

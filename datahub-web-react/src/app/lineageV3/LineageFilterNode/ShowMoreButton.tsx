@@ -1,3 +1,4 @@
+import { Button } from '@components';
 import { CaretDoubleDown } from '@phosphor-icons/react/dist/csr/CaretDoubleDown';
 import React, { useCallback, useContext, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -7,6 +8,7 @@ import { LINEAGE_FILTER_PAGINATION, LineageFilter, LineageNodesContext } from '@
 
 const MAX_INCREASE = 100;
 const LINE_HEIGHT = '1.5em';
+const BUTTON_ICON = { icon: CaretDoubleDown };
 
 const ExtraButtons = styled.div`
     display: none;
@@ -15,6 +17,8 @@ const ExtraButtons = styled.div`
 
     flex-direction: column;
     align-items: end;
+    gap: 4px;
+    padding: 4px;
     background-color: ${(props) => props.theme.colors.bg};
     z-index: 2;
 `;
@@ -33,29 +37,6 @@ const Wrapper = styled.div`
             display: flex;
         }
     }
-`;
-
-const Button = styled.div`
-    all: unset;
-    align-items: center;
-    border-radius: 20px;
-    background-color: ${(props) => props.theme.colors.bg};
-    color: ${(props) => props.theme.colors.textBrand};
-    cursor: pointer;
-    display: flex;
-    font-size: 10px;
-    padding: 2px 4px;
-    width: fit-content;
-
-    :hover {
-        background-color: ${(props) => props.theme.colors.bgSurfaceBrand};
-        color: ${(props) => props.theme.colors.textHover};
-    }
-`;
-
-const Text = styled.span`
-    margin-right: 2px;
-    line-height: ${LINE_HEIGHT};
 `;
 
 interface Props {
@@ -92,42 +73,60 @@ export function ShowMoreButton({ data, numMatches }: Props) {
         if (limit < maximum) {
             list.push(
                 <Button
+                    variant="link"
+                    size="xs"
+                    icon={BUTTON_ICON}
+                    iconPosition="right"
                     key="show-more"
                     onClick={() => setPagination(Math.min(limit + LINEAGE_FILTER_PAGINATION, maximum))}
                     data-testid="show-more"
                 >
-                    <Text>
-                        {limit + LINEAGE_FILTER_PAGINATION >= maximum ? t('filter.showAll') : t('filter.showMore')}
-                    </Text>
-                    <CaretDoubleDown size="1em" />
+                    {limit + LINEAGE_FILTER_PAGINATION >= maximum ? t('filter.showAll') : t('filter.showMore')}
                 </Button>,
             );
         }
         if (limit > LINEAGE_FILTER_PAGINATION) {
             list.push(
                 <Button
+                    variant="link"
+                    size="xs"
+                    icon={BUTTON_ICON}
+                    iconPosition="right"
                     key="show-less"
                     onClick={() => setPagination(Math.min(maximum, limit) - LINEAGE_FILTER_PAGINATION)}
                     data-testid="show-less"
                 >
-                    <Text>{t('filter.showLess')}</Text>
-                    <CaretDoubleDown size="1em" />
+                    {t('filter.showLess')}
                 </Button>,
             );
         }
         if (limit + LINEAGE_FILTER_PAGINATION < maximum && limit + MAX_INCREASE >= maximum) {
             list.push(
-                <Button key="show-all" onClick={() => setPagination(maximum)} data-testid="show-all">
-                    <Text>{t('filter.showAll')}</Text>
-                    <CaretDoubleDown size="1em" />
+                <Button
+                    variant="link"
+                    size="xs"
+                    icon={BUTTON_ICON}
+                    iconPosition="right"
+                    key="show-all"
+                    onClick={() => setPagination(maximum)}
+                    data-testid="show-all"
+                >
+                    {t('filter.showAll')}
                 </Button>,
             );
         }
         if (limit + MAX_INCREASE < maximum) {
             list.push(
-                <Button key="show-max" onClick={() => setPagination(limit + MAX_INCREASE)} data-testid="show-max">
-                    <Text>{t('filter.showPlusCount', { count: MAX_INCREASE })}</Text>
-                    <CaretDoubleDown size="1em" />
+                <Button
+                    variant="link"
+                    size="xs"
+                    icon={BUTTON_ICON}
+                    iconPosition="right"
+                    key="show-max"
+                    onClick={() => setPagination(limit + MAX_INCREASE)}
+                    data-testid="show-max"
+                >
+                    {t('filter.showPlusCount', { count: MAX_INCREASE })}
                 </Button>,
             );
         }

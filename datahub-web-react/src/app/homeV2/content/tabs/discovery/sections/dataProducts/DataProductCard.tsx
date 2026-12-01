@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components/macro';
@@ -27,15 +28,13 @@ const Card = styled(Link)<{ $isShowNavBarRedesign?: boolean }>`
     max-width: 428px;
 `;
 
-const Text = styled.div`
+const TextBlock = styled.div`
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
 `;
 
-const Name = styled.div`
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.text};
+const Name = styled(Text)`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -49,10 +48,8 @@ const Section = styled.div`
     justify-content: start;
 `;
 
-const SectionName = styled.div`
-    font-size: 14px;
+const SectionName = styled(Text)`
     margin-left: 10px;
-    color: ${(props) => props.theme.colors.textTertiary};
     overflow: hidden;
     text-overflow: ellipsis;
 `;
@@ -74,13 +71,13 @@ export const DataProductCard = ({ dataProduct, domain }: Props) => {
                 to={entityRegistry.getEntityUrl(dataProduct.type, dataProduct.urn)}
                 $isShowNavBarRedesign={isShowNavBarRedesign}
             >
-                <Text>
-                    <Name>{dataProduct.properties?.name}</Name>
+                <TextBlock>
+                    <Name size="lg">{dataProduct.properties?.name}</Name>
                     <Section>
                         <DomainColoredIcon domain={domain} size={26} />
-                        <SectionName>{domainName}</SectionName>
+                        <SectionName color="textTertiary">{domainName}</SectionName>
                     </Section>
-                </Text>
+                </TextBlock>
             </Card>
         </HoverEntityTooltip>
     );

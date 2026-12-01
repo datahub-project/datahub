@@ -1,4 +1,4 @@
-import { Divider } from 'antd';
+import { Divider, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -30,17 +30,14 @@ const Card = styled(Link)<{ $isShowNavBarRedesign?: boolean }>`
     max-width: 428px;
 `;
 
-const Text = styled.div`
+const TextBlock = styled.div`
     margin-left: 12px;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
 `;
 
-const Name = styled.div`
-    font-size: 16px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.text};
+const Name = styled(Text)`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -53,9 +50,7 @@ const Counts = styled.div`
     justify-content: start;
 `;
 
-const Count = styled.div`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textTertiary};
+const Count = styled(Text)`
     overflow: hidden;
     text-overflow: ellipsis;
 `;
@@ -80,21 +75,23 @@ export const DomainCard = ({ domain, assetCount }: Props) => {
                 $isShowNavBarRedesign={isShowNavBarRedesign}
             >
                 <DomainColoredIcon domain={domain} size={28} fontSize={14} />
-                <Text>
-                    <Name>{name}</Name>
+                <TextBlock>
+                    <Name size="lg" weight="medium">
+                        {name}
+                    </Name>
                     <Counts>
-                        <Count>
+                        <Count color="textTertiary">
                             {t('domains.assetCount', { count: assetCount, formattedCount: formatNumber(assetCount) })}
                         </Count>
                         <Divider type="vertical" />
-                        <Count>
+                        <Count color="textTertiary">
                             {t('domains.dataProductCount', {
                                 count: dataProductCount,
                                 formattedCount: formatNumber(dataProductCount),
                             })}
                         </Count>
                     </Counts>
-                </Text>
+                </TextBlock>
             </Card>
         </HoverEntityTooltip>
     );

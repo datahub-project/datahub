@@ -1,3 +1,4 @@
+import { Link, Pill } from '@components';
 import { Link as LinkIcon } from '@phosphor-icons/react/dist/csr/Link';
 import { Plugs } from '@phosphor-icons/react/dist/csr/Plugs';
 import React from 'react';
@@ -23,34 +24,16 @@ const FactsStrip = styled.div`
     gap: 8px;
 `;
 
-const Fact = styled.span`
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 2px 10px;
-    border-radius: 8px;
-    font-size: 12px;
-    font-weight: 600;
-    border: 1px solid ${(props) => props.theme.colors.border};
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
 const RefRow = styled.div`
     display: flex;
     flex-wrap: wrap;
     gap: 12px;
 `;
 
-const RefLink = styled.a`
+const RefLink = styled(Link)`
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 13px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.hyperlinks};
-    &:hover {
-        text-decoration: underline;
-    }
 `;
 
 /**
@@ -72,10 +55,16 @@ export const ApiSummaryTab = () => {
     return (
         <SummaryTabWrapper>
             <FactsStrip data-testid="api-summary-facts">
-                {subType && <Fact>{subType}</Fact>}
-                {restProps?.method && <Fact>{restProps.method}</Fact>}
-                {restProps?.path && <Fact>{restProps.path}</Fact>}
-                {platformName && <Fact>{platformName}</Fact>}
+                {subType && <Pill label={subType} variant="squareOutline" color="gray" size="sm" clickable={false} />}
+                {restProps?.method && (
+                    <Pill label={restProps.method} variant="squareOutline" color="gray" size="sm" clickable={false} />
+                )}
+                {restProps?.path && (
+                    <Pill label={restProps.path} variant="squareOutline" color="gray" size="sm" clickable={false} />
+                )}
+                {platformName && (
+                    <Pill label={platformName} variant="squareOutline" color="gray" size="sm" clickable={false} />
+                )}
             </FactsStrip>
 
             <SectionContainer>

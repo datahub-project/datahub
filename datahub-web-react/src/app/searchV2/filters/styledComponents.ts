@@ -1,4 +1,4 @@
-import { Text } from '@components';
+import { Button, Text } from '@components';
 import styled from 'styled-components';
 
 export const SearchFilterLabel = styled.div<{ $isOpen?: boolean; $isActive: boolean }>`
@@ -67,20 +67,12 @@ export const MoreFilterOptionLabel = styled.div<{ $isActive: boolean; isOpen?: b
     }
 `;
 
-export const TextButton = styled.button<{ marginTop?: number; height?: number }>`
-    color: ${(props) => props.theme.colors.textBrand};
-    background: none;
-    border: none;
-    padding: 0px 6px;
-    cursor: pointer;
-    font-size: 14px;
+export const TextButton = styled(Button).attrs({ variant: 'text', color: 'primary' } as const)<{
+    marginTop?: number;
+    height?: number;
+}>`
     margin-top: ${(props) => (props.marginTop !== undefined ? `${props.marginTop}px` : '8px')};
     ${(props) => props.height !== undefined && `height: ${props.height}px;`}
-
-    &:hover {
-        background-color: ${(props) => props.theme.colors.bgHover};
-        border-radius: 4px;
-    }
 `;
 
 // Alchemy Text carries its own font, so the label looks the same inside antd submenus (More) as it

@@ -1,13 +1,13 @@
 import { X } from '@phosphor-icons/react/dist/csr/X';
-import Text from 'antd/es/typography/Text';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
 
 import { DEFAULT_SYSTEM_ACTOR_URNS } from '@app/entityV2/shared/constants';
 import UserAvatar from '@app/lineageV3/manualLineage/UserAvatar';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Icon } from '@src/alchemy-components';
+import { Button, OverflowText, Text } from '@src/alchemy-components';
 
 import { CorpUser, Entity } from '@types';
 
@@ -18,8 +18,10 @@ const EntityItem = styled.div`
     padding: 12px 0;
     justify-content: space-between;
 `;
-const PlatformLogo = styled.img`
-    height: 16px;
+const PLATFORM_ICON_STYLES = { padding: 0 };
+
+const PlatformLogoWrapper = styled.span`
+    display: flex;
     margin-right: 8px;
 `;
 
@@ -30,8 +32,8 @@ const NameAndLogoWrapper = styled.span`
 `;
 
 const EntityName = styled(Text)`
-    font-size: 14px;
-    font-weight: bold;
+    min-width: 0;
+    white-space: nowrap;
 `;
 
 const AvatarWrapper = styled.div`
@@ -50,6 +52,7 @@ interface Props {
 
 export default function EntityEdge({ entity, removeEntity, createdOn, createdActor }: Props) {
     const { t } = useTranslation('lineage');
+    const { t: tcAction } = useTranslation('common.actions');
     const entityRegistry = useEntityRegistry();
     const genericProps = entityRegistry.getGenericEntityProperties(entity.type, entity);
     const platformLogoUrl = genericProps?.platform?.properties?.logoUrl;
@@ -59,9 +62,18 @@ export default function EntityEdge({ entity, removeEntity, createdOn, createdAct
     return (
         <EntityItem data-testid="lineage-entity-item">
             <NameAndLogoWrapper>
-                {platformLogoUrl && <PlatformLogo src={platformLogoUrl} alt={t('manualLineage.platformLogoAlt')} />}{' '}
-                <EntityName ellipsis={{ tooltip: entityRegistry.getDisplayName(entity.type, entity) }}>
-                    {entityRegistry.getDisplayName(entity.type, entity)}
+                {platformLogoUrl && (
+                    <PlatformLogoWrapper>
+                        <PlatformIcon
+                            platform={genericProps?.platform}
+                            alt={t('manualLineage.platformLogoAlt')}
+                            size={16}
+                            styles={PLATFORM_ICON_STYLES}
+                        />
+                    </PlatformLogoWrapper>
+                )}{' '}
+                <EntityName type="div" weight="bold">
+                    <OverflowText text={entityRegistry.getDisplayName(entity.type, entity)} />
                 </EntityName>
             </NameAndLogoWrapper>
             <AvatarWrapper>
@@ -70,7 +82,15 @@ export default function EntityEdge({ entity, removeEntity, createdOn, createdAct
                         <UserAvatar createdActor={createdActor} createdOn={createdOn} />
                     </div>
                 )}
-                <Icon icon={X} onClick={() => removeEntity(entity)} />
+                <Button
+                    variant="text"
+                    color="gray"
+                    size="sm"
+                    isCircle
+                    icon={{ icon: X }}
+                    aria-label={tcAction('remove')}
+                    onClick={() => removeEntity(entity)}
+                />
             </AvatarWrapper>
         </EntityItem>
     );

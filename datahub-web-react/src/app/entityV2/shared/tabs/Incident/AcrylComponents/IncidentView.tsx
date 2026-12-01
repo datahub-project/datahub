@@ -30,11 +30,9 @@ import { getAssigneeNamesWithAvatarUrl } from '@app/entityV2/shared/tabs/Inciden
 import { IncidentPriorityLabel } from '@app/sharedV2/incidentPriorityLabel';
 import { IncidentStagePill } from '@app/sharedV2/incidentStagePill';
 import { getCapitalizeWord } from '@app/sharedV2/textUtil';
-import { Avatar } from '@src/alchemy-components';
+import { Avatar, Icon } from '@src/alchemy-components';
 import { IconLabel } from '@src/alchemy-components/components/IconLabel';
 import { IconType } from '@src/alchemy-components/components/IconLabel/types';
-// eslint-disable-next-line no-restricted-imports -- TODO: migrate to semantic tokens
-import colors from '@src/alchemy-components/theme/foundations/colors';
 import { EntityLinkList } from '@src/app/homeV2/reference/sections/EntityLinkList';
 import { useEntityRegistry } from '@src/app/useEntityRegistry';
 import { useGetEntitiesLazyQuery } from '@src/graphql/entity.generated';
@@ -50,17 +48,16 @@ import {
 
 const ThinDivider = styled(Divider)`
     margin: 12px 0px;
-    border-color: ${colors.gray[100]};
 `;
 
 const IncidentStates = {
     [IncidentState.Active]: {
         label: IncidentState.Active,
-        icon: <Warning color={colors.red[1200]} width={20} height={20} />,
+        icon: <Icon icon={Warning} color="red" size="2xl" />,
     },
     [IncidentState.Resolved]: {
         label: IncidentState.Resolved,
-        icon: <Check color={colors.green[1200]} width={20} height={20} />,
+        icon: <Icon icon={Check} color="green" size="2xl" />,
     },
 };
 

@@ -13,18 +13,9 @@ const Wrapper = styled.div<{ $isHidden: boolean }>`
     ${({ $isHidden }) => $isHidden && `visibility: hidden;`}
 `;
 
+// Menu and submenu radius come from the Dropdown's resetDefaultMenuStyles.
 const StyledDropdownContainer = styled.div`
     max-width: 335px;
-
-    .ant-dropdown-menu {
-        border-radius: 12px;
-    }
-
-    &&& {
-        .ant-dropdown-menu-sub {
-            border-radius: 12px;
-        }
-    }
 `;
 
 const StyledButton = styled(Button)<{ $orientation: AddModuleButtonOrientation; $opened?: boolean }>`
@@ -40,11 +31,6 @@ const StyledButton = styled(Button)<{ $orientation: AddModuleButtonOrientation; 
             `}
 
     justify-content: center;
-    background: ${(props) => props.theme.colors.bgSurface};
-
-    :hover {
-        background: ${(props) => props.theme.colors.bgHover};
-    }
 `;
 
 const StyledVisibleOnHoverButton = styled(StyledButton)`
@@ -105,7 +91,7 @@ export default function AddModuleButton({ orientation, className, rowIndex, rowS
                 <ButtonComponent
                     $orientation={orientation}
                     color="gray"
-                    variant="text"
+                    variant="secondary"
                     size="xs"
                     onClick={onClick}
                     data-testid="add-module-button"

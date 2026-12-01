@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import styled from 'styled-components';
 
 export const ControlPanel = styled.div`
@@ -17,17 +18,8 @@ export const ControlPanel = styled.div`
     overflow: hidden;
 `;
 
-export const ControlPanelTitle = styled.div`
-    font-size: 12px;
-    font-weight: 700;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const ControlPanelTitle = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold' })``;
 
-export const ControlPanelSubtext = styled.div`
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.text};
+export const ControlPanelSubtext = styled(Text).attrs({ type: 'div', size: 'sm' })`
     margin-bottom: 8px;
 `;

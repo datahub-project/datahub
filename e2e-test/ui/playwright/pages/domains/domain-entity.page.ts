@@ -109,8 +109,7 @@ export class DomainEntityPage extends BasePage {
   }
 
   private getEditInput(): Locator {
-    // eslint-disable-next-line playwright/no-raw-locators -- Ant Design textarea dynamically created without semantic role
-    return this.page.locator('.ant-typography-edit-content textarea');
+    return this.getEditableContainer().getByRole('textbox', { name: 'Edit', exact: true });
   }
 
   async createDomain(domainName: string): Promise<string> {

@@ -1,9 +1,9 @@
-import { Pill, Text } from '@components';
+import { Button, Pill, Text } from '@components';
 import { ClockCounterClockwise } from '@phosphor-icons/react/dist/csr/ClockCounterClockwise';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import analytics, { EventType } from '@app/analytics';
 import { useEntityContext, useEntityData } from '@app/entityV2/shared/EntityContext';
@@ -29,14 +29,6 @@ const Header = styled(Text)`
     gap: 6px;
     margin-bottom: 8px;
     width: 100%;
-
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
-    line-height: 1.2;
-`;
-
-const VersionsCount = styled(Pill)`
-    line-height: 1.2;
 `;
 
 const VersionsWrapper = styled.div`
@@ -50,24 +42,8 @@ const Footer = styled.div`
     padding: 4px 0;
 `;
 
-const ShowAllButton = styled(Text)`
-    cursor: pointer;
-`;
-
-const HistoryButton = styled.button`
-    display: inline-flex;
-    align-items: center;
+const HistoryButton = styled(Button)`
     margin-left: auto;
-    padding: 2px 4px;
-    background: none;
-    border: none;
-    cursor: pointer;
-    color: ${(props) => props.theme.colors.textSecondary};
-    border-radius: 4px;
-    &:hover {
-        color: ${(props) => props.theme.colors.text};
-        background: ${(props) => props.theme.colors.bgHover};
-    }
 `;
 
 interface Props {
@@ -77,20 +53,25 @@ interface Props {
 export default function VersionsPreview({ versionSet }: Props) {
     const { t } = useTranslation('entity.shared.versioning');
     const { t: tc } = useTranslation('common.actions');
-    const theme = useTheme();
     const { urn, entityType, setDrawer } = useEntityContext();
 
     const count = versionSet?.versionsSearch?.count;
     const total = versionSet?.versionsSearch?.total;
     return (
         <Wrapper data-testid="versions-preview-panel">
-            <Header size="xl" type="div">
+            <Header size="md" color="text" type="div">
                 <Text weight="semiBold">{t('versionsTitle')}</Text>
-                {!!total && <VersionsCount label={total.toString()} size="sm" clickable={false} />}
+                {!!total && <Pill label={total.toString()} size="sm" clickable={false} />}
                 {setDrawer && (
-                    <HistoryButton title={t('viewHistory')} onClick={() => setDrawer(DrawerType.CHANGE_HISTORY)}>
-                        <ClockCounterClockwise size={15} />
-                    </HistoryButton>
+                    <HistoryButton
+                        variant="text"
+                        color="gray"
+                        size="sm"
+                        icon={{ icon: ClockCounterClockwise }}
+                        title={t('viewHistory')}
+                        aria-label={t('viewHistory')}
+                        onClick={() => setDrawer(DrawerType.CHANGE_HISTORY)}
+                    />
                 )}
             </Header>
             <VersionsWrapper>
@@ -100,10 +81,9 @@ export default function VersionsPreview({ versionSet }: Props) {
             </VersionsWrapper>
             {!!count && !!total && total > count && setDrawer && (
                 <Footer>
-                    <ShowAllButton
-                        size="md"
-                        weight="bold"
-                        style={{ color: theme.colors.textSecondary }}
+                    <Button
+                        variant="text"
+                        color="gray"
                         onClick={() => {
                             analytics.event({
                                 type: EventType.ShowAllVersionsEvent,
@@ -117,7 +97,7 @@ export default function VersionsPreview({ versionSet }: Props) {
                         }}
                     >
                         {tc('viewAll')}
-                    </ShowAllButton>
+                    </Button>
                 </Footer>
             )}
         </Wrapper>
@@ -147,7 +127,6 @@ interface VersionPreviewRowProps {
 function VersionPreviewRow({ entity }: VersionPreviewRowProps) {
     const { t } = useTranslation('entity.shared.versioning');
     const { t: tc } = useTranslation('common.actions');
-    const theme = useTheme();
     const entityRegistry = useEntityRegistry();
     const { urn: entityProfileUrn } = useEntityData();
 
@@ -166,14 +145,14 @@ function VersionPreviewRow({ entity }: VersionPreviewRowProps) {
                 />
                 {/* eslint-enable i18next/no-literal-string */}
                 {!!versionProperties?.isLatest && (
-                    <Text size="md" style={{ color: theme.colors.textSecondary }}>
+                    <Text size="md" color="textSecondary">
                         {t('latest')}
                     </Text>
                 )}
                 <LifecycleStageBadge lifecycleStage={status?.lifecycleStage} />
             </VersionPreviewHeader>
             {isViewing && (
-                <Text size="md" weight="semiBold" style={{ color: theme.colors.textTertiary }}>
+                <Text size="md" weight="semiBold" color="textTertiary">
                     {t('viewing')}
                 </Text>
             )}

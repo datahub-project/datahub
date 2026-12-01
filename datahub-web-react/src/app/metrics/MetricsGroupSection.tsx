@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { Cube } from '@phosphor-icons/react/dist/csr/Cube';
 import { FolderSimple } from '@phosphor-icons/react/dist/csr/FolderSimple';
 import { Sigma } from '@phosphor-icons/react/dist/csr/Sigma';
@@ -16,13 +17,11 @@ import { MetricsSidebarSortValue } from '@app/metrics/utils/metricsSidebarSort';
 import { TreeSectionHeader } from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/TreeSectionHeader';
 import { PageRoutes } from '@conf/Global';
 
-const ParentContext = styled.span`
+const ParentContext = styled(Text).attrs({ type: 'span', size: 'sm', color: 'textTertiary' })`
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-size: 12px;
 `;
 
 const GroupIcon = styled.span`

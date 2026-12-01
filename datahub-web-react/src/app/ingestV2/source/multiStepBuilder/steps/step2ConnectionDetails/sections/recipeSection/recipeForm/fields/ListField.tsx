@@ -1,9 +1,8 @@
-import { Input, spacing } from '@components';
-import { Form } from 'antd';
+import { Form, Input, spacing } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
-import { ErrorWrapper } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/ErrorWrapper';
+import { FormListErrors } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/CustomFormItem';
 import { RecipeFormItem } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/RecipeFormItem';
 import { AddItemButton } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/shared/AddItemButton';
 import { HelperText } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/shared/HelperText';
@@ -28,26 +27,28 @@ const ListItemWrapper = styled.div`
 
 export function ListField({ field }: CommonFieldProps) {
     return (
-        <Form.List name={field.name} rules={field.rules || undefined}>
-            {(fields, { add, remove }, { errors }) => (
-                <ListWrapper>
-                    <FieldLabel label={field.label} required={field.required} />
+        <ListWrapper>
+            <FieldLabel label={field.label} required={field.required} />
 
-                    {fields.map((item) => (
-                        <ListItemWrapper key={item.fieldKey}>
-                            <RecipeFormItem {...item} initialValue="" noStyle>
-                                <Input placeholder={field.placeholder} style={{ width: '100%' }} />
-                            </RecipeFormItem>
-                            <RemoveIcon onClick={() => remove(item.name)} />
-                        </ListItemWrapper>
-                    ))}
+            <Form.List name={field.name}>
+                {(fields, { add, remove }) => (
+                    <>
+                        {fields.map((item) => (
+                            <ListItemWrapper key={item.key}>
+                                <RecipeFormItem name={item.name} initialValue="" noStyle>
+                                    <Input placeholder={field.placeholder} style={{ width: '100%' }} />
+                                </RecipeFormItem>
+                                <RemoveIcon onClick={() => remove(item.name)} />
+                            </ListItemWrapper>
+                        ))}
 
-                    <AddItemButton onClick={() => add()} text={field.buttonLabel} />
+                        <AddItemButton onClick={() => add()} text={field.buttonLabel} />
+                    </>
+                )}
+            </Form.List>
 
-                    {errors.length > 0 && <ErrorWrapper errors={errors} />}
-                    {field.helper && <HelperText text={field.helper} />}
-                </ListWrapper>
-            )}
-        </Form.List>
+            <FormListErrors name={field.name} rules={field.rules} />
+            {field.helper && <HelperText text={field.helper} />}
+        </ListWrapper>
     );
 }

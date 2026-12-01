@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -21,22 +21,13 @@ const FormItemWrapper = styled.div`
     justify-content: space-between;
 `;
 
-const FormName = styled.div`
-    font-size: 16px;
-    font-weight: 600;
+const FormName = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold' })`
     margin-bottom: 4px;
 `;
 
-const FormAssigner = styled.div`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.text};
+const FormAssigner = styled(Text).attrs({ type: 'div', size: 'md', color: 'text' })`
     margin-top: -4px;
     margin-bottom: 4px;
-`;
-
-const OptionalText = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-weight: normal;
 `;
 
 const CompleteWrapper = styled.div`
@@ -44,11 +35,7 @@ const CompleteWrapper = styled.div`
     align-items: center;
 `;
 
-const FormInfoWrapper = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 600;
-`;
+const FormInfoWrapper = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'semiBold', color: 'text' })``;
 
 interface Props {
     formAssociation: FormAssociation;
@@ -88,14 +75,14 @@ export default function FormItem({ formAssociation, selectFormUrn }: Props) {
                         <div>{t('requiredResponsesRemaining', { count: numRequiredPromptsRemaining })}</div>
                     )}
                     {numOptionalPromptsRemaining > 0 && (
-                        <OptionalText>
+                        <Text type="div" size="sm" weight="normal" color="textSecondary">
                             {t('optionalResponsesRemaining', { count: numOptionalPromptsRemaining })}
-                        </OptionalText>
+                        </Text>
                     )}
                 </FormInfoWrapper>
             </div>
             <Tooltip title={!isUserAssigned ? t('notAssignedTooltip') : undefined}>
-                <WhiteButton type="primary" onClick={() => selectFormUrn(form.urn)} disabled={!isUserAssigned}>
+                <WhiteButton variant="outline" onClick={() => selectFormUrn(form.urn)} disabled={!isUserAssigned}>
                     {isComplete && tc('view')}
                     {!isComplete && <>{showVerificationInfo ? t('verify') : t('statusComplete')}</>}
                 </WhiteButton>

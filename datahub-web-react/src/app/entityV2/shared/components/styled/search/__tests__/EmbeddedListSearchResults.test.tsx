@@ -85,9 +85,11 @@ describe('EmbeddedListSearchResults view row', () => {
 
         expect(screen.getByText('View')).toBeInTheDocument();
         expect(screen.getByText('All').parentElement).toHaveTextContent('All12');
-        expect(screen.getByText('Store databases', { selector: 'span' }).parentElement).toHaveTextContent(
-            'Store databases8',
-        );
+        // The view name also appears (bold) in the "Only showing entities in the … view" label below.
+        const viewOptionLabels = screen
+            .getAllByText('Store databases', { selector: 'span' })
+            .map((label) => label.parentElement?.textContent);
+        expect(viewOptionLabels).toContain('Store databases8');
         expect(screen.getByText(/Only showing entities in the/)).toHaveTextContent(
             'Only showing entities in the Store databases view.',
         );

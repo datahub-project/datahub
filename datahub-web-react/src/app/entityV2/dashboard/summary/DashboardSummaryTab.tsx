@@ -1,4 +1,4 @@
-import { Divider } from 'antd';
+import { Divider } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -9,8 +9,6 @@ import { SummaryTabWrapper } from '@app/entityV2/shared/summary/HeaderComponents
 import SummaryAboutSection from '@app/entityV2/shared/summary/SummaryAboutSection';
 
 const StyledDivider = styled(Divider)`
-    width: 100%;
-    border-top-width: 2px;
     margin: 10px 0;
 `;
 

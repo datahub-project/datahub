@@ -1,3 +1,4 @@
+import { Heading, Text } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
@@ -15,28 +16,17 @@ const Content = styled.div`
     }
 `;
 
-const Text = styled.div`
+const Body = styled.div`
     display: flex;
     justify-content: center;
     align-items: start;
     flex-direction: column;
     padding: 0px;
-    &&&&& .remirror-editor.ProseMirror,
-    &&&&& .datahub-editor-content {
-        padding: 0px;
-    }
 `;
 
-const Title = styled.div`
-    font-size: 20px;
+const Title = styled(Heading)`
     word-break: break-word;
     margin-bottom: 10px;
-    font-weight: 600;
-`;
-
-const Time = styled.div`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 type Props = {
@@ -47,11 +37,17 @@ export const Announcement = ({ announcement }: Props) => {
     const timestamp = announcement?.lastModified?.time;
     return (
         <Content>
-            <Text>
-                <Title>{announcement?.content?.title}</Title>
+            <Body>
+                <Title type="h3" size="2xl" weight="semiBold">
+                    {announcement?.content?.title}
+                </Title>
                 <Editor className="test-editor" content={announcement?.content?.description || ''} readOnly />
-                {timestamp && <Time>{toRelativeTimeString(timestamp)}</Time>}
-            </Text>
+                {timestamp && (
+                    <Text size="sm" color="textTertiary">
+                        {toRelativeTimeString(timestamp)}
+                    </Text>
+                )}
+            </Body>
         </Content>
     );
 };

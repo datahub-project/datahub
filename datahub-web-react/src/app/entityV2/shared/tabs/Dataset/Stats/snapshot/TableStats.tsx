@@ -1,12 +1,12 @@
-import { Tooltip } from '@components';
-import { Typography } from 'antd';
+import { Heading, Text, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { ExpandedActorGroup } from '@app/entityV2/shared/components/styled/ExpandedActorGroup';
 import { InfoItem } from '@app/entityV2/shared/components/styled/InfoItem';
 import { formatNumberWithoutAbbreviation } from '@app/sharedV2/formatNumber';
+import { OwnerAvatarGroup } from '@app/sharedV2/owners/OwnerAvatarGroup';
+import { useEntityRegistry } from '@app/useEntityRegistry';
 import { countFormatter } from '@utils/formatter/index';
 
 import { CorpUser, Maybe, PartitionSpec, PartitionType, UserUsageCounts } from '@types';
@@ -24,6 +24,15 @@ type Props = {
 const StatSection = styled.div`
     border-bottom: 1px solid ${(props) => props.theme.colors.border};
     padding: 16px 20px;
+`;
+
+const SectionTitle = styled(Heading)`
+    margin-bottom: 8px;
+    word-break: break-word;
+`;
+
+const StatValue = styled(Text)`
+    word-break: break-word;
 `;
 
 const StatContainer = styled.div<{ justifyContent }>`
@@ -45,6 +54,7 @@ export default function TableStats({
 }: Props) {
     const { t } = useTranslation('entity.profile.stats');
     const { t: tl } = useTranslation('common.labels');
+    const entityRegistry = useEntityRegistry();
     // If there are less than 4 items, simply stack the stat views.
     const justifyContent = !queryCount && !users ? 'default' : 'space-between';
     const lastReportedTimeString = lastReportedTime || t('tableStats.unknown');
@@ -65,48 +75,49 @@ export default function TableStats({
 
     return (
         <StatSection>
-            <Typography.Title level={5}>
+            <SectionTitle type="h5" size="lg" weight="semiBold">
                 {t(isPartitioned ? 'tableStats.partitionStatsForPartition' : 'tableStats.tableStatsTitle', {
                     partition: partitionSpec?.partition,
                 })}
-            </Typography.Title>
+            </SectionTitle>
             <StatContainer justifyContent={justifyContent}>
                 {rowCount && (
                     <InfoItem title={tl('rows')}>
                         <Tooltip title={formatNumberWithoutAbbreviation(rowCount)} placement="right">
-                            <Typography.Text strong style={{ fontSize: 24 }} data-testid="table-stats-rowcount">
+                            <StatValue
+                                type="span"
+                                size="4xl"
+                                weight="semiBold"
+                                color="text"
+                                data-testid="table-stats-rowcount"
+                            >
                                 {countFormatter(rowCount)}
-                            </Typography.Text>
+                            </StatValue>
                         </Tooltip>
                     </InfoItem>
                 )}
                 {columnCount && (
                     <InfoItem title={tl('columns')}>
-                        <Typography.Text strong style={{ fontSize: 24 }}>
+                        <StatValue type="span" size="4xl" weight="semiBold" color="text">
                             {columnCount}
-                        </Typography.Text>
+                        </StatValue>
                     </InfoItem>
                 )}
                 {queryCount && (
                     <InfoItem title={t('tableStats.monthlyQueriesLabel')}>
-                        <Typography.Text strong style={{ fontSize: 24 }}>
+                        <StatValue type="span" size="4xl" weight="semiBold" color="text">
                             {queryCount}
-                        </Typography.Text>
+                        </StatValue>
                     </InfoItem>
                 )}
                 {sortedUsers && sortedUsers.length > 0 && (
                     <InfoItem title={t('tableStats.topUsersLabel')} width="inherit">
                         <div style={{ paddingTop: 8 }}>
-                            <ExpandedActorGroup
-                                containerStyle={{
-                                    justifyContent: 'left',
-                                }}
-                                actors={
-                                    sortedUsers
-                                        .filter((user) => user && user?.user !== undefined && user?.user !== null)
-                                        .map((user) => user?.user as CorpUser) || []
-                                }
-                                max={4}
+                            <OwnerAvatarGroup
+                                owners={sortedUsers
+                                    .filter((user) => user && user?.user !== undefined && user?.user !== null)
+                                    .map((user) => ({ owner: user?.user as CorpUser }))}
+                                entityRegistry={entityRegistry}
                             />
                         </div>
                     </InfoItem>
@@ -114,9 +125,9 @@ export default function TableStats({
                 {lastUpdatedTime && (
                     <InfoItem title={t('tableStats.lastUpdatedLabel')} width="220px">
                         <Tooltip title={t('tableStats.lastReportedAt', { time: lastReportedTimeString })}>
-                            <Typography.Text strong style={{ fontSize: 16 }}>
+                            <StatValue type="span" size="lg" weight="semiBold" color="text">
                                 {lastUpdatedTime}
-                            </Typography.Text>
+                            </StatValue>
                         </Tooltip>
                     </InfoItem>
                 )}

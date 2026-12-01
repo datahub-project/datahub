@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import styled from 'styled-components';
 
 export const Content = styled.div`
@@ -21,8 +22,6 @@ export const ResultContainer = styled.div`
     padding: 20px 0;
 `;
 
-export const HelperText = styled.span`
-    color: ${({ theme }) => theme.colors.textSecondary};
-    font-size: 12px;
+export const HelperText = styled(Text).attrs({ type: 'span', size: 'sm', color: 'textSecondary' })`
     text-align: center;
 `;

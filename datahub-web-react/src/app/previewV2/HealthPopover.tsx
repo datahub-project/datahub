@@ -1,7 +1,7 @@
+import { Text } from '@components';
 import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
-import { Typography } from 'antd';
 import i18next from 'i18next';
 import React from 'react';
 import { Link } from 'react-router-dom';
@@ -22,11 +22,8 @@ const Content = styled.div`
     font-size: 16px;
 `;
 
-const Message = styled(Typography.Text)`
-    font-size: 12px;
+const Message = styled(Text)`
     margin: 5px;
-    line-height: 12px;
-    font-weight: 400;
     text-align: center;
     display: flex;
 `;
@@ -41,9 +38,7 @@ const StyledLink = styled(Link)`
     :hover {
         background-color: ${(props) => props.theme.colors.bgHover};
 
-        ${Message} {
-            text-decoration: underline;
-        }
+        text-decoration: underline;
     }
 `;
 
@@ -72,7 +67,9 @@ export default function HealthPopover({ health, baseUrl }: Props) {
             {health.map((item) => (
                 <StyledLink key={item.type} to={`${baseUrl}${healthUrlSuffix(item)}`} {...linkProps}>
                     <Icon>{healthIcon(item)}</Icon>
-                    <Message>{healthMessage(item)}</Message>
+                    <Message type="span" size="sm">
+                        {healthMessage(item)}
+                    </Message>
                 </StyledLink>
             ))}
         </Content>

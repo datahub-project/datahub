@@ -1,3 +1,4 @@
+import { Icon } from '@components';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,9 +19,8 @@ const Sections = styled.div`
     margin: 20px 4px;
 `;
 
-const StyledClockCircleOutlined = styled(Clock)`
+const StyledClockCircleOutlined = styled(Icon).attrs({ icon: Clock, size: 'md' })`
     margin-right: 8px;
-    font-size: 14px;
 `;
 
 type Props = {

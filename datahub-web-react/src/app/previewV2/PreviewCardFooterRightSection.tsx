@@ -1,4 +1,4 @@
-import { Divider } from 'antd';
+import { Divider } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -26,7 +26,6 @@ const Container = styled.div`
 
 const StyledDivider = styled(Divider)`
     height: 16px;
-    color: ${(props) => props.theme.colors.border};
 `;
 
 /** Matches LineageBadge's 16px icon so the footer does not shift when counts arrive. */

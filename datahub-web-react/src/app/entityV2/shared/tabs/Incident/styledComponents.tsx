@@ -1,13 +1,10 @@
-import { Form } from 'antd';
+import { Form, Text } from '@components';
 import styled from 'styled-components';
 
 import radius from '@src/alchemy-components/theme/foundations/radius';
 import spacing from '@src/alchemy-components/theme/foundations/spacing';
 
 export const StyledTableContainer = styled.div`
-    table tr.acryl-selected-table-row {
-        background-color: ${(props) => props.theme.colors.bgHover};
-    }
     margin: 0px 12px 12px 12px;
 `;
 
@@ -34,15 +31,7 @@ export const FiltersContainer = styled.div`
     gap: 16px;
 `;
 
-export const StyledFilterContainer = styled.div`
-    button {
-        box-shadow: none !important;
-        height: 36px !important;
-        font-size: 14px !important;
-        border-radius: 8px !important;
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
-`;
+export const StyledFilterContainer = styled.div``;
 export const SearchFilterContainer = styled.div`
     display: flex;
     justify-content: space-between;
@@ -58,22 +47,9 @@ export const ModalTitleContainer = styled.div`
     gap: 8px;
 `;
 
-export const ModalHeading = styled.span`
-    font-weight: 700;
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const ModalHeading = styled(Text).attrs({ type: 'span', size: 'lg', weight: 'bold', color: 'text' })``;
 
-export const FormItem = styled(Form.Item)`
-    .ant-form-item-label > label {
-        color: ${(props) => props.theme.colors.text} !important;
-        font-size: 12px;
-    }
-    .ant-form-item-control textarea {
-        font-weight: 400;
-        font-size: 14px;
-    }
-`;
+export const FormItem = styled(Form.Item)``;
 
 export const ResolverNameContainer = styled.div`
     display: flex;
@@ -90,11 +66,7 @@ export const ResolverInfoContainer = styled.div`
     border: 1px solid ${(props) => props.theme.colors.border};
 `;
 
-export const ResolverTitleContainer = styled.div`
-    font-size: 14px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const ResolverTitleContainer = styled(Text).attrs({ type: 'div', weight: 'medium', color: 'text' })``;
 
 export const ResolverDetailsContainer = styled.div`
     display: flex;
@@ -107,25 +79,15 @@ export const ResolverSubTitleContainer = styled.div`
     flex-direction: column;
     gap: 4px;
 `;
-export const ResolverSubTitle = styled.div`
-    font-size: 12px;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.text};
-`;
+export const ResolverSubTitle = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'bold', color: 'text' })``;
 
-export const ResolverDetails = styled.div`
-    font-size: 14px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
-    width: 250px;
-`;
+export const ResolverDetails = styled(Text).attrs({ type: 'div', color: 'textSecondary' })``;
 
 export const AssigneeAvatarStackContainer = styled.div`
     display: flex;
 `;
 
-export const CategoryType = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
+export const CategoryType = styled(Text).attrs({ type: 'div', color: 'textSecondary' })`
     text-transform: capitalize;
     white-space: nowrap;
     overflow: hidden;

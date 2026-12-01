@@ -1,4 +1,3 @@
-import { Divider } from 'antd';
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -7,14 +6,12 @@ import translateFieldPath from '@app/entityV2/dataset/profile/schema/utils/trans
 import SchemaFieldDropdown from '@app/entityV2/shared/entityForm/schemaFieldPrompts/SchemaFieldDropdown';
 import { useGetEntityWithSchema } from '@app/entityV2/shared/tabs/Dataset/Schema/useGetEntitySchema';
 import VirtualScrollChild from '@app/sharedV2/VirtualScrollChild';
-import { SearchBar } from '@src/alchemy-components';
+import { Divider, SearchBar, Text } from '@src/alchemy-components';
 
 import { FormPrompt, SchemaField } from '@types';
 
-const FieldPromptsTitle = styled.div`
+const FieldPromptsTitle = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold' })`
     margin-bottom: 16px;
-    font-size: 16px;
-    font-weight: 600;
 `;
 
 const SearchWrapper = styled.div`
@@ -22,9 +19,7 @@ const SearchWrapper = styled.div`
     max-width: 320px;
 `;
 
-const NoResults = styled.div`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
+const NoResults = styled(Text).attrs({ type: 'div', size: 'md', color: 'textSecondary' })`
     padding: 8px 0 16px 0;
 `;
 

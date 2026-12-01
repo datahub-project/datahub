@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -10,24 +11,20 @@ import { useEntityFormContext } from '@app/entityV2/shared/entityForm/EntityForm
 
 import { SchemaField } from '@types';
 
-const HeaderWrapper = styled.div`
+const HeaderWrapper = styled(Text).attrs({ type: 'div', size: 'lg' })`
     display: flex;
     justify-content: space-between;
-    font-size: 16px;
     align-items: center;
 `;
 
-const PromptsRemainingText = styled.span`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-weight: 400;
-`;
+const PromptsRemainingText = styled(Text).attrs({
+    type: 'span',
+    size: 'md',
+    weight: 'normal',
+    color: 'textSecondary',
+})``;
 
-const PromptsCompletedText = styled.span`
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 600;
-`;
+const PromptsCompletedText = styled(Text).attrs({ type: 'span', size: 'md', weight: 'semiBold', color: 'text' })``;
 
 const GreenCheckCircle = styled(CheckCircle).attrs({ size: 16, weight: 'fill' })`
     color: ${(props) => props.theme.colors.iconSuccess};

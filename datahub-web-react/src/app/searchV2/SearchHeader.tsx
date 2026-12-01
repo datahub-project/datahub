@@ -1,5 +1,5 @@
+import { Button } from '@components';
 import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
-import { Button, Layout } from 'antd';
 import React, { useContext, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useLocation } from 'react-router-dom';
@@ -52,10 +52,14 @@ const Wrapper = styled.div<{ $isShowNavBarRedesign?: boolean }>`
     `}
 `;
 
-const Header = styled(Layout)<{ $isNavBarCollapsed?: boolean; $isShowNavBarRedesign?: boolean }>`
+const Header = styled.section<{ $isNavBarCollapsed?: boolean; $isShowNavBarRedesign?: boolean }>`
+    box-sizing: border-box;
+    flex: auto;
+    min-height: 0;
     background-color: transparent;
     height: ${(props) => (props.$isShowNavBarRedesign ? '56px' : '72px')};
     display: flex;
+    flex-direction: column;
     ${(props) =>
         props.$isShowNavBarRedesign &&
         `
@@ -99,30 +103,6 @@ const SearchBarContainer = styled.div<{ $isShowNavBarRedesign?: boolean }>`
         margin-left: 80px;
         margin-top: 6px;
     `}
-`;
-
-const StyledButton = styled(Button)`
-    && {
-        color: ${(props) => props.theme.colors.textSecondary};
-        text-align: center;
-
-        font-family: Mulish;
-        font-size: 12px;
-        font-style: normal;
-        font-weight: 700;
-        line-height: normal;
-
-        display: flex;
-        gap: 4px;
-        align-items: center;
-    }
-
-    /* antd 5's link-button hover rule is five classes deep */
-    &&&&&:hover,
-    &&&&&:active,
-    &&&&&:focus {
-        color: ${(props) => props.theme.colors.textTertiary};
-    }
 `;
 
 const NavBarTogglerWrapper = styled.div`
@@ -210,9 +190,16 @@ export const SearchHeader = ({
                                 showCommandK
                             />
                             {isShowNavBarRedesign && (
-                                <StyledButton type="link" onClick={searchViewAll}>
-                                    {t('searchHeader.discover')} <ArrowRight />
-                                </StyledButton>
+                                <Button
+                                    variant="text"
+                                    color="gray"
+                                    size="sm"
+                                    icon={{ icon: ArrowRight, size: 'sm' }}
+                                    iconPosition="right"
+                                    onClick={searchViewAll}
+                                >
+                                    {t('searchHeader.discover')}
+                                </Button>
                             )}
                         </SearchBarContainer>
                     )}

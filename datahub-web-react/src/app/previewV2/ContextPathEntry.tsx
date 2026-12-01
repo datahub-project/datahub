@@ -34,17 +34,9 @@ const Contents = styled.div<{ $disabled?: boolean }>`
     line-height: 22px;
     color: ${(props) => props.theme.colors.textSecondary};
 
-    && svg {
-        color: ${(props) => props.theme.colors.textSecondary};
-    }
-
     :hover {
         color: ${({ $disabled, theme }) => ($disabled ? theme.colors.textDisabled : theme.colors.textBrand)};
         cursor: ${({ $disabled }) => ($disabled ? 'default' : 'pointer')};
-
-        && svg {
-            color: ${({ $disabled, theme }) => ($disabled ? theme.colors.textDisabled : theme.colors.textBrand)};
-        }
     }
 `;
 

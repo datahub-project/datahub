@@ -1,3 +1,4 @@
+import { Text } from '@components';
 import { Tag } from '@phosphor-icons/react/dist/csr/Tag';
 import ColorHash from 'color-hash';
 import React from 'react';
@@ -33,7 +34,6 @@ const PillRoot = styled.span<{
     min-width: 0;
     line-height: 1.4;
     color: ${(props) => props.theme.colors.text};
-    font-weight: 500;
     ${(props) => props.$clickable && 'cursor: pointer;'}
 
     ${(props) =>
@@ -56,13 +56,18 @@ const PillRoot = styled.span<{
               `}
 `;
 
-const PillLabel = styled.span<{ $size: TagPillSize }>`
+const PillLabel = styled(Text).attrs<{ $size: TagPillSize }>((props) => ({
+    type: 'span' as const,
+    size: props.$size === 'sm' ? ('xs' as const) : ('sm' as const),
+    weight: 'medium' as const,
+    color: 'text' as const,
+    lineHeight: 'xs' as const,
+}))<{ $size: TagPillSize }>`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     max-width: 200px;
     min-width: 0;
-    font-size: ${(props) => (props.$size === 'sm' ? '10px' : '12px')};
 `;
 
 interface Props {

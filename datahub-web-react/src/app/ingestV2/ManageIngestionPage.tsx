@@ -50,15 +50,13 @@ const PageContentContainer = styled.div`
 `;
 
 const PageHeaderContainer = styled.div`
-    && {
-        padding-left: 20px;
-        padding-right: 20px;
-        display: flex;
-        flex-direction: row;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 16px;
-    }
+    padding-left: 20px;
+    padding-right: 20px;
+    display: flex;
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
 `;
 
 const TitleContainer = styled.div`

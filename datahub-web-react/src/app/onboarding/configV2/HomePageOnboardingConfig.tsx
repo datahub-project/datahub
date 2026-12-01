@@ -1,8 +1,6 @@
-import { Heading, Text } from '@components';
-import { Image } from 'antd';
+import { Alert, Heading, LoadedImage, Text } from '@components';
 import React from 'react';
 import { Trans } from 'react-i18next';
-import styled from 'styled-components';
 
 import { OnboardingStep } from '@app/onboarding/types';
 
@@ -16,15 +14,6 @@ export const V2_HOME_PAGE_ANNOUNCEMENTS_ID = 'v2-home-page-announcements';
 export const V2_HOME_PAGE_PERSONAL_SIDEBAR_ID = 'v2-home-page-personal-sidebar';
 export const V2_HOME_PAGE_PENDING_TASKS_ID = 'v2-home-page-pending-tasks';
 export const GLOBAL_WELCOME_TO_ACRYL_ID = 'global-welcome-to-acryl';
-
-const InfoBox = styled.div`
-    background-color: ${({ theme }) => theme.colors.bgSurfaceDarker};
-    opacity: 0.7;
-    border-radius: 4px;
-    height: 40px;
-    display: flex;
-    align-items: center;
-`;
 
 const HomePageOnboardingConfig: OnboardingStep[] = [
     {
@@ -42,7 +31,7 @@ const HomePageOnboardingConfig: OnboardingStep[] = [
                         margin: '0 auto 20px auto',
                     }}
                 >
-                    <Image preview={false} height={184} width={500} src={dataHubFlowDiagram} />
+                    <LoadedImage src={dataHubFlowDiagram} alt="" width="500px" showErrorDetails={false} />
                 </div>
                 <Heading type="h3" size="2xl" weight="bold">
                     <Trans i18nKey="onboarding:home.welcomeTitleV2" />
@@ -74,13 +63,10 @@ const HomePageOnboardingConfig: OnboardingStep[] = [
                     <p>
                         <Trans i18nKey="onboarding:home.letsGetStarted" />
                     </p>
-                    <InfoBox>
-                        {/* eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) decorative emoji */}
-                        <span style={{ paddingLeft: '5px' }}>💡</span>
-                        <span style={{ paddingLeft: '10px' }}>
-                            <Trans i18nKey="onboarding:home.tutorialHotkey" components={{ bold: <strong /> }} />
-                        </span>
-                    </InfoBox>
+                    <Alert
+                        variant="gray"
+                        title={<Trans i18nKey="onboarding:home.tutorialHotkey" components={{ bold: <strong /> }} />}
+                    />
                 </Text>
             </div>
         ),

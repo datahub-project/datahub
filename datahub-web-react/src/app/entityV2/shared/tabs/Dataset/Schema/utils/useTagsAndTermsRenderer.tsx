@@ -17,10 +17,6 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 import { EditableSchemaMetadata, EntityType, GlobalTags, SchemaField } from '@types';
 
 const TagDisclaimer = styled(Text)`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 24px;
     align-items: center;
     display: flex;
     gap: 4px;
@@ -66,7 +62,7 @@ export default function useTagsAndTermsRenderer(
                                 platform: platformName || t('tagTermRenderer.externalPlatformFallback'),
                             })}
                         >
-                            <TagDisclaimer type="span">
+                            <TagDisclaimer type="span" size="sm" color="textSecondary">
                                 <Info /> {t('tagTermRenderer.tagsNotEditable')}
                             </TagDisclaimer>
                         </Tooltip>

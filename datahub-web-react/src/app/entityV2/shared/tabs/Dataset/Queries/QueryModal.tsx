@@ -1,4 +1,3 @@
-import { Typography } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -7,7 +6,7 @@ import { CodeBlock } from '@components/components/CodeBlock';
 
 import { SQL_LANGUAGE } from '@app/entityV2/shared/tabs/Dataset/Queries/utils/constants';
 import { Editor } from '@app/sharedV2/editor/Editor';
-import { Modal } from '@src/alchemy-components';
+import { Heading, Modal, Text } from '@src/alchemy-components';
 
 const StyledModal = styled(Modal)`
     top: 4vh;
@@ -26,19 +25,9 @@ const QueryDetails = styled.div`
     padding: 28px 28px 28px 28px;
 `;
 
-const QueryTitle = styled(Typography.Title)<{ secondary?: boolean }>`
-    && {
-        margin-bottom: 16px;
-        color: ${(props) => (props.secondary && props.theme.colors.textSecondary) || undefined};
-    }
-`;
-
-const StyledViewer = styled(Editor)<{ secondary?: boolean }>`
-    .remirror-editor.ProseMirror,
-    .datahub-editor-content {
-        padding: 0;
-        color: ${(props) => (props.secondary && props.theme.colors.textSecondary) || undefined};
-    }
+const QueryTitle = styled(Heading)`
+    margin-bottom: 16px;
+    word-break: break-word;
 `;
 
 const QueryContainer = styled.div`
@@ -51,10 +40,6 @@ const QueryContainer = styled.div`
 
 const NestedCode = styled(CodeBlock)`
     height: 100%;
-
-    pre {
-        padding: 12px !important;
-    }
 `;
 
 type Props = {
@@ -101,10 +86,14 @@ export default function QueryModal({ query, title, description, showDetails = tr
             </QueryContainer>
             {showDetails && (
                 <QueryDetails>
-                    <QueryTitle level={4} secondary={!title}>
+                    <QueryTitle type="h4" size="2xl" weight="semiBold" color={title ? 'text' : 'textSecondary'}>
                         {title || t('queryCard.noTitle')}
                     </QueryTitle>
-                    <StyledViewer readOnly secondary={!title} content={description || t('queryCard.noDescription')} />
+                    {description ? (
+                        <Editor readOnly content={description} />
+                    ) : (
+                        <Text color="textSecondary">{t('queryCard.noDescription')}</Text>
+                    )}
                 </QueryDetails>
             )}
         </StyledModal>

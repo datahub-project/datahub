@@ -36,7 +36,6 @@ const StyledInfo = styled(Info)`
 
 const EmptyText = styled(Text)`
     margin-top: 12px;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 interface Props {
@@ -83,7 +82,7 @@ export default function EmptyQueriesSection({
                 )}
             </HeaderRow>
             {emptyText && (
-                <EmptyText type="span" weight="bold">
+                <EmptyText type="span" weight="bold" color="textSecondary">
                     {emptyText}
                 </EmptyText>
             )}

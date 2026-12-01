@@ -12,7 +12,7 @@ import {
 } from '@app/entityV2/shared/EntityDropdown/useDataProductTreeOptions';
 import { DataProductLink } from '@app/sharedV2/tags/DataProductLink';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Loader, SimpleSelect } from '@src/alchemy-components';
+import { Button, Loader, SimpleSelect, Text } from '@src/alchemy-components';
 
 import { useScrollDataProductsLazyQuery } from '@graphql/marketplaceBrowse.generated';
 import { DataProduct, EntityType } from '@types';
@@ -31,39 +31,21 @@ const OptionRow = styled.div<{ $depth: number }>`
 const LoadingRow = styled(OptionRow)`
     flex: 1;
     padding-left: ${(props) => props.$depth * 16 + CARET_COLUMN_WIDTH}px;
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
     // Hide alchemy SimpleSelect's adjacent checkbox/tick — loading rows are static.
     & ~ * {
         display: none !important;
     }
 `;
 
-const CaretButton = styled.button`
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    background: transparent;
-    border: none;
-    color: ${(props) => props.theme.colors.icon};
-    cursor: pointer;
+const CaretButton = styled(Button)`
     flex-shrink: 0;
-
-    :hover {
-        color: ${(props) => props.theme.colors.iconHover};
-    }
 `;
 
-const OptionLabel = styled.span`
+const OptionLabel = styled(Text).attrs({ type: 'span', size: 'md', color: 'text' })`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     max-width: 280px;
-    font-size: 13px;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 type Props = {
@@ -196,6 +178,10 @@ export default function DataProductParentSelect({
                 <OptionRow $depth={depth} data-testid={`parent-data-product-option-${option.value}`}>
                     <CaretButton
                         type="button"
+                        variant="text"
+                        color="gray"
+                        size="xs"
+                        icon={{ icon: CaretIcon, size: 'md' }}
                         aria-label={isExpanded ? `Collapse ${option.label}` : `Expand ${option.label}`}
                         aria-expanded={isExpanded}
                         onMouseDown={(e) => e.preventDefault()}
@@ -204,9 +190,7 @@ export default function DataProductParentSelect({
                             if (hasChildren) handleCaretClick(option.value);
                         }}
                         style={{ visibility: hasChildren ? 'visible' : 'hidden' }}
-                    >
-                        <CaretIcon size={14} weight="regular" />
-                    </CaretButton>
+                    />
                     {option.entity ? (
                         <DataProductLink dataProduct={option.entity} readOnly fontSize={13} />
                     ) : (

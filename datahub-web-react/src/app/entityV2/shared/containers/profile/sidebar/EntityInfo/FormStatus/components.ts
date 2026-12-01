@@ -1,7 +1,7 @@
+import { Divider, Text } from '@components';
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
 import { WarningCircle } from '@phosphor-icons/react/dist/csr/WarningCircle';
-import { Divider } from 'antd';
 import styled from 'styled-components';
 
 export const FlexWrapper = styled.div`
@@ -29,9 +29,7 @@ export const GrayWarningCircle = styled(WarningCircle).attrs({ size: 18, weight:
     color: ${(props) => props.theme.colors.icon};
 `;
 
-export const Title = styled.div`
-    font-size: 16px;
-    font-weight: 600;
+export const Title = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold' })`
     margin-bottom: 4px;
 `;
 
@@ -55,9 +53,9 @@ export const StyledReadFilled = styled(BookOpen).attrs({ weight: 'fill' })<{ add
     ${(props) => props.addLineHeight && `line-height: 24px;`}
 `;
 
-export const CTAWrapper = styled.div<{ shouldDisplayBackground?: boolean }>`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
+export const CTAWrapper = styled(Text).attrs({ type: 'div', size: 'md', color: 'text' })<{
+    shouldDisplayBackground?: boolean;
+}>`
     ${(props) =>
         props.shouldDisplayBackground &&
         `

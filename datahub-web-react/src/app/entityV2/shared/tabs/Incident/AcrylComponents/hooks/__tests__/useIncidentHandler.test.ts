@@ -36,18 +36,13 @@ vi.mock('@apollo/client', async (importOriginal) => {
 
 let mockFormValues: Record<string, unknown> = {};
 
-vi.mock('antd', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('antd')>();
+vi.mock('@components', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@components')>();
     return {
         ...actual,
         Form: {
             ...actual.Form,
             useForm: () => [{ getFieldsValue: () => mockFormValues, setFieldsValue: vi.fn() }],
-        },
-        message: {
-            ...actual.message,
-            success: vi.fn(),
-            error: vi.fn(),
         },
     };
 });

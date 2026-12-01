@@ -2,21 +2,11 @@ import { Button, Menu, Tooltip } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import styled from 'styled-components';
 
 import { ItemType } from '@components/components/Menu/types';
 
 import { DEFAULT_SORT_OPTION } from '@app/searchV2/context/constants';
 import useGetSortOptions from '@app/searchV2/sorting/useGetSortOptions';
-
-const SortButton = styled(Button)`
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.textTertiary};
-
-    &:hover {
-        color: ${(props) => props.theme.colors.text};
-    }
-`;
 
 type Props = {
     selectedSortOption: string | undefined;
@@ -48,7 +38,7 @@ export default function SearchSortSelect({ selectedSortOption, setSelectedSortOp
     return (
         <Tooltip title={t('sort.tooltipTitle')} showArrow={false} placement="left">
             <Menu items={items} trigger={['click']} placement="bottomRight">
-                <SortButton
+                <Button
                     variant="text"
                     color="gray"
                     icon={{ icon: CaretDown, size: 'lg' }}
@@ -56,7 +46,7 @@ export default function SearchSortSelect({ selectedSortOption, setSelectedSortOp
                     data-testid="search-sort-select"
                 >
                     {triggerLabel ?? t('sort.placeholder')}
-                </SortButton>
+                </Button>
             </Menu>
         </Tooltip>
     );

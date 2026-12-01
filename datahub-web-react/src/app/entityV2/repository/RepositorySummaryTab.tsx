@@ -1,5 +1,5 @@
-import { ExportOutlined } from '@ant-design/icons';
-import { Tooltip } from '@components';
+import { Link as AlchemyLink, Pill, Tooltip } from '@components';
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -21,28 +21,10 @@ const FactsStrip = styled.div`
     gap: 8px;
 `;
 
-const Fact = styled.span`
+const ExternalLink = styled(AlchemyLink)`
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 2px 10px;
-    border-radius: 8px;
-    font-size: 12px;
-    font-weight: 600;
-    border: 1px solid ${(props) => props.theme.colors.border};
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
-const ExternalLink = styled.a`
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.hyperlinks};
-    &:hover {
-        text-decoration: underline;
-    }
 `;
 
 /**
@@ -64,37 +46,74 @@ export const RepositorySummaryTab = () => {
     return (
         <SummaryTabWrapper>
             <FactsStrip data-testid="repository-summary-facts">
-                {repoProps?.languages?.map((lang) => <Fact key={lang}>{lang}</Fact>)}
-                {repoProps?.license && <Fact>{repoProps.license}</Fact>}
-                {repoProps?.defaultBranch && <Fact>{repoProps.defaultBranch}</Fact>}
-                {repoProps?.archived && <Fact>{t('repository.summary.archived')}</Fact>}
+                {repoProps?.languages?.map((lang) => (
+                    <Pill key={lang} label={lang} variant="squareOutline" color="gray" size="sm" clickable={false} />
+                ))}
+                {repoProps?.license && (
+                    <Pill label={repoProps.license} variant="squareOutline" color="gray" size="sm" clickable={false} />
+                )}
+                {repoProps?.defaultBranch && (
+                    <Pill
+                        label={repoProps.defaultBranch}
+                        variant="squareOutline"
+                        color="gray"
+                        size="sm"
+                        clickable={false}
+                    />
+                )}
+                {repoProps?.archived && (
+                    <Pill
+                        label={t('repository.summary.archived')}
+                        variant="squareOutline"
+                        color="gray"
+                        size="sm"
+                        clickable={false}
+                    />
+                )}
                 {repoProps?.created?.time && (
                     <Tooltip showArrow={false} title={toLocalDateString(repoProps.created.time)}>
-                        <Fact>
-                            {`${t('repository.summary.created')} ${toRelativeTimeString(repoProps.created.time)}`}
-                        </Fact>
+                        <Pill
+                            label={`${t('repository.summary.created')} ${toRelativeTimeString(repoProps.created.time)}`}
+                            variant="squareOutline"
+                            color="gray"
+                            size="sm"
+                            clickable={false}
+                        />
                     </Tooltip>
                 )}
                 {repoProps?.lastModified?.time && (
                     <Tooltip showArrow={false} title={toLocalDateString(repoProps.lastModified.time)}>
-                        <Fact>
-                            {`${t('repository.summary.lastModified')} ${toRelativeTimeString(repoProps.lastModified.time)}`}
-                        </Fact>
+                        <Pill
+                            label={`${t('repository.summary.lastModified')} ${toRelativeTimeString(repoProps.lastModified.time)}`}
+                            variant="squareOutline"
+                            color="gray"
+                            size="sm"
+                            clickable={false}
+                        />
                     </Tooltip>
                 )}
                 {externalUrl && (
                     <ExternalLink href={externalUrl} target="_blank" rel="noopener noreferrer">
-                        <ExportOutlined />
+                        <ArrowSquareOut />
                         {t('repository.summary.viewSource')}
                     </ExternalLink>
                 )}
                 {forkOf && (
-                    <Fact>
-                        {`${t('repository.summary.forkOf')} `}
-                        <Link to={entityRegistry.getEntityUrl(EntityType.Repository, forkOf.urn)}>
-                            {forkOf.properties?.name || forkOf.urn}
-                        </Link>
-                    </Fact>
+                    <Pill
+                        label={`${t('repository.summary.forkOf')} ${forkOf.properties?.name || forkOf.urn}`}
+                        labelNode={
+                            <>
+                                {`${t('repository.summary.forkOf')} `}
+                                <Link to={entityRegistry.getEntityUrl(EntityType.Repository, forkOf.urn)}>
+                                    {forkOf.properties?.name || forkOf.urn}
+                                </Link>
+                            </>
+                        }
+                        variant="squareOutline"
+                        color="gray"
+                        size="sm"
+                        clickable={false}
+                    />
                 )}
             </FactsStrip>
 

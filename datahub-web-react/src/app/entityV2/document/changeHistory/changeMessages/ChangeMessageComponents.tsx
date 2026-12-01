@@ -8,19 +8,16 @@ import { useParentDocumentTitle } from '@app/entityV2/document/changeHistory/hoo
 import { isSystemActor } from '@app/entityV2/document/changeHistory/utils/changeUtils';
 import { useGetEntities } from '@app/sharedV2/useGetEntities';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Icon } from '@src/alchemy-components';
+import { Icon, Text } from '@src/alchemy-components';
 
 import { DocumentChangeType, EntityType } from '@types';
 
-const ActionText = styled.div`
-    font-size: 14px;
-    line-height: 20px;
-    color: ${(props) => props.theme.colors.text};
+const ActionText = styled(Text).attrs({ type: 'div', size: 'md', color: 'text', lineHeight: 'sm' })`
     overflow-wrap: break-word;
 `;
 
-const ActorName = styled.span`
-    font-weight: bold;
+const ActorName = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'bold' })`
+    line-height: inherit;
     display: inline-flex;
     align-items: center;
     gap: 4px;

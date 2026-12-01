@@ -1,5 +1,5 @@
-import { Badge } from 'antd';
-import React from 'react';
+import { Pill } from '@components';
+import React, { forwardRef } from 'react';
 import styled from 'styled-components';
 
 import { TypeData } from '@app/entityV2/shared/tabs/Properties/types';
@@ -14,24 +14,34 @@ type Props = {
     displayTransparent?: boolean;
 };
 
-export const PropertyTypeBadge = styled(Badge)<{ displayTransparent?: boolean }>`
+const StyledPill = styled(Pill)`
     margin: 4px 0 4px 8px;
-    &&& .ant-badge-count {
-        ${(props) =>
-            props.displayTransparent
-                ? `
-            background-color: transparent;
-            `
-                : `
-        background-color: ${props.theme.colors.bg};
-        color: ${props.theme.colors.textSecondary};
-        border: 1px solid ${props.theme.colors.border};
-        `}
-        font-size: 12px;
-        font-weight: 500;
-        font-family: 'Manrope';
-    }
 `;
+
+type PropertyTypeBadgeProps = {
+    count: string;
+    /** @deprecated No longer changes the look: the badge always renders as an outline Pill. */
+    displayTransparent?: boolean;
+    className?: string;
+};
+
+// Forwards its ref so it can be a Tooltip child.
+export const PropertyTypeBadge = forwardRef<HTMLDivElement, PropertyTypeBadgeProps>(
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    ({ count, displayTransparent, className, ...rest }, ref) => (
+        <StyledPill
+            ref={ref}
+            label={count}
+            variant="outline"
+            color="gray"
+            size="sm"
+            clickable={false}
+            className={className}
+            {...rest}
+        />
+    ),
+);
+PropertyTypeBadge.displayName = 'PropertyTypeBadge';
 
 export default function PropertyTypeLabel({ type, dataType, displayTransparent }: Props) {
     // if unable to match type to DataHub, display native type info by default
@@ -43,5 +53,7 @@ export default function PropertyTypeLabel({ type, dataType, displayTransparent }
         dataType?.info?.type ||
         (nativeFallback ? truncate(250, nativeDataType) : type.type);
 
-    return <PropertyTypeBadge count={capitalizeFirstLetterOnly(typeText)} displayTransparent={displayTransparent} />;
+    return (
+        <PropertyTypeBadge count={capitalizeFirstLetterOnly(typeText) ?? ''} displayTransparent={displayTransparent} />
+    );
 }

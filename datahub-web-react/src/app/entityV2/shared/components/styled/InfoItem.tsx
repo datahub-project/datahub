@@ -1,4 +1,4 @@
-import { Typography } from 'antd';
+import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -12,11 +12,6 @@ const HeaderInfoItem = styled.div<{ onClick?: () => void; width?: string }>`
     }
 `;
 
-const HeaderInfoTitle = styled(Typography.Text)`
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textTertiary};
-`;
-
 type Props = {
     title: string;
     children: React.ReactNode;
@@ -28,7 +23,9 @@ export const InfoItem = ({ title, children, width, onClick }: Props) => {
     return (
         <HeaderInfoItem onClick={onClick} width={width}>
             <div>
-                <HeaderInfoTitle>{title}</HeaderInfoTitle>
+                <Text type="span" size="sm" color="textTertiary">
+                    {title}
+                </Text>
             </div>
             <span>{children}</span>
         </HeaderInfoItem>

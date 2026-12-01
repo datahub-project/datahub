@@ -2,19 +2,15 @@ import React, { useState } from 'react';
 import styled from 'styled-components';
 
 import GlossaryEntityIcon from '@app/glossaryV2/GlossaryEntityIcon';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import LogicalPlatformDefaultIcon from '@app/sharedV2/logical/LogicalPlatformDefaultIcon';
 import { IconStyleType } from '@src/app/entityV2/Entity';
 import { getPlatformNameFromEntityData } from '@src/app/entityV2/shared/utils';
 import { useEntityRegistry } from '@src/app/useEntityRegistry';
 import { Entity, EntityType, GlossaryNode, GlossaryTerm } from '@src/types.generated';
 
-const ImageIcon = styled.img<{ $size: number }>`
-    display: block;
-    height: ${(props) => props.$size}px;
-    width: ${(props) => props.$size}px;
-    object-fit: contain;
-    background-color: transparent;
-`;
+// The caller (DefaultEntityIcon) draws the circular surface, so the logo renders bare inside it.
+const BARE_ICON_STYLES = { padding: 0, background: 'transparent' };
 
 const EntityIcon = styled.div`
     display: flex;
@@ -44,10 +40,11 @@ export function SingleEntityIcon({ entity, size }: Props) {
 
     return (
         (platformLogoUrl && !isBrokenPlatformLogoUrl && (
-            <ImageIcon
-                src={platformLogoUrl}
+            <PlatformIcon
+                platform={properties?.platform}
+                size={size}
                 alt={platformName || ''}
-                $size={size}
+                styles={BARE_ICON_STYLES}
                 onError={() => setIsBrokenPlatformLogoUrl(true)}
             />
         )) || <EntityIcon>{entityRegistry.getIcon(entity.type, size, IconStyleType.ACCENT)}</EntityIcon>

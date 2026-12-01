@@ -1,4 +1,4 @@
-import { Table } from '@components';
+import { Table, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -9,8 +9,8 @@ import { ActionsColumn } from '@app/entityV2/ownership/table/ActionsColumn';
 
 import { OwnershipTypeEntity } from '@types';
 
-const NameText = styled.span`
-    font-weight: 700;
+const NameText = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'bold' })`
+    line-height: inherit;
 `;
 
 type Props = {

@@ -1,3 +1,4 @@
+import { Icon } from '@components';
 import { Plugs } from '@phosphor-icons/react/dist/csr/Plugs';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -8,9 +9,8 @@ import { AssertionScheduleSummarySection } from '@app/entityV2/shared/tabs/Datas
 
 import { Assertion } from '@types';
 
-const StyledApiOutlined = styled(Plugs)`
+const StyledApiOutlined = styled(Icon).attrs({ icon: Plugs, size: 'md' })`
     margin-right: 8px;
-    font-size: 14px;
 `;
 
 type Props = {

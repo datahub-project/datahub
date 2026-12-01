@@ -1,31 +1,21 @@
-import { Tooltip } from '@components';
+import { MatchText, Text, Tooltip } from '@components';
 import React from 'react';
 import styled, { useTheme } from 'styled-components';
 
 import StructuredPropertyTooltip from '@app/entityV2/shared/tabs/Properties/StructuredPropertyTooltip';
 import { PropertyRow } from '@app/entityV2/shared/tabs/Properties/types';
-import Highlight from '@app/sharedV2/text/Highlight';
 
 const MIN_CONTENT = 'min-content' as const;
 
-const ParentNameText = styled.span`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
-    font-family: Manrope;
-    font-weight: 600;
-    line-height: 20px;
+const ParentNameText = styled(Text)`
     word-wrap: break-word;
     padding-left: 4px;
     display: flex;
     align-items: center;
 `;
 
-const ChildNameText = styled.span`
+const ChildNameText = styled(Text)`
     align-self: stretch;
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
-    font-family: Manrope;
-    font-weight: 500;
     word-wrap: break-word;
     display: block;
     overflow: hidden;
@@ -42,11 +32,6 @@ const NameLabelWrapper = styled.span`
     max-width: 80%;
 `;
 
-const ChildCountText = styled.span`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
-`;
-
 interface Props {
     propertyRow: PropertyRow;
     filterText?: string;
@@ -60,11 +45,18 @@ export default function NameColumn({ propertyRow, filterText }: Props) {
         <>
             {propertyRow.children ? (
                 <NameLabelWrapper>
-                    <ParentNameText>
-                        <Highlight search={filterText}>{propertyRow.displayName}</Highlight>
+                    <ParentNameText type="span" weight="semiBold" color="text" lineHeight="sm">
+                        <MatchText
+                            type="span"
+                            size="inherit"
+                            text={propertyRow.displayName}
+                            highlight={filterText || ''}
+                        />
                     </ParentNameText>
                     {propertyRow.childrenCount ? (
-                        <ChildCountText>&nbsp;({propertyRow.childrenCount})</ChildCountText>
+                        <Text type="span" size="sm" color="text">
+                            &nbsp;({propertyRow.childrenCount})
+                        </Text>
                     ) : (
                         <span />
                     )}
@@ -77,8 +69,13 @@ export default function NameColumn({ propertyRow, filterText }: Props) {
                         overlayStyle={{ minWidth: MIN_CONTENT }}
                         title={structuredProperty ? <StructuredPropertyTooltip propertyRow={propertyRow} /> : ''}
                     >
-                        <ChildNameText>
-                            <Highlight search={filterText}>{propertyRow.displayName}</Highlight>
+                        <ChildNameText type="span" size="sm" weight="medium" color="text">
+                            <MatchText
+                                type="span"
+                                size="inherit"
+                                text={propertyRow.displayName}
+                                highlight={filterText || ''}
+                            />
                         </ChildNameText>
                     </Tooltip>
                 </NameLabelWrapper>

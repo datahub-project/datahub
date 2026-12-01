@@ -13,8 +13,4 @@ export const AdvancedContent = styled.div`
     margin-top: 12px;
 `;
 
-export const AdvancedButton = styled(Button)`
-    padding-left: 0;
-    padding-right: 0;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
+export const AdvancedButton = Button;

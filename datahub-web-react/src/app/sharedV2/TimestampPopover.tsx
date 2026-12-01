@@ -1,19 +1,13 @@
-import { Popover } from '@components';
+import { Popover, Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
 import { toLocalDateTimeString, toRelativeTimeString } from '@src/app/sharedV2/time/timeUtils';
 
-const PopoverContent = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 0.8rem;
-`;
+const PopoverContent = styled(Text).attrs({ type: 'div', size: 'sm', color: 'textSecondary' })``;
 
-const Title = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
+const Title = styled(Text).attrs({ type: 'div', size: 'sm', weight: 'semiBold', color: 'textSecondary' })`
     border-bottom: none;
-    font-size: 0.8rem;
-    font-weight: 600;
 `;
 
 const InfoItemContent = styled.div`

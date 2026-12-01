@@ -1,14 +1,12 @@
-import { Tooltip } from '@components';
+import { Icon, Tooltip } from '@components';
 import { ClipboardText } from '@phosphor-icons/react/dist/csr/ClipboardText';
 import React from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import styled, { useTheme } from 'styled-components';
 
-const DataContractLogo = styled(ClipboardText)`
+const DataContractLogo = styled(Icon).attrs({ icon: ClipboardText, size: 'lg', color: 'iconBrand' })`
     margin-left: 8px;
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.iconBrand};
 `;
 
 export const DataContractBadge = ({ link }: { link: string }) => {

@@ -1,3 +1,4 @@
+import { Button } from '@components';
 import React, { useContext } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -24,19 +25,6 @@ const StackedWrapper = styled(Wrapper)`
     flex-direction: column;
     align-items: flex-end;
     gap: 2px;
-`;
-
-const ShowMoreButton = styled.button`
-    all: unset;
-    cursor: pointer;
-    border-radius: 12px;
-    padding: 2px 8px;
-    font-size: 12px;
-    color: ${(props) => props.theme.colors.textBrand};
-
-    :hover {
-        background-color: ${(props) => props.theme.colors.bgSurfaceBrand};
-    }
 `;
 
 interface Props {
@@ -98,7 +86,9 @@ function BoundingBoxMemberCountView({ urn, memberCount, total }: Props & { total
             <StackedWrapper>
                 <span>{t('dataProduct.assetCount', { shown, total })}</span>
                 {limit < total && (
-                    <ShowMoreButton
+                    <Button
+                        variant="link"
+                        size="sm"
                         onClick={() => {
                             if (!node) return;
                             // Mutate + bump displayVersion, as in the lineage filter ShowMoreButton; this
@@ -109,7 +99,7 @@ function BoundingBoxMemberCountView({ urn, memberCount, total }: Props & { total
                         data-testid="container-show-more"
                     >
                         {t('dataProduct.showMore', { count: BOUNDING_BOX_MEMBER_PAGE_SIZE })}
-                    </ShowMoreButton>
+                    </Button>
                 )}
             </StackedWrapper>
         );

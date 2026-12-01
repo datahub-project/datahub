@@ -1,3 +1,4 @@
+import { Divider, Text } from '@components';
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import styled from 'styled-components';
@@ -7,17 +8,13 @@ export const FlexWrapper = styled.div`
     line-height: 18px;
 `;
 
-export const Title = styled.div`
-    font-size: 16px;
-    font-weight: 600;
+export const Title = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'semiBold' })`
     display: flex;
     align-items: center;
 `;
 
-export const StyledDivider = styled.hr`
+export const StyledDivider = styled(Divider)`
     margin: 12px 0 0 0;
-    border: none;
-    border-top: 1px solid ${(props) => props.theme.colors.border};
 `;
 
 export const StyledBookIcon = styled(BookOpen).attrs({ size: 18 })<{ $addLineHeight?: boolean }>`
@@ -27,9 +24,11 @@ export const StyledBookIcon = styled(BookOpen).attrs({ size: 18 })<{ $addLineHei
     ${(props) => props.$addLineHeight && `line-height: 24px;`}
 `;
 
-export const CTAWrapper = styled.div<{ backgroundColor?: string; borderColor?: string; padding?: string }>`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
+export const CTAWrapper = styled(Text).attrs({ type: 'div', size: 'md', color: 'text' })<{
+    backgroundColor?: string;
+    borderColor?: string;
+    padding?: string;
+}>`
     min-width: 180px;
     ${(props) =>
         `
@@ -76,8 +75,7 @@ export const StyledImgIcon = styled.img<{ addLineHeight?: boolean; disable?: boo
     ${(props) => props.addLineHeight && `line-height: 24px;`}
 `;
 
-export const SubTitle = styled.div<{ addMargin?: boolean }>`
-    font-weight: 600;
+export const SubTitle = styled(Text).attrs({ type: 'div', weight: 'semiBold' })<{ addMargin?: boolean }>`
     margin-bottom: 4px;
     ${(props) => props.addMargin && `margin-top: 8px;`}
     text-wrap: wrap;

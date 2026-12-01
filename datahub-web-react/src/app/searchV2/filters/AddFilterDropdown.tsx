@@ -1,5 +1,5 @@
 /* eslint-disable import/no-cycle */
-import { Button, Icon, Menu } from '@components';
+import { Button, Menu } from '@components';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,8 +18,6 @@ import { PARENT_DOCUMENT_FILTER_NAME } from '@app/searchV2/utils/constants';
 import { useIsContextDocumentsEnabled } from '@app/useAppConfig';
 
 const AddFilterButton = styled(Button)`
-    margin: 0px;
-    padding: 4px;
     width: fit-content;
 `;
 
@@ -112,8 +110,7 @@ export default function AddFilterDropdown({ fields = DEFAULT_FILTER_FIELDS, onAd
                 overlayStyle={overlayStyle}
             >
                 <TriggerAnchor ref={triggerRef}>
-                    <AddFilterButton variant="text">
-                        <Icon icon={Plus} size="md" />
+                    <AddFilterButton variant="text" icon={{ icon: Plus, size: 'md' }}>
                         {t('filters.addFilter')}
                     </AddFilterButton>
                 </TriggerAnchor>

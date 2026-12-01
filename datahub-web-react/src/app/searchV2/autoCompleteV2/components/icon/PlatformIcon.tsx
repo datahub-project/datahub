@@ -1,16 +1,11 @@
 import React, { useState } from 'react';
-import styled from 'styled-components';
 
+import SharedPlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { getPlatformName } from '@src/app/entityV2/shared/utils';
 import { DataPlatform } from '@src/types.generated';
 
-const ImageIcon = styled.img<{ $size: number }>`
-    display: block;
-    height: ${(props) => props.$size}px;
-    width: ${(props) => props.$size}px;
-    object-fit: contain;
-    background-color: transparent;
-`;
+// The caller (DefaultEntityIcon) draws the circular surface, so the logo renders bare inside it.
+const BARE_ICON_STYLES = { padding: 0, background: 'transparent' };
 
 interface Props {
     platform: DataPlatform;
@@ -23,10 +18,11 @@ export function PlatformIcon({ platform, size }: Props) {
     const platformName = getPlatformName(platform) || '';
 
     return platformLogoUrl && !isBrokenPlatformLogoUrl ? (
-        <ImageIcon
-            src={platformLogoUrl}
+        <SharedPlatformIcon
+            platform={platform}
+            size={size}
             alt={platformName}
-            $size={size}
+            styles={BARE_ICON_STYLES}
             onError={() => setIsBrokenPlatformLogoUrl(true)}
         />
     ) : null;

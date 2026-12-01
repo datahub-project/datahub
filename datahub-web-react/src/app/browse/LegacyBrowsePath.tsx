@@ -1,8 +1,8 @@
+import { Breadcrumb, Button } from '@components';
 import { Eye } from '@phosphor-icons/react/dist/csr/Eye';
 import { GitFork } from '@phosphor-icons/react/dist/csr/GitFork';
-import { Breadcrumb, Row } from 'antd';
-import React, { ComponentProps } from 'react';
-import { Link, useHistory, useLocation } from 'react-router-dom';
+import React from 'react';
+import { useHistory, useLocation } from 'react-router-dom';
 import styled from 'styled-components';
 
 import { navigateToLineageUrl } from '@app/lineageV3/utils/navigateToLineageUrl';
@@ -21,31 +21,11 @@ interface Props {
 }
 
 const LineageIconGroup = styled.div`
-    width: 60px;
     display: flex;
-    justify-content: space-between;
+    gap: 4px;
 `;
 
-type HoverableIconProps = ComponentProps<typeof Eye> & { $isSelected: boolean };
-
-const HoverableEye = styled(({ $isSelected: _, ...props }: HoverableIconProps) => <Eye {...props} />)`
-    color: ${(props) => (props.$isSelected ? props.theme.colors.text : props.theme.colors.textTertiary)};
-    &:hover {
-        color: ${(props) => (props.$isSelected ? props.theme.colors.text : props.theme.colors.textBrand)};
-        cursor: pointer;
-    }
-`;
-
-const HoverableGitFork = styled(({ $isSelected: _, ...props }: HoverableIconProps) => <GitFork {...props} />)`
-    color: ${(props) => (props.$isSelected ? props.theme.colors.text : props.theme.colors.textTertiary)};
-    &:hover {
-        color: ${(props) => (props.$isSelected ? props.theme.colors.text : props.theme.colors.textBrand)};
-        cursor: pointer;
-    }
-    transform: rotate(90deg);
-`;
-
-const BrowseRow = styled(Row)`
+const BrowseRow = styled.div`
     padding: 10px 100px;
     border-bottom: 1px solid ${(props) => props.theme.colors.border};
     background-color: ${(props) => props.theme.colors.bg};
@@ -68,38 +48,41 @@ export const LegacyBrowsePath = ({ type, path, lineageSupported, isProfilePage, 
 
     const baseBrowsePath = `${PageRoutes.BROWSE}/${entityRegistry.getPathName(type)}`;
 
-    const pathCrumbs = path.map((part, index) => (
-        <Breadcrumb.Item key={`${part || index}`}>
-            <Link
-                to={
-                    (isProfilePage && index === path.length - 1) || !isBrowsable
-                        ? '#'
-                        : `${baseBrowsePath}/${createPartialPath(path.slice(0, index + 1))}`
-                }
-            >
-                {part}
-            </Link>
-        </Breadcrumb.Item>
-    ));
+    const pathCrumbs = path.map((part, index) => ({
+        key: `${index}-${part}`,
+        label: part,
+        href:
+            (isProfilePage && index === path.length - 1) || !isBrowsable
+                ? '#'
+                : `${baseBrowsePath}/${createPartialPath(path.slice(0, index + 1))}`,
+    }));
 
     return (
         <BrowseRow>
-            <Breadcrumb style={{ fontSize: '16px' }}>
-                <Breadcrumb.Item>
-                    <Link to={isBrowsable ? baseBrowsePath : '#'}>{entityRegistry.getCollectionName(type)}</Link>
-                </Breadcrumb.Item>
-                {pathCrumbs}
-            </Breadcrumb>
+            <Breadcrumb
+                items={[
+                    {
+                        key: 'collection',
+                        label: entityRegistry.getCollectionName(type),
+                        href: isBrowsable ? baseBrowsePath : '#',
+                    },
+                    ...pathCrumbs,
+                ]}
+            />
             {lineageSupported && (
                 <LineageIconGroup>
-                    <HoverableEye
-                        $isSelected={!isLineageMode}
-                        size={26}
+                    <Button
+                        variant="text"
+                        isCircle
+                        isActive={!isLineageMode}
+                        icon={{ icon: Eye, size: '2xl' }}
                         onClick={() => navigateToLineageUrl({ location, history, isLineageMode: false })}
                     />
-                    <HoverableGitFork
-                        size={26}
-                        $isSelected={isLineageMode}
+                    <Button
+                        variant="text"
+                        isCircle
+                        isActive={isLineageMode}
+                        icon={{ icon: GitFork, size: '2xl', rotate: '90' }}
                         onClick={() => navigateToLineageUrl({ location, history, isLineageMode: true })}
                     />
                 </LineageIconGroup>

@@ -1,4 +1,4 @@
-import { Skeleton } from 'antd';
+import { Skeleton } from '@components';
 import React, { useContext, useState } from 'react';
 import styled from 'styled-components';
 
@@ -16,14 +16,6 @@ const Container = styled.div<{ $isShowNavBarRedesign?: boolean }>`
     ${(props) => !props.$isShowNavBarRedesign && 'margin-top: 18px;'}
 `;
 
-const SkeletonButton = styled(Skeleton.Button)`
-    &&& {
-        width: 100%;
-        height: 44px;
-        border-radius: 8px;
-    }
-`;
-
 export const CenterTabs = () => {
     const isShowNavBarRedesign = useShowNavBarRedesign();
     const activeTabs = useGetActiveTabs();
@@ -35,7 +27,7 @@ export const CenterTabs = () => {
     return (
         <Container $isShowNavBarRedesign={isShowNavBarRedesign}>
             {showSkeleton ? (
-                <SkeletonButton shape="square" size="large" active />
+                <Skeleton.Button shape="square" size="lg" block height={44} active />
             ) : (
                 <Tabs selectedTab={selectedTab} onChange={setSelectedTab} tabs={activeTabs} />
             )}

@@ -1,4 +1,4 @@
-import Link from 'antd/es/typography/Link';
+import { Link } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -16,7 +16,6 @@ import VerificationAuditStamp from '@app/entityV2/shared/containers/profile/side
 
 const StyledLink = styled(Link)`
     margin-top: 8px;
-    font-size: 12px;
     display: block;
 `;
 

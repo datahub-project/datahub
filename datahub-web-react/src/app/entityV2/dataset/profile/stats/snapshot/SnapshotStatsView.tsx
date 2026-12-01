@@ -1,15 +1,29 @@
-import { Row, Table, Tag, Typography } from 'antd';
-import { ColumnType, ColumnsType } from 'antd/lib/table';
+import { Pill, Table, Text } from '@components';
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
+
+import type { Column } from '@components/components/Table/types';
 
 import { Highlight } from '@app/analyticsDashboardV2/components/Highlight';
 import StatsSection from '@app/entityV2/dataset/profile/stats/StatsSection';
 
 import { DatasetProfile } from '@types';
 
-const ColumnStatsTable = styled(Table)`
+const HighlightsRow = styled.div`
+    display: flex;
+    flex-flow: row wrap;
+    align-items: flex-start;
+    justify-content: flex-start;
+`;
+
+const SampleValues = styled.div`
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+`;
+
+const ColumnStatsTableContainer = styled.div`
     margin-top: 24px;
 `;
 
@@ -51,7 +65,11 @@ export default function DataProfileView({ profile }: Props) {
      * Returns a placeholder value to show in the column data table when data is null.
      */
     const unknownValue = () => {
-        return <Typography.Text style={{ color: theme.colors.textTertiary }}>{t('dataset.unknown')}</Typography.Text>;
+        return (
+            <Text type="span" style={{ color: theme.colors.textTertiary }}>
+                {t('dataset.unknown')}
+            </Text>
+        );
     };
 
     /**
@@ -72,61 +90,84 @@ export default function DataProfileView({ profile }: Props) {
      */
     const buildColumnStatsColumns = (tableData: Array<any>) => {
         // Optional columns. Defines how to render a column given a value exists somewhere in the profile.
-        const optionalColumns: ColumnsType<any> = [
+        const optionalColumns: Column<any>[] = [
             {
                 title: t('dataset.statMin'),
+                key: 'min',
                 dataIndex: 'min',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.min || unknownValue(),
             },
             {
                 title: t('dataset.statMax'),
+                key: 'max',
                 dataIndex: 'max',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.max || unknownValue(),
             },
             {
                 title: t('dataset.statMean'),
+                key: 'mean',
                 dataIndex: 'mean',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.mean || unknownValue(),
             },
             {
                 title: t('dataset.statMedian'),
+                key: 'median',
                 dataIndex: 'median',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.median || unknownValue(),
             },
             {
                 title: t('dataset.statNullCount'),
+                key: 'nullCount',
                 dataIndex: 'nullCount',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.nullCount || unknownValue(),
             },
             {
                 title: t('dataset.statNullPercent'),
+                key: 'nullPercentage',
                 dataIndex: 'nullPercentage',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.nullPercentage || unknownValue(),
             },
             {
                 title: t('dataset.statDistinctCount'),
+                key: 'distinctCount',
                 dataIndex: 'distinctCount',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.distinctCount || unknownValue(),
             },
             {
                 title: t('dataset.statDistinctPercent'),
+                key: 'distinctPercentage',
                 dataIndex: 'distinctPercentage',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.distinctPercentage || unknownValue(),
             },
             {
                 title: t('dataset.statStdDev'),
+                key: 'stdev',
                 dataIndex: 'stdev',
-                render: (value) => value || unknownValue(),
+                render: (record) => record.stdev || unknownValue(),
             },
             {
                 title: t('dataset.statSampleValues'),
+                key: 'sampleValues',
                 dataIndex: 'sampleValues',
-                render: (sampleValues: Array<string>) => {
+                render: (record) => {
+                    const { sampleValues }: { sampleValues?: Array<string> } = record;
                     return (
-                        (sampleValues &&
-                            sampleValues
-                                .slice(0, sampleValues.length < 3 ? sampleValues?.length : 3)
-                                .map((value) => <Tag key={value}>{value}</Tag>)) ||
+                        (sampleValues && (
+                            <SampleValues>
+                                {sampleValues
+                                    .slice(0, sampleValues.length < 3 ? sampleValues?.length : 3)
+                                    .map((value) => (
+                                        <Pill
+                                            key={value}
+                                            label={value}
+                                            size="sm"
+                                            color="gray"
+                                            variant="outline"
+                                            clickable={false}
+                                        />
+                                    ))}
+                            </SampleValues>
+                        )) ||
                         unknownValue()
                     );
                 },
@@ -134,9 +175,10 @@ export default function DataProfileView({ profile }: Props) {
         ];
 
         // Name column always required.
-        const requiredColumns: ColumnsType<any> = [
+        const requiredColumns: Column<any>[] = [
             {
                 title: tl('name'),
+                key: 'name',
                 dataIndex: 'name',
             },
         ];
@@ -145,10 +187,7 @@ export default function DataProfileView({ profile }: Props) {
         const columnsPresent: Set<string> = getItemKeySet(tableData);
 
         // Compute the final columns to render.
-        const columns = [
-            ...requiredColumns,
-            ...optionalColumns.filter((column: ColumnType<any>) => columnsPresent.has(column.dataIndex as string)),
-        ];
+        const columns = [...requiredColumns, ...optionalColumns.filter((column) => columnsPresent.has(column.key))];
 
         // TODO: Support Quantiles && Distinct Value Frequencies.
         return columns;
@@ -165,20 +204,21 @@ export default function DataProfileView({ profile }: Props) {
     return (
         <>
             <StatsSection title={t('dataset.tableStats')}>
-                <Row align="top" justify="start">
+                <HighlightsRow>
                     <Highlight highlight={{ value: rowCount, title: rowCountTitle, body: '' }} />
                     <Highlight highlight={{ value: columnCount, title: columnCountTitle, body: '' }} />
-                </Row>
+                </HighlightsRow>
             </StatsSection>
             <StatsSection title={t('dataset.columnStats')}>
-                <ColumnStatsTable
-                    bordered
-                    pagination={false}
-                    columns={columnStatsColumns}
-                    dataSource={columnStatsTableData}
-                    // TODO: this table's types should be cleaned up so `any` is not needed here or in the column definitions
-                    rowKey={(record: any) => record.name}
-                />
+                <ColumnStatsTableContainer>
+                    <Table
+                        columns={columnStatsColumns}
+                        data={columnStatsTableData}
+                        // TODO: this table's types should be cleaned up so `any` is not needed here or in the column definitions
+                        rowKey={(record: any) => record.name}
+                        isScrollable
+                    />
+                </ColumnStatsTableContainer>
             </StatsSection>
         </>
     );

@@ -1,4 +1,4 @@
-import { Avatar } from '@components';
+import { Avatar, Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -20,11 +20,6 @@ const OwnerContentWrapper = styled.div`
     gap: 4px;
 `;
 
-const SubHeader = styled.div`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 12px;
-`;
-
 type Props = {
     name: string;
     avatarUrl: string | undefined;
@@ -43,8 +38,12 @@ export const OwnerLabel = ({ name, avatarUrl, type, corpUserId, corpUserTitle, c
             <OwnerContentWrapper>
                 <Avatar name={name} imageUrl={avatarUrl} type={avatarType} />
                 <div>
-                    <div>{name}</div>
-                    {subHeader && <SubHeader>{subHeader}</SubHeader>}
+                    <Text color="text">{name}</Text>
+                    {subHeader && (
+                        <Text size="sm" color="text">
+                            {subHeader}
+                        </Text>
+                    )}
                 </div>
             </OwnerContentWrapper>
         </OwnerContainerWrapper>

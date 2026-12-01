@@ -1,5 +1,5 @@
 import { useApolloClient } from '@apollo/client';
-import { Modal, SimpleSelect, toast } from '@components';
+import { Modal, SimpleSelect, Text, toast } from '@components';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -22,11 +22,10 @@ import { useAddRelatedTermsMutation } from '@graphql/glossaryTerm.generated';
 import { useGetSearchResultsLazyQuery } from '@graphql/search.generated';
 import { DataHubPageModuleType, EntityType, SearchResult, TermRelationshipType } from '@types';
 
-const SearchResultContainer = styled.div`
+const SearchResultContainer = styled(Text).attrs({ type: 'div', size: 'sm' })`
     display: flex;
     flex-direction: column;
     justify-content: center;
-    font-size: 12px;
 `;
 
 const BrowserEmptyState = styled.div`

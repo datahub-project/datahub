@@ -1,4 +1,4 @@
-import { Switch, Tooltip } from '@components';
+import { Switch, Text, Tooltip } from '@components';
 import React, { useContext, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -18,14 +18,10 @@ const ToggleWrapper = styled.div`
     gap: 10px;
 `;
 
-const ToggleLabel = styled.span`
+const ToggleLabel = styled(Text)`
     display: flex;
     align-items: center;
     gap: 4px;
-    font-size: 12px;
-    font-weight: 400;
-    line-height: 16px;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 const StyledInfoPopover = styled(InfoPopover)`
@@ -68,7 +64,7 @@ export default function LineageSearchFilters() {
             <ControlPanelSubtext>{t('controls.filters.description')}</ControlPanelSubtext>
             {rootType === EntityType.DataProduct && (
                 <ToggleWrapper>
-                    <ToggleLabel>
+                    <ToggleLabel type="span" size="sm">
                         {t('controls.filters.outputPortsOnly.label')}
                         <StyledInfoPopover
                             content={<PopoverWrapper>{t('controls.filters.outputPortsOnly.tooltip')}</PopoverWrapper>}
@@ -84,7 +80,7 @@ export default function LineageSearchFilters() {
                 </ToggleWrapper>
             )}
             <ToggleWrapper>
-                <ToggleLabel>
+                <ToggleLabel type="span" size="sm">
                     {t('controls.filters.hideTransformations.label')}
                     <StyledInfoPopover
                         content={<PopoverWrapper>{t('controls.filters.hideTransformations.tooltip')}</PopoverWrapper>}
@@ -102,7 +98,7 @@ export default function LineageSearchFilters() {
                 </Tooltip>
             </ToggleWrapper>
             <ToggleWrapper>
-                <ToggleLabel>
+                <ToggleLabel type="span" size="sm">
                     {t('controls.filters.hideProcessInstances.label')}
                     <StyledInfoPopover
                         content={<PopoverWrapper>{t('controls.filters.hideProcessInstances.tooltip')}</PopoverWrapper>}
@@ -117,7 +113,7 @@ export default function LineageSearchFilters() {
                 />
             </ToggleWrapper>
             <ToggleWrapper>
-                <ToggleLabel>
+                <ToggleLabel type="span" size="sm">
                     {t('controls.filters.showHiddenEdges.label')}
                     <StyledInfoPopover
                         content={<PopoverWrapper>{t('controls.filters.showHiddenEdges.tooltip')}</PopoverWrapper>}

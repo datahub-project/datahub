@@ -1,4 +1,3 @@
-import { Button } from 'antd';
 import React, { useState } from 'react';
 import styled from 'styled-components';
 
@@ -9,27 +8,6 @@ import { useEntityContext } from '@src/app/entityV2/shared/EntityContext';
 
 import { DataProduct, EntityType } from '@types';
 
-const TransparentButton = styled(Button)`
-    && {
-        color: ${(props) => props.theme.colors.textError};
-        font-size: 12px;
-        box-shadow: none;
-        border: none;
-        display: none;
-        padding: unset;
-        align-items: center;
-        &&& span {
-            font-size: 12px;
-        }
-
-        &:hover {
-            transition: 0.15s;
-            opacity: 0.9;
-            color: ${(props) => props.theme.colors.textError};
-        }
-    }
-`;
-
 const ResultWrapper = styled.div`
     padding: 20px;
     display: flex;
@@ -37,10 +15,6 @@ const ResultWrapper = styled.div`
     border: 1px solid ${(props) => props.theme.colors.border};
     background: ${(props) => props.theme.colors.bg};
     border-radius: 10px;
-
-    &:hover ${TransparentButton} {
-        display: flex;
-    }
 `;
 
 const PreviewWrapper = styled.div`

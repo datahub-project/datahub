@@ -1,25 +1,16 @@
+import { Card, Text } from '@components';
 import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
 import { Folder } from '@phosphor-icons/react/dist/csr/Folder';
-import { Card, Row, Space, Typography } from 'antd';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 
 import { singularizeCollectionName } from '@app/entityV2/shared/utils';
 
-const styles = {
-    row: { padding: 8 },
-    title: { margin: 0 },
-};
-
-const ResultCard = styled(Card)`
-    && {
-        border-color: ${(props) => props.theme.colors.border};
-        box-shadow: ${(props) => props.theme.colors.shadowSm};
-    }
-    &&:hover {
-        box-shadow: ${(props) => props.theme.colors.shadowMd};
-    }
+const CountGroup = styled.div`
+    display: flex;
+    align-items: center;
+    gap: 8px;
 `;
 
 interface BrowseResultProps {
@@ -37,24 +28,21 @@ export default function BrowseResultCard({ url, count, name, type, onClick }: Br
     }
     return (
         <Link to={url} onClick={onClick}>
-            <ResultCard hoverable>
-                <Row style={styles.row} justify="space-between">
-                    <Space size="middle" align="center">
-                        <Folder width={28} />
-                        <Typography.Title style={styles.title} level={5}>
-                            {name}
-                        </Typography.Title>
-                    </Space>
-                    <Space>
+            <Card
+                width="100%"
+                icon={<Folder width={28} />}
+                title={name}
+                button={
+                    <CountGroup>
                         {count && (
-                            <Typography.Text strong>
+                            <Text type="span" weight="bold">
                                 {count} {displayType}
-                            </Typography.Text>
+                            </Text>
                         )}
                         <ArrowRight />
-                    </Space>
-                </Row>
-            </ResultCard>
+                    </CountGroup>
+                }
+            />
         </Link>
     );
 }

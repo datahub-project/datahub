@@ -22,7 +22,6 @@ const FormField = styled.div`
 `;
 
 const StyledEditor = styled(Editor)`
-    border: 1px solid ${(props) => props.theme.colors.border};
     margin-top: 8px;
 `;
 

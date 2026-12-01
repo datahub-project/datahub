@@ -1,5 +1,5 @@
+import { Button, Text } from '@components';
 import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
-import { Button } from 'antd';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -23,19 +23,8 @@ const StatusContainer = styled.div`
     align-items: center;
 `;
 
-const StatusText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
+const StatusText = styled(Text)`
     margin-left: 4px;
-`;
-
-const ActionButton = styled(Button)`
-    && {
-        color: ${(props) => props.theme.colors.textInformation};
-    }
-`;
-
-const StyledArrowRightOutlined = styled(ArrowRight)`
-    font-size: 8px;
 `;
 
 type Props = {
@@ -65,17 +54,16 @@ export const DataContractSummaryFooter = ({
                 {(isFailing && <StyledCloseOutlined />) || undefined}
                 {(isPassing && <StyledCheckOutlined />) || undefined}
                 {(isErroring && !isFailing && <StyledExclamationOutlined />) || undefined}
-                <StatusText>
+                <StatusText type="div" color="textTertiary">
                     {(isFailing && failingText) || undefined}
                     {(isPassing && passingText) || undefined}
                     {(isErroring && errorText) || undefined}
                 </StatusText>
             </StatusContainer>
             {showAction && (
-                <ActionButton type="text">
+                <Button variant="text" color="blue" icon={{ icon: ArrowRight, size: 'xs' }} iconPosition="right">
                     {actionText}
-                    <StyledArrowRightOutlined />
-                </ActionButton>
+                </Button>
             )}
         </Container>
     );

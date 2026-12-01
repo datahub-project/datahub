@@ -38,13 +38,9 @@ const HoverSection = styled.div`
     min-width: 0;
 `;
 
-const HoverLabel = styled(Text).attrs({ size: 'xs', weight: 'semiBold' })`
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
+const HoverLabel = styled(Text).attrs({ size: 'xs', weight: 'semiBold', color: 'textSecondary' })``;
 
-const HoverValue = styled(Text).attrs({ size: 'sm' })`
-    color: ${(props) => props.theme.colors.text};
-`;
+const HoverValue = styled(Text).attrs({ size: 'sm', color: 'text' })``;
 
 type DatasetHoverProps = {
     alias?: string | null;

@@ -1,4 +1,4 @@
-import { LegacyForm as Form, spacing, toast } from '@components';
+import { Form, spacing, toast } from '@components';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -39,7 +39,8 @@ export function RecipeSection({ state, displayRecipe, sourceConfigs, setStagedRe
 
     const [form] = Form.useForm();
     const runFormValidation = useCallback(() => {
-        form.validateFields();
+        // Errors are shown on the fields; the rejection carries nothing else to handle.
+        form.validateFields().catch(() => undefined);
     }, [form]);
 
     const onTabClick = useCallback(

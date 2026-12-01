@@ -1,4 +1,4 @@
-import { Button, SimpleSelect, Tooltip, toast } from '@components';
+import { Button, Heading, SimpleSelect, Text, Tooltip, toast } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { Check } from '@phosphor-icons/react/dist/csr/Check';
 import { GearSix } from '@phosphor-icons/react/dist/csr/GearSix';
@@ -38,27 +38,19 @@ const Content = styled.div`
     padding: 20px;
 `;
 
-const Title = styled.div`
-    color: ${(props) => props.theme.colors.text};
+const Title = styled(Heading)`
     text-align: center;
-    font: 700 35px Mulish;
-    line-height: 44px;
     margin-bottom: 3px;
 `;
 
-const Subtitle = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
+const Subtitle = styled(Text)`
     width: 268px;
     text-align: center;
-    font: 400 13px Mulish;
-    line-height: 21px;
-    opacity: 0.6;
     margin-bottom: 28px;
 `;
 
 const DoneButton = styled(Button)`
     width: 290px;
-    height: 45px;
     flex-shrink: 0;
     margin-top: 12px;
 `;
@@ -83,14 +75,6 @@ const LeadingIcon = styled.div`
     align-items: center;
     color: ${(props) => props.theme.colors.textTertiary};
     pointer-events: none;
-`;
-
-const RoleSelect = styled(SimpleSelect)`
-    width: 290px;
-
-    & > div {
-        padding-left: 28px;
-    }
 `;
 
 const PlatformSelectTrigger = styled.button<{ $open?: boolean }>`
@@ -208,14 +192,6 @@ const Footer = styled.div`
     display: flex;
     justify-content: center;
     align-items: center;
-`;
-
-const SkipButton = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
-    font-weight: 700;
-    :hover {
-        cursor: pointer;
-    }
 `;
 
 const DEFAULT_PERSONA = PersonaType.TECHNICAL_USER;
@@ -459,13 +435,15 @@ export const IntroduceYourselfMainContent = () => {
     return (
         <Container>
             <Content>
-                <Title>{t('introduceYourself.mainTitle')}</Title>
-                <Subtitle>{t('introduceYourself.mainSubtitle')}</Subtitle>
+                <Title type="h1" size="4xl" weight="bold">
+                    {t('introduceYourself.mainTitle')}
+                </Title>
+                <Subtitle size="sm" color="textSecondary">
+                    {t('introduceYourself.mainSubtitle')}
+                </Subtitle>
                 <SelectWrapper>
-                    <LeadingIcon>
-                        <User size={18} />
-                    </LeadingIcon>
-                    <RoleSelect
+                    <SimpleSelect
+                        icon={User}
                         placeholder={t('introduceYourself.rolePlaceholder')}
                         dataTestId="introduce-role-select"
                         size="lg"
@@ -557,7 +535,9 @@ export const IntroduceYourselfMainContent = () => {
                 </DoneButton>
                 <Footer>
                     <Tooltip placement="bottom" title={t('introduceYourself.continueTo')}>
-                        <SkipButton onClick={onSkip}>{tc('skip')}</SkipButton>
+                        <Button variant="text" color="gray" onClick={onSkip}>
+                            {tc('skip')}
+                        </Button>
                     </Tooltip>
                 </Footer>
             </Content>

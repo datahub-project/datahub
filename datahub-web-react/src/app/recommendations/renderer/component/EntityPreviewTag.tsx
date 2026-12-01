@@ -1,52 +1,24 @@
-import { Tooltip } from '@components';
-import { Divider, Image, Tag } from 'antd';
+import { Divider, Pill, Tooltip } from '@components';
 import { Maybe } from 'graphql/jsutils/Maybe';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { useEmbeddedProfileLinkProps } from '@src/app/sharedV2/useEmbeddedProfileLinkProps';
 
-// Styled to match the rest of the app's pills (see TagPill / GlossaryTermPill): 26px tall, fully
-// rounded, single 8px horizontal padding, 12px / 500 text, theme-text color. antd's Tag defaults
-// are overridden with !important since antd uses inline styles + high-specificity selectors.
-// font-size and font-weight are pinned explicitly so the pill text doesn't shift if an ancestor
-// (e.g. sidebar headers) sets a different size or weight.
-const EntityTag = styled(Tag)<{ $showMargin?: boolean }>`
-    ${(props) => (props.$showMargin ? `margin: 4px;` : `margin: 0px;`)}
-    display: inline-flex;
-    align-items: center;
-    height: 26px;
-    padding: 0 8px;
-    border-radius: 100em;
-    line-height: 1.4;
-    font-size: 12px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.text} !important;
-    border-color: ${(props) => props.theme.colors.border} !important;
-    max-width: inherit;
-`;
+const PLATFORM_LOGO_SIZE = 16;
+const PLATFORM_LOGO_STYLES = { padding: 0, background: 'transparent' };
 
-const TitleContainer = styled.div`
-    display: flex;
-    align-items: center;
-    gap: 6px;
+const EntityPill = styled(Pill)<{ $showMargin?: boolean }>`
+    margin: ${(props) => (props.$showMargin ? '4px' : '0px')};
     max-width: inherit;
 `;
 
 const IconContainer = styled.span`
     display: flex;
     align-items: center;
-`;
-
-const PlatformLogo = styled(Image)`
-    /* antd 5 sizes .ant-image .ant-image-img with two classes; && keeps these sizes winning */
-    && {
-        max-height: 16px;
-        width: auto;
-        object-fit: contain;
-        background-color: transparent;
-    }
+    gap: 2px;
 `;
 
 const DisplayNameContainer = styled.span`
@@ -65,8 +37,7 @@ const ColumnName = styled.span`
     font-weight: bold;
 `;
 
-const StyledDivider = styled(Divider)`
-    background-color: ${(props) => props.theme.colors.border};
+const ColumnDivider = styled(Divider)`
     margin: 0 4px;
 `;
 
@@ -111,35 +82,57 @@ export const EntityPreviewTag = ({
     const externalUrl = constructExternalUrl(url);
     const linkProps = useEmbeddedProfileLinkProps();
 
+    const logoUrls = platformLogoUrls?.slice(0, 2);
+    let logos: React.ReactNode = logoComponent;
+    if (platformLogoUrl && !platformLogoUrls) {
+        logos = (
+            <PlatformIcon
+                platform={null}
+                customLogoUrl={platformLogoUrl}
+                size={PLATFORM_LOGO_SIZE}
+                alt=""
+                styles={PLATFORM_LOGO_STYLES}
+            />
+        );
+    } else if (logoUrls) {
+        logos = logoUrls.map((logoUrl, index) => (
+            <PlatformIcon
+                // eslint-disable-next-line react/no-array-index-key
+                key={`${logoUrl}-${index}`}
+                platform={null}
+                customLogoUrl={logoUrl || ''}
+                size={PLATFORM_LOGO_SIZE}
+                alt=""
+                styles={PLATFORM_LOGO_STYLES}
+            />
+        ));
+    }
+
     return (
         <StyledLink to={externalUrl} {...linkProps} onClick={onClick} data-testid={dataTestId}>
-            <EntityTag $showMargin={showMargin}>
-                <TitleContainer>
-                    <IconContainer>
-                        {(!!platformLogoUrl && !platformLogoUrls && (
-                            <PlatformLogo preview={false} src={platformLogoUrl} alt="" />
-                        )) ||
-                            (!!platformLogoUrls &&
-                                platformLogoUrls.slice(0, 2).map((platformLogoUrlsEntry) => (
-                                    <>
-                                        <PlatformLogo preview={false} src={platformLogoUrlsEntry || ''} alt="" />
-                                    </>
-                                ))) ||
-                            logoComponent}
-                    </IconContainer>
+            <EntityPill
+                $showMargin={showMargin}
+                label={displayName}
+                variant="outline"
+                color="gray"
+                size="sm"
+                clickable
+                dataTestId={dataTestId ? `${dataTestId}-pill` : undefined}
+                customIconRenderer={logos ? () => <IconContainer>{logos}</IconContainer> : undefined}
+                labelNode={
                     <DisplayNameContainer>
                         <Tooltip title={displayName} showArrow={false} open={showNameTooltip ? undefined : false}>
                             <span className="test-mini-preview-class">{displayName}</span>
                         </Tooltip>
                         {columnName && (
                             <Tooltip title={columnName} showArrow={false} open={showNameTooltip ? undefined : false}>
-                                <StyledDivider type="vertical" />
+                                <ColumnDivider type="vertical" />
                                 <ColumnName>{columnName}</ColumnName>
                             </Tooltip>
                         )}
                     </DisplayNameContainer>
-                </TitleContainer>
-            </EntityTag>
+                }
+            />
         </StyledLink>
     );
 };

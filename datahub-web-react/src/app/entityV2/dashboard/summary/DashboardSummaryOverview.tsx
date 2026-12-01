@@ -1,3 +1,4 @@
+import { Badge, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -17,25 +18,15 @@ import { GetDashboardQuery } from '@graphql/dashboard.generated';
 import { useGetSearchResultsQuery } from '@graphql/search.generated';
 import { Entity, EntityType } from '@types';
 
-const Count = styled.div`
-    padding: 1px 8px;
-    display: flex;
-    justify-content: center;
-    border-radius: 10px;
-    background-color: ${(props) => props.theme.colors.bgSurface};
-    font-size: 10px;
-    font-weight: 400;
+const CountWrapper = styled.span`
     margin-left: 8px;
 `;
 
-const EntityItem = styled.div`
+const EntityItem = styled(Text).attrs({ type: 'div', size: 'md', weight: 'medium', color: 'text' })`
     display: flex;
     align-items: center;
     padding: 6px 40px 6px 0;
     gap: 8px;
-    font-size: 14px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 const AssetSections = styled.div`
@@ -101,7 +92,16 @@ export default function DashboardSummaryOverview() {
                         <MainSection>
                             <StyledTitle>
                                 {t('shared.dataSources')}
-                                <Count>{dataSources.length} </Count>
+                                <CountWrapper>
+                                    <Badge
+                                        count={dataSources.length ?? 0}
+                                        overflowCount={Number.MAX_SAFE_INTEGER}
+                                        size="sm"
+                                        color="gray"
+                                        showZero
+                                        clickable={false}
+                                    />
+                                </CountWrapper>
                             </StyledTitle>
                             <EntitiesList>
                                 {dataSources.map((dataSource) => (
@@ -131,7 +131,16 @@ export default function DashboardSummaryOverview() {
                         <MainSection>
                             <StyledTitle>
                                 {t('tab.contents')}
-                                <Count>{charts.length} </Count>
+                                <CountWrapper>
+                                    <Badge
+                                        count={charts.length ?? 0}
+                                        overflowCount={Number.MAX_SAFE_INTEGER}
+                                        size="sm"
+                                        color="gray"
+                                        showZero
+                                        clickable={false}
+                                    />
+                                </CountWrapper>
                             </StyledTitle>
                             <EntitiesList>
                                 {charts.map((chart) => (

@@ -1,6 +1,5 @@
 import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import React from 'react';
-import { useTheme } from 'styled-components';
 
 import { RotatingButton } from '@app/sharedV2/components';
 
@@ -13,13 +12,14 @@ export function RotatingTriangle({
     onClick?: () => void;
     dataTestId?: string;
 }) {
-    const theme = useTheme();
     return (
         <RotatingButton
-            ghost
-            size="small"
+            variant="text"
+            color="gray"
+            size="sm"
+            isCircle
             deg={isOpen ? 90 : 0}
-            icon={<CaretRight size={24} style={{ color: theme.colors.icon }} />}
+            icon={{ icon: CaretRight, size: 'lg' }}
             onClick={onClick}
             data-testid={dataTestId}
         />

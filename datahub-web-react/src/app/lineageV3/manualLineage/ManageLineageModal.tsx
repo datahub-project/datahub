@@ -15,7 +15,7 @@ import updateNodeContext from '@app/lineageV3/manualLineage/updateNodeContext';
 import { filterManualLineageUrns, getValidEntityTypes } from '@app/lineageV3/manualLineage/utils';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Modal } from '@src/alchemy-components';
+import { Modal, Text } from '@src/alchemy-components';
 import { SearchSelect } from '@src/app/entityV2/shared/components/styled/search/SearchSelect';
 import ClickOutside from '@src/app/sharedV2/ClickOutside';
 
@@ -27,7 +27,6 @@ const MODAL_Z_INDEX = 2000; // Over node tooltips
 
 const StyledModal = styled(Modal)`
     top: 30px;
-    padding: 0;
 `;
 
 const ModalContentContainer = styled.div`
@@ -53,12 +52,9 @@ const CurrentSection = styled.div`
     flex-direction: column;
 `;
 
-const SectionHeader = styled.div`
+const SectionHeader = styled(Text)`
     padding-left: 20px;
     margin-top: 10px;
-    font-size: 16px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.text};
 `;
 
 const ScrollableContent = styled.div`
@@ -187,7 +183,9 @@ export default function ManageLineageModal({ node, direction, closeModal, refetc
             >
                 <ModalContentContainer>
                     <SearchSection>
-                        <SectionHeader>{t('manualLineage.searchAndAddHeader')}</SectionHeader>
+                        <SectionHeader type="div" size="lg" weight="medium">
+                            {t('manualLineage.searchAndAddHeader')}
+                        </SectionHeader>
                         <ScrollableContent>
                             <SearchSelect
                                 fixedEntityTypes={Array.from(validEntityTypes)}
@@ -197,7 +195,7 @@ export default function ManageLineageModal({ node, direction, closeModal, refetc
                         </ScrollableContent>
                     </SearchSection>
                     <CurrentSection>
-                        <SectionHeader>
+                        <SectionHeader type="div" size="lg" weight="medium">
                             {direction === LineageDirection.Upstream
                                 ? t('manualLineage.currentUpstreamsHeader')
                                 : t('manualLineage.currentDownstreamsHeader')}

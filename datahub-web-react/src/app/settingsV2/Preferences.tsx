@@ -1,4 +1,4 @@
-import { PageTitle, Pill, Switch, toast } from '@components';
+import { PageTitle, Pill, Switch, Text, toast } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
@@ -57,21 +57,13 @@ const UserSettingRow = styled.div`
     width: 100%;
 `;
 
-const SettingText = styled.div`
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 700;
+const SettingText = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'bold', color: 'text' })`
     display: flex;
     align-items: center;
     gap: 8px;
 `;
 
-const DescriptionText = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 14px;
-    font-weight: 400;
-    line-height: 1.5;
-`;
+const DescriptionText = styled(Text).attrs({ type: 'div', size: 'md', weight: 'normal', color: 'textSecondary' })``;
 
 export const Preferences = () => {
     const { t } = useTranslation('settings.preferences');

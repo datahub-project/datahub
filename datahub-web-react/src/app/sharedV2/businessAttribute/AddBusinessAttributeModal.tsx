@@ -1,6 +1,6 @@
+import { AutoComplete, Modal, toast } from '@components';
 import { Globe } from '@phosphor-icons/react/dist/csr/Globe';
-import { Button, Tag as CustomTag, Modal, Select, message } from 'antd';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
@@ -22,25 +22,12 @@ enum OperationType {
     REMOVE,
 }
 
-const AttributeSelect = styled(Select)`
+const AttributeSelectWrapper = styled.div`
     width: 480px;
 `;
 
 const AttributeName = styled.span`
     margin-left: 5px;
-`;
-
-const StyleTag = styled(CustomTag)`
-    margin: 2px;
-    display: flex;
-    justify-content: start;
-    align-items: center;
-    white-space: nowrap;
-    opacity: 1;
-    color: ${(props) => props.theme.colors.text};
-    line-height: 16px;
-    white-space: normal;
-    word-break: break-all;
 `;
 
 const BrowserWrapper = styled.div<{ isHidden: boolean; width?: string; maxHeight?: number }>`
@@ -81,15 +68,16 @@ export default function EditBusinessAttributeModal({
     const { t } = useTranslation('shared.business-attribute');
     const { t: tc } = useTranslation('common.actions');
     const entityRegistry = useEntityRegistry();
-    const [inputValue, setInputValue] = useState('');
+    // Text typed into the search input; undefined while not searching, so the input shows the selection.
+    const [inputValue, setInputValue] = useState<string | undefined>();
     const [addBusinessAttributeMutation] = useAddBusinessAttributeMutation();
     const [removeBusinessAttributeMutation] = useRemoveBusinessAttributeMutation();
     const [isFocusedOnInput, setIsFocusedOnInput] = useState(false);
-    const inputEl = useRef(null);
+    const inputWrapperRef = useRef<HTMLDivElement>(null);
     const [urn, setUrn] = useState<string>('');
     const [disableAction, setDisableAction] = useState(false);
     const { recommendedData } = useGetRecommendations([EntityType.BusinessAttribute]);
-    const [selectedAttribute, setSelectedAttribute] = useState<any>('');
+    const [selectedAttribute, setSelectedAttribute] = useState<{ selectedUrn: string; name: string } | undefined>();
     const [attributeSearch, { data: attributeSearchData }] = useGetSearchResultsLazyQuery();
     const attributeSearchResults =
         attributeSearchData?.search?.searchResults?.map((searchResult) => searchResult.entity) || [];
@@ -100,17 +88,6 @@ export default function EditBusinessAttributeModal({
             query: '',
         },
     });
-
-    const displayedAttributes =
-        attributeData?.listBusinessAttributes?.businessAttributes?.map((defaultValue) => ({
-            urn: defaultValue.urn,
-            component: (
-                <div>
-                    <Globe />
-                    <AttributeName>{defaultValue?.properties?.name}</AttributeName>
-                </div>
-            ),
-        })) || [];
 
     const handleSearch = (text: string) => {
         if (text.length > 0) {
@@ -129,43 +106,29 @@ export default function EditBusinessAttributeModal({
 
     const renderSearchResult = (entity: Entity) => {
         const displayName = entityRegistry.getDisplayName(entity.type, entity);
-        return (
-            <Select.Option
-                data-testid="business-attribute-option"
-                value={entity.urn}
-                key={entity.urn}
-                name={displayName}
-            >
-                <div>
+        return {
+            value: entity.urn,
+            name: displayName,
+            label: (
+                <div data-testid="business-attribute-option">
                     <Globe />
                     <AttributeName>{displayName}</AttributeName>
                 </div>
-            </Select.Option>
-        );
+            ),
+        };
     };
 
-    const attributeResult = !inputValue || inputValue.length === 0 ? recommendedData : attributeSearchResults;
+    const attributeResult = !inputValue?.trim() ? recommendedData : attributeSearchResults;
     const attributeSearchOptions = attributeResult?.map((result) => {
         return renderSearchResult(result);
     });
 
-    const attributeRender = (props) => {
-        // eslint-disable-next-line react/prop-types
-        const { closable, onClose, value } = props;
-        const onPreventMouseDown = (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-        };
-        /* eslint-disable-next-line react/prop-types */
-        const selectedItem = selectedAttribute
-            ? selectedAttribute?.component
-            : displayedAttributes.find((attribute) => attribute.urn === value)?.component;
-        return (
-            <StyleTag onMouseDown={onPreventMouseDown} closable={closable} onClose={onClose}>
-                {selectedItem}
-            </StyleTag>
-        );
-    };
+    const blurInput = () => (document.activeElement as HTMLElement | null)?.blur();
+
+    useEffect(() => {
+        // Replaces the select's autoFocus, which the alchemy AutoComplete does not expose.
+        inputWrapperRef.current?.querySelector('input')?.focus();
+    }, []);
 
     // Handle the Enter press
     useEnterKeyListener({
@@ -174,30 +137,13 @@ export default function EditBusinessAttributeModal({
 
     // When business attribute search result is selected, add the urn
     const onSelectValue = (selectedUrn: string) => {
-        const selectedSearchOption = attributeSearchOptions?.find((option) => option.props.value === selectedUrn);
+        const selectedSearchOption = attributeSearchOptions?.find((option) => option.value === selectedUrn);
         setUrn(selectedUrn);
         if (selectedAttribute?.selectedUrn !== selectedUrn) {
-            setSelectedAttribute({
-                selectedUrn,
-                component: (
-                    <div>
-                        <Globe />
-                        <AttributeName>{selectedSearchOption?.props?.name}</AttributeName>
-                    </div>
-                ),
-            });
+            setSelectedAttribute({ selectedUrn, name: selectedSearchOption?.name ?? '' });
         }
-        if (inputEl && inputEl.current) {
-            (inputEl.current as any).blur();
-        }
-    };
-
-    // When a business attribute search result is deselected, remove its urn from the selection
-    const onDeselectValue = (selectedUrn: string) => {
-        setUrn(urn === selectedUrn ? '' : urn);
-        setInputValue('');
-        setIsFocusedOnInput(true);
-        setSelectedAttribute('');
+        setInputValue(undefined);
+        blurInput();
     };
 
     const addBusinessAttribute = () => {
@@ -211,15 +157,12 @@ export default function EditBusinessAttributeModal({
         })
             .then(({ errors }) => {
                 if (!errors) {
-                    message.success({
-                        content: t('addSuccess'),
-                        duration: 2,
-                    });
+                    toast.success(t('addSuccess'), { duration: 2 });
                 }
             })
             .catch((e) => {
-                message.destroy();
-                message.error({ content: t('addError', { error: e.message || '' }), duration: 3 });
+                toast.destroy();
+                toast.error(t('addError', { error: e.message || '' }), { duration: 3 });
             })
             .finally(() => {
                 setDisableAction(false);
@@ -245,17 +188,16 @@ export default function EditBusinessAttributeModal({
         })
             .then(({ errors }) => {
                 if (!errors) {
-                    message.success({
-                        content: t('removeSuccess'),
-                        duration: 2,
-                    });
+                    toast.success(t('removeSuccess'), { duration: 2 });
                 }
             })
             .catch((e) => {
-                message.destroy();
-                message.error(
-                    handleBatchError(urn, e, { content: t('removeError', { error: e.message || '' }), duration: 3 }),
-                );
+                toast.destroy();
+                const { content, duration } = handleBatchError(urn, e, {
+                    content: t('removeError', { error: e.message || '' }),
+                    duration: 3,
+                });
+                toast.error(content, { duration });
             })
             .finally(() => {
                 setDisableAction(false);
@@ -289,33 +231,20 @@ export default function EditBusinessAttributeModal({
     function selectAttributeFromBrowser(selectedUrn: string, displayName: string) {
         setIsFocusedOnInput(false);
         setUrn(selectedUrn);
-        setSelectedAttribute({
-            selectedUrn,
-            component: (
-                <div>
-                    <Globe />
-                    <AttributeName>{displayName}</AttributeName>
-                </div>
-            ),
-        });
-    }
-
-    function clearInput() {
-        setInputValue('');
-        setTimeout(() => setIsFocusedOnInput(true), 0); // call after click outside
+        setSelectedAttribute({ selectedUrn, name: displayName });
     }
 
     function handleBlur() {
-        setInputValue('');
+        setInputValue(undefined);
     }
 
-    function handleKeyDown(event) {
+    function handleKeyDown(event: React.KeyboardEvent) {
         if (event.keyCode === ENTER_KEY_CODE) {
-            (inputEl.current as any).blur();
+            blurInput();
         }
     }
 
-    const isShowingAttributeBrowser = !inputValue && type === EntityType.BusinessAttribute && isFocusedOnInput;
+    const isShowingAttributeBrowser = !inputValue?.trim() && type === EntityType.BusinessAttribute && isFocusedOnInput;
 
     return (
         <Modal
@@ -326,55 +255,49 @@ export default function EditBusinessAttributeModal({
             }
             open={open}
             onCancel={onCloseModal}
-            footer={
-                <>
-                    <Button onClick={onCloseModal} type="text">
-                        {tc('cancel')}
-                    </Button>
-                    <Button
-                        id="addAttributeButton"
-                        data-testid="add-attribute-from-modal-btn"
-                        onClick={onOk}
-                        disabled={urn.length === 0 || disableAction}
-                    >
-                        {tc('done')}
-                    </Button>
-                </>
-            }
+            buttons={[
+                {
+                    text: tc('cancel'),
+                    variant: 'text',
+                    onClick: onCloseModal,
+                },
+                {
+                    text: tc('done'),
+                    variant: 'filled',
+                    id: 'addAttributeButton',
+                    buttonDataTestId: 'add-attribute-from-modal-btn',
+                    onClick: onOk,
+                    disabled: urn.length === 0 || disableAction,
+                },
+            ]}
         >
             <ClickOutside onClickOutside={() => setIsFocusedOnInput(false)}>
-                <AttributeSelect
-                    data-testid="business-attribute-modal-input"
-                    placeholder={t('searchPlaceholder', {
-                        entityName: entityRegistry.getEntityName(type)?.toLowerCase(),
-                    })}
-                    autoFocus
-                    defaultOpen
-                    mode="multiple"
-                    ref={inputEl}
-                    filterOption={false}
-                    showSearch
-                    defaultActiveFirstOption={false}
-                    onSelect={(asset: any) => {
-                        onSelectValue(asset);
-                    }}
-                    onDeselect={(asset: any) => onDeselectValue(asset)}
-                    onSearch={(value: string) => {
-                        // eslint-disable-next-line react/prop-types
-                        handleSearch(value.trim());
-                        // eslint-disable-next-line react/prop-types
-                        setInputValue(value.trim());
-                    }}
-                    tagRender={attributeRender}
-                    value={urn || undefined}
-                    onClear={clearInput}
+                {/* Focus, blur and Enter bubble from the inner input; tracked here to toggle the attribute browser. */}
+                <AttributeSelectWrapper
+                    ref={inputWrapperRef}
                     onFocus={() => setIsFocusedOnInput(true)}
                     onBlur={handleBlur}
-                    onInputKeyDown={handleKeyDown}
-                    dropdownStyle={isShowingAttributeBrowser ? { display: 'none', color: 'RED' } : {}}
+                    onKeyDown={handleKeyDown}
                 >
-                    {attributeSearchOptions}
-                </AttributeSelect>
+                    <AutoComplete
+                        dataTestId="business-attribute-modal-input"
+                        placeholder={t('searchPlaceholder', {
+                            entityName: entityRegistry.getEntityName(type)?.toLowerCase(),
+                        })}
+                        filterOption={false}
+                        defaultActiveFirstOption={false}
+                        onSelect={(asset: string) => onSelectValue(asset)}
+                        onSearch={(value: string) => {
+                            handleSearch(value.trim());
+                            setInputValue(value);
+                        }}
+                        value={inputValue ?? selectedAttribute?.name ?? ''}
+                        options={attributeSearchOptions ?? []}
+                        dropdownStyle={isShowingAttributeBrowser ? { display: 'none' } : {}}
+                        style={{ width: '100%' }}
+                        clickOutsideWidth="100%"
+                    />
+                </AttributeSelectWrapper>
                 <BrowserWrapper isHidden={!isShowingAttributeBrowser}>
                     <AttributeBrowser
                         isSelecting

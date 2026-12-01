@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -12,10 +12,7 @@ const PropertyContainer = styled.div`
     margin-bottom: 6px;
 `;
 
-const UpdatedTime = styled.span`
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
+const UpdatedTime = styled(Text).attrs({ type: 'span', weight: 'bold', color: 'textSecondary' })``;
 
 interface Props {
     labelText: string;

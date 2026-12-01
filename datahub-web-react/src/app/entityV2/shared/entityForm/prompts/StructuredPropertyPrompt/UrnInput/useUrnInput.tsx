@@ -1,10 +1,11 @@
-import { Tag } from 'antd';
+import { Pill } from '@components';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import isEqual from 'lodash/isEqual';
 import React, { useEffect, useMemo, useState } from 'react';
 import styled from 'styled-components';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
-import SelectedEntity from '@app/entityV2/shared/entityForm/prompts/StructuredPropertyPrompt/UrnInput/SelectedEntity';
+import EntityIcon from '@app/entityV2/shared/components/styled/EntityIcon';
 import { getInitialEntitiesForUrnPrompt } from '@app/entityV2/shared/entityForm/prompts/StructuredPropertyPrompt/utils';
 import usePrevious from '@app/sharedV2/usePrevious';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -12,17 +13,8 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 import { useGetSearchResultsForMultipleLazyQuery } from '@graphql/search.generated';
 import { Entity, PropertyCardinality, StructuredPropertyEntity } from '@types';
 
-const StyleTag = styled(Tag)`
+const StylePill = styled(Pill)`
     margin: 2px;
-    padding: 4px 6px;
-    display: flex;
-    justify-content: start;
-    align-items: center;
-    white-space: nowrap;
-    opacity: 1;
-    color: ${(props) => props.theme.colors.text};
-    line-height: 16px;
-    font-size: 12px;
     max-width: 100%;
 `;
 
@@ -94,9 +86,13 @@ export default function useUrnInput({ structuredProperty, selectedValues, update
         if (!selectedEntity) return <></>;
 
         return (
-            <StyleTag closable={closable} onClose={onClose}>
-                <SelectedEntity entity={selectedEntity} />
-            </StyleTag>
+            <StylePill
+                label={entityRegistry.getDisplayName(selectedEntity.type, selectedEntity)}
+                customIconRenderer={() => <EntityIcon entity={selectedEntity} />}
+                rightIcon={closable ? X : undefined}
+                onClickRightIcon={onClose}
+                size="sm"
+            />
         );
     };
 

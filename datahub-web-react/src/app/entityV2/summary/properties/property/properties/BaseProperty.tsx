@@ -1,7 +1,6 @@
-import { Menu, Pill, Popover, Text } from '@components';
-import { Skeleton } from 'antd';
+import { Menu, Pill, Popover, Skeleton, Text } from '@components';
 import React, { useCallback, useMemo } from 'react';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import usePropertyMenuItems from '@app/entityV2/summary/properties/menuProperty/usePropertyMenuItems';
 import { filterCurrentItemInReplaceMenu } from '@app/entityV2/summary/properties/property/properties/utils';
@@ -40,10 +39,6 @@ const PillWrapper = styled.div`
     cursor: pointer;
 `;
 
-const SquareBorderPill = styled(Pill)`
-    border-radius: 4px;
-`;
-
 const Title = styled(Text)<{ $clickable?: boolean }>`
     ${(props) =>
         props.$clickable &&
@@ -80,7 +75,6 @@ export default function BaseProperty<T>({
     restItemsPillBorderType = 'none',
     loading,
 }: Props<T>) {
-    const theme = useTheme();
     const { isTemplateEditable } = usePageTemplateContext();
 
     const menuItems = usePropertyMenuItems(position, property.type);
@@ -109,18 +103,18 @@ export default function BaseProperty<T>({
             <Popover content={popoverContent}>
                 <PillWrapper>
                     {(restItemsPillBorderType === 'none' || restItemsPillBorderType === undefined) && (
-                        <Text style={{ color: theme.colors.textTertiary }}>{restItemsPillText}</Text>
+                        <Text color="textTertiary">{restItemsPillText}</Text>
                     )}
                     {restItemsPillBorderType === 'rounded' && (
                         <Pill label={restItemsPillText} variant="outline" size="sm" />
                     )}
                     {restItemsPillBorderType === 'square' && (
-                        <SquareBorderPill label={restItemsPillText} variant="outline" size="sm" />
+                        <Pill label={restItemsPillText} variant="squareOutline" size="sm" />
                     )}
                 </PillWrapper>
             </Popover>
         );
-    }, [valuesToShowInPopover, renderValueInTooltip, restItemsPillBorderType, renderValue, theme.colors.textTertiary]);
+    }, [valuesToShowInPopover, renderValueInTooltip, restItemsPillBorderType, renderValue]);
 
     return (
         <PropertyWrapper data-testid={`property-${property.type}`}>
@@ -128,7 +122,7 @@ export default function BaseProperty<T>({
                 <Title
                     weight="bold"
                     size="sm"
-                    style={{ color: theme.colors.text }}
+                    color="text"
                     $clickable={isTemplateEditable}
                     type="div"
                     data-testid="property-title"
@@ -139,10 +133,10 @@ export default function BaseProperty<T>({
             <Content>
                 <ValuesWrapper data-testid="property-value">
                     {loading ? (
-                        <Skeleton.Button active />
+                        <Skeleton.Button />
                     ) : (
                         <>
-                            {valuesToShow.length === 0 && <Text style={{ color: theme.colors.textSecondary }}>-</Text>}
+                            {valuesToShow.length === 0 && <Text color="textSecondary">-</Text>}
                             {valuesToShow.map((item) => renderValue(item))}
                             {renderRestOfValues()}
                         </>

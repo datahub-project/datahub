@@ -15,23 +15,14 @@ import useGetSourceLogoUrl from '@app/ingestV2/source/builder/useGetSourceLogoUr
 import { IngestionSourceTableData } from '@app/ingestV2/source/types';
 import { capitalizeMonthsAndDays, formatTimezone } from '@app/ingestV2/source/utils';
 import { HoverEntityTooltip } from '@app/recommendations/renderer/component/HoverEntityTooltip';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { OwnerAvatarGroup } from '@app/sharedV2/owners/OwnerAvatarGroup';
 import { capitalizeFirstLetter, capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { cronToString, removeTimePrefix } from '@utils/cronstrue';
 
 import { Owner } from '@types';
 
-const PreviewImage = styled.img`
-    max-height: 20px;
-    width: auto;
-    max-width: 28px;
-    object-fit: contain;
-    margin: 0px;
-    background-color: transparent;
-`;
-
 const TextContainer = styled(Text)<{ $shouldUnderline?: boolean }>`
-    color: ${(props) => props.theme.colors.textSecondary};
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -44,11 +35,13 @@ const TextContainer = styled(Text)<{ $shouldUnderline?: boolean }>`
         `}
 `;
 
-const SourceNameText = styled.div<{ $shouldUnderline?: boolean }>`
-    font-size: 14px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
-    line-height: 1.3;
+const SourceNameText = styled(Text).attrs({
+    type: 'div',
+    size: 'md',
+    lineHeight: 'sm',
+    weight: 'semiBold',
+    color: 'text',
+})<{ $shouldUnderline?: boolean }>`
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -64,13 +57,6 @@ const SourceNameText = styled.div<{ $shouldUnderline?: boolean }>`
                 text-decoration: underline;
             }
         `}
-`;
-
-const SourceTypeText = styled(Text)`
-    font-size: 14px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
-    line-height: normal;
 `;
 
 const NameContainer = styled.div`
@@ -128,7 +114,9 @@ export function NameColumn({ type, record, onNameClick }: NameColumnProps) {
         <NameContainer>
             {iconUrl && !record.cliIngestion ? (
                 <Tooltip overlay={typeDisplayName}>
-                    <PreviewImage src={iconUrl} alt={type || ''} />
+                    <span>
+                        <PlatformIcon platform={null} customLogoUrl={iconUrl} alt={type || ''} size={20} />
+                    </span>
                 </Tooltip>
             ) : (
                 <Icon icon={Plugs} size="2xl" color="icon" />
@@ -145,9 +133,7 @@ export function NameColumn({ type, record, onNameClick }: NameColumnProps) {
                 ) : (
                     textElement
                 )}
-                {!iconUrl && typeDisplayName && (
-                    <SourceTypeText color="textSecondary">{typeDisplayName}</SourceTypeText>
-                )}
+                {!iconUrl && typeDisplayName && <Text color="textSecondary">{typeDisplayName}</Text>}
             </DisplayNameContainer>
             {record.cliIngestion && (
                 <Tooltip title={t('source.cliTooltip')}>
@@ -182,7 +168,9 @@ export function ScheduleColumn({ schedule, timezone }: { schedule: string; timez
     const scheduleText = formatScheduleText(schedule, timezone) ?? t('source.invalidCron');
     return (
         <Tooltip title={scheduleText} overlayInnerStyle={{ color: theme.colors.textSecondary }} showArrow={false}>
-            <TextContainer data-testid="schedule">{scheduleText || '-'}</TextContainer>
+            <TextContainer color="textSecondary" data-testid="schedule">
+                {scheduleText || '-'}
+            </TextContainer>
         </Tooltip>
     );
 }

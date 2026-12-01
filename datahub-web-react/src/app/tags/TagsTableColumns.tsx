@@ -24,10 +24,7 @@ import { Entity, EntityType } from '@src/types.generated';
 
 import { useBatchUpdateDeprecationMutation } from '@graphql/mutations.generated';
 
-const TagName = styled.div`
-    font-size: 14px;
-    font-weight: 600;
-    color: ${(props) => props.theme.colors.text};
+const TagName = styled(Text).attrs({ type: 'div', size: 'md', weight: 'semiBold', color: 'text' })`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -40,12 +37,8 @@ const ActionsContainer = styled.div`
     justify-content: flex-end;
 `;
 
-const TagDescription = styled.div`
-    font-size: 14px;
-    font-weight: 400;
-    color: ${(props) => props.theme.colors.textSecondary};
+const TagDescription = styled(Text).attrs({ type: 'div', size: 'md', weight: 'normal', color: 'textSecondary' })`
     white-space: normal;
-    line-height: 1.4;
 `;
 
 const ColumnContainer = styled.div`

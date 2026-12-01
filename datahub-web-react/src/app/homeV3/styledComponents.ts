@@ -1,4 +1,4 @@
-import { Icon, Tooltip } from '@components';
+import { Icon, OverflowText, Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -107,6 +107,8 @@ export const FloatingRightHeaderSection = styled.div`
 `;
 
 type EllipsisTextProps = TextProps & {
+    // Only `ellipsis` itself (show a tooltip when truncated) and `showArrow` are honoured; the tooltip
+    // keeps OverflowText's default look. The other fields stay for callers that still pass them.
     ellipsis?: {
         tooltip?: {
             showArrow?: boolean;
@@ -116,65 +118,27 @@ type EllipsisTextProps = TextProps & {
     };
 };
 
-function EllipsisText({ ellipsis, children, ...props }: EllipsisTextProps) {
-    const textRef = React.useRef<HTMLSpanElement>(null);
-    const [isTruncated, setIsTruncated] = React.useState(false);
-    const htmlProps = { ...props };
-    delete htmlProps.color;
-    delete htmlProps.size;
-    delete htmlProps.weight;
-    delete htmlProps.type;
-    delete htmlProps.theme;
+const TruncatingText = styled(Text)`
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    white-space: nowrap;
+`;
 
-    React.useEffect(() => {
-        const element = textRef.current;
-        if (!element) return undefined;
-
-        const updateTruncation = () => setIsTruncated(element.scrollWidth > element.clientWidth);
-        updateTruncation();
-
-        const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updateTruncation);
-        observer?.observe(element);
-        window.addEventListener('resize', updateTruncation);
-
-        return () => {
-            observer?.disconnect();
-            window.removeEventListener('resize', updateTruncation);
-        };
-    }, [children]);
-
-    const text = React.createElement('span', { ...htmlProps, ref: textRef }, children);
-
-    return ellipsis
-        ? React.createElement(
-              Tooltip,
-              {
-                  title: isTruncated ? children : undefined,
-                  showArrow: ellipsis.tooltip?.showArrow,
-                  color: ellipsis.tooltip?.color,
-                  overlayInnerStyle: ellipsis.tooltip?.overlayInnerStyle,
-              },
-              text,
-          )
-        : text;
+function EllipsisText({ ellipsis, children, ...textProps }: EllipsisTextProps) {
+    return React.createElement(
+        TruncatingText,
+        { type: 'span', ...textProps },
+        React.createElement(
+            OverflowText,
+            { showTooltip: !!ellipsis, showArrow: ellipsis?.tooltip?.showArrow },
+            children,
+        ),
+    );
 }
 
-export const NameContainer = styled(EllipsisText)`
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 700;
-    font-size: 16px;
-    line-height: 20px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-`;
+export const NameContainer = ({ ellipsis, ...props }: EllipsisTextProps) =>
+    React.createElement(EllipsisText, { size: 'lg', weight: 'bold', color: 'text', ...props, ellipsis });
 
-export const DescriptionContainer = styled(EllipsisText)`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-weight: 400;
-    font-size: 12px;
-    line-height: 20px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-`;
+export const DescriptionContainer = ({ ellipsis, ...props }: EllipsisTextProps) =>
+    React.createElement(EllipsisText, { size: 'sm', color: 'textSecondary', ...props, ellipsis });

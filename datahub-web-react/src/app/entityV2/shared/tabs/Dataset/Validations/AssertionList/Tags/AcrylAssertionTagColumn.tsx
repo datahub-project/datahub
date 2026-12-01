@@ -1,4 +1,4 @@
-import { toast } from '@components';
+import { Button, Icon, Text, toast } from '@components';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -21,31 +21,10 @@ const StyledTagContainer = styled.div`
     gap: 4px;
 `;
 
-const StyledPill = styled.div<{ color?: string; backgroundColor?: string }>`
+const AdditionalPillCount = styled(Text)`
     display: flex;
-    gap: 4px;
-    align-items: center;
-    justify-content: center;
-    background-color: ${(props) => props.backgroundColor || 'none'};
-    height: 24px;
-    width: 24px;
-    color: ${(props) => props.color || props.theme.colors.icon};
-    border-radius: 100px;
-    transition: all 0.2s;
-    &:hover {
-        color: ${(props) => props.theme.colors.text};
-        background-color: ${(props) => props.theme.colors.bgHover};
-    }
-`;
-
-const AdditionalPillCount = styled.div`
-    display: flex;
-    flex-wrap: wrap;
     gap: 2px;
     align-items: center;
-    font-size: 12px;
-    font-family: Mulish;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const TooltipTitleWrapper = styled.div`
@@ -53,9 +32,7 @@ const TooltipTitleWrapper = styled.div`
     padding: 8px 4px 0px;
 `;
 
-const TooltipMoreText = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
+const TooltipMoreText = styled(Text)`
     margin-bottom: 4px;
 `;
 
@@ -98,7 +75,6 @@ export const AcrylAssertionTagColumn: React.FC<AcrylAssertionTagColumnProps> = (
             ))}
             {remainingTagsCount > 0 ? (
                 <DataHubTooltip
-                    overlayInnerStyle={{ backgroundColor: 'white' }}
                     open={popoverVisible ? false : undefined}
                     title={
                         <TooltipTitleWrapper onClick={() => setPopoverVisible(true)}>
@@ -114,31 +90,25 @@ export const AcrylAssertionTagColumn: React.FC<AcrylAssertionTagColumnProps> = (
                                     />
                                 ))}
                             {(record?.tags?.length ?? 0) > MAX_TAGS_FOR_HOVER ? (
-                                <TooltipMoreText>
+                                <TooltipMoreText type="div" size="sm" color="textSecondary">
                                     {t('assertionList.tagsMore', { count: record.tags.length - MAX_TAGS_FOR_HOVER })}
                                 </TooltipMoreText>
                             ) : null}
                         </TooltipTitleWrapper>
                     }
                 >
-                    <AdditionalPillCount>
-                        <Plus />
+                    <AdditionalPillCount type="div" size="sm" color="textSecondary">
+                        <Icon icon={Plus} size="sm" />
                         <span>{remainingTagsCount}</span>
                     </AdditionalPillCount>
                 </DataHubTooltip>
             ) : (
-                <StyledPill>
-                    <Plus />
-                </StyledPill>
+                <Button variant="text" color="gray" size="sm" isCircle icon={{ icon: Plus }} type="button" />
             )}
         </>
     );
 
-    const addTag = (
-        <StyledPill>
-            <Plus />
-        </StyledPill>
-    );
+    const addTag = <Button variant="text" color="gray" size="sm" isCircle icon={{ icon: Plus }} type="button" />;
 
     const handleTagContainerClick = (e: React.MouseEvent) => {
         e.stopPropagation();

@@ -1,6 +1,4 @@
-import { Input, spacing, transition } from '@components';
-import { Form } from 'antd';
-import useFormInstance from 'antd/es/form/hooks/useFormInstance';
+import { Form, Input, spacing, transition } from '@components';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -68,7 +66,7 @@ export function AdvancedSection({ state, updateState }: Props) {
         };
     }, [state]);
 
-    const form = useFormInstance();
+    const [form] = Form.useForm();
 
     const onValuesChange = useCallback(
         (_, values) => {

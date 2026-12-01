@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Text, Tooltip } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -22,13 +22,11 @@ const Card = styled(Link)`
     }
 `;
 
-const Text = styled.div`
+const TextColumn = styled.div`
     overflow: hidden;
 `;
 
-const Name = styled.div`
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.textTertiary};
+const Name = styled(Text).attrs({ type: 'div', size: 'lg', color: 'textTertiary' })`
     overflow: hidden;
     text-overflow: ellipsis;
     text-transform: capitalize;
@@ -46,15 +44,10 @@ const IconWrapper = styled.div<{ color?: string; backgroundColor?: string }>`
     margin-right: 14px;
     min-width: 50px;
     padding: 6px;
-
-    && {
-        font-size: 30px;
-    }
+    font-size: 30px;
 `;
 
-const Count = styled.div`
-    font-size: 20px;
-    color: ${(props) => props.theme.colors.text};
+const Count = styled(Text).attrs({ type: 'div', size: '2xl', color: 'text' })`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -74,10 +67,10 @@ export function EntityCountCard({ icon, name, type, tooltipDescriptor, count, li
     const card = (
         <Card to={link}>
             <IconWrapper backgroundColor={`${generateColor.hex(type)}30`}>{icon}</IconWrapper>
-            <Text>
+            <TextColumn>
                 <Name>{name}</Name>
                 {(count !== undefined && <Count>{formatNumber(count)}</Count>) || null}
-            </Text>
+            </TextColumn>
         </Card>
     );
 

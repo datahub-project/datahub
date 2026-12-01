@@ -1,4 +1,4 @@
-import { Typography } from 'antd';
+import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -43,10 +43,8 @@ const StyledAssertionBadgeContainer = styled.div`
     align-items: center;
 `;
 
-const StyledAssertionName = styled(Typography.Paragraph)`
-    margin-bottom: 0 !important;
-    font-size: 14px;
-    font-weight: 500;
+const AssertionNameText = styled(Text)`
+    word-break: break-word;
 `;
 
 type Props = {
@@ -94,7 +92,9 @@ export const AssertionName = ({
 
             {/* ******** Assertion description ******** */}
             <AssertionDescriptionContainer>
-                <StyledAssertionName>{name}</StyledAssertionName>
+                <AssertionNameText type="div" color="text" weight="medium">
+                    {name}
+                </AssertionNameText>
                 {/* ****render external Icon if the assertion is external**** */}
                 {platform && platform.urn !== UNKNOWN_DATA_PLATFORM && (
                     <AssertionPlatformWrapper>

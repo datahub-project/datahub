@@ -1,4 +1,4 @@
-import { Typography } from 'antd';
+import { Text } from '@components';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
@@ -35,20 +35,8 @@ const PreviewImage = styled.div`
     background-color: transparent;
 `;
 
-const EntityTitle = styled(Typography.Text)`
-    &&& {
-        margin-bottom: 0;
-        font-size: 16px;
-        font-weight: 600;
-        vertical-align: middle;
-    }
-`;
-
-const PlatformText = styled(Typography.Text)`
-    font-size: 12px;
-    line-height: 20px;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.textTertiary};
+const EntityTitle = styled(Text).attrs({ type: 'span', size: 'lg', weight: 'semiBold' })`
+    vertical-align: middle;
 `;
 
 export const Preview = ({
@@ -71,7 +59,9 @@ export const Preview = ({
                         <PreviewImage>
                             {entityRegistry.getIcon(EntityType.CorpUser, 20, IconStyleType.HIGHLIGHT)}
                         </PreviewImage>
-                        <PlatformText>{entityRegistry.getEntityName(EntityType.CorpUser)}</PlatformText>
+                        <Text type="span" size="sm" weight="bold" color="textTertiary">
+                            {entityRegistry.getEntityName(EntityType.CorpUser)}
+                        </Text>
                     </PlatformInfo>
                     <Link to={url}>
                         <EntityTitle>{name ? <SearchTextHighlighter field="name" text={name} /> : urn}</EntityTitle>

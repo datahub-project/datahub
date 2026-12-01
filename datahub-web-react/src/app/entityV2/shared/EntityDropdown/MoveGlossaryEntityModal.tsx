@@ -1,4 +1,3 @@
-import { Form, Typography, message } from 'antd';
 import React, { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -9,17 +8,13 @@ import { useGlossaryEntityData } from '@app/entityV2/shared/GlossaryEntityContex
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { getGlossaryRootToUpdate, getParentNodeToUpdate, updateGlossarySidebar } from '@app/glossaryV2/utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
-import { Modal } from '@src/alchemy-components';
+import { Form, Modal, Text, toast } from '@src/alchemy-components';
 
 import { useUpdateParentNodeMutation } from '@graphql/glossary.generated';
 import { Entity, EntityType } from '@types';
 
-const StyledItem = styled(Form.Item)`
-    margin-bottom: 0;
-`;
-
-const OptionalWrapper = styled.span`
-    font-weight: normal;
+const OptionalWrapper = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'normal' })`
+    line-height: inherit;
 `;
 
 interface Props {
@@ -52,14 +47,14 @@ function MoveGlossaryEntityModal({ onClose, urn, entityData, entityType }: Props
             },
         })
             .then(() => {
-                message.loading({ content: tcf('updating'), duration: 2 });
+                toast.loading(tcf('updating'), { duration: 2 });
                 setTimeout(() => {
-                    message.success({
-                        content: t('move.success', {
+                    toast.success(
+                        t('move.success', {
                             entityName: entityRegistry.getEntityName(entityType),
                         }),
-                        duration: 2,
-                    });
+                        { duration: 2 },
+                    );
                     refetch();
                     if (isInGlossaryContext) {
                         const oldParentToUpdate = getParentNodeToUpdate(entityData, entityType);
@@ -80,8 +75,8 @@ function MoveGlossaryEntityModal({ onClose, urn, entityData, entityType }: Props
                 }, 2000);
             })
             .catch((e) => {
-                message.destroy();
-                message.error({ content: t('move.error', { errorMessage: e.message || '' }), duration: 3 });
+                toast.destroy();
+                toast.error(t('move.error', { errorMessage: e.message || '' }), { duration: 3 });
             });
         onClose();
     }
@@ -111,18 +106,18 @@ function MoveGlossaryEntityModal({ onClose, urn, entityData, entityType }: Props
             <Form form={form} initialValues={{}} layout="vertical">
                 <Form.Item
                     label={
-                        <Typography.Text strong>
+                        <Text type="span" weight="semiBold">
                             <Trans t={t} i18nKey="move.toLabel" components={{ optional: <OptionalWrapper /> }} />
-                        </Typography.Text>
+                        </Text>
                     }
                 >
-                    <StyledItem name="parent">
+                    <Form.Item name="parent" noStyle>
                         <NodeParentSelect
                             selectedParentUrn={selectedParentUrn}
                             setSelectedParentUrn={setSelectedParentUrn}
                             isMoving
                         />
-                    </StyledItem>
+                    </Form.Item>
                 </Form.Item>
             </Form>
         </Modal>

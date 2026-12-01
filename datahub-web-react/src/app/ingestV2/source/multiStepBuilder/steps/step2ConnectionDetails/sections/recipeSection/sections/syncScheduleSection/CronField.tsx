@@ -30,18 +30,8 @@ const AdvancedSchedule = styled.div`
 
 const ScheduleContainer = styled.div`
     .cron-builder {
-        color: ${(props) => props.theme.colors.textTertiary};
-        font-size: 14px;
         display: flex;
         gap: 8px;
-    }
-    .cron-builder-select {
-        color: ${(props) => props.theme.colors.textSecondary};
-        font-size: 14px;
-
-        .ant-select-selector {
-            border-radius: 8px;
-        }
     }
 
     .cron-builder-field {

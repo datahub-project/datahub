@@ -10,7 +10,7 @@ import { VersionPill } from '@app/entityV2/shared/versioning/common';
 import GlossaryColoredIcon from '@app/glossaryV2/GlossaryColoredIcon';
 import { resolveGlossaryEntityColor, useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
 import { getGlossaryEntityIcon } from '@app/glossaryV2/utils';
-import { Tooltip } from '@src/alchemy-components';
+import { Pill, Text, Tooltip } from '@src/alchemy-components';
 
 import { DisplayProperties, EntityType, Maybe } from '@types';
 
@@ -39,11 +39,7 @@ const EntityDetailsWrapper = styled.div`
     }
 `;
 
-const EntityName = styled.div`
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
-    font-weight: bold;
-`;
+const EntityName = styled(Text).attrs({ type: 'div', size: 'md', weight: 'bold', color: 'text' })``;
 
 const EntityTitleWrapper = styled.div`
     display: flex;
@@ -54,33 +50,6 @@ const NameAndDescription = styled.div`
     display: flex;
     flex-direction: column;
     overflow: hidden;
-`;
-
-const GlossaryItemCount = styled.span<{ count: number }>`
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    border-radius: 20px;
-    background: ${(props) => props.theme.colors.bgSurface};
-    color: ${(props) => (props.count > 0 ? props.theme.colors.textSecondary : props.theme.colors.textDisabled)};
-    padding: 5px 10px;
-    width: max-content;
-    svg {
-        height: 14px;
-        width: 14px;
-        path {
-            fill: ${(props) => (props.count > 0 ? props.theme.colors.icon : props.theme.colors.iconDisabled)};
-        }
-    }
-    border: 1px solid transparent;
-    :hover {
-        border: 1px solid ${(props) => (props.count > 0 ? props.theme.colors.borderHover : 'transparent')};
-    }
-`;
-
-const CountText = styled.span`
-    font-size: 10px;
-    font-weight: 400;
 `;
 
 const Icons = styled.div`
@@ -171,28 +140,24 @@ const GlossaryListCard = (props: Props) => {
                         placement="top"
                         showArrow={false}
                     >
-                        <GlossaryItemCount count={nodeCount || 0}>
-                            <BookmarksSimple />
-                            <CountText>
-                                {' '}
-                                {nodeCount}
-                                {isExceedingMaxDepth && `+`}
-                            </CountText>
-                        </GlossaryItemCount>
+                        <Pill
+                            label={`${nodeCount ?? 0}${isExceedingMaxDepth ? `+` : ''}`}
+                            leftIcon={BookmarksSimple}
+                            size="sm"
+                            color="gray"
+                        />
                     </Tooltip>
                     <Tooltip
                         title={t('card.termCountTooltip', { count: termCount || 0 })}
                         placement="top"
                         showArrow={false}
                     >
-                        <GlossaryItemCount count={termCount || 0}>
-                            <BookmarkSimple />
-                            <CountText>
-                                {' '}
-                                {termCount}
-                                {isExceedingMaxDepth && `+`}
-                            </CountText>
-                        </GlossaryItemCount>
+                        <Pill
+                            label={`${termCount ?? 0}${isExceedingMaxDepth ? `+` : ''}`}
+                            leftIcon={BookmarkSimple}
+                            size="sm"
+                            color="gray"
+                        />
                     </Tooltip>
                 </Icons>
             ) : null}

@@ -1,4 +1,4 @@
-import { Modal, Skeleton } from 'antd';
+import { Card, Modal, Skeleton, Text } from '@components';
 import React, { useContext } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
@@ -12,24 +12,16 @@ import { useGetEntitiesQuery } from '@src/graphql/entity.generated';
 import { Entity, EntityPath, LineageDirection } from '@types';
 
 const PathWrapper = styled.div`
-    display: inline-block;
     margin: 15px 0 15px -4px;
-    padding: 20px;
-    border: 1px solid ${(props) => props.theme.colors.border};
-    border-radius: 8px;
-    box-shadow: ${(props) => props.theme.colors.shadowSm};
     width: 100%;
 `;
 
-const Header = styled.div`
-    font-size: 16px;
+const Header = styled(Text)`
     padding-top: 8px;
 `;
 
-const ErrorContainer = styled.div`
-    font-size: 14px;
+const ErrorContainer = styled(Text)`
     padding: 8px 0px;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 interface Props {
@@ -58,7 +50,7 @@ export default function EntityPathsModal({ paths, resultEntityUrn, hideModal }: 
     const fetchedEntities = result?.entities;
 
     const loadedState = error ? (
-        <ErrorContainer>{t('columnPaths.error')}</ErrorContainer>
+        <ErrorContainer color="textTertiary">{t('columnPaths.error')}</ErrorContainer>
     ) : (
         paths.map((path, i) => {
             const entities: Entity[] = (
@@ -74,16 +66,18 @@ export default function EntityPathsModal({ paths, resultEntityUrn, hideModal }: 
             const key = `${i}`;
             return (
                 <PathWrapper key={key}>
-                    <CompactEntityNameList entities={entities} showArrows />
+                    <Card width="100%">
+                        <CompactEntityNameList entities={entities} showArrows />
+                    </Card>
                 </PathWrapper>
             );
         })
     );
     return (
         <Modal
-            data-testid="entity-paths-modal"
+            dataTestId="entity-paths-modal"
             title={
-                <Header>
+                <Header type="div" size="lg">
                     <Trans
                         t={t}
                         i18nKey="columnPaths.modalTitle"
@@ -99,7 +93,6 @@ export default function EntityPathsModal({ paths, resultEntityUrn, hideModal }: 
             onCancel={hideModal}
             onOk={hideModal}
             footer={null}
-            bodyStyle={{ padding: '16px 24px' }}
         >
             {loading ? <Skeleton /> : loadedState}
         </Modal>

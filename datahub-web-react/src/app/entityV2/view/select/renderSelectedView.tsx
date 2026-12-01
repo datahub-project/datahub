@@ -35,33 +35,6 @@ const SelectedLabel = styled.span`
     white-space: nowrap;
 `;
 
-const NameButton = styled(Button)`
-    && {
-        background: transparent;
-        color: inherit;
-        padding-right: 4px;
-
-        &:hover {
-            background: transparent;
-            box-shadow: none;
-        }
-    }
-`;
-
-const ClearButton = styled(Button)`
-    && {
-        background: transparent;
-        color: inherit;
-        padding: 0 8px 0 2px;
-        min-width: auto;
-
-        &:hover {
-            background: transparent;
-            box-shadow: none;
-        }
-    }
-`;
-
 type Props = {
     selectedViewName: string;
     onClear: () => void;
@@ -77,17 +50,17 @@ export function SelectedViewButton({ selectedViewName, onClear, onClick }: Props
             <Tooltip showArrow={false} title={selectedViewName || t('viewSelect.buttonLabel')} placement="bottom">
                 {isSelected ? (
                     <SelectedViewGroup>
-                        <NameButton
+                        <Button
                             type="button"
-                            variant="secondary"
+                            variant="text"
                             color="primary"
                             size="sm"
                             onClick={() => onClick?.()}
                             data-testid="views-button"
                         >
                             <SelectedLabel data-testid="views-icon">{selectedViewName}</SelectedLabel>
-                        </NameButton>
-                        <ClearButton
+                        </Button>
+                        <Button
                             type="button"
                             variant="text"
                             color="primary"

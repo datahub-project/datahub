@@ -1,4 +1,4 @@
-import { Button, Tooltip } from '@components';
+import { Button, Text, Tooltip } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import React, { useState } from 'react';
@@ -46,22 +46,6 @@ const TopRightButtonsContainer = styled.div`
     flex-shrink: 0; /* Buttons take precedence - don't shrink */
 `;
 
-const TopRightButton = styled(Button)`
-    background: transparent;
-    border: none;
-    cursor: pointer;
-    padding: 8px;
-    border-radius: 6px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: ${(props) => props.theme.colors.icon};
-
-    &:hover {
-        background-color: ${(props) => props.theme.colors.bgSurface};
-    }
-`;
-
 const ActionsMenuWrapper = styled.div`
     display: flex;
     align-items: center;
@@ -87,12 +71,10 @@ const ActionsMenuWrapper = styled.div`
     }
 `;
 
-const Breadcrumb = styled.div`
+const Breadcrumb = styled(Text).attrs({ type: 'div', size: 'md', color: 'textSecondary' })`
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.textSecondary};
     margin-bottom: 0px;
 `;
 
@@ -175,8 +157,9 @@ export const DocumentSummaryTab: React.FC<DocumentSummaryTabProps> = ({ onDelete
                     {/* Top right buttons - History and Expand (when in modal) */}
                     <TopRightButtonsContainer>
                         <Tooltip title={t('document.viewChangeHistory')}>
-                            <TopRightButton
+                            <Button
                                 variant="text"
+                                color="gray"
                                 onClick={() => setIsHistoryDrawerOpen(true)}
                                 aria-label={t('document.viewChangeHistory')}
                                 icon={{ icon: Clock, size: '2xl' }}
@@ -184,8 +167,9 @@ export const DocumentSummaryTab: React.FC<DocumentSummaryTabProps> = ({ onDelete
                         </Tooltip>
                         {isInsideModal && (
                             <Tooltip title={t('document.goToDocumentProfile')}>
-                                <TopRightButton
+                                <Button
                                     variant="text"
+                                    color="gray"
                                     onClick={handleGoToDocument}
                                     data-testid="expand-go-to-document-button"
                                     icon={{ icon: ArrowSquareOut, size: '2xl' }}

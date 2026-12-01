@@ -1,4 +1,4 @@
-import { Tag, Typography } from 'antd';
+import { Pill, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -38,20 +38,8 @@ const PreviewImage = styled.div`
     background-color: transparent;
 `;
 
-const EntityTitle = styled(Typography.Text)`
-    &&& {
-        margin-bottom: 0;
-        font-size: 16px;
-        font-weight: 600;
-        vertical-align: middle;
-    }
-`;
-
-const PlatformText = styled(Typography.Text)`
-    font-size: 12px;
-    line-height: 20px;
-    font-weight: 700;
-    color: ${(props) => props.theme.colors.textTertiary};
+const EntityTitle = styled(Text).attrs({ type: 'span', size: 'lg', weight: 'semiBold' })`
+    vertical-align: middle;
 `;
 
 const DescriptionContainer = styled.div`
@@ -86,12 +74,20 @@ export const Preview = ({
                         <PreviewImage>
                             {entityRegistry.getIcon(EntityType.CorpGroup, 20, IconStyleType.HIGHLIGHT)}
                         </PreviewImage>
-                        <PlatformText>{entityRegistry.getEntityName(EntityType.CorpGroup)}</PlatformText>
+                        <Text type="span" size="sm" weight="bold" color="textTertiary">
+                            {entityRegistry.getEntityName(EntityType.CorpGroup)}
+                        </Text>
                     </PlatformInfo>
                     <Link to={url}>
                         <EntityTitle>{name ? <SearchTextHighlighter field="name" text={name} /> : urn}</EntityTitle>
                         <MemberCountContainer>
-                            <Tag>{t('shared.membersCount', { count: membersCount || 0 })}</Tag>
+                            <Pill
+                                label={t('shared.membersCount', { count: membersCount || 0 })}
+                                variant="squareOutline"
+                                color="gray"
+                                size="sm"
+                                clickable={false}
+                            />
                         </MemberCountContainer>
                     </Link>
                 </TitleContainer>

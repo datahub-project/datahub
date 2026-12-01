@@ -1,4 +1,4 @@
-import { Card, Icon } from '@components';
+import { Button, Card, Pill } from '@components';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { CaretUp } from '@phosphor-icons/react/dist/csr/CaretUp';
 import { Info } from '@phosphor-icons/react/dist/csr/Info';
@@ -16,42 +16,10 @@ import {
 } from '@app/ingestV2/executions/components/reporting/types';
 import { ShowMoreSection } from '@app/sharedV2/ShowMoreSection';
 
-const Container = styled(Card)`
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-`;
-
 const TitleContainer = styled.div`
     display: flex;
     align-items: center;
     gap: 8px;
-`;
-
-const StyledPill = styled.div`
-    display: flex;
-    height: 18px;
-    padding: 0 6px;
-    justify-content: center;
-    align-items: center;
-    gap: 4px;
-    border-radius: 200px;
-    background: ${(props) => props.theme.colors.bgSurface};
-    font-size: 12px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.textSecondary};
-`;
-
-const ChevronButton = styled.div`
-    display: flex;
-    align-items: center;
-    cursor: pointer;
-    gap: 4px;
-`;
-
-const ChevronIcon = styled(Icon)`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
 `;
 
 interface Props {
@@ -172,7 +140,7 @@ export function StructuredReport({ report }: Props) {
     const titleWithPill = (
         <TitleContainer>
             {title}
-            <StyledPill>{totalItems}</StyledPill>
+            <Pill label={String(totalItems)} size="sm" color="gray" clickable={false} />
         </TitleContainer>
     );
 
@@ -207,14 +175,20 @@ export function StructuredReport({ report }: Props) {
     };
 
     const chevronButton = (
-        <ChevronButton onClick={toggleExpanded}>
-            <ChevronIcon icon={isExpanded ? CaretUp : CaretDown} size="md" />
-        </ChevronButton>
+        <Button
+            variant="text"
+            color="gray"
+            size="sm"
+            isCircle
+            icon={{ icon: isExpanded ? CaretUp : CaretDown, size: 'md' }}
+            onClick={toggleExpanded}
+            aria-label={isExpanded ? i18next.t('common.actions:collapse') : i18next.t('common.actions:expand')}
+        />
     );
 
     return (
         <>
-            <Container title={titleWithPill} subTitle={subtitle} button={chevronButton}>
+            <Card title={titleWithPill} subTitle={subtitle} button={chevronButton} gap="12px">
                 {visibleErrors.length ? (
                     <StructuredReportItemList
                         items={visibleErrors}
@@ -239,7 +213,7 @@ export function StructuredReport({ report }: Props) {
                         icon={Info}
                     />
                 ) : null}
-            </Container>
+            </Card>
             {totalItems > totalVisible && !isExpanded ? (
                 <ShowMoreSection
                     totalCount={totalItems}

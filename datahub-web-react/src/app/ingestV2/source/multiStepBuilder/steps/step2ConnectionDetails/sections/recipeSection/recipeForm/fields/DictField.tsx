@@ -1,8 +1,8 @@
-import { Input } from '@components';
-import { Form } from 'antd';
+import { Form, Input } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
+import { FormListErrors } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/CustomFormItem';
 import { RecipeFormItem } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/RecipeFormItem';
 import { AddItemButton } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/shared/AddItemButton';
 import { HelperText } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/shared/HelperText';
@@ -33,54 +33,48 @@ const StyledRemoveIcon = styled(RemoveIcon)`
     margin: 0 10px;
 `;
 
-const ErrorWrapper = styled.div`
-    color: ${(props) => props.theme.colors.textError};
-    margin-top: 5px;
-`;
-
 export function DictField({ field }: CommonFieldProps) {
     const helper = field.helper ?? field.tooltip;
     return (
-        <Form.List name={field.name} rules={field.rules || undefined}>
-            {(fields, { add, remove }, { errors }) => (
-                <ListWrapper>
-                    <FieldLabel label={field.label} />
-                    {fields.map(({ key, name, ...restField }) => (
-                        <SectionWrapper key={key}>
-                            <FieldsWrapper>
-                                {field.keyField && (
-                                    <RecipeFormItem
-                                        {...restField}
-                                        recipeField={field.keyField}
-                                        name={[name, field.keyField.name]}
-                                        initialValue=""
-                                        showHelperText
-                                    >
-                                        <Input placeholder={field.keyField.placeholder} />
-                                    </RecipeFormItem>
-                                )}
-                                {field.fields?.map((f) => (
-                                    <RecipeFormItem
-                                        {...restField}
-                                        recipeField={f}
-                                        name={[name, f.name]}
-                                        initialValue=""
-                                        showHelperText
-                                    >
-                                        <Input placeholder={f.placeholder} />
-                                    </RecipeFormItem>
-                                ))}
-                            </FieldsWrapper>
-                            <StyledRemoveIcon onClick={() => remove(name)} />
-                        </SectionWrapper>
-                    ))}
+        <ListWrapper>
+            <FieldLabel label={field.label} />
+            <Form.List name={field.name}>
+                {(fields, { add, remove }) => (
+                    <>
+                        {fields.map(({ key, name }) => (
+                            <SectionWrapper key={key}>
+                                <FieldsWrapper>
+                                    {field.keyField && (
+                                        <RecipeFormItem
+                                            recipeField={field.keyField}
+                                            name={[name, field.keyField.name]}
+                                            initialValue=""
+                                            showHelperText
+                                        >
+                                            <Input placeholder={field.keyField.placeholder} />
+                                        </RecipeFormItem>
+                                    )}
+                                    {field.fields?.map((f) => (
+                                        <RecipeFormItem
+                                            recipeField={f}
+                                            name={[name, f.name]}
+                                            initialValue=""
+                                            showHelperText
+                                        >
+                                            <Input placeholder={f.placeholder} />
+                                        </RecipeFormItem>
+                                    ))}
+                                </FieldsWrapper>
+                                <StyledRemoveIcon onClick={() => remove(name)} />
+                            </SectionWrapper>
+                        ))}
 
-                    <AddItemButton onClick={() => add()} text={field.buttonLabel} />
-
-                    {errors.length > 0 && <ErrorWrapper>{errors}</ErrorWrapper>}
-                    {helper && <HelperText text={helper} />}
-                </ListWrapper>
-            )}
-        </Form.List>
+                        <AddItemButton onClick={() => add()} text={field.buttonLabel} />
+                    </>
+                )}
+            </Form.List>
+            <FormListErrors name={field.name} rules={field.rules} />
+            {helper && <HelperText text={helper} />}
+        </ListWrapper>
     );
 }

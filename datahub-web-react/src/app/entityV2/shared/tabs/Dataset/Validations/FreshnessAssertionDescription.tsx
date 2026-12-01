@@ -1,10 +1,16 @@
-import { Typography } from 'antd';
+import { Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
+import styled from 'styled-components';
 
 import { cronToString, removeTimePrefix } from '@utils/cronstrue';
 
 import { CronSchedule, FreshnessAssertionInfo, FreshnessAssertionScheduleType, FreshnessAssertionType } from '@types';
+
+// size 'inherit' keeps the surrounding font-size, as antd Typography.Text did
+const InlineText = styled(Text).attrs({ type: 'span', color: 'text', size: 'inherit' })`
+    word-break: break-word;
+`;
 
 type Props = {
     assertionInfo: FreshnessAssertionInfo;
@@ -58,7 +64,7 @@ export const FreshnessAssertionDescription = ({ assertionInfo }: Props) => {
     }
     return (
         <div>
-            <Typography.Text>{scheduleText}</Typography.Text>
+            <InlineText>{scheduleText}</InlineText>
         </div>
     );
 };

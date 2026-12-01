@@ -1,6 +1,5 @@
-import { Text } from '@components';
+import { Button, CollapsiblePanel, Form, Input, Modal, SimpleSelect, Text, toast } from '@components';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
-import { Button, Collapse, Form, Input, Modal, Select, Typography, message } from 'antd';
 import DOMPurify from 'dompurify';
 import React, { useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
@@ -32,28 +31,50 @@ const DataTypeSelectContainer = styled.div`
     padding: 1px;
 `;
 
-const DataTypeSelect = styled(Select)`
-    && {
-        width: 100%;
-        margin-top: 1em;
-        margin-bottom: 1em;
-    }
+const DataTypeSelectWrapper = styled.div`
+    width: 100%;
+    margin-top: 1em;
+    margin-bottom: 1em;
 `;
 
 const StyledItem = styled(Form.Item)`
-    margin-bottom: 0;
+    && {
+        margin-bottom: 0;
+    }
 `;
 
-const OptionalWrapper = styled.span`
-    font-weight: normal;
-`;
+const OptionalWrapper = styled(Text).attrs({ type: 'span', size: 'inherit', weight: 'normal', lineHeight: 'normal' })``;
 
-const StyledButton = styled(Button)`
-    padding: 0;
+const HelpText = styled(Text)`
+    margin-bottom: 1em;
 `;
 
 // Ensures that any newly added datatype is automatically included in the user dropdown.
 const DATA_TYPES = Object.values(SchemaFieldDataType);
+const DATA_TYPE_OPTIONS = DATA_TYPES.map((dataType) => ({ value: dataType, label: dataType }));
+
+type DataTypeSelectProps = {
+    value?: SchemaFieldDataType;
+    onChange?: (value: SchemaFieldDataType | undefined) => void;
+    placeholder: string;
+};
+
+// Single-value adapter so Form.Item can hold the data type as a plain value.
+function DataTypeSelect({ value, onChange, placeholder }: DataTypeSelectProps) {
+    return (
+        <DataTypeSelectWrapper>
+            <SimpleSelect
+                values={value ? [value] : []}
+                onUpdate={(values) => onChange?.(values[0] as SchemaFieldDataType | undefined)}
+                options={DATA_TYPE_OPTIONS}
+                placeholder={placeholder}
+                showClear={false}
+                width="full"
+                dataTestId="select-data-type"
+            />
+        </DataTypeSelectWrapper>
+    );
+}
 
 export default function CreateBusinessAttributeModal({ open, onClose, onCreateBusinessAttribute }: Props) {
     const { t } = useTranslation('misc');
@@ -68,7 +89,7 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
 
     const [documentation, setDocumentation] = useState('');
 
-    const [form] = Form.useForm<FormProps>();
+    const [form] = Form.useForm();
 
     const entityRegistry = useEntityRegistry();
 
@@ -81,7 +102,7 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
     };
 
     const onCreateNewBusinessAttribute = () => {
-        const { name, dataType } = form.getFieldsValue();
+        const { name, dataType } = form.getFieldsValue() as FormProps;
         const sanitizedDescription = DOMPurify.sanitize(documentation);
         const input: CreateBusinessAttributeInput = {
             id: stagedId?.length ? stagedId : undefined,
@@ -91,29 +112,26 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
         };
         createBusinessAttribute({ variables: { input } })
             .then(() => {
-                message.loading({ content: tf('updating'), duration: 2 });
+                toast.loading(tf('updating'), { duration: 2 });
                 setTimeout(() => {
                     analytics.event({
                         type: EventType.CreateBusinessAttributeEvent,
                         name,
                     });
-                    message.success({
-                        content: t('businessAttribute.createSuccess', {
+                    toast.success(
+                        t('businessAttribute.createSuccess', {
                             entityName: entityRegistry.getEntityName(EntityType.BusinessAttribute),
                         }),
-                        duration: 2,
-                    });
+                        { duration: 2 },
+                    );
                     if (onCreateBusinessAttribute) {
                         onCreateBusinessAttribute();
                     }
                 }, 2000);
             })
             .catch((e) => {
-                message.destroy();
-                message.error({
-                    content: t('businessAttribute.createError', { error: e.message || '' }),
-                    duration: 3,
-                });
+                toast.destroy();
+                toast.error(t('businessAttribute.createError', { error: e.message || '' }), { duration: 3 });
             });
         onModalClose();
         setDocumentation('');
@@ -135,25 +153,22 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                 title={t('businessAttribute.createModalTitle')}
                 open={open}
                 onCancel={onModalClose}
-                footer={
-                    <>
-                        <Button
-                            onClick={onModalClose}
-                            type="text"
-                            data-testid="cancel-create-business-attribute-button"
-                        >
-                            {tc('cancel')}
-                        </Button>
-                        <Button
-                            id="createBusinessAttributeButton"
-                            onClick={onCreateNewBusinessAttribute}
-                            disabled={createButtonEnabled}
-                            data-testid="create-business-attribute-button"
-                        >
-                            {tc('create')}
-                        </Button>
-                    </>
-                }
+                buttons={[
+                    {
+                        text: tc('cancel'),
+                        variant: 'text',
+                        onClick: onModalClose,
+                        buttonDataTestId: 'cancel-create-business-attribute-button',
+                    },
+                    {
+                        text: tc('create'),
+                        variant: 'filled',
+                        id: 'createBusinessAttributeButton',
+                        onClick: onCreateNewBusinessAttribute,
+                        disabled: createButtonEnabled,
+                        buttonDataTestId: 'create-business-attribute-button',
+                    },
+                ]}
             >
                 <Form
                     form={form}
@@ -163,8 +178,14 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                         setCreateButtonEnabled(form.getFieldsError().some((field) => field.errors.length > 0))
                     }
                 >
-                    <Form.Item label={<Typography.Text strong>{tl('name')}</Typography.Text>}>
-                        <Form.Item
+                    <Form.Item
+                        label={
+                            <Text type="span" weight="semiBold">
+                                {tl('name')}
+                            </Text>
+                        }
+                    >
+                        <StyledItem
                             name="name"
                             rules={[
                                 {
@@ -174,16 +195,22 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                                 { whitespace: true },
                                 { min: 1, max: 100 },
                             ]}
-                            hasFeedback
+                            trigger="setValue"
                         >
                             <Input
                                 placeholder={t('businessAttribute.namePlaceholder')}
-                                data-testid="create-business-attribute-name"
+                                inputTestId="create-business-attribute-name"
                             />
-                        </Form.Item>
+                        </StyledItem>
                     </Form.Item>
                     <DataTypeSelectContainer>
-                        <Form.Item label={<Typography.Text strong>{t('businessAttribute.dataType')}</Typography.Text>}>
+                        <Form.Item
+                            label={
+                                <Text type="span" weight="semiBold">
+                                    {t('businessAttribute.dataType')}
+                                </Text>
+                            }
+                        >
                             <Form.Item
                                 rules={[
                                     {
@@ -192,36 +219,32 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                                     },
                                 ]}
                                 name="dataType"
-                                data-testid="select-data-type"
                                 noStyle
                             >
-                                <DataTypeSelect placeholder={t('businessAttribute.dataTypePlaceholder')}>
-                                    {DATA_TYPES.map((dataType: SchemaFieldDataType) => (
-                                        <Select.Option key={dataType} value={dataType}>
-                                            {dataType}
-                                        </Select.Option>
-                                    ))}
-                                </DataTypeSelect>
+                                <DataTypeSelect placeholder={t('businessAttribute.dataTypePlaceholder')} />
                             </Form.Item>
                         </Form.Item>
                     </DataTypeSelectContainer>
                     <StyledItem
                         label={
-                            <Typography.Text strong>
+                            <Text type="span" weight="semiBold">
                                 <Trans
                                     t={t}
                                     i18nKey="businessAttribute.documentationOptionalLabel"
                                     components={{ optional: <OptionalWrapper /> }}
                                 />
-                            </Typography.Text>
+                            </Text>
                         }
                     >
-                        <StyledButton type="link" onClick={() => setIsDocumentationModalVisible(true)}>
-                            <PencilSimple />
+                        <Button
+                            variant="link"
+                            icon={{ icon: PencilSimple }}
+                            onClick={() => setIsDocumentationModalVisible(true)}
+                        >
                             {documentation
                                 ? t('businessAttribute.editDocumentation')
                                 : t('businessAttribute.addDocumentation')}
-                        </StyledButton>
+                        </Button>
                         {isDocumentationModalVisible && (
                             <DescriptionModal
                                 title={t('businessAttribute.addDocumentation')}
@@ -231,46 +254,44 @@ export default function CreateBusinessAttributeModal({ open, onClose, onCreateBu
                             />
                         )}
                     </StyledItem>
-                    <Collapse ghost>
-                        <Collapse.Panel
-                            header={
-                                <Text type="span" color="textSecondary">
-                                    {t('businessAttribute.advancedSection')}
+                    <CollapsiblePanel
+                        header={
+                            <Text type="span" color="textSecondary">
+                                {t('businessAttribute.advancedSection')}
+                            </Text>
+                        }
+                    >
+                        <Form.Item
+                            label={
+                                <Text type="span" weight="semiBold">
+                                    {t('businessAttribute.entityIdLabel', {
+                                        entityName: entityRegistry.getEntityName(EntityType.BusinessAttribute),
+                                    })}
                                 </Text>
                             }
-                            key="1"
                         >
-                            <Form.Item
-                                label={
-                                    <Typography.Text strong>
-                                        {t('businessAttribute.entityIdLabel', {
-                                            entityName: entityRegistry.getEntityName(EntityType.BusinessAttribute),
-                                        })}
-                                    </Typography.Text>
-                                }
+                            <HelpText>{t('businessAttribute.customIdHelp')}</HelpText>
+                            <StyledItem
+                                name="id"
+                                rules={[
+                                    {
+                                        validator(_, value) {
+                                            if (value && validateCustomUrnId(value)) {
+                                                return Promise.resolve();
+                                            }
+                                            return Promise.reject(new Error(t('businessAttribute.invalidIdError')));
+                                        },
+                                    },
+                                ]}
+                                trigger="setValue"
                             >
-                                <Typography.Paragraph>{t('businessAttribute.customIdHelp')}</Typography.Paragraph>
-                                <Form.Item
-                                    name="id"
-                                    rules={[
-                                        () => ({
-                                            validator(_, value) {
-                                                if (value && validateCustomUrnId(value)) {
-                                                    return Promise.resolve();
-                                                }
-                                                return Promise.reject(new Error(t('businessAttribute.invalidIdError')));
-                                            },
-                                        }),
-                                    ]}
-                                >
-                                    <Input
-                                        placeholder={t('businessAttribute.customIdPlaceholder')}
-                                        onChange={(event) => setStagedId(event.target.value)}
-                                    />
-                                </Form.Item>
-                            </Form.Item>
-                        </Collapse.Panel>
-                    </Collapse>
+                                <Input
+                                    placeholder={t('businessAttribute.customIdPlaceholder')}
+                                    setValue={setStagedId}
+                                />
+                            </StyledItem>
+                        </Form.Item>
+                    </CollapsiblePanel>
                 </Form>
             </Modal>
         </>

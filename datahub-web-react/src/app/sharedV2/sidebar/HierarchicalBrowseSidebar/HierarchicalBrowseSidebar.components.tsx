@@ -1,4 +1,4 @@
-import { Button } from '@components';
+import { Button, Text } from '@components';
 import { Link } from 'react-router-dom';
 import styled, { css } from 'styled-components';
 
@@ -27,13 +27,7 @@ const scrollbar = css`
     scrollbar-color: ${(props) => `${props.theme.colors.scrollbarThumb} ${props.theme.colors.scrollbarTrack}`};
 `;
 
-export const SidebarCreateButton = styled(Button)`
-    padding: 2px;
-    svg {
-        width: 20px;
-        height: 20px;
-    }
-`;
+export const SidebarCreateButton = Button;
 
 export const SearchSlot = styled.div`
     display: flex;
@@ -140,10 +134,7 @@ export const HeaderControls = styled.div<{ $isCollapsed: boolean }>`
     gap: 8px;
 `;
 
-export const SidebarTitle = styled.div`
-    font-size: 16px;
-    font-weight: bold;
-    color: ${(props) => props.theme.colors.text};
+export const SidebarTitle = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'bold', color: 'text' })`
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

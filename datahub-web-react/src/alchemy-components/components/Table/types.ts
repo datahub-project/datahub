@@ -18,7 +18,11 @@ export interface Column<T> {
     cellWrapper?: (content: React.ReactNode, record: T) => React.ReactNode;
     /** Pins the column to the left edge while the table scrolls horizontally. Use on leading columns. */
     fixed?: 'left';
+    /** Truncates the cell content to one line; plain-text content shows a tooltip when truncated. */
+    ellipsis?: boolean;
 }
+
+export type RowHTMLProps = React.HTMLAttributes<HTMLTableRowElement> & { [dataAttribute: `data-${string}`]: string };
 
 export interface TableProps<T> extends TableHTMLAttributes<HTMLTableElement> {
     columns: Column<T>[];
@@ -51,6 +55,16 @@ export interface TableProps<T> extends TableHTMLAttributes<HTMLTableElement> {
     /** Controlled sort. Pass together with `onSortChange`. */
     sortState?: TableSortState;
     onSortChange?: (sortState: TableSortState) => void;
+    /** Uncontrolled: key of the column to sort by on first render. */
+    defaultSortColumn?: string;
+    /** Uncontrolled: sort order applied to `defaultSortColumn` on first render. Defaults to ascending. */
+    defaultSortOrder?: SortingState;
+    /** Rendered in place of the rows when `data` is empty. */
+    emptyState?: React.ReactNode;
+    /** Extra attributes (id, data-*, etc.) for each body row. */
+    rowProps?: (record: T, index: number) => RowHTMLProps;
+    /** Table width when it should scroll horizontally (e.g. 'max-content' or '1200px'). */
+    scrollX?: string;
     /** Renders only the rows in view. Rows must have a fixed height. Needs `isScrollable` and a bounded height. */
     virtualization?: TableVirtualizationProps;
     /**

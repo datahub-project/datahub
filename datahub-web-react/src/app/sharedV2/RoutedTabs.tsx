@@ -1,24 +1,22 @@
-import { Tabs } from 'antd';
-import { TabsProps } from 'antd/lib/tabs';
+import { Tabs } from '@components';
 import * as React from 'react';
 import { Redirect, useHistory } from 'react-router';
-import { Route, Switch, useLocation, useRouteMatch } from 'react-router-dom';
+import { useLocation, useRouteMatch } from 'react-router-dom';
 import styled from 'styled-components';
 
-import { ErrorBoundary } from '@app/sharedV2/ErrorHandling/ErrorBoundary';
-
-interface Props extends TabsProps {
+interface Props {
     defaultPath: string;
     tabs: Array<{
-        name: string | React.ReactNode;
+        name: string;
         path: string;
         content: React.ReactNode;
         display?: {
             enabled: () => boolean;
         };
-        customTitle?: React.ReactElement;
     }>;
     onTabChange?: (selectedTab: string) => void;
+    /** Passed through to the alchemy Tabs `styleOptions` (the container always fills its parent). */
+    styleOptions?: React.ComponentProps<typeof Tabs>['styleOptions'];
 }
 
 const RoutedTabsStyle = styled.div`
@@ -29,7 +27,8 @@ const RoutedTabsStyle = styled.div`
 `;
 
 const RouteContainer = styled.div`
-    flex: 1;
+    height: 100%;
+    width: 100%;
     overflow: auto;
 `;
 
@@ -37,8 +36,8 @@ const RouteContainer = styled.div`
  * A tab view where each tab is associated with a route mounted on top of the current path.
  * This permits direct navigation to a particular tab via URL.
  */
-export const RoutedTabs = ({ defaultPath, tabs, onTabChange, ...props }: Props) => {
-    const { path, url } = useRouteMatch();
+export const RoutedTabs = ({ defaultPath, tabs, onTabChange, styleOptions }: Props) => {
+    const { isExact, url } = useRouteMatch();
     const { pathname } = useLocation();
     const history = useHistory();
     const subRoutes = tabs.map((tab) => tab.path.replace('/', ''));
@@ -46,43 +45,30 @@ export const RoutedTabs = ({ defaultPath, tabs, onTabChange, ...props }: Props) 
     const splitPathName = trimmedPathName.split('/');
     const providedPath = splitPathName[splitPathName.length - 1];
     const activePath = subRoutes.includes(providedPath) ? providedPath : defaultPath.replace('/', '');
+
+    if (isExact) {
+        return <Redirect to={`${pathname}${pathname.endsWith('/') ? '' : '/'}${defaultPath}`} />;
+    }
+
     return (
         <RoutedTabsStyle>
             <Tabs
-                defaultActiveKey={activePath}
-                activeKey={activePath}
-                size="large"
-                onTabClick={(tab: string) => onTabChange && onTabChange(tab)}
+                tabs={tabs.map((tab) => {
+                    const key = tab.path.replace('/', '');
+                    return {
+                        name: tab.name,
+                        key,
+                        disabled: !tab.display?.enabled(),
+                        dataTestId: `tab-${key.toLowerCase()}`,
+                        component: <RouteContainer>{tab.content}</RouteContainer>,
+                    };
+                })}
+                selectedTab={activePath}
+                onTabClick={(tab: string) => onTabChange?.(tab)}
                 onChange={(newPath) => history.replace(`${url}/${newPath}`)}
-                items={tabs.map((tab) => ({
-                    key: tab.path.replace('/', ''),
-                    // rc-tabs doesn't forward data-* from items, so the antd 4 TabPane test id goes on the label
-                    label: (
-                        <span data-testid={`tab-${tab.path.replace('/', '').toLowerCase()}`}>
-                            {tab.customTitle ? tab.customTitle : tab.name}
-                        </span>
-                    ),
-                    disabled: !tab.display?.enabled(),
-                }))}
-                {...props}
+                styleOptions={{ ...styleOptions, containerHeight: 'full' }}
+                destroyInactiveTabPane
             />
-            <Switch>
-                <Route exact path={path}>
-                    <Redirect to={`${pathname}${pathname.endsWith('/') ? '' : '/'}${defaultPath}`} />
-                </Route>
-                <ErrorBoundary resetKeys={[activePath]} variant="tab">
-                    <RouteContainer>
-                        {tabs.map((tab) => (
-                            <Route
-                                exact
-                                path={`${path}/${tab.path.replace('/', '')}`}
-                                render={() => tab.content}
-                                key={tab.path}
-                            />
-                        ))}
-                    </RouteContainer>
-                </ErrorBoundary>
-            </Switch>
         </RoutedTabsStyle>
     );
 };

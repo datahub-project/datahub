@@ -1,10 +1,11 @@
+import { CellHoverWrapper, Table, Text } from '@components';
 import { CheckSquare } from '@phosphor-icons/react/dist/csr/CheckSquare';
-import { Table, Typography } from 'antd';
-import { AlignType } from 'rc-table/lib/interface';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import styled from 'styled-components';
+
+import type { Column } from '@components/components/Table/types';
 
 import SchemaDescriptionField from '@app/entityV2/dataset/profile/schema/components/SchemaDescriptionField';
 import MlFeatureDataTypeIcon from '@app/entityV2/mlFeatureTable/profile/features/MlFeatureDataTypeIcon';
@@ -19,6 +20,14 @@ const FeaturesContainer = styled.div`
     margin-bottom: 100px;
 `;
 
+// alchemy table cells don't wrap by default; descriptions and tags should.
+const WrappingCell = styled.div`
+    white-space: normal;
+    word-break: break-word;
+`;
+
+type FeatureRow = MlFeature | MlPrimaryKey;
+
 type Props = {
     features: Array<MlFeature | MlPrimaryKey>;
 };
@@ -30,15 +39,14 @@ export default function TableOfMlFeatures({ features }: Props) {
     const { t } = useTranslation('entity.types');
     const { t: tl } = useTranslation('common.labels');
 
-    const defaultColumns = [
+    const defaultColumns: Column<FeatureRow>[] = [
         {
             title: tl('type'),
-            dataIndex: 'dataType',
             key: 'dataType',
-            width: 100,
-            align: 'left' as AlignType,
-            render: (dataType: MlFeatureDataType) => {
-                return <MlFeatureDataTypeIcon dataType={dataType} />;
+            width: '100px',
+            alignment: 'left',
+            render: (feature) => {
+                return <MlFeatureDataTypeIcon dataType={feature.dataType as MlFeatureDataType} />;
             },
         },
     ];
@@ -46,102 +54,105 @@ export default function TableOfMlFeatures({ features }: Props) {
     const [tagHoveredIndex, setTagHoveredIndex] = useState<string | undefined>(undefined);
     const [expandedRows, setExpandedRows] = useState({});
 
-    const onTagTermCell = (record: any, rowIndex: number | undefined) => ({
-        onMouseEnter: () => {
-            setTagHoveredIndex(`${record.urn}-${rowIndex}`);
-        },
-        onMouseLeave: () => {
-            setTagHoveredIndex(undefined);
-        },
-    });
+    // Row index isn't passed to cellWrapper, so the hover key is the urn alone (urns are unique per row).
+    const onTagTermCell = (content: React.ReactNode, record: FeatureRow) => (
+        <CellHoverWrapper
+            onMouseEnter={() => {
+                setTagHoveredIndex(record.urn);
+            }}
+            onMouseLeave={() => {
+                setTagHoveredIndex(undefined);
+            }}
+        >
+            <WrappingCell>{content}</WrappingCell>
+        </CellHoverWrapper>
+    );
 
-    const nameColumn = {
+    const nameColumn: Column<FeatureRow> = {
         title: tl('name'),
-        dataIndex: 'name',
         key: 'name',
-        width: 100,
-        render: (name: string, feature: MlFeature | MlPrimaryKey) => (
+        width: '100px',
+        render: (feature) => (
             <Link to={entityRegistry.getEntityUrl(feature.type, feature.urn)}>
-                <Typography.Text strong>{name}</Typography.Text>
+                <Text type="span" weight="semiBold" color="text">
+                    {feature.name}
+                </Text>
             </Link>
         ),
     };
 
-    const descriptionColumn = {
+    const descriptionColumn: Column<FeatureRow> = {
         title: tl('description'),
-        dataIndex: 'description',
         key: 'description',
-        render: (_, feature: MlFeature | MlPrimaryKey, index: number) => (
-            <SchemaDescriptionField
-                onExpanded={(expanded) => {
-                    setExpandedRows((prev) => ({ ...prev, [index]: expanded }));
-                }}
-                expanded={!!expandedRows[index]}
-                description={feature?.editableProperties?.description || feature?.properties?.description || ''}
-                original={feature?.properties?.description}
-                isEdited={!!feature?.editableProperties?.description}
-                onUpdate={(updatedDescription) =>
-                    updateDescription({
-                        variables: {
-                            input: {
-                                description: updatedDescription,
-                                resourceUrn: feature.urn,
+        render: (feature, index) => (
+            <WrappingCell>
+                <SchemaDescriptionField
+                    onExpanded={(expanded) => {
+                        setExpandedRows((prev) => ({ ...prev, [index]: expanded }));
+                    }}
+                    expanded={!!expandedRows[index]}
+                    description={feature?.editableProperties?.description || feature?.properties?.description || ''}
+                    original={feature?.properties?.description}
+                    isEdited={!!feature?.editableProperties?.description}
+                    onUpdate={(updatedDescription) =>
+                        updateDescription({
+                            variables: {
+                                input: {
+                                    description: updatedDescription,
+                                    resourceUrn: feature.urn,
+                                },
                             },
-                        },
-                    }).then(refetch)
-                }
-            />
+                        }).then(refetch)
+                    }
+                />
+            </WrappingCell>
         ),
-        width: 300,
+        width: '300px',
     };
 
-    const tagColumn = {
-        width: 125,
+    const tagColumn: Column<FeatureRow> = {
+        width: '125px',
         title: tl('tags'),
-        dataIndex: 'tags',
         key: 'tags',
-        render: (_, feature: MlFeature | MlPrimaryKey, rowIndex: number) => (
+        render: (feature) => (
             <TagTermGroup
                 editableTags={feature.tags}
                 canRemove
                 buttonProps={{ size: 'small' }}
-                canAddTag={tagHoveredIndex === `${feature.urn}-${rowIndex}`}
+                canAddTag={tagHoveredIndex === feature.urn}
                 onOpenModal={() => setTagHoveredIndex(undefined)}
                 entityUrn={feature.urn}
                 entityType={feature.type}
                 refetch={refetch}
             />
         ),
-        onCell: onTagTermCell,
+        cellWrapper: onTagTermCell,
     };
 
-    const termColumn = {
-        width: 125,
+    const termColumn: Column<FeatureRow> = {
+        width: '125px',
         title: t('shared.termsColumn'),
-        dataIndex: 'glossaryTerms',
         key: 'glossaryTerms',
-        render: (_, feature: MlFeature | MlPrimaryKey, rowIndex: number) => (
+        render: (feature) => (
             <TagTermGroup
                 editableGlossaryTerms={feature.glossaryTerms}
                 canRemove
                 buttonProps={{ size: 'small' }}
-                canAddTerm={tagHoveredIndex === `${feature.urn}-${rowIndex}`}
+                canAddTerm={tagHoveredIndex === feature.urn}
                 onOpenModal={() => setTagHoveredIndex(undefined)}
                 entityUrn={feature.urn}
                 entityType={feature.type}
                 refetch={refetch}
             />
         ),
-        onCell: onTagTermCell,
+        cellWrapper: onTagTermCell,
     };
 
-    const primaryKeyColumn = {
+    const primaryKeyColumn: Column<FeatureRow> = {
         title: t('mlFeatureTable.primaryKeyColumn'),
-        dataIndex: 'primaryKey',
         key: 'primaryKey',
-        render: (_: any, record: MlFeature | MlPrimaryKey) =>
-            record.__typename === 'MLPrimaryKey' ? <CheckSquare /> : null,
-        width: 50,
+        render: (record) => (record.__typename === 'MLPrimaryKey' ? <CheckSquare /> : null),
+        width: '50px',
     };
 
     const allColumns = [...defaultColumns, nameColumn, descriptionColumn, tagColumn, termColumn, primaryKeyColumn];
@@ -149,15 +160,12 @@ export default function TableOfMlFeatures({ features }: Props) {
     return (
         <FeaturesContainer>
             {features && features.length > 0 && (
-                <Table
+                <Table<FeatureRow>
                     data-testid="mlmodel-features-table"
                     columns={allColumns}
-                    // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-                    // @ts-ignore
-                    dataSource={features}
+                    data={features}
                     rowKey={(record) => `${record.dataType}-${record.name}`}
-                    expandable={{ defaultExpandAllRows: true, expandRowByClick: true }}
-                    pagination={false}
+                    isScrollable
                 />
             )}
         </FeaturesContainer>

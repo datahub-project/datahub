@@ -42,10 +42,6 @@ const Content = styled.div`
     flex: 1;
     flex-direction: column;
     overflow: hidden;
-
-    &&& .ant-tabs-nav {
-        margin-bottom: 0;
-    }
 `;
 
 enum TabType {
@@ -107,7 +103,11 @@ export const ManagePermissions = () => {
                 )}
             </PageHeaderContainer>
             <Content>
-                <AlchemyRoutedTabs defaultPath={defaultTabPath} tabs={getTabs()} />
+                <AlchemyRoutedTabs
+                    defaultPath={defaultTabPath}
+                    tabs={getTabs()}
+                    styleOptions={{ navMarginBottom: 0 }}
+                />
             </Content>
         </PageContainer>
     );

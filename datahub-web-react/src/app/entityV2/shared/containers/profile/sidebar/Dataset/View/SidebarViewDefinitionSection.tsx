@@ -1,4 +1,4 @@
-import { Button } from '@components';
+import { Button, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -10,10 +10,7 @@ import { SidebarSection } from '@app/entityV2/shared/containers/profile/sidebar/
 
 import { GetDatasetQuery } from '@graphql/dataset.generated';
 
-const HeaderInfoBody = styled.span`
-    font-size: 16px;
-    color: ${(props) => props.theme.colors.text};
-`;
+const HeaderInfoBody = styled(Text).attrs({ type: 'span', size: 'lg', color: 'text' })``;
 
 const InfoRow = styled.div`
     padding-top: 8px;

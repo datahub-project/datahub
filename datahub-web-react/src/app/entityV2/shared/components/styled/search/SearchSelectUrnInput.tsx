@@ -1,5 +1,5 @@
+import { Skeleton, Text } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
-import { Skeleton } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -45,12 +45,9 @@ const CurrentSection = styled.div`
     flex-direction: column;
 `;
 
-const SectionHeader = styled.div`
+const SectionHeader = styled(Text).attrs({ type: 'div', size: 'lg', weight: 'medium', color: 'textTertiary' })`
     padding-left: 20px;
     margin-top: 10px;
-    font-size: 16px;
-    font-weight: 500;
-    color: ${(props) => props.theme.colors.textTertiary};
 `;
 
 const ScrollableContent = styled.div`
@@ -150,7 +147,7 @@ export function SearchSelectUrnInput({
                                 {hydratedEntityMap[entity.urn] ? (
                                     <EntityLink entity={hydratedEntityMap[entity.urn]} />
                                 ) : (
-                                    <Skeleton.Input active />
+                                    <Skeleton.Input />
                                 )}
                                 <IconWrapper>
                                     <Icon icon={X} onClick={() => removeEntity(entity)} />

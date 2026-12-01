@@ -1,12 +1,11 @@
-import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
+import { EmptyState, Loader } from '@components';
 import { FloatingWrapper, useRemirrorContext } from '@remirror/react';
-import { Empty, Spin } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useDebounce } from 'react-use';
 import { Positioner, selectionPositioner } from 'remirror/extensions';
-import styled, { keyframes } from 'styled-components';
+import styled from 'styled-components';
 
 import { useDataHubMentions } from '@components/components/Editor/extensions/mentions/useDataHubMentions';
 import { calculateMentionsPlacement } from '@components/components/Editor/extensions/mentions/utils';
@@ -24,11 +23,11 @@ const DropdownWrapper = styled.div`
     border-radius: 12px;
     box-shadow: ${(props) => props.theme.colors.shadowMd};
     overflow: hidden;
+`;
 
-    .ant-spin-container {
-        max-height: 300px;
-        overflow-y: auto;
-    }
+const ScrollArea = styled.div`
+    max-height: 300px;
+    overflow-y: auto;
 `;
 
 /** Fixed-position wrapper for portal rendering. Only handles positioning, not visuals. */
@@ -39,21 +38,6 @@ const PortalPositioner = styled.div<{ $bottom: string; $left: number }>`
     width: min(400px, calc(100vw - 32px));
     max-width: calc(100vw - ${(props) => props.$left}px - 16px);
     z-index: 10000;
-`;
-
-const StyledEmpty = styled(Empty)`
-    margin: 16px;
-    color: ${(props) => props.theme.colors.textTertiary};
-`;
-
-const spin = keyframes`
-    from { transform: rotate(0deg); }
-    to { transform: rotate(360deg); }
-`;
-
-const LoadingSpinner = styled(CircleNotch)`
-    animation: ${spin} 1s linear infinite;
-    color: ${({ theme }) => theme.colors.iconBrand};
 `;
 
 interface MentionsComponentProps {
@@ -117,15 +101,13 @@ export const MentionsComponent = ({ renderOutsideEditor = false }: MentionsCompo
         },
     }));
 
-    const dropdownContent = (
-        <Spin spinning={loading} delay={100} indicator={<LoadingSpinner />}>
-            {suggestions?.length > 0 ? (
-                <MentionsDropdown suggestions={suggestions} />
-            ) : (
-                <StyledEmpty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tc('noResults')} />
-            )}
-        </Spin>
-    );
+    const renderResults = () => {
+        if (loading && !suggestions?.length) return <Loader size="sm" padding={16} />;
+        if (suggestions?.length > 0) return <MentionsDropdown suggestions={suggestions} />;
+        return <EmptyState size="sm" title={tc('noResults')} />;
+    };
+
+    const dropdownContent = <ScrollArea>{renderResults()}</ScrollArea>;
 
     // When renderOutsideEditor is true, use portal to document.body with fixed positioning
     // This escapes all overflow containers and positions above the editor

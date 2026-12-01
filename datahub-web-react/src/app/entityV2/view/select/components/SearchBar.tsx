@@ -1,59 +1,16 @@
-import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
-import { Input } from 'antd';
+import { SearchBar as AlchemySearchBar, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { useShowNavBarRedesign } from '@app/useShowNavBarRedesign';
 
-const StyledInput = styled(Input)<{ $isShowNavBarRedesign?: boolean; $minWidth?: string; $fullWidth?: boolean }>`
+const StyledInput = styled(AlchemySearchBar)<{
+    $isShowNavBarRedesign?: boolean;
+    $minWidth?: string;
+}>`
     ${(props) => !props.$isShowNavBarRedesign && 'max-width: 330px;'}
-    background-color: ${(props) =>
-        props.$isShowNavBarRedesign ? props.theme.colors.bg : props.theme.colors.bgSurfaceDarker};
-    border-radius: ${(props) => (props.$isShowNavBarRedesign ? '8px' : '7px')};
-
-    ${(props) => !props.$isShowNavBarRedesign && 'border: unset;'}
-
     ${(props) => props.$isShowNavBarRedesign && props.$minWidth && `min-width: ${props.$minWidth};`}
-    ${(props) =>
-        props.$isShowNavBarRedesign &&
-        `
-        ${props.$fullWidth && 'width: 100%;'}
-        height: 40px;
-        /* antd 5 makes the inner input inherit its size from this wrapper */
-        font-size: 14px;
-        border: 1px solid;
-        border-color: ${props.theme.colors.border};
-        box-shadow: ${props.theme.colors.shadowXs};
-
-        &&:hover {
-            border-color: ${props.theme.colors.borderBrand};
-        }
-
-        &.ant-input-affix-wrapper-focused {
-            border-color: ${props.theme.colors.borderBrand};
-        }
-        
-        & .ant-input::placeholder {
-            color: ${props.theme.colors.textPlaceholder};
-        }
-
-        & .ant-input-prefix {
-            margin-right: 8px;
-            svg {
-                color: ${props.theme.colors.icon}
-            }
-        }
-    `}
-
-    & .ant-input {
-        background-color: transparent;
-        ${(props) => !props.$isShowNavBarRedesign && `color: ${props.theme.colors.textTertiary};`}
-    }
-`;
-
-const SearchOutlinedStyle = styled(MagnifyingGlass).attrs({ size: 14 })`
-    color: ${(props) => props.theme.colors.icon};
 `;
 
 const Wrapper = styled.div<{ $isShowNavBarRedesign?: boolean; $fullWidth?: boolean }>`
@@ -64,10 +21,6 @@ const Wrapper = styled.div<{ $isShowNavBarRedesign?: boolean; $fullWidth?: boole
         gap: 1rem;
         align-items: center;
         .manage {
-            color: ${(props) =>
-                props.$isShowNavBarRedesign ? props.theme.colors.textSecondary : props.theme.colors.iconBrand};
-            font-size: 12px;
-            font-weight: 700;
             cursor: pointer;
             white-space: nowrap;
         }
@@ -95,17 +48,24 @@ export default function SearchBar({ onClickManageViews, onChangeSearch, minWidth
                             ? t('viewSelect.searchPlaceholder')
                             : t('viewSelect.searchPlaceholderLegacy')
                     }
-                    onChange={onChangeSearch}
+                    onChange={(_, event) => onChangeSearch(event)}
+                    height={isShowNavBarRedesign ? '40px' : '32px'}
                     allowClear
-                    prefix={isShowNavBarRedesign ? <MagnifyingGlass size={20} /> : <SearchOutlinedStyle />}
                     data-testid="search-overlay-input"
                     $isShowNavBarRedesign={isShowNavBarRedesign}
-                    $fullWidth={fullWidth}
                     $minWidth={minWidth}
                 />
-                <div className="manage" onClick={() => onClickManageViews()} role="none">
+                <Text
+                    className="manage"
+                    type="div"
+                    size="sm"
+                    weight="bold"
+                    color={isShowNavBarRedesign ? 'textSecondary' : 'textBrand'}
+                    onClick={() => onClickManageViews()}
+                    role="none"
+                >
                     {t('viewSelect.manageAll')}
-                </div>
+                </Text>
             </div>
         </Wrapper>
     );

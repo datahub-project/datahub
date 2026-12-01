@@ -1,4 +1,4 @@
-import { Button, Carousel, LoadedImage, Modal } from '@components';
+import { Button, Carousel, Link, LoadedImage, Modal } from '@components';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { unstable_batchedUpdates } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -13,7 +13,6 @@ import {
     SlideContainer,
     SlideDescription,
     SlideTitle,
-    StyledDocsLink,
     TourSlides,
     VideoContainer,
     VideoSlide,
@@ -366,16 +365,14 @@ export const WelcomeToDataHubModal = () => {
                     dotDuration={SLIDE_DURATION_MS}
                     leftComponent={
                         currentSlide === TOTAL_CAROUSEL_SLIDES - 1 ? (
-                            <StyledDocsLink
+                            <Link
                                 href={DATAHUB_DOCS_URL}
-                                target="_blank"
-                                rel="noopener noreferrer"
                                 onClick={() => {
                                     trackExternalLinkClick(DATAHUB_DOCS_URL);
                                 }}
                             >
                                 {t('welcome.docsLink')}
-                            </StyledDocsLink>
+                            </Link>
                         ) : undefined
                     }
                     rightComponent={

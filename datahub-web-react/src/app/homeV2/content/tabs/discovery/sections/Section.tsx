@@ -1,4 +1,4 @@
-import { Tooltip } from '@components';
+import { Button, Heading, Tooltip } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
@@ -8,12 +8,8 @@ const Header = styled.div`
     align-items: center;
 `;
 
-const Title = styled.div`
-    color: ${(props) => props.theme.colors.text};
-    margin: 0px;
-    font-size: 18px;
-    font-weight: 600;
-    margin-bottom: 8px;
+const Title = styled(Heading)`
+    margin: 0 0 8px 0;
 `;
 
 const Content = styled.div`
@@ -24,17 +20,6 @@ const Content = styled.div`
             display: flex;
         }
     }
-`;
-
-const Action = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-size: 12px;
-    font-weight: 700;
-    :hover {
-        cursor: pointer;
-        text-decoration: underline;
-    }
-    white-space: nowrap;
 `;
 
 type Props = {
@@ -50,9 +35,15 @@ export const Section = ({ title, tip, actionText, onClickAction, children }: Pro
         <>
             <Header>
                 <Tooltip title={tip}>
-                    <Title>{title}</Title>
+                    <Title type="h3" size="xl" weight="semiBold">
+                        {title}
+                    </Title>
                 </Tooltip>
-                {actionText && <Action onClick={onClickAction}>{actionText}</Action>}
+                {actionText && (
+                    <Button variant="link" color="gray" size="sm" onClick={onClickAction}>
+                        {actionText}
+                    </Button>
+                )}
             </Header>
             <Content>{children}</Content>
         </>

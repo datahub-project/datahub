@@ -23,22 +23,10 @@ import { CorpUser, EntityType } from '@types';
  * Styled Components
  */
 const AddMember = styled(Button)`
-    padding: 13px 13px 30px 30px;
-    cursor: pointer;
+    margin: 13px 13px 30px 30px;
 `;
 
-const AddMemberText = styled(Text)`
-    font-family: Mulish;
-    font-style: normal;
-    font-weight: 500;
-    font-size: 12px;
-    line-height: 20px;
-`;
-
-const MemberNameSection = styled.div`
-    font-size: 20px;
-    line-height: 28px;
-    color: ${(props) => props.theme.colors.text};
+const MemberNameSection = styled(Text).attrs({ type: 'div', size: '2xl', color: 'text', lineHeight: 'lg' })`
     display: flex;
     align-items: center;
     justify-content: start;
@@ -70,11 +58,8 @@ const MemberEditIcon = styled.div`
     float: right;
 `;
 
-const Name = styled.span`
-    font-weight: bold;
-    font-size: 14px;
+const Name = styled(Text).attrs({ type: 'span', size: 'md', weight: 'bold', color: 'text' })`
     line-height: 22px;
-    color: ${(props) => props.theme.colors.text};
     margin-left: 8px;
 `;
 
@@ -191,12 +176,13 @@ export default function GroupMembers({ urn, pageSize, isExternalGroup, externalG
                     <div style={{ display: 'inline-block', cursor: isExternalGroup ? 'not-allowed' : 'auto' }}>
                         <AddMember
                             variant="text"
+                            size="sm"
                             icon={{ icon: UserPlus }}
                             disabled={isExternalGroup}
                             onClick={onClickEditMembers}
                             data-testid="add-group-member-button"
                         >
-                            <AddMemberText>{t('group.addMember')}</AddMemberText>
+                            {t('group.addMember')}
                         </AddMember>
                     </div>
                 </Tooltip>

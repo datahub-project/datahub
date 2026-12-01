@@ -36,13 +36,6 @@ const SummaryMessage = styled.div`
     margin-left: 20px;
 `;
 
-const SummaryTitle = styled(Heading)`
-    && {
-        padding-bottom: 0px;
-        margin-bottom: 0px;
-    }
-`;
-
 const Actions = styled.div`
     margin: 12px;
     margin-right: 20px;
@@ -50,7 +43,6 @@ const Actions = styled.div`
 
 const CreateButton = styled(Button)`
     margin-right: 12px;
-    letter-spacing: 2px;
 `;
 
 type Props = {
@@ -79,7 +71,7 @@ export const DataContractSummary = ({
                 <SummaryDescription>
                     {summaryIcon}
                     <SummaryMessage>
-                        <SummaryTitle type="h5">{summaryTitle}</SummaryTitle>
+                        <Heading type="h5">{summaryTitle}</Heading>
                         <Text type="span" color="textSecondary">
                             {summaryMessage}
                         </Text>

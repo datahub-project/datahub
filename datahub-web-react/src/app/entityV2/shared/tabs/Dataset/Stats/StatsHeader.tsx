@@ -1,9 +1,9 @@
+import { Button, Text } from '@components';
 import { ChartLine } from '@phosphor-icons/react/dist/csr/ChartLine';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
-import { Button, Typography } from 'antd';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
-import styled, { useTheme } from 'styled-components';
+import styled from 'styled-components';
 
 import TabToolbar from '@app/entityV2/shared/components/styled/TabToolbar';
 import LookbackWindowSelect from '@app/entityV2/shared/tabs/Dataset/Stats/historical/LookbackWindowSelect';
@@ -17,14 +17,6 @@ const StatsHeaderContainer = styled.div`
     margin: 0;
 `;
 
-const ReportedAtLabel = styled.div`
-    padding: 0;
-    margin: 0;
-    display: flex;
-    align-items: center;
-    color: ${(props) => props.theme.colors.textTertiary};
-`;
-
 type Props = {
     viewType: ViewType;
     setViewType: (type: ViewType) => void;
@@ -35,23 +27,25 @@ type Props = {
 
 export default function StatsHeader({ viewType, setViewType, reportedAt, lookbackWindow, setLookbackWindow }: Props) {
     const { t } = useTranslation('entity.profile.stats');
-    const theme = useTheme();
-    const latestButtonColor = viewType === ViewType.LATEST ? theme.colors.textInformation : theme.colors.textSecondary;
     const latestButton = (
-        <Button type="text" onClick={() => setViewType(ViewType.LATEST)}>
-            <ChartLine style={{ color: latestButtonColor }} />
-            <Typography.Text style={{ color: latestButtonColor }}>{t('statsHeader.latestButton')}</Typography.Text>
+        <Button
+            variant="text"
+            color={viewType === ViewType.LATEST ? 'blue' : 'gray'}
+            icon={{ icon: ChartLine }}
+            onClick={() => setViewType(ViewType.LATEST)}
+        >
+            {t('statsHeader.latestButton')}
         </Button>
     );
 
-    const historicalButtonColor =
-        viewType === ViewType.HISTORICAL ? theme.colors.textInformation : theme.colors.textSecondary;
     const historicalButton = (
-        <Button type="text" onClick={() => setViewType(ViewType.HISTORICAL)}>
-            <Clock style={{ color: historicalButtonColor }} />
-            <Typography.Text style={{ color: historicalButtonColor }}>
-                {t('statsHeader.historicalButton')}
-            </Typography.Text>
+        <Button
+            variant="text"
+            color={viewType === ViewType.HISTORICAL ? 'blue' : 'gray'}
+            icon={{ icon: Clock }}
+            onClick={() => setViewType(ViewType.HISTORICAL)}
+        >
+            {t('statsHeader.historicalButton')}
         </Button>
     );
 
@@ -59,7 +53,7 @@ export default function StatsHeader({ viewType, setViewType, reportedAt, lookbac
         viewType === ViewType.HISTORICAL ? (
             <LookbackWindowSelect lookbackWindow={lookbackWindow} setLookbackWindow={setLookbackWindow} />
         ) : (
-            <ReportedAtLabel>{reportedAt}</ReportedAtLabel>
+            <Text color="textTertiary">{reportedAt}</Text>
         );
 
     return (

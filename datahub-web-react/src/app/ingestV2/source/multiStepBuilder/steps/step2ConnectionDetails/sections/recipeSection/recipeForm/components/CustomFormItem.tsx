@@ -1,5 +1,5 @@
-import { Form, FormItemProps } from 'antd';
-import React from 'react';
+import { Form, FormInstance, FormItemProps, FormRule } from '@components';
+import React, { useMemo } from 'react';
 import styled from 'styled-components';
 
 import { FieldLabel } from '@app/sharedV2/forms/FieldLabel';
@@ -7,31 +7,23 @@ import { FieldLabel } from '@app/sharedV2/forms/FieldLabel';
 const StyledFormItem = styled(Form.Item)<{ $showError: boolean }>`
     margin-bottom: 0;
 
-    .ant-form-item-label > label {
-        &:before {
-            content: '' !important; // Remove default required mark
-            margin-right: 0 !important;
-        }
-
-        padding: 0;
-    }
-
-    .ant-form-item-explain-error {
+    [role='alert'] {
         color: ${(props) => props.theme.colors.textError}; // Color of error message
         display: none;
         ${({ $showError }) => !$showError && 'display: none;'}
     }
-
-    .ant-form-item-control {
-        margin-left: 1px; // Inputs from components library have 1px outline when focused so it prevents outline cutting off
-    }
 `;
 
-export interface CustomLabelFormItemProps extends Omit<FormItemProps, 'label'> {
+// Recipe field configs (shared with the legacy builder) may declare rules as functions of the form,
+// e.g. `({ getFieldValue }) => ({ validator })`, to validate against other fields.
+export type CustomFormRule = FormRule | ((form: FormInstance) => FormRule);
+
+export interface CustomLabelFormItemProps extends Omit<FormItemProps, 'label' | 'rules'> {
     label?: string;
     tooltip?: React.ReactNode;
     labelHelper?: React.ReactNode;
     showError?: boolean;
+    rules?: CustomFormRule[];
 }
 
 export const CustomLabelFormItem: React.FC<CustomLabelFormItemProps> = ({
@@ -40,8 +32,15 @@ export const CustomLabelFormItem: React.FC<CustomLabelFormItemProps> = ({
     required,
     labelHelper,
     showError = true,
+    rules,
     ...formItemProps
 }) => {
+    const form = Form.useFormInstance();
+    const resolvedRules = useMemo(
+        () => rules?.map((rule) => (typeof rule === 'function' ? rule(form) : rule)),
+        [rules, form],
+    );
+
     return (
         <StyledFormItem
             $showError={showError}
@@ -51,7 +50,38 @@ export const CustomLabelFormItem: React.FC<CustomLabelFormItemProps> = ({
                 ) : undefined
             }
             {...formItemProps}
-            required={required}
+            rules={resolvedRules}
+            // FieldLabel renders the required mark
+            required={false}
         />
     );
 };
+
+const ListErrorsItem = styled(Form.Item)`
+    margin-bottom: 0;
+
+    /* Only takes up space (e.g. a flex gap) while there is an error to show */
+    &:not(:has([role='alert'])) {
+        display: none;
+    }
+
+    [role='alert'] {
+        margin-top: 5px;
+    }
+`;
+
+interface FormListErrorsProps {
+    name: string;
+    rules?: CustomFormRule[] | null;
+}
+
+/** Validates a `Form.List` value as a whole with `rules` and shows the resulting errors. */
+export function FormListErrors({ name, rules }: FormListErrorsProps) {
+    const form = Form.useFormInstance();
+    const resolvedRules = useMemo(
+        () => rules?.map((rule) => (typeof rule === 'function' ? rule(form) : rule)),
+        [rules, form],
+    );
+    if (!resolvedRules?.length) return null;
+    return <ListErrorsItem name={name} rules={resolvedRules} validateOnChange={false} />;
+}

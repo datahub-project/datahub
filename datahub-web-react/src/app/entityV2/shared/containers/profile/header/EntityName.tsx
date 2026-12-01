@@ -1,12 +1,8 @@
-import { toast } from '@components';
-import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
-// antd `Typography.Text` is retained because its `editable` prop powers inline name editing,
-// which alchemy's Text does not currently support.
-import { Typography } from 'antd';
+import { EditableText, OverflowText, toast } from '@components';
 import React, { useContext, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import styled, { useTheme } from 'styled-components/macro';
+import styled, { css } from 'styled-components/macro';
 
 import { useDomainsContext } from '@app/domainV2/DomainsContext';
 import { useEntityData, useRefetch } from '@app/entityV2/shared/EntityContext';
@@ -24,34 +20,30 @@ import { useEmbeddedProfileLinkProps } from '@src/app/sharedV2/useEmbeddedProfil
 import { useUpdateNameMutation } from '@graphql/mutations.generated';
 import { DataHubPageModuleType, EntityType } from '@types';
 
-const EntityTitle = styled(Typography.Text)<{ $showEntityLink?: boolean }>`
+const titleStyles = css<{ $showEntityLink?: boolean }>`
     font-weight: 700;
     color: ${(p) => p.theme.colors.textBrand};
     line-height: normal;
+    min-width: 0;
+    max-width: 100%;
 
     ${(props) =>
         props.$showEntityLink &&
-        `
-    :hover {
-        color: ${(p) => p.theme.colors.textHover};
-    }
-    `}
-    &&& {
-        margin-bottom: 0;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
+        css`
+            :hover {
+                color: ${props.theme.colors.textHover};
+            }
+        `}
+`;
 
-    .ant-typography-edit {
-        font-size: 12px;
-        margin-left: 4px;
-        color: ${(p) => p.theme.colors.iconBrand};
+const EntityTitle = styled(OverflowText)<{ $showEntityLink?: boolean }>`
+    ${titleStyles}
+    white-space: nowrap;
+`;
 
-        & svg {
-            color: ${(p) => p.theme.colors.iconBrand};
-        }
-    }
+const EditableEntityTitle = styled(EditableText)<{ $showEntityLink?: boolean }>`
+    ${titleStyles}
+    white-space: nowrap;
 `;
 
 interface Props {
@@ -60,7 +52,6 @@ interface Props {
 
 function EntityName(props: Props) {
     const { t } = useTranslation('entity.shared.containers');
-    const theme = useTheme();
     const { isNameEditable } = props;
     const { isClosed: isSidebarClosed } = useContext(EntitySidebarContext);
     const refetch = useRefetch();
@@ -157,34 +148,22 @@ function EntityName(props: Props) {
     }, [isSidebarClosed, previousIsSidebarClosed]);
 
     const Title = isNameEditable ? (
-        <EntityTitle
+        <EditableEntityTitle
+            value={updatedName}
+            onChange={handleChangeName}
+            onStartEdit={handleStartEditing}
+            onCancel={() => setIsEditing(false)}
+            editing={isEditing || undefined}
             disabled={isMutatingName}
-            editable={{
-                editing: isEditing,
-                onChange: handleChangeName,
-                onStart: handleStartEditing,
-                icon: <PencilSimple size={14} weight="regular" />,
-            }}
+            ellipsis
             $showEntityLink={showEntityLink}
-            ellipsis={{
-                tooltip: { showArrow: false, overlayInnerStyle: { color: theme.colors.textSecondary } },
-            }}
             key={`${updatedName}-${key}`}
-            data-testid="entity-name-editable"
-        >
-            {updatedName}
-        </EntityTitle>
+            dataTestId="entity-name-editable"
+        />
     ) : (
-        <EntityTitle
-            $showEntityLink={showEntityLink}
-            ellipsis={{
-                tooltip: { showArrow: false, overlayInnerStyle: { color: theme.colors.textSecondary } },
-            }}
-            key={`${entityName}-${key}`}
-            data-testid="entity-name-display"
-        >
-            {entityName}
-        </EntityTitle>
+        <span data-testid="entity-name-display">
+            <EntityTitle text={entityName} $showEntityLink={showEntityLink} key={`${entityName}-${key}`} />
+        </span>
     );
 
     // have entity link open new tab if in the chrome extension

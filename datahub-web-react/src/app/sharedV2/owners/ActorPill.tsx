@@ -1,4 +1,4 @@
-import { Avatar, Icon } from '@components';
+import { Avatar, Icon, Text } from '@components';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import React from 'react';
 import { Link } from 'react-router-dom';
@@ -26,11 +26,13 @@ const ContentWrapper = styled.div<{ $isProposed?: boolean }>`
     }
 `;
 
-const NameText = styled.span`
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 600;
-    font-size: 12px;
-`;
+const NameText = styled(Text).attrs({
+    type: 'span',
+    size: 'sm',
+    weight: 'semiBold',
+    color: 'text',
+    lineHeight: 'normal',
+})``;
 
 const StyledIcon = styled(Icon)`
     margin-left: 4px;

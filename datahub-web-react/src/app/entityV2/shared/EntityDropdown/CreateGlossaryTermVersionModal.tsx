@@ -1,4 +1,4 @@
-import { Input, Modal, Text, toast } from '@components';
+import { Button, Input, Modal, Text, toast } from '@components';
 import DOMPurify from 'dompurify';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -24,13 +24,8 @@ const Body = styled.div`
     gap: 16px;
 `;
 
-const AdvancedToggle = styled.button`
+const AdvancedToggle = styled(Button)`
     align-self: flex-start;
-    background: none;
-    border: none;
-    padding: 0;
-    cursor: pointer;
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const ErrorText = styled.div`
@@ -164,6 +159,8 @@ export default function CreateGlossaryTermVersionModal({
                 />
                 <AdvancedToggle
                     type="button"
+                    variant="link"
+                    color="gray"
                     onClick={() => setShowAdvanced((prev) => !prev)}
                     data-testid="new-version-advanced"
                 >

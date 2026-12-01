@@ -7,12 +7,6 @@ import { NoResultsFound } from '@components/components/Select/NoResultsFound';
 
 const InlineButton = styled(Button)`
     display: inline;
-    padding: 0px;
-    background: none;
-
-    &:hover {
-        background: none;
-    }
 `;
 
 interface Props {

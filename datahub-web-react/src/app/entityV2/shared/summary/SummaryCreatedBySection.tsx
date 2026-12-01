@@ -1,29 +1,22 @@
-import { Avatar } from '@components';
+import { Heading } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
-import { AvatarType } from '@components/components/AvatarStack/types';
-
-import { HeaderTitle } from '@app/entityV2/shared/summary/HeaderComponents';
+import ActorPill from '@app/sharedV2/owners/ActorPill';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
-import { EntityType, Maybe, OwnerType } from '@types';
+import { Maybe, OwnerType } from '@types';
 
-const StyledTitle = styled(HeaderTitle)`
+const StyledTitle = styled(Heading).attrs({ type: 'h3', size: 'md', weight: 'bold', color: 'text' })`
+    display: flex;
+    align-items: center;
     margin-bottom: 12px;
-    font-size: 14px;
-    color: ${(props) => props.theme.colors.text};
-    font-weight: 700;
 `;
 
 const Details = styled.div`
     display: flex;
     align-items: center;
-    gap: 5px;
-    color: ${(props) => props.theme.colors.text};
-    font-size: 14px;
-    font-weight: 500;
 `;
 
 const SectionContainer = styled.div`
@@ -43,9 +36,6 @@ export default function SummaryCreatedBySection({ owner }: Props) {
     const entityRegistry = useEntityRegistry();
 
     const ownerName = owner && entityRegistry.getDisplayName(owner.type, owner);
-    const ownerPictureLink =
-        (owner && 'editableProperties' in owner && owner.editableProperties?.pictureLink) || undefined;
-    const avatarType = owner?.type === EntityType.CorpGroup ? AvatarType.group : AvatarType.user;
 
     return (
         <>
@@ -53,8 +43,7 @@ export default function SummaryCreatedBySection({ owner }: Props) {
                 <SectionContainer>
                     <StyledTitle>{t('owner')}</StyledTitle>
                     <Details>
-                        <Avatar name={ownerName} imageUrl={ownerPictureLink} type={avatarType} />
-                        {ownerName}
+                        <ActorPill actor={owner as OwnerType} />
                     </Details>
                 </SectionContainer>
             )}

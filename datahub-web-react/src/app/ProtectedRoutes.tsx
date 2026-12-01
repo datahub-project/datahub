@@ -1,4 +1,3 @@
-import { Layout } from 'antd';
 import React, { Suspense, useEffect } from 'react';
 import { Route, Switch, useHistory, useLocation } from 'react-router-dom';
 import styled from 'styled-components';
@@ -21,7 +20,11 @@ const IntroduceYourself = lazyNamed(() => import('@app/homeV2/introduce/Introduc
 const SearchRoutes = lazyNamed(() => import('@app/SearchRoutes'), 'SearchRoutes');
 const EmbedRoutes = lazyDefault(() => import('@app/EmbedRoutes'));
 
-const StyledLayout = styled(Layout)`
+const StyledLayout = styled.div`
+    display: flex;
+    flex: auto;
+    flex-direction: column;
+    min-height: 0;
     background-color: transparent;
 `;
 

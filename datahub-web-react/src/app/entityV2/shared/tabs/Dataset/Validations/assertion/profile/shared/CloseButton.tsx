@@ -1,5 +1,5 @@
+import { Button } from '@components';
 import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
-import { Button } from 'antd';
 import React from 'react';
 
 type Props = {
@@ -7,9 +7,5 @@ type Props = {
 };
 
 export const CloseButton = ({ close }: Props) => {
-    return (
-        <Button type="text" onClick={close}>
-            <ArrowRight />
-        </Button>
-    );
+    return <Button variant="text" color="gray" icon={{ icon: ArrowRight }} onClick={close} />;
 };

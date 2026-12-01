@@ -1,20 +1,14 @@
-import { Table } from 'antd';
+import { Table, Text } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import { DataContractSummaryFooter } from '@app/entityV2/shared/tabs/Dataset/Validations/contract/DataContractSummaryFooter';
 
-import { SchemaContract } from '@types';
+import { SchemaContract, SchemaField } from '@types';
 
-const TitleText = styled.div`
-    color: ${(props) => props.theme.colors.textTertiary};
+const TitleText = styled(Text)`
     margin-bottom: 20px;
-    letter-spacing: 1px;
-`;
-
-const ColumnHeader = styled.div`
-    color: ${(props) => props.theme.colors.textSecondary};
 `;
 
 const Container = styled.div`
@@ -27,11 +21,14 @@ const SummaryContainer = styled.div`
     align-items: center;
 `;
 
-const StyledTable = styled(Table)`
+const TableWrapper = styled.div`
     width: 100%;
-    border-radius: 8px;
-    box-shadow: ${(props) => props.theme.colors.shadowXs};
     height: 100%;
+`;
+
+const FooterCell = styled.td`
+    padding: 16px;
+    border-top: 1px solid ${(props) => props.theme.colors.border};
 `;
 
 type Props = {
@@ -47,12 +44,22 @@ export const SchemaContractSummary = ({ contracts, showAction = false }: Props) 
 
     const columns = [
         {
-            title: () => <ColumnHeader>{tl('name')}</ColumnHeader>,
-            render: (field) => <>{field.fieldPath}</>,
+            key: 'name',
+            title: (
+                <Text type="span" color="textSecondary">
+                    {tl('name')}
+                </Text>
+            ),
+            render: (field: SchemaField) => <>{field.fieldPath}</>,
         },
         {
-            title: () => <ColumnHeader>{t('schemaSummary.typeColumn')}</ColumnHeader>,
-            render: (field) => <>{field.type}</>,
+            key: 'type',
+            title: (
+                <Text type="span" color="textSecondary">
+                    {t('schemaSummary.typeColumn')}
+                </Text>
+            ),
+            render: (field: SchemaField) => <>{field.type}</>,
         },
     ];
 
@@ -63,23 +70,31 @@ export const SchemaContractSummary = ({ contracts, showAction = false }: Props) 
 
     return (
         <Container>
-            <TitleText>{t('contractSection.schema')}</TitleText>
+            <TitleText type="div" color="textTertiary">
+                {t('contractSection.schema')}
+            </TitleText>
             <SummaryContainer>
-                <StyledTable
-                    pagination={false}
-                    columns={columns}
-                    dataSource={data}
-                    footer={() => (
-                        <DataContractSummaryFooter
-                            assertions={(firstContract && [firstContract?.assertion]) || []}
-                            passingText={t('contractStatus.passingText.schema')}
-                            failingText={t('contractStatus.failingText.schema')}
-                            errorText={t('contractStatus.errorText.schema')}
-                            actionText={t('contractStatus.action.viewSchema')}
-                            showAction={showAction}
-                        />
-                    )}
-                />
+                <TableWrapper>
+                    <Table
+                        columns={columns}
+                        data={data}
+                        rowKey="key"
+                        footer={
+                            <tr>
+                                <FooterCell colSpan={columns.length}>
+                                    <DataContractSummaryFooter
+                                        assertions={(firstContract && [firstContract?.assertion]) || []}
+                                        passingText={t('contractStatus.passingText.schema')}
+                                        failingText={t('contractStatus.failingText.schema')}
+                                        errorText={t('contractStatus.errorText.schema')}
+                                        actionText={t('contractStatus.action.viewSchema')}
+                                        showAction={showAction}
+                                    />
+                                </FooterCell>
+                            </tr>
+                        }
+                    />
+                </TableWrapper>
             </SummaryContainer>
         </Container>
     );

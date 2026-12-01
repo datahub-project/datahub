@@ -51,6 +51,7 @@ import {
     TYPE_NAMES_FILTER_NAME,
     UNIT_SEPARATOR,
 } from '@app/searchV2/utils/constants';
+import SharedPlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import getTypeIcon from '@app/sharedV2/icons/getTypeIcon';
 import LogicalPlatformDefaultIcon from '@app/sharedV2/logical/LogicalPlatformDefaultIcon';
 import { stripMarkdown } from '@app/sharedV2/stripMarkdown';
@@ -160,6 +161,9 @@ export function getFilterEntity(filterField: string, filterValue: string, availa
     );
 }
 
+// Filter rows place the logo inline beside the label, so it renders without the shared icon's tile padding.
+const INLINE_PLATFORM_ICON_STYLES = { padding: 0 };
+
 export const PlatformIcon = styled.img<{ size?: number }>`
     max-height: ${(props) => (props.size ? props.size : 12)}px;
     width: auto;
@@ -174,9 +178,10 @@ function getDataPlatformInstanceIconAndLabel(
 ) {
     let icon: React.ReactNode = null;
     let label: string | null = null;
-    const logoUrl = (filterEntity as DataPlatformInstance)?.platform?.properties?.logoUrl;
+    const instancePlatform = (filterEntity as DataPlatformInstance)?.platform;
+    const logoUrl = instancePlatform?.properties?.logoUrl;
     icon = logoUrl ? (
-        <PlatformIcon src={logoUrl} size={size} />
+        <SharedPlatformIcon platform={instancePlatform} size={size || 12} styles={INLINE_PLATFORM_ICON_STYLES} />
     ) : (
         entityRegistry.getIcon(EntityType.DataPlatform, size || 12, IconStyleType.ACCENT)
     );
@@ -269,7 +274,13 @@ export function getFilterIconAndLabel(
     } else if (filterField === PLATFORM_FILTER_NAME) {
         const logoUrl = (filterEntity as DataPlatform)?.properties?.logoUrl;
         if (logoUrl) {
-            icon = <PlatformIcon src={logoUrl} size={size} />;
+            icon = (
+                <SharedPlatformIcon
+                    platform={filterEntity as DataPlatform}
+                    size={size || 12}
+                    styles={INLINE_PLATFORM_ICON_STYLES}
+                />
+            );
         } else if ((filterEntity as DataPlatform)?.properties?.logical) {
             icon = <LogicalPlatformDefaultIcon size={size} />;
         } else {

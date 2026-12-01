@@ -1,11 +1,10 @@
-import { Icon, Popover } from '@components';
+import { Icon, Popover, Skeleton } from '@components';
 import { CircleNotch } from '@phosphor-icons/react/dist/csr/CircleNotch';
 import { Tilde } from '@phosphor-icons/react/dist/csr/Tilde';
-import { Skeleton, Spin } from 'antd';
 import React, { useContext, useState } from 'react';
 import { useHistory, useLocation } from 'react-router-dom';
 import { Handle, NodeProps, Position } from 'reactflow';
-import styled, { keyframes } from 'styled-components';
+import styled, { css, keyframes } from 'styled-components';
 
 import { IconStyleType } from '@app/entityV2/Entity';
 import { DeprecationIcon } from '@app/entityV2/shared/components/styled/DeprecationIcon';
@@ -27,6 +26,7 @@ import ManageLineageModal from '@app/lineageV3/manualLineage/ManageLineageModal'
 import useRefetchLineage from '@app/lineageV3/queries/useRefetchLineage';
 import { getLineageUrl } from '@app/lineageV3/utils/lineageUtils';
 import HealthIcon from '@app/previewV2/HealthIcon';
+import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { useGetQueryQuery } from '@graphql/query.generated';
@@ -37,8 +37,22 @@ const spin = keyframes`
     to { transform: rotate(360deg); }
 `;
 
-const SpinningCircleNotch = styled(CircleNotch)`
-    animation: ${spin} 1s linear infinite;
+// Keeps the spinner hidden for `$delayMs` so quick fetches don't flash it.
+const appear = keyframes`
+    from { visibility: hidden; }
+    to { visibility: visible; }
+`;
+
+const SpinningCircleNotch = styled(CircleNotch)<{ $delayMs?: number }>`
+    display: inline-block;
+    width: 20px;
+    height: 20px;
+    animation: ${spin} 1s linear infinite
+        ${(props) =>
+            props.$delayMs &&
+            css`
+                , ${appear} 0s ${props.$delayMs}ms both
+            `};
 `;
 export const LINEAGE_TRANSFORMATION_NODE_NAME = 'lineage-transformation';
 export const TRANSFORMATION_NODE_SIZE = 40;
@@ -80,10 +94,7 @@ const CustomHandle = styled(Handle)<{ position: Position; $onEdge: boolean }>`
     }};
 `;
 
-const CustomIcon = styled.img`
-    height: 1em;
-    width: 1em;
-`;
+const PLATFORM_ICON_STYLES = { padding: 0 };
 
 const PopoverWrapper = styled(NodeWrapper)`
     cursor: auto;
@@ -139,24 +150,37 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
                 </HomeIndicatorWrapper>
             )}
             <IconWrapper>
-                {icon && <CustomIcon src={icon} alt={entity?.platform?.name} />}
+                {icon && (
+                    <PlatformIcon
+                        platform={entity?.platform}
+                        customLogoUrl={icon}
+                        alt={entity?.platform?.name}
+                        size={18}
+                        styles={PLATFORM_ICON_STYLES}
+                    />
+                )}
                 {!icon && isQuery && <Icon icon={Tilde} color="gray" size="inherit" />}
                 {/* After hydration, fall back to the type icon when there is no platform logo
                     (common for DataJobs under a Dataset root). Otherwise the node stays a
                     permanent Skeleton.Avatar. */}
                 {!icon && !isQuery && entity && entityRegistry.getIcon(type, 18)}
                 {!icon && !isQuery && !entity && (
-                    <Skeleton.Avatar active shape="circle" size={TRANSFORMATION_NODE_SIZE} />
+                    <Skeleton.Avatar
+                        active
+                        shape="circle"
+                        size={TRANSFORMATION_NODE_SIZE}
+                        data-testid="transformation-node-skeleton"
+                    />
                 )}
             </IconWrapper>
             {fetchStatus[LineageDirection.Upstream] === FetchStatus.LOADING && (
                 <LoadingWrapper className="nodrag" style={{ left: -30 }}>
-                    <Spin delay={urn === rootUrn ? undefined : 500} indicator={<SpinningCircleNotch />} />
+                    <SpinningCircleNotch $delayMs={urn === rootUrn ? undefined : 500} />
                 </LoadingWrapper>
             )}
             {fetchStatus[LineageDirection.Downstream] === FetchStatus.LOADING && (
                 <LoadingWrapper className="nodrag" style={{ right: -30 }}>
-                    <Spin delay={urn === rootUrn ? undefined : 500} indicator={<SpinningCircleNotch />} />
+                    <SpinningCircleNotch $delayMs={urn === rootUrn ? undefined : 500} />
                 </LoadingWrapper>
             )}
             <CustomHandle type="target" position={Position.Left} isConnectable={false} $onEdge={!isQuery} />
@@ -204,7 +228,7 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
                         <StyledVersioningBadge
                             showPopover={false}
                             versionProperties={entity.versionProperties}
-                            size="inherit"
+                            size="xs"
                         />
                     )
                 }

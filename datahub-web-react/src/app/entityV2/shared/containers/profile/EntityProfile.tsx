@@ -1,6 +1,5 @@
 import { MutationHookOptions, MutationTuple, QueryHookOptions, QueryResult } from '@apollo/client/react/types/types';
-import { Loader } from '@components';
-import { Alert } from 'antd';
+import { Alert, Loader } from '@components';
 import React, { useCallback, useContext, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory, useLocation } from 'react-router';
@@ -408,11 +407,10 @@ export const EntityProfile = <T, U>({
                 setDrawer,
             }}
         >
-            {entityData?.status?.removed && (
+            {entityData?.status?.removed && showAlert && (
                 <StyledAlert
-                    message={t('profile.notDiscoverableAlert')}
-                    banner
-                    closable
+                    variant="warning"
+                    title={t('profile.notDiscoverableAlert')}
                     onClose={() => setShowAlert(false)}
                 />
             )}
