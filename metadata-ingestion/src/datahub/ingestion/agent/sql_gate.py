@@ -261,6 +261,7 @@ def check_query_scope(
 
     # Before the table walk: `SELECT pg_read_file('/etc/passwd')` names no table.
     _check_functions(statement, dialect, permitted)
+    _check_table_calls(statement, permitted)
     _check_server_state(statement, dialect)
     # The first of two layers over redact.WITHHELD_COLUMN_NAMES, deliberately
     # one constant: the gate refuses a query naming a withheld column (the
@@ -463,6 +464,38 @@ def _admitted_table_function(func: exp.Anonymous, scope: CatalogScope) -> bool:
             for identifier in qualifier + [name]
         ]
     )
+
+
+def _check_table_calls(statement: exp.Expr, scope: CatalogScope) -> None:
+    """Refuse every TABLE(...) but a listed table function, and every name
+    resolved at run time.
+
+    sqlglot parses TABLE('<name>') and TABLE(IDENTIFIER('<name>')) into a
+    TableFromRows holding a string, not an exp.Table, so the table walk never
+    sees what they read; IDENTIFIER('<name>') is a DynamicIdentifier wherever it
+    stands. Beside a real catalog table such a query would also pass the
+    must-read-a-relation rule. Only the one call shape _admitted_table_function
+    clears may stand inside TABLE(...).
+    """
+    for dynamic in statement.find_all(exp.DynamicIdentifier):
+        raise SqlScopeError(
+            f"'{dynamic.sql()}' names its object at run time, so the probe cannot "
+            f"check what it reads; name catalog tables directly"
+        )
+    for table_call in statement.find_all(exp.TableFromRows):
+        call = table_call.this
+        if (
+            isinstance(call, exp.Dot)
+            and isinstance(call.expression, exp.Anonymous)
+            and _admitted_table_function(call.expression, scope)
+        ):
+            continue
+        raise SqlScopeError(
+            "TABLE(...) here reads an object the probe cannot check; only a "
+            "catalog table function this source lists may be called in "
+            "TABLE(...), e.g. TABLE(information_schema.<function>('<object>', "
+            "'<domain>'))"
+        )
 
 
 def _check_functions(
