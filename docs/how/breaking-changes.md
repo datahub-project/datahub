@@ -15,22 +15,6 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### MicroStrategy: warehouse lineage takes the casing of the matching DataHub dataset ([#21720](https://github.com/datahub-project/datahub/pull/21720))
-
-**Affected config:** a MicroStrategy recipe with a DataHub connection whose `datasource_platform_mapping`
-entries do not set `convert_urns_to_lowercase`, or that has datasources with no entry.
-
-**Before:** upstream warehouse table URNs were always lowercased unless an entry set
-`convert_urns_to_lowercase: false`.
-
-**Now:** such a table is looked up in DataHub ignoring case. When exactly one dataset on that platform and
-environment matches, lineage points at its URN and its columns take that dataset's casing. Lineage now
-joins datasets that another source ingested with mixed or upper case. A table with no match, or with
-several datasets that differ only in case, is still lowercased.
-
-**Action:** none to keep lineage joining. To keep the previous fixed casing and skip the lookup, set
-`convert_urns_to_lowercase: true` (or `false`) on the mapping entry.
-
 ### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
 
 **Affected config:** MicroStrategy recipes with `extract_model_lineage` on (the default) whose documents or reports

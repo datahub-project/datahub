@@ -195,10 +195,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # Upstream warehouse schema lookups that raised. The lookup is retried on the
     # next use, and column lineage for that table is skipped meanwhile.
     warehouse_schema_lookup_failures: int = 0
-    # Warehouse table URNs replaced by the one DataHub dataset whose name
-    # matches ignoring case, and lookups left alone because several did.
-    warehouse_urns_matched_ignoring_case: int = 0
-    warehouse_urns_ambiguous_case: int = 0
     # Parsed upstream tables without the database/schema their platform's
     # names need (the SQL named them bare and the datasource gave no default),
     # and semantic-model tables whose warehouse name could not be qualified.
@@ -718,14 +714,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.sql_parse_cache_hits += 1
             self.sql_parse_failure_cache_hits += 1
-
-    def report_warehouse_urn_casing_matched(self) -> None:
-        with self._lock:
-            self.warehouse_urns_matched_ignoring_case += 1
-
-    def report_warehouse_urn_casing_ambiguous(self) -> None:
-        with self._lock:
-            self.warehouse_urns_ambiguous_case += 1
 
     def report_warehouse_schema_lookup_failures(self, count: int) -> None:
         with self._lock:
