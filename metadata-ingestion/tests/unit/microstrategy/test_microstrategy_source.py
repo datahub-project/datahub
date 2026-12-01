@@ -1039,10 +1039,26 @@ def test_resolve_visualization_bindings_memoizes_modeling_failure() -> None:
 
 
 @pytest.mark.parametrize(
-    "status, project_wide", [(403, True), (501, True), (404, False), (500, False)]
+    "status, message, project_wide, title",
+    [
+        (403, "failed", True, "Modeling document API unavailable"),
+        (501, "failed", True, "Modeling document API unavailable"),
+        (404, "failed", False, "MicroStrategy dossier model not read"),
+        (500, "failed", False, "MicroStrategy dossier model not read"),
+        (
+            500,
+            "Unknown value '-1' for class 'EnumDSSBaseFormType'.",
+            False,
+            "MicroStrategy dossier model unreadable",
+        ),
+    ],
 )
 def test_model_document_failure_scope(
-    status: int, project_wide: bool, caplog: pytest.LogCaptureFixture
+    status: int,
+    message: str,
+    project_wide: bool,
+    title: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # Missing access applies to the project; the endpoint answers 404 or 500
     # for some documents while others still work.
@@ -1053,26 +1069,20 @@ def test_model_document_failure_scope(
             self, project_id: str, document_id: str
         ) -> Dict[str, object]:
             if document_id == "dash-1":
-                raise MicroStrategyAPIError("failed", status_code=status)
+                raise MicroStrategyAPIError(message, status_code=status)
             return {"id": document_id}
 
     source.client = FakeClient()  # type: ignore[assignment]
 
     with caplog.at_level(logging.WARNING):
         assert source._model_document("project-1", "dash-1", "Sales") is None
-    second = source._model_document("project-1", "dash-2")
+    second = source._model_document("project-1", "dash-2", "Margin")
     assert second == (None if project_wide else {"id": "dash-2"})
     [warning] = source.report.warnings
-    assert warning.title == (
-        "Modeling document API unavailable"
-        if project_wide
-        else "MicroStrategy dossier model unreadable"
-        if status == 500
-        else "MicroStrategy dossier model not read"
-    )
+    assert warning.title == title
     assert any("dashboard_name='Sales'" in context for context in warning.context)
-    # The persistent per-document 500 stays in the report without a log line each.
-    assert bool(caplog.records) == (status != 500)
+    # Only the known persistent 500 stays in the report without a log line each.
+    assert bool(caplog.records) == (title != "MicroStrategy dossier model unreadable")
 
 
 @pytest.mark.parametrize(
@@ -1132,9 +1142,9 @@ def test_model_document_is_read_once_per_dashboard() -> None:
     fake_client = FakeClient()
     source.client = fake_client  # type: ignore[assignment]
 
-    assert source._model_document("project-1", "dash-1") == {"id": "dash-1"}
-    assert source._model_document("project-1", "dash-1") == {"id": "dash-1"}
-    assert source._model_document("project-1", "dash-2") == {"id": "dash-2"}
+    assert source._model_document("project-1", "dash-1", "Sales") == {"id": "dash-1"}
+    assert source._model_document("project-1", "dash-1", "Sales") == {"id": "dash-1"}
+    assert source._model_document("project-1", "dash-2", "Margin") == {"id": "dash-2"}
     assert fake_client.calls == ["dash-1", "dash-2"]
 
 
@@ -7724,3 +7734,48 @@ def test_cube_sql_lineage_reattaches_the_model_field_lineage() -> None:
         source._attach_cube_sql_lineage(_PROJECT.id, dataset, intelligent_cube)
 
     attach_model.assert_called_once_with(dataset, project_lineage.model_lineage_index)
+
+
+def test_failed_report_definition_marks_a_dashboard_registered_dataset_unread() -> None:
+    source = _per_report_source({"emit_semantic_model_entities": True})
+    source._shared_report_dataset(
+        "project-1",
+        _SHARING_DASHBOARD,
+        DatasetObject.model_validate({"id": "report-1", "name": "Sales"}),
+    )
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales", "type": "3"}
+    )
+
+    entry = source._register_report_dataset("project-1", report_object, None)
+
+    # No object ids and an unread definition: the previous links are kept.
+    assert entry.dataset.definition_unread
+
+
+def test_dashboard_object_ids_reach_a_dataset_whose_report_definition_failed() -> None:
+    source = _per_report_source({"emit_semantic_model_entities": True})
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales", "type": "3"}
+    )
+    source._register_report_dataset("project-1", report_object, None)
+    dashboard_dataset = DatasetObject.model_validate(
+        {"id": "report-1", "name": "Sales"}
+    )
+    dashboard_dataset.object_ids = ["METRIC-1"]
+
+    shared = source._shared_report_dataset(
+        "project-1", _SHARING_DASHBOARD, dashboard_dataset
+    )
+
+    assert shared.object_ids == ["METRIC-1"]
+
+
+def test_failed_metric_presence_check_fails_the_run() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
+    source.ctx.graph = graph
+
+    assert source._datahub_has_metrics() is False
+    assert source.report.failures

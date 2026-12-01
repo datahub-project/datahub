@@ -90,6 +90,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PREDEFINED_HIDDEN_FOLDER_TYPES,
     MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS,
     MSTR_UNKNOWN_DATASOURCE_TYPE,
+    MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE,
     MSTR_UNRESOLVED_FOLDER_LABEL,
     SHARED_REFERENCE_ENTITY_TYPES,
     ExecutionOutcome,
@@ -1040,7 +1041,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if (
             previous is None
             and self.config.scopes_semantic_model_metrics
-            and checkpoint.outcome != MicroStrategyReadOutcome.COMPLETE
+            and (
+                checkpoint.outcome == MicroStrategyReadOutcome.FAILED
+                or checkpoint.references_unknown
+            )
         ):
             # Not recorded: a partial reference list saved as the last read would
             # let a later partial read keep only those references. With no record
@@ -1391,11 +1395,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 is not None
             )
         except Exception as error:
-            self.report.warning(
+            # A failure, so stale removal is skipped and does not soft-delete
+            # metrics whose links this run cannot clear.
+            self.report.failure(
                 title="Could not check DataHub for MicroStrategy metrics",
                 message=(
                     "Links from datasets and charts to metrics a previous run "
-                    "emitted are not cleared this run."
+                    "emitted are not cleared this run, and stale-entity removal "
+                    "is skipped."
                 ),
                 exc=error,
             )
@@ -2099,8 +2106,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if entry is None:
                 entry = _ReportDatasetEntry(dataset=dataset)
                 self._report_datasets[cache_key] = entry
-            elif entry.dataset.source_warehouse is None:
-                entry.dataset.source_warehouse = dataset.source_warehouse
+            else:
+                if entry.dataset.source_warehouse is None:
+                    entry.dataset.source_warehouse = dataset.source_warehouse
+                # A report whose definition failed left no object ids; the
+                # dashboard read them, so its metric links are written.
+                if dataset.object_ids:
+                    entry.dataset.object_ids = sorted(
+                        {*entry.dataset.object_ids, *dataset.object_ids}
+                    )
             # Set before the dashboard's charts are emitted, so a dashboard that fails
             # part-way cannot leave charts pointing at a dataset that is never emitted.
             entry.referenced_by_dashboard = True
@@ -2169,6 +2183,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         entry.lineage_resolved = False
                 if description:
                     entry.dataset.description = description
+                entry.dataset.definition_unread = (
+                    entry.dataset.definition_unread or fresh.definition_unread
+                )
             entry.report_object = report_object
             entry.report_definition = report_definition
             return entry
@@ -2449,7 +2466,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dataset.id
             )
             fingerprinter = self._changes.fingerprinter
-            if cached_only or self._report_dataset_incomplete(entry, previous):
+            if cached_only or (
+                normalize_object_id(entry.dataset.id) in self._changes.failed_reports
+            ):
+                checkpoint.mark_references_unknown()
+            elif self._report_dataset_incomplete(entry, previous):
                 checkpoint.mark_incomplete()
             elif self._skips_unchanged() and fingerprinter is not None:
                 checkpoint.stamped_urn = self.lineage.report_dataset_urn(
@@ -3673,8 +3694,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         report_definition = prefetched.report_definition
         if report_definition is None:
-            if self.config.extract_report_definitions:
-                _mark_incomplete(checkpoint)
+            if self.config.extract_report_definitions and checkpoint is not None:
+                checkpoint.mark_references_unknown()
             report_definition = ReportDefinition.from_search_result(report_object)
         source_dataset = prefetched.source_dataset
         if source_dataset is not None:
@@ -3915,7 +3936,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return dashboard
 
     def _model_document(
-        self, project_id: str, dashboard_id: str, dashboard_name: str = ""
+        self, project_id: str, dashboard_id: str, dashboard_name: str
     ) -> Optional[Dict[str, object]]:
         """GET /api/model/documents/{id}, read at most once per dashboard. None
         once it has failed in the project: Modeling access is project-scoped,
@@ -3966,16 +3987,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=context,
                     exc=error,
                 )
-            elif isinstance(error, MicroStrategyAPIError) and error.status_code == 500:
+            elif (
+                isinstance(error, MicroStrategyAPIError)
+                and error.status_code == 500
+                and MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE in str(error)
+            ):
                 # Repeats for the same dossiers every run, so the report lists
                 # them under one title without a log line each.
                 self.report.warning(
                     title="MicroStrategy dossier model unreadable",
                     message=(
                         "Strategy's Modeling service returned an error for this "
-                        "dossier or document (for example a 500 'Unknown value -1 "
-                        "for EnumDSSBaseFormType', usually from one derived "
-                        "attribute form). It is still ingested from its definition, "
+                        "dossier or document (a 500 'Unknown value -1 for "
+                        "EnumDSSBaseFormType', usually from one derived attribute "
+                        "form). It is still ingested from its definition, "
                         "but its document-level derived metrics and derived "
                         "attributes are missing, and its visualizations are matched "
                         "to datasets by object and name. The error is on the "
@@ -3988,8 +4013,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     log=False,
                 )
             elif not project_wide:
-                # A 404, an exhausted retry or a timeout: not the persistent
-                # server error above, and a transient one is retried next run.
+                # A 404, another 500, an exhausted retry or a timeout: not the
+                # known persistent error above, and a transient one is retried
+                # next run.
                 self.report.warning(
                     title="MicroStrategy dossier model not read",
                     message=(
