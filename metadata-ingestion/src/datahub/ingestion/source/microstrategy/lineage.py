@@ -751,6 +751,7 @@ class MicroStrategyLineageExtractor:
                 continue
             physical_table_name = _physical_table_name(physical_table, table_context)
             if not physical_table_name:
+                self.report.report_model_table_without_schema_skipped()
                 continue
             upstream_dataset_urn = self.warehouse_dataset_urn(
                 table_context,
@@ -1199,6 +1200,10 @@ def _physical_table_name(
         if isinstance(information, dict):
             table_name = _clean_identifier_part(information.get("name"))
     if not table_name:
+        return None
+    # qualify_table_name collapses an empty part ("sales..orders"), which would
+    # hide that the name is missing one, so it is checked on the raw name.
+    if not all(part.strip() for part in table_name.split(".")):
         return None
     # MicroStrategy's table "namespace" is a logical namespace (e.g.
     # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only

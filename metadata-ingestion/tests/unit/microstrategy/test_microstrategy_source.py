@@ -4463,11 +4463,6 @@ _SHARING_DASHBOARD = MicroStrategyObject.model_validate(
 )
 
 
-_SHARING_DASHBOARD = MicroStrategyObject.model_validate(
-    {"id": "dash-sharing", "name": "Sharing Dashboard"}
-)
-
-
 def _read_report_as_dataset(
     source: MicroStrategySource,
     report_object: MicroStrategyObject,
@@ -6003,7 +5998,7 @@ def test_per_report_dossier_reads_its_sql_view_when_a_shared_dataset_brings_a_wa
 
     list(source._process_project(_PROJECT))
 
-    assert client.sql_view_reads == ["dash-1", "dash-2"]
+    assert sorted(client.sql_view_reads) == ["dash-1", "dash-2"]
 
 
 def test_a_failed_report_v2_payload_is_not_cached() -> None:

@@ -222,6 +222,21 @@ def test_datasource_platform_mapping_column_lowercase_is_independent_of_table() 
     assert unset.lowercase_columns is False
 
 
+def test_unmapped_datasource_type_blocks_a_single_project_warehouse() -> None:
+    unknown = DatasourceReference.model_validate(
+        {"id": "source-2", "name": "Other", "database": {"type": "unknown_db"}}
+    )
+    unknown_context = warehouse_context_from_datasource(unknown, "PROD")
+    snowflake_context = warehouse_context_from_datasource(
+        _snowflake_datasource(), "PROD"
+    )
+
+    assert unknown_context is None
+    contexts = project_warehouse_contexts([snowflake_context, unknown_context])
+    assert contexts.single is None
+    assert contexts.has_several
+
+
 def test_project_warehouse_contexts_single_requires_one_supported_context() -> None:
     first = WarehouseLineageContext(platform="snowflake", env="PROD", database="A")
     second = WarehouseLineageContext(platform="snowflake", env="PROD", database="B")
@@ -2226,9 +2241,24 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
 
 @pytest.mark.parametrize("table_name", ["sales..orders", "db..orders"])
 def test_table_name_with_an_empty_part_gets_no_lineage(table_name: str) -> None:
+    # With a database in the context the qualified name would otherwise look
+    # complete ("DB.sales.orders").
+    for database in (None, "DB"):
+        context = WarehouseLineageContext(
+            platform="snowflake", env="PROD", database=database
+        )
+        assert _physical_table_name({"tableName": table_name}, context) is None
+
+
+def test_model_table_without_a_full_name_is_counted() -> None:
+    extractor = _extractor()
     context = WarehouseLineageContext(platform="snowflake", env="PROD")
 
-    assert _physical_table_name({"tableName": table_name}, context) is None
+    extractor.model_lineage_index_from_tables(
+        [{"physicalTable": {"tableName": "orders"}, "facts": []}], lambda _: context
+    )
+
+    assert extractor.report.model_tables_without_schema_skipped == 1
 
 
 @pytest.mark.parametrize("platform", ["athena", "teradata"])
