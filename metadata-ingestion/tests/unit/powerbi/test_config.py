@@ -303,6 +303,17 @@ class TestPowerBiConfig:
         with pytest.raises(ValidationError):
             PowerBiDashboardSourceConfig.model_validate(config_dict)
 
+    def test_dsn_keys_differing_only_in_braces_with_conflicting_values_invalid(
+        self,
+    ) -> None:
+        """A braced and an unbraced key name the same DSN."""
+        config_dict = {
+            **self.base_config,
+            "dsn_to_platform_name": {"{Prod}": "mysql", "Prod": "postgres"},
+        }
+        with pytest.raises(ValidationError):
+            PowerBiDashboardSourceConfig.model_validate(config_dict)
+
     @pytest.mark.parametrize(
         "field, first, second",
         [

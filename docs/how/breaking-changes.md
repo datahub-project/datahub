@@ -656,7 +656,7 @@ Requirements:
   - **MySQL, Teradata:** `database.table`. A table whose navigation shows a different schema level is skipped with a warning, and `Schema + Table` navigation, previously skipped, now emits `schema.table`.
   - **ODBC SQL queries:** Oracle, MySQL, Teradata and Hive queries now follow the same rules, so for example `employees.bank.transactions` becomes `bank.transactions`. `Odbc.Query` is always parsed as SQL, so `UNION` queries get lineage for every side, and SQL that resolves no tables gets a "No upstream tables found in native SQL" warning.
   - **Newly emitted:** ODBC lineage to MSSQL through its own `Sql` entry of `dataset_type_mapping`, to Informix, Teradata and Db2 (Db2 through navigation only) through the `Odbc` entry, and navigation that was skipped for a missing level that `dsn_to_database_schema` can now supply.
-  - **Config:** DSN names match regardless of case, and `dsn={My DSN}` matches the key `My DSN`. Keys that differ only in case but map to different values, and empty `dsn_to_database_schema` parts such as `project.`, now fail validation.
+  - **Config:** DSN names match regardless of case, and `dsn={My DSN}` matches the key `My DSN` as well as `{My DSN}`. Keys that differ only in case or braces but map to different values, and empty `dsn_to_database_schema` parts such as `project.`, now fail validation.
   - **Other platforms:** unchanged.
 
   Lineage written by earlier runs is not removed: a table that is now skipped keeps its old upstream links, and with `incremental_lineage: true` a table whose upstream name changed keeps both links.

@@ -1017,6 +1017,12 @@ def test_lookup_dsn_matches_case_insensitively():
     assert _lookup_dsn(mapping, "other") is None
 
 
+def test_lookup_dsn_accepts_braced_key():
+    """Before extract_dsn stripped braces, dsn={My DSN} was looked up as
+    "{My DSN}", so recipes keyed with the braces must keep matching."""
+    assert _lookup_dsn({"{My DSN}": "project_b"}, "my dsn") == "project_b"
+
+
 @pytest.mark.parametrize(
     "catalog, dsn_mapping, expected",
     [

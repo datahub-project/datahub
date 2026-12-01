@@ -51,7 +51,7 @@ from datahub.ingestion.source.powerbi.m_query.odbc import (
     extract_dsn,
     extract_platform,
     extract_server,
-    fold_dsn_case,
+    normalize_dsn_key,
     normalize_platform_name,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
@@ -115,9 +115,9 @@ def _lookup_dsn(mapping: Dict[str, str], dsn: str) -> Optional[str]:
     # case-sensitive strings; an exact key still wins over a case-only match.
     if dsn in mapping:
         return mapping[dsn]
-    dsn_key = fold_dsn_case(dsn)
+    dsn_key = normalize_dsn_key(dsn)
     for key, value in mapping.items():
-        if fold_dsn_case(key) == dsn_key:
+        if normalize_dsn_key(key) == dsn_key:
             return value
     return None
 
@@ -2735,7 +2735,7 @@ class OdbcLineage(AbstractLineage):
             # not, so decode first.
             urn_database_key = unquote(urn_database).casefold()
             urn_table_key = unquote(urn_table).casefold()
-            dsn_key = fold_dsn_case(dsn)
+            dsn_key = normalize_dsn_key(dsn)
             scoped_indexes: List[int] = []
             global_indexes: List[int] = []
             for index, override in enumerate(
@@ -2748,7 +2748,7 @@ class OdbcLineage(AbstractLineage):
                     continue
                 if override.dsn is None:
                     global_indexes.append(index)
-                elif fold_dsn_case(override.dsn) == dsn_key:
+                elif normalize_dsn_key(override.dsn) == dsn_key:
                     scoped_indexes.append(index)
 
             candidates = scoped_indexes + global_indexes

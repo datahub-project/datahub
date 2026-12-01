@@ -87,13 +87,18 @@ powerbi_platform_names = {
 }
 
 
-def fold_dsn_case(dsn: str) -> str:
-    """Case-fold a DSN name for case-insensitive comparison.
+def normalize_dsn_key(dsn: str) -> str:
+    """Normalize a DSN name for comparison: drop one surrounding pair of braces,
+    then case-fold.
 
+    extract_dsn returned dsn={My DSN} with its braces before, so recipes may key
+    "{My DSN}"; ODBC forbids braces in DSN names, so stripping them loses nothing.
     Uses lower(), not casefold(): for a DSN-only connect string the DSN is also the
     server_to_platform_instance key, whose resolver folds with lower(), so every
     DSN lookup must fold the same way or one DSN could match its dsn_* entries but
     miss its platform_instance."""
+    if len(dsn) >= 2 and dsn.startswith("{") and dsn.endswith("}"):
+        dsn = dsn[1:-1]
     return dsn.lower()
 
 

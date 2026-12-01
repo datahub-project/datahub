@@ -708,6 +708,41 @@ def test_odbc_navigation_warns_and_skips(
     )
 
 
+def test_odbc_braced_dsn_keys_still_match():
+    """Recipes keyed "{My DSN}" for dsn={My DSN} matched before extract_dsn
+    stripped the braces, and must keep getting their platform and levels."""
+    table = powerbi_data_classes.Table(
+        columns=[],
+        measures=[],
+        expression=(
+            'let\n    Source = Odbc.DataSource("dsn={My DSN}", '
+            "[HierarchicalNavigation=true]),\n"
+            '    T = Source{[Name="orders",Kind="Table"]}[Data]\nin\n    T'
+        ),
+        name="orders",
+        full_name="sales.dbo.orders",
+    )
+    reporter = PowerBiDashboardSourceReport()
+    ctx, config, platform_instance_resolver = get_default_instances(
+        {
+            "dsn_to_platform_name": {"{My DSN}": "snowflake"},
+            "dsn_to_database_schema": {"{My DSN}": "sales.dbo"},
+        }
+    )
+
+    lineages = parser.get_upstream_tables(
+        table,
+        reporter,
+        ctx=ctx,
+        config=config,
+        platform_instance_resolver=platform_instance_resolver,
+    )
+
+    assert [t.urn for t in combine_upstreams_from_lineage(lineages)] == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales.dbo.orders,PROD)"
+    ]
+
+
 def test_odbc_oracle_query_unqualified_without_schema_warns():
     """A DSN mapped to a database only gives Oracle no schema, so an unqualified
     Odbc.Query keeps its table-only URN and warns so the user can map the DSN."""

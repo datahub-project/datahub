@@ -40,7 +40,7 @@ from datahub.ingestion.source.common.subtypes import (
 )
 from datahub.ingestion.source.powerbi.m_query.odbc import (
     ODBC_ONLY_MODELED_PLATFORMS,
-    fold_dsn_case,
+    normalize_dsn_key,
     normalize_platform_name,
 )
 from datahub.ingestion.source.powerbi.powerbi_selection import (
@@ -1329,10 +1329,10 @@ class PowerBiDashboardSourceConfig(
         self,
     ) -> "PowerBiDashboardSourceConfig":
         # Windows ODBC DSNs are case-insensitive, so DSN lookups fall back to a
-        # case-insensitive key match. Keys differing only in case are allowed when
-        # they map to the same value (recipes written before that fallback had to
-        # list every spelling), but conflicting values would be picked by dict
-        # order. Values are compared the way they are consumed: platform names by
+        # case- and brace-insensitive key match. Keys differing only in case or
+        # braces are allowed when they map to the same value (recipes written
+        # before that fallback had to list every spelling), but conflicting values
+        # would be picked by dict order. Values are compared the way they are consumed: platform names by
         # exactly what normalize_platform_name resolves them to (e.g. "Amazon
         # Redshift" and "AmazonRedshift" are both redshift; unrecognised names all
         # resolve to None and are skipped identically), database/schema values
@@ -1350,14 +1350,15 @@ class PowerBiDashboardSourceConfig(
         for field_name, mapping, comparable in checks:
             seen: Dict[str, str] = {}
             for key, mapped in mapping.items():
-                folded = fold_dsn_case(key)
+                folded = normalize_dsn_key(key)
                 if folded in seen and comparable(mapping[seen[folded]]) != comparable(
                     mapped
                 ):
                     raise ValueError(
-                        f"{field_name} maps keys that differ only in case to "
+                        f"{field_name} maps keys that name the same DSN to "
                         f"different values: {seen[folded]!r} and {key!r}. DSN names "
-                        "are case-insensitive, so give each DSN a single value."
+                        "are case-insensitive and may be written with or without "
+                        "braces, so give each DSN a single value."
                     )
                 seen.setdefault(folded, key)
         return self
@@ -1469,7 +1470,7 @@ class PowerBiDashboardSourceConfig(
         ] = {}
         for override in self.athena_table_platform_override:
             key = (
-                fold_dsn_case(override.dsn) if override.dsn is not None else None,
+                normalize_dsn_key(override.dsn) if override.dsn is not None else None,
                 override.database.casefold(),
                 override.table.casefold(),
             )
