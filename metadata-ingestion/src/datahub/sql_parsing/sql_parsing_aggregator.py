@@ -457,7 +457,9 @@ class SqlAggregatorReport(Report):
     num_lineage_skipped_due_to_filters: int = 0
     # How much lineage a downstream has before MAX_UPSTREAM_TABLES_COUNT and
     # MAX_FINEGRAINEDLINEAGE_COUNT apply, and which downstreams were trimmed with
-    # their original counts. Collected so the caps can be set from data.
+    # their original counts. Collected so the caps can be set from data. For a
+    # downstream whose lineage walk stopped early, its counts are minimums: the
+    # queries left unread are never resolved, which is what bounds its memory.
     max_upstream_tables_before_trim: int = 0
     max_fine_grained_lineages_before_trim: int = 0
     lineage_trimmed_downstreams: LossyDict[str, str] = dataclasses.field(
@@ -1695,6 +1697,40 @@ class SqlParsingAggregator(Closeable):
                     result.columns_with_new_edges.add(lineage_info.downstream.column)
         return result
 
+    def _report_lineage_before_trim(
+        self,
+        downstream_urn: str,
+        *,
+        num_upstream_tables: int,
+        num_fine_grained_lineages: int,
+        walk_stopped_early: bool,
+        num_resolved: int,
+        num_queries: int,
+    ) -> None:
+        self.report.max_upstream_tables_before_trim = max(
+            self.report.max_upstream_tables_before_trim, num_upstream_tables
+        )
+        self.report.max_fine_grained_lineages_before_trim = max(
+            self.report.max_fine_grained_lineages_before_trim,
+            num_fine_grained_lineages,
+        )
+        if walk_stopped_early:
+            # The counts can sit at the caps without exceeding them, so the heaviest
+            # downstreams are recorded on the early stop, not on the comparison.
+            self.report.lineage_trimmed_downstreams[downstream_urn] = (
+                f"at least {num_upstream_tables} upstream tables, at least "
+                f"{num_fine_grained_lineages} fine-grained lineages "
+                f"(read {num_resolved} of {num_queries} queries)"
+            )
+        elif (
+            num_upstream_tables > MAX_UPSTREAM_TABLES_COUNT
+            or num_fine_grained_lineages > MAX_FINEGRAINEDLINEAGE_COUNT
+        ):
+            self.report.lineage_trimmed_downstreams[downstream_urn] = (
+                f"{num_upstream_tables} upstream tables, "
+                f"{num_fine_grained_lineages} fine-grained lineages"
+            )
+
     def _gen_lineage_for_downstream(
         self, downstream_urn: str, queries_generated: Set[QueryId]
     ) -> Iterable[MetadataChangeProposalWrapper]:
@@ -1729,6 +1765,7 @@ class SqlParsingAggregator(Closeable):
         cll_groups: Set[Tuple[str, QueryId]] = set()
         resolution_seconds = 0.0
         num_resolved = 0
+        walk_stopped_early = False
         for query_id in ordered_query_ids:
             if (
                 len(upstreams) >= MAX_UPSTREAM_TABLES_COUNT
@@ -1751,6 +1788,7 @@ class SqlParsingAggregator(Closeable):
                     f"Both lineage caps are full for {downstream_urn}; stopped "
                     f"resolving its {len(ordered_query_ids)} queries early."
                 )
+                walk_stopped_early = True
                 break
 
             start = time.perf_counter()
@@ -1862,23 +1900,14 @@ class SqlParsingAggregator(Closeable):
                     )
                 )
 
-        num_upstream_tables = len(upstream_aspect.upstreams)
-        num_fine_grained_lineages = len(upstream_aspect.fineGrainedLineages)
-        self.report.max_upstream_tables_before_trim = max(
-            self.report.max_upstream_tables_before_trim, num_upstream_tables
+        self._report_lineage_before_trim(
+            downstream_urn,
+            num_upstream_tables=len(upstream_aspect.upstreams),
+            num_fine_grained_lineages=len(upstream_aspect.fineGrainedLineages),
+            walk_stopped_early=walk_stopped_early,
+            num_resolved=num_resolved,
+            num_queries=len(ordered_query_ids),
         )
-        self.report.max_fine_grained_lineages_before_trim = max(
-            self.report.max_fine_grained_lineages_before_trim,
-            num_fine_grained_lineages,
-        )
-        if (
-            num_upstream_tables > MAX_UPSTREAM_TABLES_COUNT
-            or num_fine_grained_lineages > MAX_FINEGRAINEDLINEAGE_COUNT
-        ):
-            self.report.lineage_trimmed_downstreams[downstream_urn] = (
-                f"{num_upstream_tables} upstream tables, "
-                f"{num_fine_grained_lineages} fine-grained lineages"
-            )
 
         if len(upstream_aspect.upstreams) > MAX_UPSTREAM_TABLES_COUNT:
             logger.warning(

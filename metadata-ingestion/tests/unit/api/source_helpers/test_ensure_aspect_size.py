@@ -1799,10 +1799,19 @@ def test_upstream_lineage_sizes_are_reported(processor):
 def test_largest_upstream_lineage_aspects_keeps_the_ten_largest(processor):
     for size in range(1, 12):
         processor._record_upstream_lineage_size(f"urn:{size}", size * 100)
+    # Smaller than everything in the full sample, so it must not evict anything.
+    processor._record_upstream_lineage_size("urn:tiny", 1)
 
     assert processor.report.largest_upstream_lineage_aspects == {
         f"urn:{size}": size * 100 for size in range(2, 12)
     }
+
+
+def test_upstream_lineage_size_thresholds_are_counted_separately(processor):
+    processor._record_upstream_lineage_size("urn:2mb", 2 * 1024 * 1024)
+
+    assert processor.report.num_upstream_lineage_over_1mb == 1
+    assert processor.report.num_upstream_lineage_over_4mb == 0
 
 
 def test_rerecording_an_upstream_lineage_keeps_its_largest_size(processor):

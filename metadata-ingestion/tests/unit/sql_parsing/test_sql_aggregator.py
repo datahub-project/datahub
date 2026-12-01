@@ -2871,7 +2871,6 @@ _DAG_A_LABELS = {"airflow-dag": "dag_a", "airflow-task": "task_a"}
 _DAG_B_LABELS = {"airflow-dag": "dag_b", "airflow-task": "task_b"}
 
 
-@time_machine.travel(FROZEN_TIME, tick=False)
 @pytest.mark.parametrize(
     "max_upstream_tables, max_fine_grained_lineages",
     [(2, 100), (100, 3)],
@@ -2939,6 +2938,7 @@ def test_lineage_trim_is_reported_with_original_counts(
     assert downstream in report.lineage_trimmed_downstreams
 
 
+@time_machine.travel(FROZEN_TIME, tick=False)
 @pytest.mark.parametrize(
     "observed_labels,expected",
     [
@@ -3128,6 +3128,11 @@ def test_lineage_walk_stops_once_output_caps_are_full(
     assert len(lineage.fineGrainedLineages) == 2
     assert aggregator.report.num_downstreams_with_lineage_walk_stopped_early == 1
     assert aggregator.report.lineage_walk_stopped_early_downstreams == {downstream: 6}
+    # Neither count exceeds its cap, yet the downstream is reported as trimmed, with
+    # counts marked as minimums since the last four queries were never read.
+    assert aggregator.report.max_upstream_tables_before_trim == 2
+    assert aggregator.report.max_fine_grained_lineages_before_trim == 2
+    assert "at least" in aggregator.report.lineage_trimmed_downstreams[downstream]
 
 
 @pytest.mark.parametrize(
