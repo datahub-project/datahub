@@ -183,6 +183,7 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import ChartInfoClass, DashboardInfoClass
+from datahub.metadata.urns import MetricUrn
 from datahub.utilities.sentinels import Unset, unset
 from datahub.utilities.urns.urn import guess_entity_type
 from datahub.utilities.urns.urn_iter import list_urns
@@ -431,6 +432,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # Object GUID (upper) -> usage target for entities ingested this run;
         # usage buckets only attach to these.
         self._usage_targets: Dict[str, UsageTarget] = {}
+        # Catalog ids the current project's datasets use, for
+        # semantic_model_metric_scope=referenced.
+        self._referenced_object_ids: Set[str] = set()
+        self._metric_references_unknown = False
         # (project id, normalized connection id) -> connection, or None once a
         # fetch failed. Keyed by project because the request is sent under one
         # project and a later project must report its own failure.
@@ -888,8 +893,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
 
     def _new_draft(self) -> Optional[CheckpointDraft]:
-        return (
-            CheckpointDraft() if self._object_state.is_checkpointing_enabled() else None
+        # Referenced metric scope tracks every read even without object state,
+        # so a failed read still stops stale removal from dropping its metrics.
+        if not (
+            self._object_state.is_checkpointing_enabled()
+            or self.config.scopes_semantic_model_metrics
+        ):
+            return None
+        return CheckpointDraft(
+            referenced_object_ids=[]
+            if self.config.scopes_semantic_model_metrics
+            else None
         )
 
     @staticmethod
@@ -902,13 +916,69 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             }
         )
 
-    def _keep_entities(self, previous: CheckpointRecord) -> None:
+    def _keep_entities(
+        self, previous: CheckpointRecord, keep_references: bool = True
+    ) -> None:
         for urn in previous.urns:
             self.stale_entity_removal_handler.add_entity_to_state(
                 guess_entity_type(urn), urn
             )
         for target in previous.usage_targets:
             self._register_usage_target(target.object_id, target.kind, target.urn)
+        if not self.config.scopes_semantic_model_metrics or not keep_references:
+            return
+        if previous.referenced_object_ids is not None:
+            self._referenced_object_ids.update(previous.referenced_object_ids)
+            return
+        self._report_unknown_metric_references(
+            previous.urns[0] if previous.urns else "unknown object"
+        )
+
+    def _report_unknown_metric_references(self, object_ref: str) -> None:
+        # The project's metrics from the last run are all kept for this run
+        # (see _keep_previous_metrics), so stale removal cannot drop one the
+        # unread object still uses, and still runs for everything else.
+        self._metric_references_unknown = True
+        self.report.warning(
+            title="Kept Object Without Metric References",
+            message=(
+                "An object that was not read in full has no earlier record of "
+                "the metrics it uses, because it was never read or was last read "
+                "before semantic_model_metric_scope was referenced. Every metric "
+                "the last run emitted for its project is kept this run."
+            ),
+            context=object_ref,
+        )
+
+    def _keep_previous_metrics(self, project_id: str) -> None:
+        handler = self.stale_entity_removal_handler
+        if not handler.is_checkpointing_enabled():
+            return
+        last = handler.state_provider.get_last_checkpoint(
+            handler.job_id, GenericCheckpointState
+        )
+        if last is None:
+            return
+        project = normalize_object_id(project_id)
+        kept = 0
+        for urn in last.state.urns:
+            if guess_entity_type(urn) != MetricUrn.ENTITY_TYPE:
+                continue
+            if normalize_object_id(MetricUrn.from_string(urn).path) != project:
+                continue
+            handler.add_entity_to_state(MetricUrn.ENTITY_TYPE, urn)
+            kept += 1
+        self.report.report_metrics_kept_for_unknown_references(kept)
+
+    def _note_dataset_references(
+        self, dataset: DatasetObject, checkpoint: Optional[CheckpointDraft]
+    ) -> None:
+        if not self.config.scopes_semantic_model_metrics:
+            return
+        object_ids = dataset.normalized_object_ids()
+        self._referenced_object_ids.update(object_ids)
+        if checkpoint is not None and checkpoint.referenced_object_ids is not None:
+            checkpoint.referenced_object_ids.extend(object_ids)
 
     def _keep_dashboard(
         self,
@@ -948,6 +1018,19 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         checkpoint.fingerprint = None
         if previous is not None:
             checkpoint.urns.extend(previous.urns)
+            if previous.referenced_object_ids is None:
+                if (
+                    not checkpoint.references_unknown
+                    and checkpoint.referenced_object_ids is not None
+                ):
+                    # Only lineage was missed, so this read saw every metric the
+                    # object uses; its list replaces the untracked one, or the
+                    # object would keep every metric on every run.
+                    self._keep_entities(previous, keep_references=False)
+                    return
+                checkpoint.referenced_object_ids = None
+            elif checkpoint.referenced_object_ids is not None:
+                checkpoint.referenced_object_ids.extend(previous.referenced_object_ids)
             self._keep_entities(previous)
 
     def _finish_read(
@@ -959,6 +1042,21 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> bool:
         """A failed read keeps the object's last record, a partial one keeps
         its last entities too. False when nothing new was recorded."""
+        if (
+            previous is None
+            and self.config.scopes_semantic_model_metrics
+            and (
+                checkpoint.outcome == MicroStrategyReadOutcome.FAILED
+                or checkpoint.references_unknown
+            )
+        ):
+            # Not recorded: a partial reference list saved as the last read would
+            # let a later partial read keep only those references. With no record
+            # the object is read again, and fails the same way until it is.
+            self._report_unknown_metric_references(
+                checkpoint.urns[0] if checkpoint.urns else "unknown object"
+            )
+            return False
         if checkpoint.outcome == MicroStrategyReadOutcome.FAILED:
             if previous is not None:
                 keep(_without_fingerprint(previous))
@@ -1150,6 +1248,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project: Project,
         lineage_context: "_LazyProjectLineage",
     ) -> Iterable[MetadataWorkUnit]:
+        # Each project's semantic model is scoped to that project's objects.
+        self._referenced_object_ids = set()
+        self._metric_references_unknown = False
         if not (self.config.extract_dashboards or self.config.extract_reports):
             return
         if not self._resolve_project_folders(project):
@@ -1197,6 +1298,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         # The metric model cache is kept so the semantic model reuses what the dashboards fetched.
         self._release_report_caches()
+        if self._metric_references_unknown:
+            self._keep_previous_metrics(project.id)
         model_tables = lineage_context.model_tables_retrying_failure()
         if model_tables is None:
             # [] would let stale removal soft-delete the semantic model.
@@ -1235,6 +1338,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             model_tables=model_tables,
             table_context_resolver=lineage_context.table_context_resolver,
             project_container_key=self.mapper.project_key(project.id),
+            referenced_object_ids=(
+                self._referenced_object_ids
+                if self.config.scopes_semantic_model_metrics
+                else None
+            ),
         )
 
     def _get_project_source_warehouses(self, project_id: str) -> List[Datasource]:
@@ -2109,24 +2217,51 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             yield from workunits
             if checkpoint is not None:
                 checkpoint.usage_targets = [usage_target]
-                checkpoint.urns = self._tracked_urns(checkpoint.urns)
-                self._object_state.record_report_dataset(
-                    project_id,
-                    entry.dataset.id,
-                    checkpoint.to_report_dataset_checkpoint(),
+                self._finish_report_dataset_read(
+                    project_id, entry.dataset.id, checkpoint
                 )
         self._keep_unemitted_report_datasets(project_id, plan, settled)
+
+    def _finish_report_dataset_read(
+        self, project_id: str, dataset_id: str, checkpoint: CheckpointDraft
+    ) -> None:
+        self._finish_read(
+            checkpoint,
+            self._object_state.previous_report_dataset(project_id, dataset_id),
+            lambda previous: self._keep_report_dataset(
+                project_id, dataset_id, previous
+            ),
+            lambda draft: self._object_state.record_report_dataset(
+                project_id, dataset_id, draft.to_report_dataset_checkpoint()
+            ),
+        )
 
     def _keep_unread_linked_report(self, project_id: str, report_id: str) -> None:
         normalized = normalize_object_id(report_id)
         self._changes.unread_linked_reports.add(normalized)
         if self._changes.report_plan is not None:
             self._changes.report_plan.keep_unread(normalized)
-        if self.config.per_report or not self._object_state.is_checkpointing_enabled():
-            return
-        previous = self._object_state.previous_report(project_id, report_id)
-        if previous is not None:
-            self._keep_report(project_id, report_id, _without_fingerprint(previous))
+        checkpointing = self._object_state.is_checkpointing_enabled()
+        if self.config.per_report:
+            # The dataset's last record is kept with the other unemitted
+            # datasets; only whether one exists matters here.
+            known = checkpointing and (
+                self._object_state.previous_report_dataset(project_id, report_id)
+                is not None
+            )
+        else:
+            previous = (
+                self._object_state.previous_report(project_id, report_id)
+                if checkpointing
+                else None
+            )
+            if previous is not None:
+                self._keep_report(project_id, report_id, _without_fingerprint(previous))
+            known = previous is not None
+        if not known and self.config.scopes_semantic_model_metrics:
+            self._report_unknown_metric_references(
+                f"project_id={project_id}, report_id={report_id}"
+            )
 
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
@@ -2221,8 +2356,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dataset.id
             )
             fingerprinter = self._changes.fingerprinter
-            if cached_only or self._report_dataset_incomplete(entry, previous):
-                self._keep_previous_urns(checkpoint, previous)
+            if (
+                cached_only
+                or entry.references_unknown
+                or normalize_object_id(entry.dataset.id) in self._changes.failed_reports
+            ):
+                checkpoint.mark_references_unknown()
+            elif self._report_dataset_incomplete(entry, previous):
+                checkpoint.mark_incomplete()
             elif (
                 self._skips_unchanged()
                 and fingerprinter is not None
@@ -2251,6 +2392,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     checkpoint.dependency_ids,
                     self._fingerprint_object_info,
                 )
+        self._note_dataset_references(dataset, checkpoint)
         yield from _recording_urns(
             self.mapper.gen_report_dataset_workunits(
                 project_id,
@@ -2463,6 +2605,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if self.config.per_report:
             bound_datasets: List[DatasetObject] = []
             for dataset in dashboard.datasets:
+                # Before the swap: the shared instance keeps the first dashboard's fields.
+                self._note_dataset_references(dataset, checkpoint)
                 bound = self._shared_report_dataset(
                     project_id, dashboard_object, dataset
                 )
@@ -3247,6 +3391,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._keep_report_dataset(
                 project_id, report_id, _without_fingerprint(previous)
             )
+        elif self.config.scopes_semantic_model_metrics:
+            self._report_unknown_metric_references(
+                f"project_id={project_id}, report_id={report_id}"
+            )
 
     def _emit_prefetched_report_object(
         self,
@@ -3274,8 +3422,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         report_definition = prefetched.report_definition
         if report_definition is None:
-            if self.config.extract_report_definitions:
-                _mark_incomplete(checkpoint)
+            if self.config.extract_report_definitions and checkpoint is not None:
+                checkpoint.mark_references_unknown()
             report_definition = ReportDefinition.from_search_result(report_object)
         source_dataset = prefetched.source_dataset
         if source_dataset is not None:
@@ -3292,6 +3440,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             dataset_parent_key = yield from self._dataset_folder_workunits(
                 project_id, dataset_object, parent_key, predefined_folders, checkpoint
             )
+            self._note_dataset_references(source_dataset, checkpoint)
             yield from self.mapper.gen_report_source_dataset_workunits(
                 project_id,
                 report_object,
@@ -3347,6 +3496,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         entry = self._register_report_dataset(
             project_id, report_object, report_definition
         )
+        if not complete:
+            with self._cache_lock:
+                entry.references_unknown = True
         if (
             prefetched.source_dataset is not None
             and prefetched.source_dataset.metric_enrichments
@@ -3930,7 +4082,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         complete = True
         enriched = []
         for visualization in dashboard.visualizations:
-            if not visualization.chapter_key:
+            if not visualization.chapter_key or not visualization.native_key:
                 enriched.append(visualization)
                 continue
             try:
@@ -4843,6 +4995,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         predefined_folders: Optional[PredefinedFolderResolution] = None,
         checkpoint: Optional[CheckpointDraft] = None,
     ) -> Iterable[MetadataWorkUnit]:
+        for dataset in dashboard.datasets:
+            self._note_dataset_references(dataset, checkpoint)
         if self.config.extract_cubes and not self.config.per_report:
             for dataset in dashboard.datasets:
                 # A dataset is its own catalog object (report or cube) with its
@@ -4923,6 +5077,8 @@ class _ReportDatasetEntry(BaseModel):
     bound_dashboard_ids: Set[str] = Field(default_factory=set)
     # An API failure left part of this run's read out.
     incomplete: bool = False
+    # The report definition was not read, so the metrics it uses are unknown.
+    references_unknown: bool = False
 
     @property
     def from_report_pass(self) -> bool:

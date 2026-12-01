@@ -658,6 +658,11 @@ class MicroStrategyDatasetIdentity(StrEnum):
     PER_REPORT = "per_report"
 
 
+class SemanticModelMetricScope(StrEnum):
+    ALL = "all"
+    REFERENCED = "referenced"
+
+
 class MetricPresence(StrEnum):
     PRESENT = "present"
     ABSENT = "absent"
@@ -708,3 +713,5 @@ MSTR_SQLGLOT_WARNINGS_TOP_K = 10
 
 MSTR_REASON_NO_GRAPH = "no DataHub connection"
 MSTR_REASON_PRESENCE_CHECK_FAILED = "DataHub lookup failed"
+# Set on a visualization copy whose key was made up from its definition.
+MSTR_SYNTHESIZED_KEY_MARKER = "_datahubSynthesizedKey"

@@ -31,6 +31,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     ContainerClass,
     DataPlatformInstanceClass,
+    DerivedMetricInputClass,
     ERModelRelationshipCardinalityClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -1299,6 +1300,184 @@ def test_table_without_a_schema_gets_no_bare_warehouse_upstream() -> None:
     )
     assert aspects[dataset_urn].get("UpstreamLineageClass") is None
     assert mapper.report.semantic_model_tables_without_warehouse_name == 1
+
+
+def _emit_scoped(
+    mapper: MicroStrategySemanticModelMapper,
+    referenced_object_ids: Optional[Set[str]],
+) -> Dict[str, Dict[str, object]]:
+    return _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[
+                    _table("SALES", attributes=[], facts=[_fact("FACT1", "Revenue")])
+                ],
+                table_context_resolver=lambda _: None,
+                project_container_key=_project_container_key(),
+                referenced_object_ids=referenced_object_ids,
+            )
+        )
+    )
+
+
+def _metric_ids(aspects: Dict[str, Dict[str, object]]) -> Set[str]:
+    prefix = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,"
+    return {urn[len(prefix) : -1] for urn in aspects if urn.startswith(prefix)}
+
+
+def _built_from(metric_id: str) -> Dict[str, Any]:
+    return {"expression": {"tokens": [{"objectId": metric_id, "subType": "metric"}]}}
+
+
+def test_referenced_scope_emits_used_metrics_and_what_they_are_built_from() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[
+            _metric_object("UNUSED1", "Unused"),
+            _metric_object("USED1", "Used"),
+            _metric_object("BASE1", "Base"),
+            _metric_object("BASE2", "Base of base"),
+        ],
+        metric_models={
+            "USED1": _built_from("BASE1"),
+            "BASE1": _built_from("BASE2"),
+            "BASE2": {
+                "expression": {"tokens": [{"objectId": "FACT1", "subType": "fact"}]}
+            },
+        },
+    )
+    mapper = _mapper(client, max_workers=2)
+
+    aspects = _emit_scoped(mapper, {"USED1", "ATTRIBUTE1"})
+
+    assert client.metric_model_calls == ["USED1", "BASE1", "BASE2"]
+    assert _metric_ids(aspects) == {"USED1", "BASE1", "BASE2"}
+    assert mapper.report.semantic_model_metrics_emitted == 3
+    assert mapper.report.semantic_model_metrics_out_of_scope == 1
+
+
+def test_without_a_reference_scope_every_catalog_metric_is_emitted() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[_metric_object("UNUSED1", "Unused"), _metric_object("USED1", "Used")]
+    )
+    mapper = _mapper(client)
+
+    aspects = _emit_scoped(mapper, None)
+
+    assert _metric_ids(aspects) == {"UNUSED1", "USED1"}
+    assert mapper.report.semantic_model_metrics_out_of_scope == 0
+
+
+_BASE1_URN = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,BASE1)"
+_COLUMN_URN = (
+    "urn:li:schemaField:(urn:li:dataset:"
+    "(urn:li:dataPlatform:snowflake,my_db.my_schema.events,PROD),col_a)"
+)
+
+
+@pytest.mark.parametrize(
+    ("previous", "emitted", "failures"),
+    [
+        pytest.param(
+            MetricRelationshipsClass(
+                derivedFrom=[
+                    DerivedMetricInputClass(destinationUrn=_BASE1_URN),
+                    DerivedMetricInputClass(destinationUrn=_COLUMN_URN),
+                ]
+            ),
+            {"USED1", "BASE1"},
+            [],
+            id="kept",
+        ),
+        pytest.param(
+            RuntimeError("graph down"),
+            {"USED1"},
+            ["Failed to check MicroStrategy metrics in DataHub"],
+            id="lookup-fails",
+        ),
+    ],
+)
+def test_referenced_scope_keeps_what_an_unreadable_kept_metric_was_built_from(
+    previous: object, emitted: Set[str], failures: List[str]
+) -> None:
+    client = _FlakyMetricClient(
+        failing_ids={"USED1"},
+        metrics=[_metric_object("USED1", "Used"), _metric_object("BASE1", "Base")],
+    )
+    mapper = _mapper(client)
+    graph = _graph_with_exists(True)
+    if isinstance(previous, Exception):
+        graph.get_aspect.side_effect = previous
+    else:
+        graph.get_aspect.return_value = previous
+    mapper.graph = graph
+
+    aspects = _emit_scoped(mapper, {"USED1"})
+
+    assert _metric_ids(aspects) == emitted
+    assert list(aspects[_BROKEN_METRIC_URN.replace("BROKEN", "USED1")]) == [
+        "StatusClass"
+    ]
+    assert [failure.title for failure in mapper.report.failures] == failures
+
+
+def test_referenced_scope_reads_a_shared_base_once_whatever_its_id_case() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[
+            _metric_object("used1", "Used"),
+            _metric_object("LEFT1", "Left"),
+            _metric_object("RIGHT1", "Right"),
+            _metric_object("BASE1", "Base"),
+        ],
+        metric_models={
+            "used1": {
+                "expression": {
+                    "tokens": [
+                        {"objectId": "left1", "subType": "metric"},
+                        {"objectId": "right1", "subType": "metric"},
+                    ]
+                }
+            },
+            "LEFT1": _built_from("base1"),
+            "RIGHT1": _built_from("BASE1"),
+        },
+    )
+    mapper = _mapper(client, max_workers=1)
+
+    _emit_scoped(mapper, {"USED1"})
+
+    assert client.metric_model_calls == ["used1", "LEFT1", "RIGHT1", "BASE1"]
+
+
+def test_metric_failures_trip_the_breaker_across_waves() -> None:
+    limit = MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT
+    failing = [f"F{index}" for index in range(limit - 1)]
+    bases = [f"B{index}" for index in range(3)]
+    client = _FlakyMetricClient(
+        failing_ids={*failing, *bases},
+        metrics=[
+            _metric_object(metric_id, metric_id)
+            for metric_id in ["USED1", *failing, *bases]
+        ],
+        metric_models={
+            "USED1": {
+                "expression": {
+                    "tokens": [
+                        {"objectId": base, "subType": "metric"} for base in bases
+                    ]
+                }
+            }
+        },
+    )
+    mapper = _mapper(client, max_workers=1)
+
+    _emit_scoped(mapper, {"USED1", *failing})
+
+    assert client.metric_model_calls == ["USED1", *failing, "B0"]
+    assert "MicroStrategy Metric Models Unavailable" in {
+        failure.title for failure in mapper.report.failures
+    }
 
 
 @pytest.mark.parametrize("sql", [None, "", "   \n"])

@@ -33,6 +33,7 @@ def _sorted_unique(values: List[str]) -> List[str]:
 
 
 SortedUrns = Annotated[List[str], AfterValidator(_sorted_unique)]
+SortedIds = Annotated[List[NormalizedId], AfterValidator(_sorted_unique)]
 
 
 class RecordedUsageTarget(BaseModel):
@@ -50,6 +51,9 @@ class CheckpointRecord(BaseModel):
     fingerprint: Optional[str] = None
     urns: SortedUrns = Field(default_factory=list)
     usage_targets: List[RecordedUsageTarget] = Field(default_factory=list)
+    # Catalog ids its datasets use under semantic_model_metric_scope=referenced;
+    # None when the read did not track them.
+    referenced_object_ids: Optional[SortedIds] = None
 
 
 class ObjectCheckpoint(CheckpointRecord):
@@ -76,21 +80,34 @@ class CheckpointDraft(BaseModel):
     stamped_urn: Optional[str] = None
     urns: List[str] = Field(default_factory=list)
     usage_targets: List[RecordedUsageTarget] = Field(default_factory=list)
+    referenced_object_ids: Optional[List[str]] = None
     dependency_ids: List[str] = Field(default_factory=list)
     linked_report_ids: List[str] = Field(default_factory=list)
     dashboard_ids: List[str] = Field(default_factory=list)
     from_report_pass: bool = False
     outcome: MicroStrategyReadOutcome = MicroStrategyReadOutcome.COMPLETE
+    # Set when the read could not see which objects the datasets use, as
+    # opposed to a read that only missed lineage.
+    references_unknown: bool = False
 
     def mark_incomplete(self) -> None:
         if self.outcome == MicroStrategyReadOutcome.COMPLETE:
             self.outcome = MicroStrategyReadOutcome.INCOMPLETE
+
+    def mark_references_unknown(self) -> None:
+        self.references_unknown = True
+        self.mark_incomplete()
+
+    def _recorded_references(self) -> Optional[List[str]]:
+        # A partial list saved as the last read would look complete next run.
+        return None if self.references_unknown else self.referenced_object_ids
 
     def to_object_checkpoint(self) -> ObjectCheckpoint:
         return ObjectCheckpoint(
             fingerprint=self.fingerprint,
             urns=self.urns,
             usage_targets=self.usage_targets,
+            referenced_object_ids=self._recorded_references(),
             dependency_ids=self.dependency_ids,
             linked_report_ids=self.linked_report_ids,
         )
@@ -101,6 +118,7 @@ class CheckpointDraft(BaseModel):
             stamped_urn=self.stamped_urn,
             urns=self.urns,
             usage_targets=self.usage_targets,
+            referenced_object_ids=self._recorded_references(),
             dashboard_ids=self.dashboard_ids,
             from_report_pass=self.from_report_pass,
             dependency_ids=self.dependency_ids,
