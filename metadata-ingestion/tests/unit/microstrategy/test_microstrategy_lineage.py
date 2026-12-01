@@ -2541,3 +2541,47 @@ def test_two_part_platform_table_prefix_is_its_database(
         _physical_table_name({"tableName": "orders", "tablePrefix": "sales"}, context)
         == "sales.orders"
     )
+
+
+@pytest.mark.parametrize("platform", ["mysql", "mariadb"])
+@pytest.mark.parametrize("schema", [None, "public"])
+def test_two_part_database_platforms_parse_sql_like_their_model_tables(
+    platform: str, schema: Optional[str]
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="sales_db", schema=schema
+    )
+
+    def names(sql: str) -> List[str]:
+        return [
+            urn.split(",")[1]
+            for urn in extractor.warehouse_lineage_from_sql(
+                sql, context, []
+            ).upstream_urns
+        ]
+
+    assert physical_table_name({"tableName": "orders"}, context) == "sales_db.orders"
+    assert names("select * from orders") == ["sales_db.orders"]
+    assert names("select * from other_db.orders") == ["other_db.orders"]
+
+
+def test_teradata_named_database_wins_over_a_default_schema() -> None:
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Teradata Sales", "database": {"type": "teradata"}}
+    )
+    mapping = {"Teradata Conn": ConnectionPlatformConfig(default_schema="DEFAULTS")}
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {
+            "id": "conn-1",
+            "name": "Teradata Conn",
+            "driverType": "odbc",
+            "databaseName": "SALES_DB",
+        }
+    )
+
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
+
+    assert physical_table_name({"tableName": "ORDERS"}, result) == "SALES_DB.ORDERS"

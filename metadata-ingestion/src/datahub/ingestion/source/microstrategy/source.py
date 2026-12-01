@@ -1433,8 +1433,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            # A default schema alone qualifies names on Oracle, Athena and
-            # Teradata, so it is enough there without a database.
+            # Without the connection's database the datasource is skipped,
+            # unless its defaults already give a bare table name every part
+            # its platform's names need (e.g. schema.table platforms).
             if context.database or qualifies_bare_table_names(context):
                 with self._connection_lock:
                     failed = (
