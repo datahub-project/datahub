@@ -814,7 +814,10 @@ class MicroStrategyLineageExtractor:
         )
 
     def model_table_dataset_urn(
-        self, context: WarehouseLineageContext, table_name: str
+        self,
+        context: WarehouseLineageContext,
+        table_name: str,
+        count_skip: bool = True,
     ) -> Optional[str]:
         # A name missing its database or schema (schema.table on Snowflake)
         # would become a URN no ingested dataset has, so emit no lineage instead.
@@ -827,7 +830,8 @@ class MicroStrategyLineageExtractor:
         if len([part for part in qualified.split(".") if part]) < _min_name_parts(
             context.platform
         ):
-            self.report.report_model_table_without_schema_skipped()
+            if count_skip:
+                self.report.report_model_table_without_schema_skipped()
             return None
         return self.warehouse_dataset_urn(context, table_name)
 

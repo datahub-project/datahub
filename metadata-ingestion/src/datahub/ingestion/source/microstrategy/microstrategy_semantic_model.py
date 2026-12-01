@@ -283,7 +283,10 @@ class MicroStrategySemanticModelMapper:
             )
             alias = self._dataset_alias(logical_information, physical_alias)
             warehouse_urn = (
-                self.lineage.model_table_dataset_urn(table_context, physical_alias)
+                # The model lineage index already counts these tables' skips.
+                self.lineage.model_table_dataset_urn(
+                    table_context, physical_alias, count_skip=False
+                )
                 if table_context is not None
                 else None
             )
