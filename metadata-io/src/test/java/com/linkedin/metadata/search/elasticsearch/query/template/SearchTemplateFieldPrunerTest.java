@@ -193,6 +193,107 @@ public class SearchTemplateFieldPrunerTest {
   }
 
   @Test
+  public void testClausesMinimumStaysForTheMergedBool() throws Exception {
+    // The minimum counts the merged bool's should clauses, which include the body's, so emptying
+    // the clauses' own should list keeps their filter and the minimum, and the pruned clause stays
+    // as match_none.
+    String clauses =
+        """
+        {"filter": [{"term": {"platform": "hive"}}],
+         "should": [{"match": {"description": "orders"}}],
+         "minimum_should_match": 1}
+        """;
+
+    JsonNode pruned =
+        read(SearchTemplateFieldPruner.pruneRenderedClauses(clauses, Set.of("description")));
+
+    assertEquals(pruned.path("filter").size(), 1, pruned.toString());
+    assertEquals(pruned.path("should").size(), 1, pruned.toString());
+    assertTrue(pruned.path("should").get(0).has("match_none"), pruned.toString());
+    assertEquals(pruned.path("minimum_should_match").asInt(), 1, pruned.toString());
+  }
+
+  @Test
+  public void testClausesMinimumCountsEveryShouldClauseTheTemplateWrote() throws Exception {
+    for (String minimum : new String[] {"\"50%\"", "\"-1\"", "-1", "\"2<50%\""}) {
+      String clauses =
+          "{\"should\": [{\"term\": {\"platform\": \"hive\"}}, {\"match\": {\"description\": \"orders\"}}],"
+              + " \"minimum_should_match\": "
+              + minimum
+              + "}";
+
+      JsonNode pruned =
+          read(SearchTemplateFieldPruner.pruneRenderedClauses(clauses, Set.of("description")));
+
+      assertEquals(pruned.path("should").size(), 2, pruned.toString());
+      assertEquals(pruned.path("should").get(0).path("term").path("platform").asText(), "hive");
+      assertTrue(pruned.path("should").get(1).has("match_none"), pruned.toString());
+      assertEquals(pruned.path("minimum_should_match").toString(), minimum, pruned.toString());
+    }
+  }
+
+  @Test
+  public void testEveryPrunedClausesShouldKeepsItsPlace() throws Exception {
+    String clauses =
+        """
+        {"should": [{"match": {"description": "orders"}}, {"match": {"description": "daily"}}],
+         "minimum_should_match": "-1"}
+        """;
+
+    JsonNode pruned =
+        read(SearchTemplateFieldPruner.pruneRenderedClauses(clauses, Set.of("description")));
+
+    assertEquals(pruned.path("should").size(), 2, pruned.toString());
+    for (JsonNode clause : pruned.path("should")) {
+      assertTrue(clause.has("match_none"), pruned.toString());
+    }
+  }
+
+  @Test
+  public void testAClausesShouldWithNoFieldsKeepsItsPlaceUnderAMinimum() throws Exception {
+    // A field list the template renders can be empty, such as name fields the request does not
+    // query. Such a clause searches nothing, so under a minimum it stays in the count as
+    // match_none.
+    String clauses =
+        """
+        {"filter": [{"term": {"platform": "hive"}}],
+         "should": [{"multi_match": {"query": "orders", "fields": []}},
+                    {"term": {"platform": "hive"}}],
+         "minimum_should_match": 2}
+        """;
+
+    JsonNode pruned = read(SearchTemplateFieldPruner.pruneRenderedClauses(clauses, Set.of()));
+
+    assertEquals(pruned.path("should").size(), 2, pruned.toString());
+    assertTrue(pruned.path("should").get(0).has("match_none"), pruned.toString());
+    assertEquals(
+        pruned.path("should").get(1).path("term").path("platform").asText(),
+        "hive",
+        pruned.toString());
+    assertEquals(pruned.path("minimum_should_match").asInt(), 2, pruned.toString());
+  }
+
+  @Test
+  public void testNullClausesMinimumPrunesAsWithoutOne() {
+    String clauses =
+        """
+        {"should": [{"match": {"description": "orders"}}], "minimum_should_match": null}
+        """;
+
+    assertNull(SearchTemplateFieldPruner.pruneRenderedClauses(clauses, Set.of("description")));
+  }
+
+  @Test
+  public void testClausesThatOnlySetTheMinimumAreKept() throws Exception {
+    JsonNode pruned =
+        read(
+            SearchTemplateFieldPruner.pruneRenderedClauses(
+                "{\"minimum_should_match\": 1}", Set.of()));
+
+    assertEquals(pruned.path("minimum_should_match").asInt(), 1, pruned.toString());
+  }
+
+  @Test
   public void testPruneOfEmptiedQueryIsMatchNone() {
     QueryBuilder built =
         QueryBuilders.boolQuery().filter(QueryBuilders.termQuery("description", "orders"));
