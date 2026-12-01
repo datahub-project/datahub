@@ -85,8 +85,11 @@ class EnsureAspectSizeProcessorReport(WorkunitProcessorReport):
     # Number of schemaMetadata aspects whose platformSchema blob was dropped
     # wholesale (a coarser, more drastic truncation than dropping fields).
     num_platform_schema_drops: int = 0
-    # How large upstreamLineage aspects get before any size trimming, measured as
-    # the serialized size of their upstreams and fine-grained lineages.
+    # How large upstreamLineage aspects get before any size trimming. Each is
+    # measured the way its own trim check measures it: a full aspect as the
+    # serialized size of its upstreams and fine-grained lineages, a patch as the
+    # escaped JSON string it travels as inside the MCP. Escaping makes a patch
+    # read larger than the same lineage sent as a full aspect.
     max_upstream_lineage_bytes: int = 0
     max_upstream_lineage_urn: Optional[str] = None
     num_upstream_lineage_over_1mb: int = 0

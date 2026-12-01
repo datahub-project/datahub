@@ -2935,7 +2935,9 @@ def test_lineage_trim_is_reported_with_original_counts(
     )
     assert report.max_upstream_tables_before_trim == 5
     assert report.max_fine_grained_lineages_before_trim == 5
-    assert downstream in report.lineage_trimmed_downstreams
+    trimmed = report.lineage_trimmed_downstreams[downstream]
+    assert "5 upstream tables" in trimmed
+    assert "5 fine-grained lineages" in trimmed
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
@@ -3129,10 +3131,14 @@ def test_lineage_walk_stops_once_output_caps_are_full(
     assert aggregator.report.num_downstreams_with_lineage_walk_stopped_early == 1
     assert aggregator.report.lineage_walk_stopped_early_downstreams == {downstream: 6}
     # Neither count exceeds its cap, yet the downstream is reported as trimmed, with
-    # counts marked as minimums since the last four queries were never read.
-    assert aggregator.report.max_upstream_tables_before_trim == 2
-    assert aggregator.report.max_fine_grained_lineages_before_trim == 2
-    assert "at least" in aggregator.report.lineage_trimmed_downstreams[downstream]
+    # counts marked as minimums since the last four queries were never read. Those
+    # minimums stay out of the max fields.
+    assert aggregator.report.max_upstream_tables_before_trim == 0
+    assert aggregator.report.max_fine_grained_lineages_before_trim == 0
+    trimmed = aggregator.report.lineage_trimmed_downstreams[downstream]
+    assert "at least 2 upstream tables" in trimmed
+    assert "at least 2 fine-grained lineages" in trimmed
+    assert "read 2 of 6 queries" in trimmed
 
 
 @pytest.mark.parametrize(

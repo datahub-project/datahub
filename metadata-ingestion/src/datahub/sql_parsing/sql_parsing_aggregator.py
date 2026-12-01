@@ -457,9 +457,11 @@ class SqlAggregatorReport(Report):
     num_lineage_skipped_due_to_filters: int = 0
     # How much lineage a downstream has before MAX_UPSTREAM_TABLES_COUNT and
     # MAX_FINEGRAINEDLINEAGE_COUNT apply, and which downstreams were trimmed with
-    # their original counts. Collected so the caps can be set from data. For a
-    # downstream whose lineage walk stopped early, its counts are minimums: the
-    # queries left unread are never resolved, which is what bounds its memory.
+    # their original counts. Collected so the caps can be set from data. A
+    # downstream whose lineage walk stopped early only has minimums, pinned near the
+    # caps: the queries left unread are never resolved, which is what bounds its
+    # memory. Those are kept out of the max fields, so the maxima stay exact, and
+    # appear only as "at least" entries in lineage_trimmed_downstreams.
     max_upstream_tables_before_trim: int = 0
     max_fine_grained_lineages_before_trim: int = 0
     lineage_trimmed_downstreams: LossyDict[str, str] = dataclasses.field(
@@ -1710,13 +1712,6 @@ class SqlParsingAggregator(Closeable):
         num_resolved: int,
         num_queries: int,
     ) -> None:
-        self.report.max_upstream_tables_before_trim = max(
-            self.report.max_upstream_tables_before_trim, num_upstream_tables
-        )
-        self.report.max_fine_grained_lineages_before_trim = max(
-            self.report.max_fine_grained_lineages_before_trim,
-            num_fine_grained_lineages,
-        )
         if walk_stopped_early:
             # The counts can sit at the caps without exceeding them, so the heaviest
             # downstreams are recorded on the early stop, not on the comparison.
@@ -1725,7 +1720,15 @@ class SqlParsingAggregator(Closeable):
                 f"{num_fine_grained_lineages} fine-grained lineages "
                 f"(read {num_resolved} of {num_queries} queries)"
             )
-        elif (
+            return
+        self.report.max_upstream_tables_before_trim = max(
+            self.report.max_upstream_tables_before_trim, num_upstream_tables
+        )
+        self.report.max_fine_grained_lineages_before_trim = max(
+            self.report.max_fine_grained_lineages_before_trim,
+            num_fine_grained_lineages,
+        )
+        if (
             num_upstream_tables > MAX_UPSTREAM_TABLES_COUNT
             or num_fine_grained_lineages > MAX_FINEGRAINEDLINEAGE_COUNT
         ):
