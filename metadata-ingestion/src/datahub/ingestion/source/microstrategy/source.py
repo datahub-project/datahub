@@ -2384,7 +2384,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 checkpoint.from_report_pass = entry.from_report_pass
                 checkpoint.reader_report_ids = sorted(
                     entry.reader_report_ids
-                    | self._failed_previous_readers(project_id, cache_key.report_id)
+                    | self._carried_previous_readers(
+                        project_id, cache_key.report_id, plan
+                    )
                 )
             workunits = self._build_report_dataset_workunits(
                 project_id, entry, predefined_folders, checkpoint, cached_only
@@ -2844,13 +2846,21 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             | changes.unread_linked_reports
         )
 
-    def _failed_previous_readers(self, project_id: str, report_id: str) -> Set[str]:
-        # A reader that failed this run may still read the cube, so it stays a
-        # reader and a later cube change re-reads it.
+    def _carried_previous_readers(
+        self, project_id: str, report_id: str, plan: Optional[ReportDatasetPlan]
+    ) -> Set[str]:
+        # Readers that did not register the cube this run but may still read
+        # it: ones skipped as unchanged and ones whose read failed. Keeping them
+        # lets a later cube change re-read them, as for a kept cube.
         previous = self._object_state.previous_report_dataset(project_id, report_id)
         if previous is None:
             return set()
-        return set(previous.reader_report_ids) & self._failed_reader_ids()
+        failed = self._failed_reader_ids()
+        return {
+            reader
+            for reader in previous.reader_report_ids
+            if reader in failed or (plan is not None and reader not in plan.dirty)
+        }
 
     def _is_cube_entry(
         self, project_id: str, entry: "_ReportDatasetEntry", cached_only: bool = True
