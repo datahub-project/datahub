@@ -2615,3 +2615,36 @@ def test_field_on_a_table_without_a_warehouse_is_not_unique(
 
     assert bool(index.fact_field_urns(["fact-1"], unambiguous_only=True)) == unique
     assert index.fact_field_urns(["fact-1"])
+
+
+def test_attribute_form_uniqueness_counts_only_tables_with_that_form() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="sales_db", schema="public"
+    )
+
+    def table(name: str, forms: List[str]) -> Dict[str, Any]:
+        return {
+            "physicalTable": {"tableName": name},
+            "facts": [],
+            "attributes": [
+                {
+                    "information": {"objectId": "attr-customer"},
+                    "forms": [
+                        {"name": form, "expression": {"text": f"CUSTOMER_{form}"}}
+                        for form in forms
+                    ],
+                }
+            ],
+        }
+
+    index = extractor.model_lineage_index_from_tables(
+        [table("orders", ["ID"]), table("customers", ["ID", "DESC"])],
+        lambda _: context,
+    )
+
+    # The ID form is on two tables, so it is ambiguous; DESC is only on one.
+    assert (
+        index.attribute_field_urns("attr-customer", "ID", unambiguous_only=True) == []
+    )
+    assert index.attribute_field_urns("attr-customer", "DESC", unambiguous_only=True)

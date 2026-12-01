@@ -310,6 +310,7 @@ class ModelLineageIndex:
     # resolvable warehouse, so a field shared with one of those is not unique.
     fact_tables: Dict[str, Set[str]] = field(default_factory=dict)
     attribute_tables: Dict[str, Set[str]] = field(default_factory=dict)
+    attribute_form_tables: Dict[Tuple[str, str], Set[str]] = field(default_factory=dict)
 
     def fact_field_urns(
         self, fact_ids: Iterable[str], unambiguous_only: bool = False
@@ -333,15 +334,19 @@ class ModelLineageIndex:
         unambiguous_only: bool = False,
     ) -> List[str]:
         normalized_attribute_id = normalize_object_id(attribute_id)
-        lineages: List[ModelFieldLineage] = []
         if form_name:
-            lineages = self.attribute_form_upstreams.get(
-                (normalized_attribute_id, _normalize_lineage_key(form_name)), []
-            )
-        if not lineages:
-            lineages = self.attribute_upstreams.get(normalized_attribute_id, [])
+            form_key = (normalized_attribute_id, _normalize_lineage_key(form_name))
+            form_lineages = self.attribute_form_upstreams.get(form_key, [])
+            if form_lineages:
+                # A form is unique by the tables that carry that form, not by
+                # every table its attribute is on.
+                return _field_urns(
+                    form_lineages,
+                    unambiguous_only,
+                    self.attribute_form_tables.get(form_key, set()),
+                )
         return _field_urns(
-            lineages,
+            self.attribute_upstreams.get(normalized_attribute_id, []),
             unambiguous_only,
             self.attribute_tables.get(normalized_attribute_id, set()),
         )
@@ -813,6 +818,7 @@ class MicroStrategyLineageExtractor:
         attribute_form_upstreams: Dict[Tuple[str, str], List[ModelFieldLineage]] = {}
         fact_tables: Dict[str, Set[str]] = {}
         attribute_tables: Dict[str, Set[str]] = {}
+        attribute_form_tables: Dict[Tuple[str, str], Set[str]] = {}
 
         for index, table in enumerate(model_tables):
             if not isinstance(table, dict):
@@ -847,9 +853,16 @@ class MicroStrategyLineageExtractor:
             for attribute in _coerce_dicts(table.get("attributes")):
                 attribute_id = _object_id(attribute.get("information"))
                 if attribute_id:
-                    attribute_tables.setdefault(
-                        normalize_object_id(attribute_id), set()
-                    ).add(table_key)
+                    normalized_attribute_id = normalize_object_id(attribute_id)
+                    attribute_tables.setdefault(normalized_attribute_id, set()).add(
+                        table_key
+                    )
+                    for form in _coerce_dicts(attribute.get("forms")):
+                        form_name = _form_name(form)
+                        if form_name:
+                            attribute_form_tables.setdefault(
+                                (normalized_attribute_id, form_name), set()
+                            ).add(table_key)
             if table_context is None or upstream_dataset_urn is None:
                 continue
 
@@ -906,6 +919,7 @@ class MicroStrategyLineageExtractor:
             attribute_form_upstreams=attribute_form_upstreams,
             fact_tables=fact_tables,
             attribute_tables=attribute_tables,
+            attribute_form_tables=attribute_form_tables,
         )
 
     def warehouse_dataset_urn(
