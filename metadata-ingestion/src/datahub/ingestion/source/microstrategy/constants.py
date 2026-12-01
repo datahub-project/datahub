@@ -14,6 +14,19 @@ MICROSTRATEGY_PLATFORM = "microstrategy"
 # executed instance is the vendor's suggested route to metric expressions that
 # the static definition omits.
 MSTR_MS_INSTANCE_HEADER = "X-MSTR-MS-Instance"
+MSTR_AUTH_TOKEN_HEADER = "X-MSTR-AuthToken"
+MSTR_PROJECT_ID_HEADER = "X-MSTR-ProjectID"
+MSTR_IO_THREAD_NAME_PREFIX = "mstr-io"
+MSTR_UNRESOLVED_FOLDER_LABEL = "unresolved"
+
+MSTR_MAX_WORKERS_LIMIT = 32
+# Bounds how far submitted work runs ahead of the consumer, and with it the
+# memory held by results waiting to be emitted in input order.
+MSTR_PENDING_TASKS_PER_WORKER = 2
+# requests' default pool of 10 would make concurrent workers discard and
+# reopen connections; each worker can hold one connection per request in flight.
+MSTR_MIN_HTTP_POOL_SIZE = 16
+MSTR_HTTP_CONNECTIONS_PER_WORKER = 2
 
 MSTR_API_AUTH_PREFIX = "/api/auth/"
 MSTR_API_AUTH_LOGIN = "/api/auth/login"
@@ -139,13 +152,14 @@ FINGERPRINT_EXCLUDED_CONFIG_FIELDS: FrozenSet[str] = frozenset(
     {
         "stateful_ingestion",
         "skip_unchanged_objects",
-        "verify_ssl",
         "auth",
+        "verify_ssl",
         "timeout_seconds",
         "max_retries",
         "page_size",
         "warehouse_lineage_sql_timeout_seconds",
         "max_consecutive_execution_timeouts",
+        "max_workers",
         # Usage statistics are emitted once per run, outside any object's read.
         "extract_usage_statistics",
         "usage_lookback_days",
@@ -162,6 +176,11 @@ class MicroStrategyReadOutcome(StrEnum):
     INCOMPLETE = "incomplete"
     # Not read; its last read still stands.
     FAILED = "failed"
+
+
+class ExecutionOutcome(StrEnum):
+    SUCCEEDED = "succeeded"
+    TIMED_OUT = "timed_out"
 
 
 # Shared references rather than an object's own entities.
@@ -598,9 +617,15 @@ MSTR_CHAPTER_PAGE_STRUCTURED_PROPERTIES: Tuple[Tuple[str, str, str, str], ...] =
     ),
 )
 
-MSTR_MODEL_TABLE_FIELDS = "information,physicalTable,attributes,facts"
-# Requested only for a project with several warehouses.
 MSTR_MODEL_TABLE_DATASOURCE_FIELD = "primaryDataSource"
+MSTR_MODEL_TABLE_FIELDS = ",".join(
+    ("information", "physicalTable", "attributes", "facts")
+)
+# Only a project with several warehouses needs the primary datasource.
+MSTR_MODEL_TABLE_FIELDS_WITH_DATASOURCE = (
+    f"{MSTR_MODEL_TABLE_FIELDS},{MSTR_MODEL_TABLE_DATASOURCE_FIELD}"
+)
+MSTR_VISUALIZATION_RESULT_ROW_LIMIT = 0
 MSTR_UNKNOWN_DATASOURCE_TYPE = "unknown"
 MSTR_DATASOURCE_MAPPING_HINT = (
     "Set datasource_platform_mapping, keyed by connection or datasource name, "
@@ -619,19 +644,16 @@ class MicroStrategyDatasetIdentity(StrEnum):
     PER_REPORT = "per_report"
 
 
-class MicroStrategyCache(StrEnum):
-    SQL_PARSE = "sql_parse"
-    REPORT_SQL = "report_sql"
-    REPORT_OBJECT = "report_object"
-    REPORT_DERIVED_METRIC = "report_derived_metric"
-    METRIC_MODEL = "metric_model"
-    REPORT_DEFINITION = "report_definition"
-
-
 class MetricPresence(StrEnum):
     PRESENT = "present"
     ABSENT = "absent"
     UNKNOWN = "unknown"
+
+
+class MicroStrategyLineageLookup(StrEnum):
+    WAREHOUSE_CONTEXT = "warehouse_context"
+    MODEL_TABLES = "model_tables"
+    MODEL_LINEAGE_INDEX = "model_lineage_index"
 
 
 # Isolated metric model 500s are expected; a long run of them means the
@@ -657,8 +679,16 @@ MSTR_SQLGLOT_SUPPRESSED_PREFIXES: Final[Sequence[str]] = ("Unsupported property"
 MSTR_PARSE_LABEL_PREFIX = "sql "
 MSTR_PARSE_LABEL_HASH_CHARS = 12
 
+# A spilling cache writes evicted entries in batches of a quarter of its memory
+# cap, at most this many, so one eviction never stalls on a huge write.
 MSTR_MAX_EVICTION_BATCH = 150
 MSTR_EVICTION_BATCH_DIVISOR = 4
+
+
+class ReportObjectLookupKind(StrEnum):
+    DATASET = "dataset"
+    LINKED_REPORT = "linked_report"
+
 
 MSTR_SQLGLOT_WARNINGS_TOP_K = 10
 

@@ -1,6 +1,6 @@
 import hashlib
 import json
-import logging
+import threading
 from typing import (
     Callable,
     Dict,
@@ -36,6 +36,7 @@ from datahub.ingestion.source.microstrategy.models import (
     extract_folder_parts,
     normalize_object_id,
 )
+from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.metadata.schema_classes import (
     ChartInfoClass,
     DashboardInfoClass,
@@ -44,8 +45,6 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.utilities.urns.urn import guess_entity_type
 
-logger = logging.getLogger(__name__)
-
 # (project id, object id) -> the object's search/object-info record, or None.
 ObjectLookup = Callable[[str, str], Optional[MicroStrategyObject]]
 # (project id, object id) -> the URN that carries the object's fingerprint.
@@ -53,13 +52,6 @@ StampedUrnBuilder = Callable[[str, str], str]
 StampedAspect = Union[
     Type[DashboardInfoClass], Type[ChartInfoClass], Type[DatasetPropertiesClass]
 ]
-
-
-class ChangeCheckResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    unchanged: bool
-    failure: Optional[str] = None
 
 
 # A per_report dataset merges every embedding dashboard, so it is re-emitted
@@ -72,7 +64,6 @@ class ReportDatasetPlan(BaseModel):
     unchanged: Set[str]
     dirty: Set[str] = Field(default_factory=set)
     reports_in_pass: Set[str] = Field(default_factory=set)
-    # Report id -> allowed dashboards that embedded it last run.
     _embedders: Dict[str, Set[str]] = PrivateAttr(default_factory=dict)
 
     def model_post_init(self, __context: object) -> None:
@@ -80,9 +71,7 @@ class ReportDatasetPlan(BaseModel):
         for dashboard_id, previous in self.previous_dashboards.items():
             if dashboard_id in candidates:
                 for dependency_id in previous.dependency_ids:
-                    self._embedders.setdefault(
-                        normalize_object_id(dependency_id), set()
-                    ).add(dashboard_id)
+                    self._embedders.setdefault(dependency_id, set()).add(dashboard_id)
         for report_id, previous_report in self.previous_reports.items():
             self._embedders.setdefault(report_id, set()).update(
                 candidates.intersection(previous_report.dashboard_ids)
@@ -138,28 +127,175 @@ class ReportDatasetPlan(BaseModel):
         return found & self.unchanged
 
 
-def object_signature(
-    mstr_object: Optional[MicroStrategyObject],
-) -> Optional[Dict[str, object]]:
-    if mstr_object is None:
-        return None
-    return {
-        "id": normalize_object_id(mstr_object.id),
-        "type": mstr_object.type,
-        "subtype": mstr_object.subtype,
-        "name": mstr_object.name,
-        "owner": mstr_object.owner,
-        "description": mstr_object.description,
-        "version": mstr_object.version,
-        "date_modified": mstr_object.date_modified,
-        "view_media": mstr_object.view_media,
-        "certified_info": mstr_object.certified_info,
-        # Raw ancestors, so a moved dependency changes its dependents too.
-        "folders": [
-            [part.id, part.name]
-            for part in extract_folder_parts(mstr_object.model_dump())
-        ],
-    }
+class FolderRef(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: Optional[str]
+    name: str
+
+
+class ObjectSignature(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    type: Optional[str]
+    subtype: Optional[str]
+    name: str
+    owner: Optional[str]
+    description: Optional[str]
+    version: Optional[str]
+    date_modified: Optional[str]
+    view_media: Optional[int]
+    certified_info: Optional[Dict[str, object]]
+    # Raw ancestors, so a moved dependency changes its dependents too.
+    folders: List[FolderRef]
+
+    @classmethod
+    def of(cls, mstr_object: MicroStrategyObject) -> "ObjectSignature":
+        return cls(
+            id=normalize_object_id(mstr_object.id),
+            type=mstr_object.type,
+            subtype=mstr_object.subtype,
+            name=mstr_object.name,
+            owner=mstr_object.owner,
+            description=mstr_object.description,
+            version=mstr_object.version,
+            date_modified=mstr_object.date_modified,
+            view_media=mstr_object.view_media,
+            certified_info=mstr_object.certified_info,
+            folders=[
+                FolderRef(id=part.id, name=part.name)
+                for part in extract_folder_parts(mstr_object.model_dump())
+            ],
+        )
+
+
+class DependencySignature(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    signature: Optional[ObjectSignature]
+
+
+class ObjectFingerprintInput(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    target: ObjectSignature
+    folder_path: Optional[str]
+    dependencies: List[DependencySignature]
+
+
+class ReportDatasetFingerprintInput(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    report: Optional[ObjectSignature]
+    dashboards: Dict[str, Optional[str]]
+    from_report_pass: bool
+    dependencies: List[DependencySignature]
+
+
+class ProjectSalt(BaseModel):
+    """Anything shaping every object's output; a change re-reads the project."""
+
+    model_config = ConfigDict(frozen=True)
+
+    version: str
+    config: Dict[str, object]
+    warehouses: List[Dict[str, object]]
+    folder_labels: Dict[str, str]
+    hidden_folders: List[str]
+    model_tables: Optional[str]
+    # The connection's database and schema shape every table URN but are not
+    # part of the datasource listing.
+    connections: List[str]
+
+
+class LiveUrns:
+    """Entities this project's change checks found live in DataHub, so shared
+    folders and cubes are checked once rather than for every dashboard."""
+
+    def __init__(self) -> None:
+        self._urns: Set[str] = set()
+        self._lock = threading.Lock()
+
+    def __contains__(self, urn: str) -> bool:
+        with self._lock:
+            return urn in self._urns
+
+    def update(self, urns: Sequence[str]) -> None:
+        with self._lock:
+            self._urns.update(urns)
+
+
+class ProjectFingerprinter:
+    def __init__(self, project_id: str, salt: Callable[[], ProjectSalt]) -> None:
+        self.project_id = project_id
+        self._salt_source = salt
+        self._salt: Optional[str] = None
+        self._lock = threading.Lock()
+        self.live_urns = LiveUrns()
+
+    def _project_salt(self) -> str:
+        # Built on first use: a project whose objects need no fingerprint never
+        # pays for the project-wide model tables.
+        with self._lock:
+            if self._salt is None:
+                self._salt = _canonical_json(self._salt_source())
+            return self._salt
+
+    def _digest(self, payload: BaseModel) -> str:
+        body = f"{self._project_salt()}|{_canonical_json(payload)}"
+        return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    def _dependencies(
+        self, dependency_ids: Sequence[str], lookup: ObjectLookup
+    ) -> List[DependencySignature]:
+        dependencies = []
+        for dependency_id in sorted(dependency_ids, key=normalize_object_id):
+            dependency = lookup(self.project_id, dependency_id)
+            dependencies.append(
+                DependencySignature(
+                    id=normalize_object_id(dependency_id),
+                    signature=ObjectSignature.of(dependency) if dependency else None,
+                )
+            )
+        return dependencies
+
+    def object_fingerprint(
+        self,
+        mstr_object: MicroStrategyObject,
+        folder_path: Optional[str],
+        dependency_ids: Sequence[str],
+        lookup: ObjectLookup,
+    ) -> str:
+        return self._digest(
+            ObjectFingerprintInput(
+                target=ObjectSignature.of(mstr_object),
+                folder_path=folder_path,
+                dependencies=self._dependencies(dependency_ids, lookup),
+            )
+        )
+
+    def report_dataset_fingerprint(
+        self,
+        report_object: Optional[MicroStrategyObject],
+        dashboard_fingerprints: Mapping[str, Optional[str]],
+        from_report_pass: bool,
+        dependency_ids: Sequence[str],
+        lookup: ObjectLookup,
+    ) -> str:
+        return self._digest(
+            ReportDatasetFingerprintInput(
+                report=ObjectSignature.of(report_object) if report_object else None,
+                dashboards=dict(dashboard_fingerprints),
+                from_report_pass=from_report_pass,
+                dependencies=self._dependencies(dependency_ids, lookup),
+            )
+        )
+
+
+def _canonical_json(model: BaseModel) -> str:
+    return json.dumps(model.model_dump(mode="json"), sort_keys=True)
 
 
 class _Stamp(BaseModel):
@@ -172,14 +308,13 @@ def stamped_and_present(
     graph: DataHubGraph,
     urns: Sequence[str],
     stamp: _Stamp,
-    live_urns: Set[str],
+    live_urns: LiveUrns,
 ) -> bool:
     """Whether DataHub holds the stamped fingerprint and every entity is live.
 
     The stamp is read in the same request as its entity's status. Status also
-    catches entities the sink failed to write. `live_urns` holds entities this
-    run already found live (shared folders and cubes); it gains the ones
-    checked here when every entity is live."""
+    catches entities the sink failed to write. Entities in `live_urns` are not
+    checked again; it gains the ones checked here when all are live."""
     by_type: Dict[str, List[str]] = {}
     for urn in [stamp.urn, *urns]:
         if urn != stamp.urn and urn in live_urns:
@@ -225,19 +360,15 @@ def _rows_digest(rows: Optional[Sequence[Mapping[str, object]]]) -> Optional[str
     # Hashed once here; a large project's rows would otherwise go into every fingerprint.
     if rows is None:
         return None
-    body = json.dumps(
-        sorted(json.dumps(row, sort_keys=True, default=str) for row in rows)
-    )
+    body = json.dumps(sorted(json.dumps(row, sort_keys=True) for row in rows))
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
+# Change checks run on worker threads; the evaluate methods only read.
 class MicroStrategyChangeDetector:
-    def __init__(self, config: MicroStrategyConfig) -> None:
+    def __init__(self, config: MicroStrategyConfig, report: MicroStrategyReport):
         self.config = config
-        self._salts: Dict[str, str] = {}
-        self._salt_inputs: Dict[str, Callable[[], str]] = {}
-        # Entities found live in DataHub during this project's change checks.
-        self._live_urns: Set[str] = set()
+        self.report = report
 
     def init_project(
         self,
@@ -246,29 +377,16 @@ class MicroStrategyChangeDetector:
         predefined_folders: PredefinedFolderResolution,
         model_tables: Callable[[], Optional[Sequence[Mapping[str, object]]]],
         connections: Callable[[], List[str]],
-    ) -> None:
-        self._salts.pop(project_id, None)
-        self._live_urns = set()
-        self._salt_inputs[project_id] = lambda: self._salt(
-            source_warehouses, predefined_folders, model_tables(), connections()
-        )
-
-    def _salt(
-        self,
-        source_warehouses: Sequence[Datasource],
-        predefined_folders: PredefinedFolderResolution,
-        model_tables: Optional[Sequence[Mapping[str, object]]],
-        connections: List[str],
-    ) -> str:
-        # Anything shaping every object's output re-reads the whole project.
-        return json.dumps(
-            {
-                "version": __version__,
-                "config": self.config.model_dump(
+    ) -> ProjectFingerprinter:
+        return ProjectFingerprinter(
+            project_id,
+            lambda: ProjectSalt(
+                version=__version__,
+                config=self.config.model_dump(
                     mode="json", exclude=set(FINGERPRINT_EXCLUDED_CONFIG_FIELDS)
                 ),
                 # Declared fields only: extra="allow" keeps raw API fields too.
-                "warehouses": [
+                warehouses=[
                     warehouse.model_dump(
                         mode="json", include=set(Datasource.model_fields)
                     )
@@ -277,78 +395,16 @@ class MicroStrategyChangeDetector:
                         key=lambda warehouse: normalize_object_id(warehouse.id),
                     )
                 ],
-                "folder_labels": sorted(predefined_folders.labels.items()),
-                "hidden_folders": sorted(predefined_folders.hidden_ids),
-                "model_tables": _rows_digest(model_tables),
-                # The connection's database and schema shape every table URN
-                # but are not part of the datasource listing.
-                "connections": connections,
-            },
-            sort_keys=True,
-            default=str,
-        )
-
-    def _fingerprint(self, project_id: str, payload: Mapping[str, object]) -> str:
-        # Computed on first use: a project whose objects need no fingerprint
-        # never pays for the project-wide model tables.
-        salt = self._salts.get(project_id)
-        if salt is None:
-            salt = self._salt_inputs[project_id]()
-            self._salts[project_id] = salt
-        body = json.dumps(payload, sort_keys=True, default=str)
-        return hashlib.sha256(f"{salt}|{body}".encode("utf-8")).hexdigest()
-
-    def object_fingerprint(
-        self,
-        project_id: str,
-        mstr_object: MicroStrategyObject,
-        folder_path: Optional[str],
-        dependency_ids: Sequence[str],
-        lookup: ObjectLookup,
-    ) -> str:
-        return self._fingerprint(
-            project_id,
-            {
-                "object": object_signature(mstr_object),
-                "folder_path": folder_path,
-                "dependencies": [
-                    [
-                        normalize_object_id(dep),
-                        object_signature(lookup(project_id, dep)),
-                    ]
-                    for dep in sorted(dependency_ids, key=normalize_object_id)
-                ],
-            },
-        )
-
-    def report_dataset_fingerprint(
-        self,
-        project_id: str,
-        report_object: Optional[MicroStrategyObject],
-        dashboard_fingerprints: Mapping[str, Optional[str]],
-        from_report_pass: bool,
-        dependency_ids: Sequence[str],
-        lookup: ObjectLookup,
-    ) -> str:
-        return self._fingerprint(
-            project_id,
-            {
-                "report": object_signature(report_object),
-                "dashboards": sorted(dashboard_fingerprints.items()),
-                "from_report_pass": from_report_pass,
-                "dependencies": [
-                    [
-                        normalize_object_id(dep),
-                        object_signature(lookup(project_id, dep)),
-                    ]
-                    for dep in sorted(dependency_ids, key=normalize_object_id)
-                ],
-            },
+                folder_labels=predefined_folders.labels,
+                hidden_folders=sorted(predefined_folders.hidden_ids),
+                model_tables=_rows_digest(model_tables()),
+                connections=connections(),
+            ),
         )
 
     def evaluate_object(
         self,
-        project_id: str,
+        fingerprinter: ProjectFingerprinter,
         mstr_object: MicroStrategyObject,
         folder_path: Optional[str],
         previous: Optional[ObjectCheckpoint],
@@ -356,43 +412,43 @@ class MicroStrategyChangeDetector:
         graph: Optional[DataHubGraph],
         stamped_urn: StampedUrnBuilder,
         stamped_aspect: StampedAspect,
-    ) -> ChangeCheckResult:
+    ) -> bool:
         if (
             previous is None
             or not previous.urns
             or previous.fingerprint is None
             or graph is None
         ):
-            return ChangeCheckResult(unchanged=False)
+            return False
         previous_fingerprint = previous.fingerprint
 
         def unchanged() -> bool:
-            fingerprint = self.object_fingerprint(
-                project_id, mstr_object, folder_path, previous.dependency_ids, lookup
+            fingerprint = fingerprinter.object_fingerprint(
+                mstr_object, folder_path, previous.dependency_ids, lookup
             )
             # Checkpoints are committed even when the sink failed.
             return fingerprint == previous_fingerprint and stamped_and_present(
                 graph,
                 previous.urns,
                 _Stamp(
-                    urn=stamped_urn(project_id, mstr_object.id),
+                    urn=stamped_urn(fingerprinter.project_id, mstr_object.id),
                     aspect_class=stamped_aspect,
                     fingerprint=fingerprint,
                 ),
-                self._live_urns,
+                fingerprinter.live_urns,
             )
 
-        return _checked(project_id, mstr_object.id, unchanged)
+        return self._checked(fingerprinter.project_id, mstr_object.id, unchanged)
 
     def evaluate_report_dataset(
         self,
-        project_id: str,
+        fingerprinter: ProjectFingerprinter,
         report_id: str,
         previous: ReportDatasetCheckpoint,
         dashboard_fingerprints: Mapping[str, Optional[str]],
         lookup_report_object: ObjectLookup,
         graph: Optional[DataHubGraph],
-    ) -> ChangeCheckResult:
+    ) -> bool:
         stamped_urn = previous.stamped_urn
         if (
             not previous.urns
@@ -400,13 +456,12 @@ class MicroStrategyChangeDetector:
             or stamped_urn is None
             or graph is None
         ):
-            return ChangeCheckResult(unchanged=False)
+            return False
         previous_fingerprint = previous.fingerprint
 
         def unchanged() -> bool:
-            fingerprint = self.report_dataset_fingerprint(
-                project_id,
-                lookup_report_object(project_id, report_id),
+            fingerprint = fingerprinter.report_dataset_fingerprint(
+                lookup_report_object(fingerprinter.project_id, report_id),
                 dashboard_fingerprints,
                 previous.from_report_pass,
                 previous.dependency_ids,
@@ -420,27 +475,28 @@ class MicroStrategyChangeDetector:
                     aspect_class=DatasetPropertiesClass,
                     fingerprint=fingerprint,
                 ),
-                self._live_urns,
+                fingerprinter.live_urns,
             )
 
-        return _checked(project_id, report_id, unchanged)
+        return self._checked(fingerprinter.project_id, report_id, unchanged)
 
-
-def _checked(
-    project_id: str, object_id: str, unchanged: Callable[[], bool]
-) -> ChangeCheckResult:
-    # A failed check reads the object again rather than failing the run.
-    try:
-        return ChangeCheckResult(unchanged=unchanged())
-    except MicroStrategyAuthError:
-        raise
-    except Exception as error:
-        logger.debug(
-            "Change check failed for %s in project %s",
-            object_id,
-            project_id,
-            exc_info=True,
-        )
-        return ChangeCheckResult(
-            unchanged=False, failure=f"{project_id}:{object_id}: {error}"
-        )
+    def _checked(
+        self, project_id: str, object_id: str, unchanged: Callable[[], bool]
+    ) -> bool:
+        # A failed check reads the object again rather than failing the run.
+        try:
+            return unchanged()
+        except MicroStrategyAuthError:
+            raise
+        except Exception as error:
+            self.report.report_change_check_failure()
+            self.report.warning(
+                title="Unchanged-object check failed",
+                message=(
+                    "The object could not be compared with DataHub, so it is "
+                    "read again."
+                ),
+                context=f"project_id={project_id}, object_id={object_id}",
+                exc=error,
+            )
+            return False

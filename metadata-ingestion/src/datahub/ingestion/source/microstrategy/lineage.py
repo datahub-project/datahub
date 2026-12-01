@@ -34,7 +34,6 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE,
     MSTR_LINEAGE_STOP_WORDS,
     MSTR_METRIC_REFERENCE_RE,
-    MSTR_MODEL_TABLE_DATASOURCE_FIELD,
     MSTR_NAME_TOKEN_RE,
     MSTR_NON_ALNUM_RE,
     MSTR_PARSE_LABEL_HASH_CHARS,
@@ -48,7 +47,6 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_WHITESPACE_RE,
-    MicroStrategyCache,
 )
 from datahub.ingestion.source.microstrategy.models import (
     ColumnSet,
@@ -57,6 +55,7 @@ from datahub.ingestion.source.microstrategy.models import (
     Datasource,
     DatasourceConnection,
     DatasourceReference,
+    ModelTableDatasourceRef,
     Visualization,
     normalize_object_id,
 )
@@ -108,6 +107,9 @@ class WarehouseLineageContext:
         if self.convert_column_urns_to_lowercase is None:
             return self.convert_urns_to_lowercase
         return self.convert_column_urns_to_lowercase
+
+
+TableContextResolver = Callable[[Dict[str, object]], Optional[WarehouseLineageContext]]
 
 
 class ProjectWarehouseContexts(BaseModel):
@@ -220,17 +222,6 @@ class _WarehouseSchema(BaseModel):
 
 _NO_STATEMENTS = _ParsedSqlView(status=_SqlViewParseStatus.NO_STATEMENTS)
 _PARSE_FAILED = _ParsedSqlView(status=_SqlViewParseStatus.FAILED)
-
-
-TableContextResolver = Callable[[Dict[str, object]], Optional[WarehouseLineageContext]]
-
-
-def resolve_table_context(
-    table: Dict[str, object],
-    context: Optional[WarehouseLineageContext],
-    table_context_resolver: Optional[TableContextResolver],
-) -> Optional[WarehouseLineageContext]:
-    return table_context_resolver(table) if table_context_resolver else context
 
 
 class _EvictingSchemaResolver(SchemaResolver):
@@ -361,20 +352,18 @@ class MicroStrategyLineageExtractor:
         # fetched at most once per run.
         self._warehouse_field_cache: Dict[str, Optional[Dict[str, str]]] = {}
         # Same report SQL is parsed once per project.
-        self._parse_cache: SpillCache[_ParsedSqlView] = SpillCache(
-            spill_connection,
-            str(MicroStrategyCache.SQL_PARSE),
-            MSTR_CACHE_MEMORY_ENTRIES,
+        self._parsed_sql_views: SpillCache[_ParsedSqlView] = SpillCache(
+            spill_connection, "parsed_sql_views", MSTR_CACHE_MEMORY_ENTRIES
         )
         # One resolver per warehouse, so each table schema is fetched once per project.
         self._schema_resolvers: Dict[_WarehouseKey, _EvictingSchemaResolver] = {}
 
     def reset_project_caches(self) -> None:
-        self._parse_cache.reset()
+        self._parsed_sql_views.reset()
         self._close_schema_resolvers()
 
     def close(self) -> None:
-        self._parse_cache.close()
+        self._parsed_sql_views.close()
         self._close_schema_resolvers()
 
     def _close_schema_resolvers(self) -> None:
@@ -593,13 +582,13 @@ class MicroStrategyLineageExtractor:
         label = (
             label or MSTR_PARSE_LABEL_PREFIX + cache_key[:MSTR_PARSE_LABEL_HASH_CHARS]
         )
-        cached = self._parse_cache.get(cache_key)
+        cached = self._parsed_sql_views.get(cache_key)
         if not isinstance(cached, Unset):
             self._report_cache_hit(cached, label, sql, context)
             return cached
         parsed = self._parse_sql_view(sql, context, want_field_columns, graph, label)
         if not parsed.failed_lookup_urns:
-            self._parse_cache.put(cache_key, parsed)
+            self._parsed_sql_views.put(cache_key, parsed)
         return parsed
 
     def _report_cache_hit(
@@ -745,9 +734,8 @@ class MicroStrategyLineageExtractor:
     def model_lineage_index_from_tables(
         self,
         model_tables: List[Dict[str, object]],
-        context: Optional[WarehouseLineageContext],
+        table_context_resolver: TableContextResolver,
         graph: Optional[DataHubGraph] = None,
-        table_context_resolver: Optional[TableContextResolver] = None,
     ) -> ModelLineageIndex:
         fact_upstreams: Dict[str, List[ModelFieldLineage]] = {}
         attribute_upstreams: Dict[str, List[ModelFieldLineage]] = {}
@@ -759,19 +747,17 @@ class MicroStrategyLineageExtractor:
             physical_table = table.get("physicalTable")
             if not isinstance(physical_table, dict):
                 continue
-            table_context = resolve_table_context(
-                table, context, table_context_resolver
-            )
+            table_context = table_context_resolver(table)
             if table_context is None:
                 continue
             physical_table_name = _physical_table_name(physical_table, table_context)
             if not physical_table_name:
+                self.report.report_model_table_without_schema_skipped()
                 continue
-            upstream_dataset_urn = self.model_table_dataset_urn(
-                table_context, physical_table_name
+            upstream_dataset_urn = self.warehouse_dataset_urn(
+                table_context,
+                physical_table_name,
             )
-            if upstream_dataset_urn is None:
-                continue
 
             for fact in _coerce_dicts(table.get("facts")):
                 fact_id = _object_id(fact.get("information"))
@@ -825,28 +811,6 @@ class MicroStrategyLineageExtractor:
             attribute_upstreams=attribute_upstreams,
             attribute_form_upstreams=attribute_form_upstreams,
         )
-
-    def model_table_dataset_urn(
-        self,
-        context: WarehouseLineageContext,
-        table_name: str,
-        count_skip: bool = True,
-    ) -> Optional[str]:
-        # A name missing its database or schema (schema.table on Snowflake)
-        # would become a URN no ingested dataset has, so emit no lineage instead.
-        qualified = qualify_table_name(
-            table_name,
-            database=context.database,
-            schema=context.schema,
-            name_parts=_platform_name_parts(context.platform),
-        )
-        if len([part for part in qualified.split(".") if part]) < _min_name_parts(
-            context.platform
-        ):
-            if count_skip:
-                self.report.report_model_table_without_schema_skipped()
-            return None
-        return self.warehouse_dataset_urn(context, table_name)
 
     def warehouse_dataset_urn(
         self,
@@ -1042,16 +1006,10 @@ def datasource_for_model_table(
     table: Dict[str, object],
     datasources: List[Datasource],
 ) -> Optional[Datasource]:
-    # Exact id first, else exact name; an ambiguous match resolves to nothing.
-    reference = table.get(MSTR_MODEL_TABLE_DATASOURCE_FIELD)
-    if not isinstance(reference, dict):
+    reference = ModelTableDatasourceRef.from_table(table)
+    if reference is None:
         return None
-    reference_name = reference.get("name")
-    return matching_datasource(
-        _object_id(reference),
-        reference_name if isinstance(reference_name, str) else None,
-        datasources,
-    )
+    return matching_datasource(reference.id, reference.name, datasources)
 
 
 def matching_datasource(
@@ -1126,7 +1084,6 @@ def warehouse_context_with_connection(
             if detail
             else context.convert_column_urns_to_lowercase
         ),
-        connection_unavailable=context.connection_unavailable,
     )
 
 
@@ -1245,6 +1202,10 @@ def _physical_table_name(
             table_name = _clean_identifier_part(information.get("name"))
     if not table_name:
         return None
+    # qualify_table_name collapses an empty part ("sales..orders"), which would
+    # hide that the name is missing one, so it is checked on the raw name.
+    if not all(part.strip() for part in table_name.split(".")):
+        return None
     # MicroStrategy's table "namespace" is a logical namespace (e.g.
     # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
     # the warehouse context supplies one.
@@ -1256,12 +1217,20 @@ def _physical_table_name(
         if context.platform in MSTR_PREFIX_DATABASE_PLATFORMS
         else context.database
     )
-    return qualify_table_name(
+    name = qualify_table_name(
         table_name,
         database=database,
         schema=prefix or context.schema,
         name_parts=_platform_name_parts(context.platform),
     )
+    # A name missing a part the platform's native URNs carry (no database on
+    # Snowflake, no schema anywhere) would never join. Oracle's are
+    # schema.table, so it needs no database. An empty part (".orders",
+    # "db..orders") is a missing one too.
+    parts = name.split(".")
+    if not all(parts) or len(parts) < _min_name_parts(context.platform):
+        return None
+    return name
 
 
 def _model_expression_field_names(item: Dict[str, object]) -> List[str]:
