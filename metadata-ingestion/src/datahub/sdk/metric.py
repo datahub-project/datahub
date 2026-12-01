@@ -17,7 +17,13 @@ from datahub.metadata.schema_classes import (
     MetricUpstreamsClass,
     StatusClass,
 )
-from datahub.metadata.urns import DatasetUrn, MetricUrn, SemanticModelUrn, Urn
+from datahub.metadata.urns import (
+    DatasetUrn,
+    MetricUrn,
+    SchemaFieldUrn,
+    SemanticModelUrn,
+    Urn,
+)
 from datahub.sdk._semantic_shared import (
     AiContextInput,
     MetricExpressionInputType,
@@ -50,11 +56,13 @@ __all__ = [
     "MetricExpressionInputType",
     "SemanticModelInputType",
     "UpstreamDatasetInputType",
+    "UpstreamFieldInputType",
 ]
 
 SemanticModelInputType: TypeAlias = Union[str, SemanticModelUrn]
 DerivedFromInputType: TypeAlias = Union[str, MetricUrn]
 UpstreamDatasetInputType: TypeAlias = Union[str, DatasetUrn]
+UpstreamFieldInputType: TypeAlias = Union[str, SchemaFieldUrn]
 
 
 class Metric(
@@ -112,6 +120,9 @@ class Metric(
         expression: Optional[MetricExpressionInputType] = None,
         derived_from: Optional[Sequence[DerivedFromInputType]] = None,
         upstream_datasets: Optional[Sequence[UpstreamDatasetInputType]] = None,
+        upstream_fields: Optional[
+            Union[UpstreamFieldInputType, Sequence[UpstreamFieldInputType]]
+        ] = None,
         ai_context: Optional[AiContextInput] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
@@ -147,6 +158,8 @@ class Metric(
         self.set_derived_from(derived_from or [])
         # Always emit metricUpstreams so re-emits clear stale datasetUpstreams.
         self.set_upstream_datasets(upstream_datasets or [])
+        if upstream_fields is not None:
+            self.set_upstream_fields(upstream_fields)
         if owners is not None:
             self.set_owners(owners)
         if links is not None:
@@ -302,9 +315,41 @@ class Metric(
         For semantic-model-backed metrics these should be Semantic Model
         Dataset URNs so lineage flows Metric → SMD → Physical Dataset.
         """
-        self._ensure_metric_upstreams().datasetUpstreams = [
-            EdgeClass(destinationUrn=str(DatasetUrn.from_string(str(ds))))
+        datasets = [
+            str(DatasetUrn.from_string(str(ds)))
             for ds in as_input_list(upstream_datasets)
+        ]
+        _check_field_parents(self.upstream_fields, datasets)
+        self._ensure_metric_upstreams().datasetUpstreams = [
+            EdgeClass(destinationUrn=dataset) for dataset in datasets
+        ]
+
+    @property
+    def upstream_fields(self) -> List[str]:
+        upstreams = self._get_aspect(MetricUpstreamsClass)
+        if upstreams is None or upstreams.fieldUpstreams is None:
+            return []
+        return [edge.destinationUrn for edge in upstreams.fieldUpstreams]
+
+    def set_upstream_fields(
+        self,
+        upstream_fields: Union[
+            UpstreamFieldInputType, Sequence[UpstreamFieldInputType]
+        ],
+    ) -> None:
+        """Set the schemaField URNs this metric reads from.
+
+        Each field's dataset must already be in ``upstream_datasets``, which
+        GMS requires; for semantic-model-backed metrics these are Semantic
+        Model Dataset fields. Pass an empty list to clear stale column edges.
+        """
+        fields = [
+            str(SchemaFieldUrn.from_string(str(field)))
+            for field in as_input_list(upstream_fields)
+        ]
+        _check_field_parents(fields, self.upstream_datasets)
+        self._ensure_metric_upstreams().fieldUpstreams = [
+            EdgeClass(destinationUrn=field) for field in fields
         ]
 
     @property
@@ -324,3 +369,13 @@ class Metric(
             self._set_aspect(AiContextClass())
         else:
             self._aspects.pop(AiContextClass.ASPECT_NAME, None)  # type: ignore
+
+
+def _check_field_parents(fields: Sequence[str], datasets: Sequence[str]) -> None:
+    missing = sorted(
+        {SchemaFieldUrn.from_string(field).parent for field in fields} - set(datasets)
+    )
+    if missing:
+        raise ValueError(
+            f"Upstream fields need their datasets in upstream_datasets: {missing}"
+        )

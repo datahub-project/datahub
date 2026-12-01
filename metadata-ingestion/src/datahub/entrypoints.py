@@ -74,6 +74,20 @@ _logging_configured: Optional[ContextManager] = None
 
 MAX_CONTENT_WIDTH = 120
 
+
+def _evals_import_suggestion(error: ImportError) -> str:
+    if error.name == "acryl_datahub_cloud":
+        return "run `pip install 'acryl-datahub-cloud[datahub-evals]'`"
+    # The package is installed, but either predates `cli.evals` or was installed
+    # without the extra's dependencies. A plain `pip install` is a no-op when any
+    # version is already present, so the hint has to upgrade.
+    logger.debug("acryl-datahub-cloud is installed but failed to load: %s", error)
+    return (
+        "run `pip install -U 'acryl-datahub-cloud[datahub-evals]'` "
+        f"to upgrade acryl-datahub-cloud ({error})"
+    )
+
+
 # Keep in sync with the Python matrix in .github/workflows/metadata-ingestion.yml.
 if sys.version_info >= (3, 14):
     click.secho(
@@ -698,6 +712,13 @@ datahub.add_command(datapack)
 datahub.add_command(api)
 datahub.add_command(agent_skill)
 datahub.add_command(recipe)
+
+try:
+    from acryl_datahub_cloud.cli.evals import evals
+
+    datahub.add_command(evals)
+except ImportError as e:
+    datahub.add_command(make_shim_command("evals", _evals_import_suggestion(e)))
 
 try:
     from datahub.cli.iceberg_cli import iceberg
