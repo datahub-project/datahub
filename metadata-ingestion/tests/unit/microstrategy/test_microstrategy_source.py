@@ -6791,6 +6791,8 @@ def _timed_out() -> MicroStrategyAPIError:
     [
         (_timed_out(), ExecutionOutcome.TIMED_OUT),
         (MicroStrategyAPIError("bad answer", status_code=400), None),
+        # A 406 on the answer itself is a failed answer, not "still prompted".
+        (MicroStrategyAPIError("not acceptable", status_code=406), None),
     ],
 )
 def test_failed_prompt_answer_is_not_a_successful_read(
@@ -6810,6 +6812,30 @@ def test_failed_prompt_answer_is_not_a_successful_read(
     assert client.deleted == ["instance-1"]
     assert source.report.report_sql_view_api_failures == 1
     assert source.report.prompted_reports_answered == 0
+    assert source.report.prompted_reports_still_prompted == 0
+
+
+@pytest.mark.parametrize(
+    "sql_error",
+    [_timed_out(), MicroStrategyAPIError("server error", status_code=500)],
+)
+def test_failed_sql_view_after_answering_counts_as_an_execution(
+    sql_error: MicroStrategyAPIError,
+) -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], answered_sql_error=sql_error)
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    # The answer ran the report, so a slow or failed SQL view afterwards must
+    # not count toward max_consecutive_execution_timeouts.
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert outcome.execution == ExecutionOutcome.SUCCEEDED
+    assert source.report.prompted_reports_answered == 1
+    assert source.report.report_sql_view_api_failures == 1
+    assert client.deleted == ["instance-1"]
 
 
 def test_report_still_prompted_after_answering_is_skipped_by_design() -> None:
@@ -6824,6 +6850,7 @@ def test_report_still_prompted_after_answering_is_skipped_by_design() -> None:
 
     assert outcome.sql is None
     assert outcome.skipped_by_design
+    assert outcome.execution == ExecutionOutcome.SUCCEEDED
     assert source.report.prompted_reports_still_prompted == 1
     assert source.report.prompted_reports_without_defaults == 0
 

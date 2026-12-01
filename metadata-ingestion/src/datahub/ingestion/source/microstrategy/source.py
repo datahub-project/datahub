@@ -4438,24 +4438,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.client.answer_report_prompts_with_defaults(
                 project_id, report_id, instance_id, defaulted
             )
-            sql_view = self.client.get_report_sql_view(
-                project_id=project_id,
-                report_id=report_id,
-                instance_id=instance_id,
-            )
         except MicroStrategyAPIError as error:
-            if error.status_code == _PROMPTED_SQL_VIEW_STATUS:
-                self.report.report_prompted_report_still_prompted()
-                self.report.warning(
-                    title="Prompted Report Still Prompted After Answering",
-                    message=(
-                        "Skipping warehouse lineage for this report: its SQL "
-                        "view still asks for prompts after their defaults "
-                        "were answered."
-                    ),
-                    context=context,
-                )
-                return _ReportSqlOutcome(skipped_by_design=True)
             self.report.report_report_sql_view_api_failure()
             self.report.warning(
                 title="Failed to Answer Report Prompts",
@@ -4467,7 +4450,30 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # call that executes the report.
             return _ReportSqlOutcome(execution=_execution_outcome(error))
         self.report.report_prompted_report_answered()
-        return sql_view
+        try:
+            return self.client.get_report_sql_view(
+                project_id=project_id,
+                report_id=report_id,
+                instance_id=instance_id,
+            )
+        except MicroStrategyAPIError as error:
+            if error.status_code != _PROMPTED_SQL_VIEW_STATUS:
+                # The answer ran the report; the caller handles a failed SQL
+                # view read after that like any other.
+                raise
+            self.report.report_prompted_report_still_prompted()
+            self.report.warning(
+                title="Prompted Report Still Prompted After Answering",
+                message=(
+                    "Skipping warehouse lineage for this report: its SQL "
+                    "view still asks for prompts after their defaults "
+                    "were answered."
+                ),
+                context=context,
+            )
+            return _ReportSqlOutcome(
+                execution=ExecutionOutcome.SUCCEEDED, skipped_by_design=True
+            )
 
     def _prompted_report_without_defaults(
         self, context: str, reason: str, prompts: List[str]
