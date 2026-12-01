@@ -5888,15 +5888,13 @@ class TestConnectorExternalUrl:
             f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
         )
 
-    def test_cloud_source_connector_url(self) -> None:
-        """Source connectors get a console URL under the /sources/ path."""
-        url = get_connector_external_url(
-            self.cloud_config(), self.manifest("source", "my-source")
-        )
-
-        assert url == (
-            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
-            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sources/my-source"
+    def test_cloud_source_connector_has_no_url(self) -> None:
+        """Source connectors get no URL until the /sources/ console path is confirmed."""
+        assert (
+            get_connector_external_url(
+                self.cloud_config(), self.manifest("source", "my-source")
+            )
+            is None
         )
 
     def test_connector_name_is_url_encoded(self) -> None:

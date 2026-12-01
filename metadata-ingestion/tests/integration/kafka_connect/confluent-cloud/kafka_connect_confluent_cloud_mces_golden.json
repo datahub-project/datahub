@@ -7,7 +7,6 @@
     "aspect": {
         "json": {
             "customProperties": {},
-            "externalUrl": "https://confluent.cloud/environments/env-00000/clusters/lkc-00000/connectors/sources/source_postgres_cdc_01",
             "name": "source_postgres_cdc_01",
             "description": "Source connector using `PostgresCdcSource` plugin."
         }
@@ -765,7 +764,6 @@
     "aspect": {
         "json": {
             "customProperties": {},
-            "externalUrl": "https://confluent.cloud/environments/env-00000/clusters/lkc-00000/connectors/sources/outbox-source-connector",
             "name": "outbox-source-connector",
             "description": "Source connector using `MySqlCdcSource` plugin."
         }

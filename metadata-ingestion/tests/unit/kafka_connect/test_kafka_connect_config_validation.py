@@ -384,6 +384,18 @@ class TestConfluentCloudIdReconciliation:
         assert config.confluent_cloud_environment_id is None
         assert config.is_confluent_cloud() is False
 
+    @pytest.mark.parametrize(
+        "host", ["api.confluent.cloud.company.example", "notapi.confluent.cloud"]
+    )
+    def test_lookalike_cloud_host_is_not_backfilled(self, host: str) -> None:
+        """A host that only contains the Cloud API hostname is not Confluent Cloud."""
+        config = KafkaConnectSourceConfig(
+            connect_uri=f"https://{host}/connect/v1/environments/env-123/clusters/lkc-456",
+        )
+
+        assert config.confluent_cloud_environment_id is None
+        assert not config.is_confluent_cloud()
+
     def test_uri_credentials_never_reach_the_ids(self) -> None:
         config = KafkaConnectSourceConfig(
             connect_uri="https://user:hunter2@api.confluent.cloud/connect/v1/environments/env-123/clusters/lkc-456",

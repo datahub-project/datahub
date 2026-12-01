@@ -320,14 +320,18 @@ class KafkaConnectSourceConfig(
         default=None,
         description="Confluent Cloud environment ID (e.g., 'env-xyz123'). "
         "When specified along with confluent_cloud_cluster_id, the connect_uri will be automatically constructed. "
-        "This is the recommended approach for Confluent Cloud instead of manually constructing the full URI.",
+        "This is the recommended approach for Confluent Cloud instead of manually constructing the full URI. "
+        "The two ids identify the deployment as Confluent Cloud and are used to link sink connectors to the "
+        "Confluent Cloud console. If connect_uri names a different environment or cluster, validation fails.",
     )
 
     confluent_cloud_cluster_id: Optional[str] = Field(
         default=None,
         description="Confluent Cloud Kafka Connect cluster ID (e.g., 'lkc-abc123'). "
         "When specified along with confluent_cloud_environment_id, the connect_uri will be automatically constructed. "
-        "This is the recommended approach for Confluent Cloud instead of manually constructing the full URI.",
+        "This is the recommended approach for Confluent Cloud instead of manually constructing the full URI. "
+        "The two ids identify the deployment as Confluent Cloud and are used to link sink connectors to the "
+        "Confluent Cloud console. If connect_uri names a different environment or cluster, validation fails.",
     )
 
     # Schema resolver configuration for enhanced lineage
@@ -467,7 +471,7 @@ class KafkaConnectSourceConfig(
         path_match = _CONFLUENT_CLOUD_CONNECT_PATH_RE.search(parsed_uri.path)
 
         if env_id is None:
-            if path_match and "api.confluent.cloud" in (parsed_uri.hostname or ""):
+            if path_match and parsed_uri.hostname == "api.confluent.cloud":
                 self.confluent_cloud_environment_id = path_match["env"]
                 self.confluent_cloud_cluster_id = path_match["cluster"]
             return
@@ -726,15 +730,16 @@ def get_connector_external_url(
     that would then be published on the DataFlow; the ids may have been read
     from its path, which carries none.
 
-    Returns None for self-hosted deployments, and for a connector type that is
-    neither source nor sink (the type comes unvalidated off the REST manifest).
+    Returns None for self-hosted deployments and for anything but a sink. Only
+    the /sinks/ console path has been confirmed on a live console; a wrong
+    /sources/ guess would put a link that 404s on every Cloud source DataFlow.
     """
-    if not config.is_confluent_cloud() or connector.type not in (SOURCE, SINK):
+    if not config.is_confluent_cloud() or connector.type != SINK:
         return None
 
     return (
         f"{CONFLUENT_CLOUD_CONSOLE_URI}/environments/{config.confluent_cloud_environment_id}"
-        f"/clusters/{config.confluent_cloud_cluster_id}/connectors/{connector.type}s"
+        f"/clusters/{config.confluent_cloud_cluster_id}/connectors/sinks"
         f"/{quote(connector.name, safe='')}"
     )
 
