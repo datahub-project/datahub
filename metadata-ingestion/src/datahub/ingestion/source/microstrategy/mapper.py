@@ -729,6 +729,15 @@ class MicroStrategyMapper:
             or not self.skips_unread_metric_consumers
         ):
             self.record_metric_consumer(dataset_urn, dataset.object_ids)
+            # Each metric column is recorded under its schemaField urn, and the
+            # dataset's write folds these into its field-level metric links.
+            for spec in _iter_dataset_fields(dataset):
+                metric_id = _object_id_of(spec.item) if spec.kind == "metric" else ""
+                if metric_id:
+                    self.record_metric_consumer(
+                        builder.make_schema_field_urn(dataset_urn, spec.field_path),
+                        [metric_id],
+                    )
 
         yield self._platform_instance_workunit(dataset_urn)
         yield MetadataChangeProposalWrapper(
@@ -2431,6 +2440,10 @@ _FIELD_GROUP_RANK: Dict[str, int] = {
     "metric": 1,
     "derived_metric": 1,
 }
+
+
+def _object_id_of(item: Dict[str, object]) -> str:
+    return str(item.get("id") or item.get("objectId") or "")
 
 
 def _iter_dataset_fields(dataset: DatasetObject) -> Iterator[_FieldSpec]:
