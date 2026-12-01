@@ -185,7 +185,9 @@ def test_server_start_event() -> None:
     ping_server_start(
         deployment="datahub-ai-service",
         properties={"response_mode": "sse"},
-        server_info=lambda: GmsServerInfo(version="v1.7.0", server_env="core"),
+        server_info=lambda: GmsServerInfo(
+            version="v1.7.0", server_env="core", server_type="prod"
+        ),
         ping=lambda name, props: events.append((name, props)),
         dispatch=_now,
     )
@@ -196,6 +198,7 @@ def test_server_start_event() -> None:
             {
                 "server_version": "v1.7.0",
                 "server_env": "core",
+                "server_type": "prod",
                 "server_is_cloud": False,
                 "response_mode": "sse",
                 "deployment": "datahub-ai-service",
