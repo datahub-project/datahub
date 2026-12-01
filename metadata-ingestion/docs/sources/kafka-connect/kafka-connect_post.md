@@ -19,7 +19,7 @@ Some advanced connector-specific features may not be fully supported
 
 #### Environment-Specific Behavior
 
-**Environment Detection**: Automatically detects environment based on `connect_uri` patterns containing `confluent.cloud`.
+**Environment Detection**: A deployment is Confluent Cloud when `confluent_cloud_environment_id` and `confluent_cloud_cluster_id` are both set. If they are not set and `connect_uri` points at `api.confluent.cloud` with an `/environments/<env>/clusters/<cluster>` path, DataHub reads the ids from that path. If `connect_uri` names a different environment or cluster than the ids, the recipe fails validation. On Confluent Cloud, each sink connector's DataFlow links to its page in the Confluent Cloud console.
 
 ##### Self-hosted Kafka Connect
 
