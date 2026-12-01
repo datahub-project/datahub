@@ -1,7 +1,6 @@
 import contextlib
 import hashlib
 import logging
-import threading
 from dataclasses import dataclass, field, replace
 from typing import (
     Callable,
@@ -32,7 +31,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_CACHE_MEMORY_ENTRIES,
     MSTR_CREATE_TABLE_NAME_RE,
     MSTR_DEFAULT_QUALIFIED_NAME_PARTS,
-    MSTR_DUMMY_TABLE_NAMES,
+    MSTR_DUMMY_TABLE_PLATFORMS,
     MSTR_ENGINE_COMMENTARY_RE,
     MSTR_HEX_OBJECT_ID_RE,
     MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE,
@@ -43,13 +42,14 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_NON_ALNUM_RE,
     MSTR_PARSE_LABEL_HASH_CHARS,
     MSTR_PARSE_LABEL_PREFIX,
-    MSTR_PLATFORM_MIN_NAME_PARTS,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
+    MSTR_SCHEMA_QUALIFIED_PLATFORMS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_EXPRESSION_KEYWORDS,
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
+    MSTR_THREE_PART_NAME_PLATFORMS,
     MSTR_WHITESPACE_RE,
 )
 from datahub.ingestion.source.microstrategy.models import (
@@ -78,12 +78,11 @@ from datahub.sql_parsing.schema_resolver import (
 from datahub.sql_parsing.split_statements import split_statements
 from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 from datahub.sql_parsing.sqlglot_lineage import (
-    ColumnRef,
+    column_refs_to_schema_field_urns,
     create_lineage_from_sql_statements,
 )
 from datahub.utilities.sentinels import Unset
 from datahub.utilities.str_enum import StrEnum
-from datahub.utilities.urn_aliases.resolver import lowercased_urn
 
 logger = logging.getLogger(__name__)
 
@@ -103,24 +102,15 @@ class WarehouseLineageContext:
     platform_instance: Optional[str] = None
     database: Optional[str] = None
     schema: Optional[str] = None
-    # None: match the casing of the dataset in DataHub, else lowercase.
-    convert_urns_to_lowercase: Optional[bool] = None
+    convert_urns_to_lowercase: bool = True
     # The connection lookup failed, so database and schema may be missing.
     connection_unavailable: bool = False
     convert_column_urns_to_lowercase: Optional[bool] = None
 
     @property
-    def matches_urn_casing(self) -> bool:
-        return self.convert_urns_to_lowercase is None
-
-    @property
-    def lowercase_urns(self) -> bool:
-        return self.convert_urns_to_lowercase is not False
-
-    @property
     def lowercase_columns(self) -> bool:
         if self.convert_column_urns_to_lowercase is None:
-            return self.lowercase_urns
+            return self.convert_urns_to_lowercase
         return self.convert_column_urns_to_lowercase
 
 
@@ -383,13 +373,6 @@ class MicroStrategyLineageExtractor:
         )
         # One resolver per warehouse, so each table schema is fetched once per project.
         self._schema_resolvers: Dict[_WarehouseKey, _EvictingSchemaResolver] = {}
-        # Built warehouse urn -> the DataHub urn it matches ignoring case, or
-        # itself; one search per distinct table per run.
-        self._urn_casing: Dict[str, str] = {}
-        self._urn_casing_lock = threading.Lock()
-        # Failed lookups so far; a SQL view parsed while one failed is not
-        # cached, so its next parse retries the lookup.
-        self._urn_casing_failures = 0
 
     def reset_project_caches(self) -> None:
         self._parsed_sql_views.reset()
@@ -556,6 +539,7 @@ class MicroStrategyLineageExtractor:
         dataset_field_paths: Iterable[str],
         graph: Optional[DataHubGraph] = None,
         label: Optional[str] = None,
+        logical_view: bool = False,
     ) -> "SqlViewLineage":
         """Table- and column-level warehouse lineage from a SQL view, in one parse.
 
@@ -580,7 +564,10 @@ class MicroStrategyLineageExtractor:
         )
         if parsed.status == _SqlViewParseStatus.NO_STATEMENTS:
             return SqlViewLineage()
-        self.report.report_sql_view_parsed()
+        if logical_view:
+            self.report.report_logical_view_parsed()
+        else:
+            self.report.report_sql_view_parsed()
         if parsed.status == _SqlViewParseStatus.FAILED:
             return SqlViewLineage()
 
@@ -619,12 +606,8 @@ class MicroStrategyLineageExtractor:
         if not isinstance(cached, Unset):
             self._report_cache_hit(cached, label, sql, context)
             return cached
-        failures_before = self._urn_casing_failures
         parsed = self._parse_sql_view(sql, context, want_field_columns, graph, label)
-        if (
-            not parsed.failed_lookup_urns
-            and self._urn_casing_failures == failures_before
-        ):
+        if not parsed.failed_lookup_urns:
             self._parsed_sql_views.put(cache_key, parsed)
         return parsed
 
@@ -706,32 +689,14 @@ class MicroStrategyLineageExtractor:
         table_upstreams, dropped = self._joinable_upstreams(
             result.in_tables, context, label
         )
-
-        unreachable = set(failed_lookups)
-
-        def known(urn: str) -> bool:
-            # Found with its schema already, so its casing is DataHub's; or
-            # DataHub just failed to answer for it, so a search would too.
-            return urn in unreachable or (
-                schema_resolver is not None and schema_resolver.has_urn(urn)
-            )
-
-        table_upstreams = [
-            self.match_urn_casing(urn, context, graph, known(urn))
-            for urn in table_upstreams
-        ]
         column_upstreams: Dict[str, List[str]] = {}
         if want_columns:
             skipped = set(failed_lookups) | dropped
             for column_lineage in result.column_lineage or []:
                 # Without the upstream schema the column casing is a guess.
-                upstream_urns: List[str] = []
-                for ref in column_lineage.upstreams:
-                    if ref.table in skipped or not ref.column:
-                        continue
-                    urn = self._column_urn(ref, context, graph, known(ref.table))
-                    if urn:
-                        upstream_urns.append(urn)
+                upstream_urns = column_refs_to_schema_field_urns(
+                    ref for ref in column_lineage.upstreams if ref.table not in skipped
+                )
                 if upstream_urns:
                     column_upstreams.setdefault(
                         column_lineage.downstream.column.lower(), []
@@ -743,29 +708,6 @@ class MicroStrategyLineageExtractor:
             column_upstreams=column_upstreams,
             failed_lookup_urns=failed_lookups,
         )
-
-    def _column_urn(
-        self,
-        ref: ColumnRef,
-        context: WarehouseLineageContext,
-        graph: Optional[DataHubGraph],
-        known: bool,
-    ) -> Optional[str]:
-        table = self.match_urn_casing(ref.table, context, graph, known)
-        if table == ref.table:
-            return builder.make_schema_field_urn(ref.table, ref.column)
-        # Matched ignoring case, so its columns take that dataset's casing too.
-        schema = self._warehouse_schema(table, graph)
-        if schema.lookup_failed:
-            # Counted like a failed lookup, so this parse is not cached.
-            with self._urn_casing_lock:
-                self._urn_casing_failures += 1
-            return None
-        field_by_name = schema.field_by_name or {}
-        column = field_by_name.get(ref.column.lower()) or (
-            ref.column.lower() if context.lowercase_columns else ref.column
-        )
-        return builder.make_schema_field_urn(table, column)
 
     def _joinable_upstreams(
         self, in_tables: List[str], context: WarehouseLineageContext, label: str
@@ -782,7 +724,9 @@ class MicroStrategyLineageExtractor:
             name = DatasetUrn.from_string(urn).name
             if instance_prefix and name.lower().startswith(instance_prefix):
                 name = name[len(instance_prefix) :]
-            if _leaf_identifier(name) in MSTR_DUMMY_TABLE_NAMES:
+            if context.platform in MSTR_DUMMY_TABLE_PLATFORMS.get(
+                _leaf_identifier(name), frozenset()
+            ):
                 dropped.add(urn)
             elif len(name.split(".")) < min_parts:
                 unqualified.append(urn)
@@ -871,7 +815,8 @@ class MicroStrategyLineageExtractor:
             if not physical_table_name:
                 continue
             upstream_dataset_urn = self.warehouse_dataset_urn(
-                table_context, physical_table_name, graph
+                table_context,
+                physical_table_name,
             )
 
             for fact in _coerce_dicts(table.get("facts")):
@@ -931,73 +876,18 @@ class MicroStrategyLineageExtractor:
         self,
         context: WarehouseLineageContext,
         table_name: str,
-        graph: Optional[DataHubGraph] = None,
     ) -> str:
-        qualified_name = qualify_table_name(
-            table_name,
-            database=context.database,
-            schema=context.schema,
-            name_parts=_platform_name_parts(context.platform),
+        qualified_name = _qualify_for_platform(
+            table_name, context.platform, context.database, context.schema
         )
-        urn = make_dataset_urn_with_platform_instance(
+        return make_dataset_urn_with_platform_instance(
             platform=context.platform,
             platform_instance=context.platform_instance,
             env=context.env,
-            name=qualified_name.lower() if context.lowercase_urns else qualified_name,
+            name=qualified_name.lower()
+            if context.convert_urns_to_lowercase
+            else qualified_name,
         )
-        return self.match_urn_casing(urn, context, graph)
-
-    def match_urn_casing(
-        self,
-        urn: str,
-        context: WarehouseLineageContext,
-        graph: Optional[DataHubGraph],
-        known: bool = False,
-    ) -> str:
-        """The DataHub dataset urn that matches `urn` ignoring case, when exactly
-        one does and the mapping sets no casing; otherwise `urn`."""
-        if known or graph is None or not context.matches_urn_casing:
-            return urn
-        with self._urn_casing_lock:
-            cached = self._urn_casing.get(urn)
-        if cached is not None:
-            return cached
-        matched = self._search_urn_casing(urn, graph)
-        if matched is not None:
-            with self._urn_casing_lock:
-                self._urn_casing[urn] = matched
-        return matched or urn
-
-    def _search_urn_casing(self, urn: str, graph: DataHubGraph) -> Optional[str]:
-        # None when the search failed, so the next use of the table retries it.
-        try:
-            # An exact lookup on the indexed urn fields, not a text search a
-            # common table name could push past the first page of hits.
-            # GMS indexes the urn with only the dataset name lowercased.
-            matches = set(
-                graph.get_dataset_urns_ignoring_case(lowercased_urn(urn) or urn)
-            )
-        except Exception as error:
-            with self._urn_casing_lock:
-                self._urn_casing_failures += 1
-            self.report.warning(
-                title="Failed to match warehouse table casing in DataHub",
-                message=(
-                    "Lineage to this table uses the casing its mapping configures; "
-                    "the lookup is retried the next time the table is used."
-                ),
-                context=urn,
-                exc=error,
-                log=False,
-            )
-            return None
-        if urn in matches or not matches:
-            return urn
-        if len(matches) > 1:
-            self.report.report_warehouse_urn_casing_ambiguous()
-            return urn
-        self.report.report_warehouse_urn_casing_matched()
-        return matches.pop()
 
     def _upstream_field_urns(
         self,
@@ -1231,23 +1121,11 @@ def warehouse_context_from_datasource(
         or next((d.default_database for d in details if d.default_database), None),
         schema=datasource.schema_name
         or next((d.default_schema for d in details if d.default_schema), None),
-        # The first entry that sets a casing wins, so a connection entry that
-        # leaves it unset keeps the datasource entry's.
-        convert_urns_to_lowercase=next(
-            (
-                d.convert_urns_to_lowercase
-                for d in details
-                if d.convert_urns_to_lowercase is not None
-            ),
-            None,
+        convert_urns_to_lowercase=(
+            detail.convert_urns_to_lowercase if detail else True
         ),
-        convert_column_urns_to_lowercase=next(
-            (
-                d.convert_column_urns_to_lowercase
-                for d in details
-                if d.convert_column_urns_to_lowercase is not None
-            ),
-            None,
+        convert_column_urns_to_lowercase=(
+            detail.convert_column_urns_to_lowercase if detail else None
         ),
     )
 
@@ -1280,15 +1158,14 @@ def warehouse_context_with_connection(
         or datasource.schema_name
         or (detail.default_schema if detail else None)
         or context.schema,
-        # An entry that leaves a casing unset falls back to the datasource's.
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase
-            if detail and detail.convert_urns_to_lowercase is not None
+            if detail
             else context.convert_urns_to_lowercase
         ),
         convert_column_urns_to_lowercase=(
             detail.convert_column_urns_to_lowercase
-            if detail and detail.convert_column_urns_to_lowercase is not None
+            if detail
             else context.convert_column_urns_to_lowercase
         ),
     )
@@ -1394,8 +1271,24 @@ def _platform_name_parts(platform: str) -> int:
     )
 
 
+def _qualify_for_platform(
+    table_name: str,
+    platform: str,
+    database: Optional[str],
+    schema: Optional[str],
+) -> str:
+    if platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
+        return qualify_table_name(table_name, database=schema, name_parts=2)
+    return qualify_table_name(
+        table_name,
+        database=database,
+        schema=schema,
+        name_parts=_platform_name_parts(platform),
+    )
+
+
 def _min_name_parts(platform: str) -> int:
-    return MSTR_PLATFORM_MIN_NAME_PARTS.get(platform, _platform_name_parts(platform))
+    return 3 if platform in MSTR_THREE_PART_NAME_PLATFORMS else 2
 
 
 def _physical_table_name(
@@ -1416,12 +1309,11 @@ def _physical_table_name(
     # MicroStrategy's table "namespace" is a logical namespace (e.g.
     # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
     # the warehouse context supplies one.
-    name = qualify_table_name(
+    name = _qualify_for_platform(
         table_name,
-        database=context.database,
-        schema=_clean_identifier_part(physical_table.get("tablePrefix"))
-        or context.schema,
-        name_parts=_platform_name_parts(context.platform),
+        context.platform,
+        context.database,
+        _clean_identifier_part(physical_table.get("tablePrefix")) or context.schema,
     )
     # A name missing a part the platform's native URNs carry (no database on
     # Snowflake, no schema anywhere) would never join. Oracle's are
