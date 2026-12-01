@@ -413,6 +413,50 @@ public class SearchTemplateRenderTest {
     assertThrows(
         SearchTemplateException.class,
         () -> checkWritten("ownMinimumBesideProperties", ownMinimum));
+    SearchTemplateProperties mustNot =
+        template(
+            "MustNotBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ],"
+                + " \"must_not\": [ { \"term\": { \"removed\": true } } ] } }");
+    mustNot.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(mustNot);
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("mustNotBesideProperties", mustNot));
+  }
+
+  /**
+   * Under a clauses minimum, a should-only body whose every should clause is pruned stays a bool of
+   * match_none, so the clauses' should clauses can still meet the minimum, as they can beside
+   * structured-property clauses.
+   */
+  @Test
+  public void testAPrunedShouldOnlyBodyKeepsTheClausesShouldUnderAMinimum() throws Exception {
+    String certification = "urn:li:structuredProperty:certification.status";
+    SearchTemplateProperties properties =
+        template(
+            "PrunedShouldOnlyBody",
+            ("{ \"bool\": { \"should\": [ { \"match\": { \"{{%s}}.text\":"
+                    + " { \"query\": \"{{query}}\" } } } ] } }")
+                .formatted(certification));
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    SearchFieldOverrides fields = new SearchFieldOverrides();
+    fields.setRemove(new StringArray(certification));
+    properties.setFields(fields);
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:prunedShouldOnlyBody", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:prunedShouldOnlyBody", "gold", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertNull(bool.get("must"), bool.toString());
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertTrue(bool.get("should").toString().contains("match_none"), bool.toString());
+    assertTrue(bool.get("should").toString().contains("\"urn\""), bool.toString());
   }
 
   /**

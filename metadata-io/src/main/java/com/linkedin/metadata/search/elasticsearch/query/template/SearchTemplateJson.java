@@ -216,6 +216,19 @@ public final class SearchTemplateJson {
     return bool;
   }
 
+  /**
+   * Whether a body is a bool with only should clauses and no minimum of its own: the one body a
+   * clauses minimum of 1 treats the same whether or not structured-property clauses wrap it.
+   */
+  public static boolean shouldOnly(@Nullable QueryBuilder body) {
+    return body instanceof BoolQueryBuilder bool
+        && !bool.should().isEmpty()
+        && bool.must().isEmpty()
+        && bool.filter().isEmpty()
+        && bool.mustNot().isEmpty()
+        && bool.minimumShouldMatch() == null;
+  }
+
   /** Whether rendered clauses set a {@code minimum_should_match} of their own. */
   public static boolean setsMinimum(@Nonnull String clausesJson) {
     return clausesMinimum(read(clausesJson)) != null;

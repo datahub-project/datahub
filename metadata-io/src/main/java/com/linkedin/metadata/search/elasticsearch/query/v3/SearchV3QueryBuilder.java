@@ -192,34 +192,40 @@ public class SearchV3QueryBuilder {
     String body = rewrite(template.getQuery(), opContext, template);
     String renderedQuery = body == null ? null : SearchTemplateMustache.render(body, context);
     Set<String> removed = removedFields(base, queried);
+    String renderedClauses =
+        template.getClauses() == null
+            ? null
+            : SearchTemplateFieldPruner.pruneRenderedClauses(
+                SearchTemplateMustache.render(
+                    rewrite(template.getClauses(), opContext, template), context),
+                removed);
+    SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
+    boolean mergesClauses = renderedClauses != null && !renderedClauses.isBlank();
+    boolean clausesMinimum = mergesClauses && SearchTemplateJson.setsMinimum(renderedClauses);
     QueryBuilder built;
     if (renderedQuery == null || renderedQuery.isBlank()) {
       built = QueryBuilders.matchAllQuery();
     } else {
       // A body whose every clause targeted an empty or removed field searches nothing. Matching
-      // everything instead would return the whole index for any text.
+      // everything instead would return the whole index for any text. Under a clauses minimum, a
+      // should-only body stays a bool of match_none, so the clauses' should clauses still count
+      // against that minimum as they do beside structured-property clauses.
       String prunedQuery = SearchTemplateFieldPruner.pruneRendered(renderedQuery, removed);
       SearchTemplateJson.rejectForbidden(prunedQuery, "query");
-      built =
-          prunedQuery == null
-              ? new MatchNoneQueryBuilder()
-              : SearchTemplateJson.parseQuery(prunedQuery);
+      if (prunedQuery != null) {
+        built = SearchTemplateJson.parseQuery(prunedQuery);
+      } else if (clausesMinimum
+          && SearchTemplateJson.shouldOnly(SearchTemplateJson.parseQuery(renderedQuery))) {
+        built = QueryBuilders.boolQuery().should(new MatchNoneQueryBuilder());
+      } else {
+        built = new MatchNoneQueryBuilder();
+      }
     }
     built =
         propertyClauses(
             built, queried, properties, query, template.getStructuredPropertyQuery(), bridge);
-    boolean clausesMinimum = false;
-    if (template.getClauses() != null) {
-      String renderedClauses =
-          SearchTemplateFieldPruner.pruneRenderedClauses(
-              SearchTemplateMustache.render(
-                  rewrite(template.getClauses(), opContext, template), context),
-              removed);
-      SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
-      if (renderedClauses != null && !renderedClauses.isBlank()) {
-        built = SearchTemplateJson.mergeClauses(built, renderedClauses);
-        clausesMinimum = SearchTemplateJson.setsMinimum(renderedClauses);
-      }
+    if (mergesClauses) {
+      built = SearchTemplateJson.mergeClauses(built, renderedClauses);
     }
     built = SearchTemplateFieldPruner.prune(built, removed);
     // Only a minimum the clauses set is counted: one the body sets was never a clauses rule.

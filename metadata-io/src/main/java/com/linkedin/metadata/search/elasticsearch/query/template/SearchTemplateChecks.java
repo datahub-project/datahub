@@ -20,7 +20,6 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 
@@ -719,14 +718,8 @@ public final class SearchTemplateChecks {
   }
 
   private static boolean shouldOnly(@Nullable final String renderedQuery) {
-    if (renderedQuery == null) {
-      return false;
-    }
-    return SearchTemplateJson.parseQuery(renderedQuery) instanceof BoolQueryBuilder bool
-        && !bool.should().isEmpty()
-        && bool.must().isEmpty()
-        && bool.filter().isEmpty()
-        && bool.minimumShouldMatch() == null;
+    return renderedQuery != null
+        && SearchTemplateJson.shouldOnly(SearchTemplateJson.parseQuery(renderedQuery));
   }
 
   private static boolean propertyClausesRun(@Nullable final StructuredPropertyQuery query) {
