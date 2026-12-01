@@ -2303,8 +2303,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dataset.id
             )
             fingerprinter = self._changes.fingerprinter
-            if cached_only or (
-                normalize_object_id(entry.dataset.id) in self._changes.failed_reports
+            if (
+                cached_only
+                or entry.references_unknown
+                or normalize_object_id(entry.dataset.id) in self._changes.failed_reports
             ):
                 checkpoint.mark_references_unknown()
             elif self._report_dataset_incomplete(entry, previous):
@@ -3425,6 +3427,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         entry = self._register_report_dataset(
             project_id, report_object, report_definition
         )
+        if not complete:
+            with self._cache_lock:
+                entry.references_unknown = True
         if (
             prefetched.source_dataset is not None
             and prefetched.source_dataset.metric_enrichments
@@ -4986,6 +4991,8 @@ class _ReportDatasetEntry(BaseModel):
     bound_dashboard_ids: Set[str] = Field(default_factory=set)
     # An API failure left part of this run's read out.
     incomplete: bool = False
+    # The report definition was not read, so the metrics it uses are unknown.
+    references_unknown: bool = False
 
     @property
     def from_report_pass(self) -> bool:

@@ -1147,6 +1147,26 @@ def test_failed_per_report_report_without_a_record_keeps_metrics_when_scoped(
     assert source._metric_references_unknown
 
 
+@pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
+def test_unread_report_definition_on_a_first_run_keeps_metrics_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    dataset_identity: str,
+) -> None:
+    server = _MicroStrategy()
+    server.failing_report_api.add("report-1")
+
+    run = _run(
+        mock_datahub_graph,
+        server,
+        "run-1",
+        dataset_identity=dataset_identity,
+        **_SCOPED_METRICS,
+    )
+
+    # Nothing records which metrics the report uses, so none may be soft-deleted.
+    assert run.source._metric_references_unknown
+
+
 def test_lineage_incomplete_first_read_of_a_report_dataset_is_recorded_when_scoped(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
