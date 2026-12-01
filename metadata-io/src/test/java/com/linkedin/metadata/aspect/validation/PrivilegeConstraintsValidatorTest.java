@@ -7,6 +7,7 @@ import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.Constants.UI_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +20,7 @@ import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.plugins.auth.authorization.Authorizer;
+import com.datahub.util.RecordUtils;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
@@ -29,6 +31,7 @@ import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
@@ -39,7 +42,9 @@ import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.entity.SearchRetriever;
+import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -48,6 +53,7 @@ import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.schema.EditableSchemaFieldInfo;
 import com.linkedin.schema.EditableSchemaFieldInfoArray;
 import com.linkedin.schema.EditableSchemaMetadata;
+import com.linkedin.schema.OtherSchema;
 import com.linkedin.schema.SchemaField;
 import com.linkedin.schema.SchemaFieldArray;
 import com.linkedin.schema.SchemaFieldDataType;
@@ -65,12 +71,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.testng.Assert;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class PrivilegeConstraintsValidatorTest {
@@ -100,6 +108,8 @@ public class PrivilegeConstraintsValidatorTest {
   private final AuditStamp auditStamp =
       new AuditStamp().setTime(1000L).setActor(UrnUtils.getUrn("urn:li:corpuser:testUser"));
 
+  private final Map<Urn, Map<String, Aspect>> currentAspects = new HashMap<>();
+
   @BeforeMethod
   public void setup() {
     authUtilMockedStatic = Mockito.mockStatic(AuthUtil.class);
@@ -109,7 +119,8 @@ public class PrivilegeConstraintsValidatorTest {
             .className(PrivilegeConstraintsValidator.class.getName())
             .enabled(true)
             .supportedOperations(
-                List.of("UPSERT", "UPDATE", "CREATE", "CREATE_ENTITY", "RESTATE", "PATCH"))
+                List.of(
+                    "UPSERT", "UPDATE", "CREATE", "CREATE_ENTITY", "RESTATE", "PATCH", "DELETE"))
             .supportedEntityAspectNames(
                 List.of(
                     AspectPluginConfig.EntityAspectName.builder()
@@ -131,6 +142,39 @@ public class PrivilegeConstraintsValidatorTest {
     mockAspectRetriever = Mockito.mock(CachingAspectRetriever.class);
     mockAuthSession = Mockito.mock(AuthorizationSession.class);
 
+    currentAspects.clear();
+    Mockito.doAnswer(
+            invocation -> {
+              Set<Urn> requestedUrns = invocation.getArgument(1);
+              Set<String> requestedAspects = invocation.getArgument(2);
+              // Mirror the contract of the real retrievers: the entity type is derived from the
+              // first urn in the set, so a mixed-type set is a caller bug rather than a lookup that
+              // quietly returns partial results.
+              Assert.assertEquals(
+                  requestedUrns.stream().map(Urn::getEntityType).distinct().count(),
+                  1L,
+                  "getLatestAspectObjects is scoped to a single entity type: " + requestedUrns);
+              Map<Urn, Map<String, Aspect>> result = new HashMap<>();
+              requestedUrns.forEach(
+                  urn -> {
+                    Map<String, Aspect> byName = new HashMap<>();
+                    currentAspects
+                        .getOrDefault(urn, Map.of())
+                        .forEach(
+                            (aspectName, aspect) -> {
+                              if (requestedAspects.contains(aspectName)) {
+                                byName.put(aspectName, aspect);
+                              }
+                            });
+                    if (!byName.isEmpty()) {
+                      result.put(urn, byName);
+                    }
+                  });
+              return result;
+            })
+        .when(mockAspectRetriever)
+        .getLatestAspectObjects(any(OperationFingerprint.class), anySet(), anySet());
+
     retrieverContext =
         io.datahubproject.metadata.context.RetrieverContext.builder()
             .searchRetriever(mockSearchRetriever)
@@ -144,6 +188,26 @@ public class PrivilegeConstraintsValidatorTest {
     if (authUtilMockedStatic != null) {
       authUtilMockedStatic.close();
     }
+  }
+
+  /**
+   * Tag writes on an upsert are authorized as an update only when the entity is known to exist. An
+   * unanswered lookup fails closed, so tests exercising real tag authorization must answer it.
+   */
+  private void stubEntityExists(Urn urn) {
+    when(mockAspectRetriever.entityExists(any(OperationFingerprint.class), anySet()))
+        .thenReturn(Map.of(urn, true));
+  }
+
+  private void stubCurrentAspect(Urn urn, String aspectName, Aspect aspect) {
+    if (aspect == null) {
+      Map<String, Aspect> byName = currentAspects.get(urn);
+      if (byName != null) {
+        byName.remove(aspectName);
+      }
+      return;
+    }
+    currentAspects.computeIfAbsent(urn, u -> new HashMap<>()).put(aspectName, aspect);
   }
 
   @Test
@@ -198,17 +262,12 @@ public class PrivilegeConstraintsValidatorTest {
             .get();
 
     // Mock authorization to return true
-    Mockito.doReturn(null)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, null);
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -222,6 +281,92 @@ public class PrivilegeConstraintsValidatorTest {
   }
 
   @Test
+  public void testDeleteGlobalTagsAuthorizesEveryCurrentTag() {
+    GlobalTags current = createGlobalTags(TEST_TAG_URN, TEST_TAG_URN_2);
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, new Aspect(current.data()));
+    BatchItem deleteItem = globalTagsDelete(TEST_DATASET_URN);
+
+    authUtilMockedStatic
+        .when(
+            () ->
+                AuthUtil.isAPIAuthorizedForTagModification(
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
+        .thenReturn(true);
+
+    Assert.assertTrue(
+        validator
+            .validateProposedAspectsWithAuth(
+                OperationFingerprint.EMPTY,
+                Collections.singletonList(deleteItem),
+                retrieverContext,
+                mockAuthSession)
+            .findAny()
+            .isEmpty());
+
+    authUtilMockedStatic.verify(
+        () ->
+            AuthUtil.isAPIAuthorizedForTagModification(
+                Mockito.eq(mockAuthSession),
+                Mockito.eq(TEST_DATASET_URN),
+                Mockito.eq(Set.of(TEST_TAG_URN, TEST_TAG_URN_2)),
+                any(),
+                any()));
+  }
+
+  @Test
+  public void testDeleteGlobalTagsDeniedWhenUnauthorized() {
+    GlobalTags current = createGlobalTags(TEST_TAG_URN);
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, new Aspect(current.data()));
+
+    authUtilMockedStatic
+        .when(
+            () ->
+                AuthUtil.isAPIAuthorizedForTagModification(
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
+        .thenReturn(false);
+
+    AspectValidationException exception =
+        validator
+            .validateProposedAspectsWithAuth(
+                OperationFingerprint.EMPTY,
+                Collections.singletonList(globalTagsDelete(TEST_DATASET_URN)),
+                retrieverContext,
+                mockAuthSession)
+            .findFirst()
+            .orElse(null);
+    Assert.assertNotNull(exception);
+    Assert.assertEquals(exception.getSubType(), ValidationSubType.AUTHORIZATION);
+  }
+
+  @Test
+  public void testDeleteGlobalTagsWithNothingAssignedIsAllowed() {
+    BatchItem deleteItem = globalTagsDelete(TEST_DATASET_URN);
+
+    Assert.assertTrue(
+        validator
+            .validateProposedAspectsWithAuth(
+                OperationFingerprint.EMPTY,
+                Collections.singletonList(deleteItem),
+                retrieverContext,
+                mockAuthSession)
+            .findAny()
+            .isEmpty());
+
+    authUtilMockedStatic.verify(
+        () -> AuthUtil.isAPIAuthorizedForTagModification(any(), any(), any(), any(), any()),
+        Mockito.never());
+  }
+
+  private BatchItem globalTagsDelete(Urn entityUrn) {
+    return TestMCP.builder()
+        .urn(entityUrn)
+        .changeType(ChangeType.DELETE)
+        .entitySpec(TEST_REGISTRY.getEntitySpec(entityUrn.getEntityType()))
+        .aspectSpec(TEST_REGISTRY.getAspectSpecs().get(GLOBAL_TAGS_ASPECT_NAME))
+        .build();
+  }
+
+  @Test
   public void testValidateGlobalTagsUnauthorized() {
     GlobalTags globalTags = createGlobalTags(TEST_TAG_URN);
     BatchItem item =
@@ -230,17 +375,12 @@ public class PrivilegeConstraintsValidatorTest {
             .get();
 
     // Mock authorization to return false
-    Mockito.doReturn(null)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, null);
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(false);
 
     Stream<AspectValidationException> result =
@@ -256,6 +396,7 @@ public class PrivilegeConstraintsValidatorTest {
     Assert.assertNotNull(exception);
     Assert.assertTrue(
         exception.getMessage().contains("Unauthorized to modify one or more tag Urns"));
+    Assert.assertEquals(exception.getSubType(), ValidationSubType.AUTHORIZATION);
   }
 
   @Test
@@ -269,19 +410,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing tags
     Aspect existingAspect = new Aspect(existingGlobalTags.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, existingAspect);
 
     // Only TEST_TAG_URN_2 is being added (difference), TEST_TAG_URN already exists
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -305,19 +441,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing tags
     Aspect existingAspect = new Aspect(existingGlobalTags.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, existingAspect);
 
     // TEST_TAG_URN_2 is being removed (difference)
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -341,19 +472,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing tags
     Aspect existingAspect = new Aspect(existingGlobalTags.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, existingAspect);
 
     // No differences, so empty set of subresources
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -374,17 +500,12 @@ public class PrivilegeConstraintsValidatorTest {
             .findFirst()
             .get();
 
-    Mockito.doReturn(null)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, SCHEMA_METADATA_ASPECT_NAME, null);
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -405,17 +526,12 @@ public class PrivilegeConstraintsValidatorTest {
             .findFirst()
             .get();
 
-    Mockito.doReturn(null)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, SCHEMA_METADATA_ASPECT_NAME, null);
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(false);
 
     Stream<AspectValidationException> result =
@@ -431,6 +547,7 @@ public class PrivilegeConstraintsValidatorTest {
     Assert.assertNotNull(exception);
     Assert.assertTrue(
         exception.getMessage().contains("Unauthorized to modify one or more tag Urns"));
+    Assert.assertEquals(exception.getSubType(), ValidationSubType.AUTHORIZATION);
   }
 
   @Test
@@ -445,19 +562,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing schema metadata
     Aspect existingAspect = new Aspect(existingSchemaMetadata.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, SCHEMA_METADATA_ASPECT_NAME, existingAspect);
 
     // Only TEST_TAG_URN_2 is being added (difference), TEST_TAG_URN already exists
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -482,19 +594,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing schema metadata
     Aspect existingAspect = new Aspect(existingSchemaMetadata.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, SCHEMA_METADATA_ASPECT_NAME, existingAspect);
 
     // TEST_TAG_URN_2 is being removed (difference)
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -520,19 +627,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing schema metadata
     Aspect existingAspect = new Aspect(existingSchemaMetadata.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, SCHEMA_METADATA_ASPECT_NAME, existingAspect);
 
     // No differences, so empty set of subresources
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -554,17 +656,12 @@ public class PrivilegeConstraintsValidatorTest {
             .findFirst()
             .get();
 
-    Mockito.doReturn(null)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(EDITABLE_SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, EDITABLE_SCHEMA_METADATA_ASPECT_NAME, null);
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -586,17 +683,12 @@ public class PrivilegeConstraintsValidatorTest {
             .findFirst()
             .get();
 
-    Mockito.doReturn(null)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(EDITABLE_SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, EDITABLE_SCHEMA_METADATA_ASPECT_NAME, null);
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(false);
 
     Stream<AspectValidationException> result =
@@ -612,6 +704,7 @@ public class PrivilegeConstraintsValidatorTest {
     Assert.assertNotNull(exception);
     Assert.assertTrue(
         exception.getMessage().contains("Unauthorized to modify one or more tag Urns"));
+    Assert.assertEquals(exception.getSubType(), ValidationSubType.AUTHORIZATION);
   }
 
   @Test
@@ -627,19 +720,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing editable schema metadata
     Aspect existingAspect = new Aspect(existingEditableSchemaMetadata.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(EDITABLE_SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, EDITABLE_SCHEMA_METADATA_ASPECT_NAME, existingAspect);
 
     // Only TEST_TAG_URN_2 is being added (difference), TEST_TAG_URN already exists
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -665,19 +753,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing editable schema metadata
     Aspect existingAspect = new Aspect(existingEditableSchemaMetadata.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(EDITABLE_SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, EDITABLE_SCHEMA_METADATA_ASPECT_NAME, existingAspect);
 
     // TEST_TAG_URN_2 is being removed (difference)
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -703,19 +786,14 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing editable schema metadata
     Aspect existingAspect = new Aspect(existingEditableSchemaMetadata.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(EDITABLE_SCHEMA_METADATA_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, EDITABLE_SCHEMA_METADATA_ASPECT_NAME, existingAspect);
 
     // No differences, so empty set of subresources
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -806,12 +884,7 @@ public class PrivilegeConstraintsValidatorTest {
 
     // Mock existing tags
     Aspect existingAspect = new Aspect(existingGlobalTags.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, existingAspect);
     Mockito.when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
 
     // Mock the patch result to add TEST_TAG_URN_2
@@ -823,7 +896,7 @@ public class PrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -836,8 +909,16 @@ public class PrivilegeConstraintsValidatorTest {
     Assert.assertTrue(result.findAny().isEmpty());
   }
 
-  @Test
-  public void testValidateGlobalTagsPatchUnauthorized() throws Exception {
+  // A PATCH arrives as a PatchItemImpl by default, or as a ProposedItem under alternate MCP
+  // validation. The tag constraint must hold for both.
+  @DataProvider(name = "patchItemShapes")
+  public Object[][] patchItemShapes() {
+    return new Object[][] {{true}, {false}};
+  }
+
+  @Test(dataProvider = "patchItemShapes")
+  public void testValidateGlobalTagsPatchUnauthorized(boolean alternateValidation)
+      throws Exception {
     GlobalTags existingGlobalTags = createGlobalTags(TEST_TAG_URN);
 
     // Create a patch MCP
@@ -874,17 +955,11 @@ public class PrivilegeConstraintsValidatorTest {
             .build();
     mcp.setAspect(GenericRecordUtils.serializePatch(genericJsonPatch, objectMapper));
 
-    // Create ProposedItem
-    ProposedItem proposedItem = ProposedItem.builder().build(mcp, auditStamp, entityRegistry);
+    BatchItem proposedItem = patchItem(mcp, alternateValidation);
 
     // Mock existing tags
     Aspect existingAspect = new Aspect(existingGlobalTags.data());
-    Mockito.doReturn(existingAspect)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, existingAspect);
     Mockito.when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
 
     // Only TEST_TAG_URN_2 is being added (difference) - unauthorized
@@ -892,7 +967,7 @@ public class PrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(false);
 
     Stream<AspectValidationException> result =
@@ -908,6 +983,16 @@ public class PrivilegeConstraintsValidatorTest {
     Assert.assertNotNull(exception);
     Assert.assertTrue(
         exception.getMessage().contains("Unauthorized to modify one or more tag Urns"));
+    Assert.assertEquals(exception.getSubType(), ValidationSubType.AUTHORIZATION);
+    // Pins that the PATCH was resolved: only the added tag reaches the authorization check.
+    authUtilMockedStatic.verify(
+        () ->
+            AuthUtil.isAPIAuthorizedForTagModification(
+                Mockito.eq(mockAuthSession),
+                Mockito.eq(TEST_DATASET_URN),
+                Mockito.eq(Set.of(TEST_TAG_URN_2)),
+                any(),
+                any()));
   }
 
   /** Test that empty mcpItems collection returns empty stream without throwing exception. */
@@ -956,7 +1041,7 @@ public class PrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    any(AuthorizationSession.class), any(Urn.class), any(), any()))
+                    any(AuthorizationSession.class), any(Urn.class), any(), any(), any()))
         .thenReturn(false);
 
     Stream<AspectValidationException> result =
@@ -1056,7 +1141,7 @@ public class PrivilegeConstraintsValidatorTest {
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    any(AuthorizationSession.class), any(Urn.class), any(), any()))
+                    any(AuthorizationSession.class), any(Urn.class), any(), any(), any()))
         .thenReturn(false);
 
     Stream<AspectValidationException> result =
@@ -1123,17 +1208,12 @@ public class PrivilegeConstraintsValidatorTest {
     item.setSystemMetadata(systemMetadata);
 
     // Without APP_SOURCE property, should still validate normally
-    Mockito.doReturn(null)
-        .when(mockAspectRetriever)
-        .getLatestAspectObject(
-            any(OperationFingerprint.class),
-            Mockito.eq(TEST_DATASET_URN),
-            Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+    stubCurrentAspect(TEST_DATASET_URN, GLOBAL_TAGS_ASPECT_NAME, null);
     authUtilMockedStatic
         .when(
             () ->
                 AuthUtil.isAPIAuthorizedForTagModification(
-                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any()))
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
         .thenReturn(true);
 
     Stream<AspectValidationException> result =
@@ -1167,12 +1247,8 @@ public class PrivilegeConstraintsValidatorTest {
               .findFirst()
               .orElseThrow();
 
-      Mockito.doReturn(null)
-          .when(mockAspectRetriever)
-          .getLatestAspectObject(
-              any(OperationFingerprint.class),
-              Mockito.eq(TEST_DATASET_URN),
-              Mockito.eq(EDITABLE_SCHEMA_METADATA_ASPECT_NAME));
+      stubEntityExists(TEST_DATASET_URN);
+      stubCurrentAspect(TEST_DATASET_URN, EDITABLE_SCHEMA_METADATA_ASPECT_NAME, null);
 
       Stream<AspectValidationException> result =
           validator.validateProposedAspectsWithAuth(
@@ -1209,12 +1285,8 @@ public class PrivilegeConstraintsValidatorTest {
               .findFirst()
               .orElseThrow();
 
-      Mockito.doReturn(null)
-          .when(mockAspectRetriever)
-          .getLatestAspectObject(
-              any(OperationFingerprint.class),
-              Mockito.eq(TEST_DATA_FLOW_URN),
-              Mockito.eq(GLOBAL_TAGS_ASPECT_NAME));
+      stubEntityExists(TEST_DATA_FLOW_URN);
+      stubCurrentAspect(TEST_DATA_FLOW_URN, GLOBAL_TAGS_ASPECT_NAME, null);
 
       Stream<AspectValidationException> result =
           validator.validateProposedAspectsWithAuth(
@@ -1229,6 +1301,92 @@ public class PrivilegeConstraintsValidatorTest {
     } finally {
       setRestApiAuthorizationEnabled(previousRestApiAuthorizationEnabled);
     }
+  }
+
+  @Test
+  public void testBatchResolvesEachItemsCurrentTags() {
+    Urn secondDatasetUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:test,test2,PROD)");
+    stubCurrentAspect(
+        TEST_DATASET_URN,
+        GLOBAL_TAGS_ASPECT_NAME,
+        new Aspect(createGlobalTags(TEST_TAG_URN).data()));
+    stubCurrentAspect(secondDatasetUrn, GLOBAL_TAGS_ASPECT_NAME, null);
+
+    Map<Urn, Set<Urn>> checkedTagsByEntity = new HashMap<>();
+    authUtilMockedStatic
+        .when(
+            () ->
+                AuthUtil.isAPIAuthorizedForTagModification(
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              checkedTagsByEntity.put(invocation.getArgument(1), invocation.getArgument(2));
+              return true;
+            });
+
+    BatchItem firstItem =
+        TestMCP.ofOneUpsertItem(TEST_DATASET_URN, new GlobalTags(), TEST_REGISTRY).stream()
+            .findFirst()
+            .orElseThrow();
+    BatchItem secondItem =
+        TestMCP.ofOneUpsertItem(secondDatasetUrn, createGlobalTags(TEST_TAG_URN_2), TEST_REGISTRY)
+            .stream()
+            .findFirst()
+            .orElseThrow();
+
+    Stream<AspectValidationException> result =
+        validator.validateProposedAspectsWithAuth(
+            OperationFingerprint.EMPTY,
+            List.of(firstItem, secondItem),
+            retrieverContext,
+            mockAuthSession);
+
+    Assert.assertTrue(result.findAny().isEmpty());
+    Assert.assertEquals(checkedTagsByEntity.get(TEST_DATASET_URN), Set.of(TEST_TAG_URN));
+    Assert.assertEquals(checkedTagsByEntity.get(secondDatasetUrn), Set.of(TEST_TAG_URN_2));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testBatchAcrossEntityTypesChecksTagRemovals() {
+    stubCurrentAspect(
+        TEST_DATASET_URN,
+        GLOBAL_TAGS_ASPECT_NAME,
+        new Aspect(createGlobalTags(TEST_TAG_URN).data()));
+    stubCurrentAspect(
+        TEST_DATA_FLOW_URN,
+        GLOBAL_TAGS_ASPECT_NAME,
+        new Aspect(createGlobalTags(TEST_TAG_URN_2).data()));
+
+    // Only TEST_TAG_URN_2, carried by the dataFlow, is privileged.
+    authUtilMockedStatic
+        .when(
+            () ->
+                AuthUtil.isAPIAuthorizedForTagModification(
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
+        .thenAnswer(invocation -> !((Set<Urn>) invocation.getArgument(2)).contains(TEST_TAG_URN_2));
+
+    // Both proposals clear their tags, so the only change either one carries is a removal.
+    BatchItem datasetItem =
+        TestMCP.ofOneUpsertItem(TEST_DATASET_URN, new GlobalTags(), TEST_REGISTRY).stream()
+            .findFirst()
+            .orElseThrow();
+    BatchItem dataFlowItem =
+        TestMCP.ofOneUpsertItem(TEST_DATA_FLOW_URN, new GlobalTags(), TEST_REGISTRY).stream()
+            .findFirst()
+            .orElseThrow();
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposedAspectsWithAuth(
+                OperationFingerprint.EMPTY,
+                List.of(datasetItem, dataFlowItem),
+                retrieverContext,
+                mockAuthSession)
+            .collect(Collectors.toList());
+
+    Assert.assertEquals(exceptions.size(), 1, "Expected the privileged tag removal to be rejected");
+    Assert.assertEquals(exceptions.get(0).getEntityUrn(), TEST_DATA_FLOW_URN);
   }
 
   private void closeAuthUtilMock() {
@@ -1284,6 +1442,107 @@ public class PrivilegeConstraintsValidatorTest {
               return new AuthorizationResult(req, AuthorizationResult.Type.ALLOW, "Allowed");
             });
     return authorizer;
+  }
+
+  @Test(dataProvider = "patchItemShapes")
+  public void testValidateSchemaMetadataPatchUnauthorized(boolean alternateValidation)
+      throws Exception {
+    stubCurrentAspect(
+        TEST_DATASET_URN,
+        SCHEMA_METADATA_ASPECT_NAME,
+        new Aspect(
+            createSchemaMetadata("field1", TEST_TAG_URN)
+                .setHash("")
+                .setPlatformSchema(
+                    SchemaMetadata.PlatformSchema.create(new OtherSchema().setRawSchema("")))
+                .data()));
+    SchemaField addedField = createSchemaMetadata("field2", TEST_TAG_URN_2).getFields().get(0);
+    BatchItem item =
+        patchItem(
+            keyedArrayAddPatch(SCHEMA_METADATA_ASPECT_NAME, "fields", "field2", addedField),
+            alternateValidation);
+
+    assertTagPatchDenied(item);
+  }
+
+  @Test(dataProvider = "patchItemShapes")
+  public void testValidateEditableSchemaMetadataPatchUnauthorized(boolean alternateValidation)
+      throws Exception {
+    stubCurrentAspect(
+        TEST_DATASET_URN,
+        EDITABLE_SCHEMA_METADATA_ASPECT_NAME,
+        new Aspect(createEditableSchemaMetadata("field1", TEST_TAG_URN).data()));
+    EditableSchemaFieldInfo addedField =
+        createEditableSchemaMetadata("field2", TEST_TAG_URN_2).getEditableSchemaFieldInfo().get(0);
+    BatchItem item =
+        patchItem(
+            keyedArrayAddPatch(
+                EDITABLE_SCHEMA_METADATA_ASPECT_NAME,
+                "editableSchemaFieldInfo",
+                "field2",
+                addedField),
+            alternateValidation);
+
+    assertTagPatchDenied(item);
+  }
+
+  private void assertTagPatchDenied(BatchItem item) {
+    Mockito.when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
+    authUtilMockedStatic
+        .when(
+            () ->
+                AuthUtil.isAPIAuthorizedForTagModification(
+                    Mockito.eq(mockAuthSession), any(Urn.class), any(), any(), any()))
+        .thenReturn(false);
+
+    Optional<AspectValidationException> denial =
+        validator
+            .validateProposedAspectsWithAuth(
+                OperationFingerprint.EMPTY,
+                Collections.singletonList(item),
+                retrieverContext,
+                mockAuthSession)
+            .findAny();
+    Assert.assertTrue(denial.isPresent());
+    Assert.assertEquals(denial.get().getSubType(), ValidationSubType.AUTHORIZATION);
+    // Pins that the PATCH was resolved: only the added tag reaches the authorization check.
+    authUtilMockedStatic.verify(
+        () ->
+            AuthUtil.isAPIAuthorizedForTagModification(
+                Mockito.eq(mockAuthSession),
+                Mockito.eq(TEST_DATASET_URN),
+                Mockito.eq(Set.of(TEST_TAG_URN_2)),
+                any(),
+                any()));
+  }
+
+  /** Adds one element, keyed by fieldPath, to a keyed array via a generic JSON patch. */
+  private MetadataChangeProposal keyedArrayAddPatch(
+      String aspectName, String arrayField, String fieldPath, RecordTemplate element)
+      throws Exception {
+    GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
+    patchOp.setOp("add");
+    patchOp.setPath("/" + arrayField + "/" + fieldPath);
+    patchOp.setValue(objectMapper.readTree(RecordUtils.toJsonString(element)));
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityUrn(TEST_DATASET_URN);
+    mcp.setEntityType("dataset");
+    mcp.setAspectName(aspectName);
+    mcp.setChangeType(ChangeType.PATCH);
+    mcp.setAspect(
+        GenericRecordUtils.serializePatch(
+            GenericJsonPatch.builder()
+                .patch(List.of(patchOp))
+                .arrayPrimaryKeys(Map.of(arrayField, List.of("fieldPath")))
+                .build(),
+            objectMapper));
+    return mcp;
+  }
+
+  private BatchItem patchItem(MetadataChangeProposal mcp, boolean alternateValidation) {
+    return alternateValidation
+        ? ProposedItem.builder().build(mcp, auditStamp, entityRegistry)
+        : PatchItemImpl.builder().build(mcp, auditStamp, entityRegistry);
   }
 
   private GlobalTags createGlobalTags(TagUrn... tagUrns) {

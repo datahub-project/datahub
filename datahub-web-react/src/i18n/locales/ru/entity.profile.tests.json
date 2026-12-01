@@ -1,0 +1,5 @@
+{
+    "resultText.failing": "Не пройден",
+    "resultText.passing": "Пройден",
+    "summary.noTestsRun": "Тесты ещё не запускались"
+}

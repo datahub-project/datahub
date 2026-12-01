@@ -309,11 +309,33 @@ public class EntityAspectTest {
             entityRegistry.getEntitySpec(DATASET_ENTITY_NAME),
             null,
             Collections.emptyList(),
-            null);
+            null,
+            false);
 
     // Should create default system metadata
     SystemMetadata nullEntityDefaultMetadata = nullEntityAspect.getSystemMetadata();
     assertNotNull(nullEntityDefaultMetadata);
+  }
+
+  @Test
+  public void testLegacyRowWithoutSystemMetadataIsObservedAtItsCreationTime() {
+    long createdOnMillis = 1_000L;
+    EntityAspect legacyRow =
+        EntityAspect.builder()
+            .urn(TEST_URN)
+            .aspect(TEST_ASPECT)
+            .version(1L)
+            .metadata(TEST_METADATA)
+            .createdOn(new Timestamp(createdOnMillis))
+            .createdBy(TEST_CREATED_BY)
+            .build();
+
+    SystemMetadata systemMetadata =
+        EntityAspect.EntitySystemAspect.builder()
+            .forUpdate(entityRegistry.getEntitySpec(DATASET_ENTITY_NAME), null, legacyRow)
+            .getSystemMetadata();
+
+    assertEquals(systemMetadata.getLastObserved(), createdOnMillis);
   }
 
   @Test
@@ -340,7 +362,8 @@ public class EntityAspectTest {
             entityRegistry.getEntitySpec(DATASET_ENTITY_NAME),
             entityRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(TEST_ASPECT),
             Collections.emptyList(),
-            null); // No operationContext
+            null,
+            false);
 
     // This should trigger the condition we're testing:
     // "if (entityAspect != null && entityAspect.getSystemMetadata() != null)"
@@ -373,7 +396,8 @@ public class EntityAspectTest {
             entityRegistry.getEntitySpec(DATASET_ENTITY_NAME),
             entityRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(TEST_ASPECT),
             java.util.Collections.singletonList(mockValidator),
-            null);
+            null,
+            false);
 
     // Call withVersion - this should invoke the validator
     EntityAspect result = systemAspect.withVersion(0);

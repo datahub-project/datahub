@@ -1,25 +1,25 @@
 import { MockedProvider } from '@apollo/client/testing';
 import { waitFor } from '@testing-library/react';
-import { renderHook } from '@testing-library/react-hooks';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 
 import useFetchColumnCounts, { buildRelatedColumnFilters } from '@app/lineageV3/LineageEntityNode/Column.hooks';
 import { generateIgnoreAsHops } from '@app/lineageV3/common';
 import { ColumnAsset, LineageAssetType } from '@app/lineageV3/types';
+import { renderHook } from '@utils/test-utils/renderHook';
 
 import { GetColumnLineageCountsDocument } from '@graphql/lineage.generated';
 import { EntityType, FilterOperator } from '@types';
 
 describe('buildRelatedColumnFilters', () => {
-    it('counts only direct relations, excluding columns on dbt nodes', () => {
+    it('counts only direct relations, excluding columns on dbt and SQLMesh nodes', () => {
         const and = buildRelatedColumnFilters()[0].and ?? [];
 
         expect(and).toHaveLength(2);
         expect(and[0]).toEqual({ field: 'degree', values: ['1'] });
         expect(and[1]).toEqual({
             field: 'parent',
-            values: ['urn:li:dataPlatform:dbt'],
+            values: ['urn:li:dataPlatform:dbt', 'urn:li:dataPlatform:sqlmesh'],
             condition: FilterOperator.Contain,
             negated: true,
         });
