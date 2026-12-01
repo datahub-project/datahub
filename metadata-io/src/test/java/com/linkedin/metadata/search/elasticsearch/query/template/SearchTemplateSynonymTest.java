@@ -158,12 +158,18 @@ public class SearchTemplateSynonymTest {
     }
   }
 
-  /** A term listed twice on a line is one member, so a template list renders it once. */
+  /**
+   * A term listed twice on a line is one member, so a template list renders it once, and the
+   * synonym cap, which takes the first members of the list, counts distinct members, as it does for
+   * {@code synonyms}.
+   */
   @Test
   public void templateListsHoldEachMemberOnce() {
     assertEquals(
         SearchTemplateSynonyms.lastLines(List.of("pii, personal data, pii")).get("personal data"),
         List.of("pii"));
+    assertEquals(
+        SearchTemplateSynonyms.lastLines(List.of("q, a, a, b")).get("q"), List.of("a", "b"));
   }
 
   /**
