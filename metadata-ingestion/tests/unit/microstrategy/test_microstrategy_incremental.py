@@ -305,6 +305,7 @@ class _MicroStrategy:
             fixed("get_dossier_datasets_sql", []),
             fixed("get_model_document", {}),
             fixed("get_cube_sql_view", ""),
+            fixed("get_cube_definition", {"id": "ds-3", "name": "Store Cube"}),
             fixed("delete_dossier_instance", True),
             fixed("delete_report_instance", True),
             fixed("create_report_instance", "ri-1"),
@@ -1733,6 +1734,62 @@ def test_source_cube_of_a_report_reads_the_report_again(
 
     _run(mock_datahub_graph, server, "run-3")
     assert server.report_definition_reads == ["report-1"]
+
+
+STORE_CUBE_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:microstrategy,prod.project-1.ds-3,PROD)"
+)
+
+
+def _store_cube_server() -> _MicroStrategy:
+    # A cube no dossier embeds: only the view report built on it registers it.
+    server = _MicroStrategy()
+    server.objects["ds-3"] = {
+        "id": "ds-3",
+        "name": "Store Cube",
+        "subtype": "776",
+        "type": "3",
+        "version": "DS-3-V1",
+        "ancestors": [{"id": "folder-2", "name": "Data"}],
+    }
+    server.report_source_id = "ds-3"
+    return server
+
+
+def test_changed_cube_only_a_view_report_reads_is_read_again_not_removed(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    datahub = _DataHub(mock_datahub_graph)
+    first = _run(mock_datahub_graph, server, "run-1", dataset_identity="per_report")
+    datahub.write(first.workunits)
+    assert STORE_CUBE_URN in _stale_urns(first.source)
+    server.report_definition_reads.clear()
+    server.bump("ds-3")
+
+    second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+
+    assert server.report_definition_reads == ["report-1"]
+    assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
+    assert STORE_CUBE_URN in _stale_urns(second.source)
+
+
+def test_cube_no_report_reads_any_more_is_not_kept(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    datahub = _DataHub(mock_datahub_graph)
+    datahub.write(
+        _run(
+            mock_datahub_graph, server, "run-1", dataset_identity="per_report"
+        ).workunits
+    )
+    server.report_source_id = None
+    server.bump("report-1")
+
+    second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+
+    assert STORE_CUBE_URN not in _stale_urns(second.source)
 
 
 def test_change_check_failures_read_the_objects(

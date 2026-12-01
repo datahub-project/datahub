@@ -69,6 +69,9 @@ class ReportDatasetCheckpoint(CheckpointRecord):
     # Dashboards whose definitions built the dataset.
     dashboard_ids: List[NormalizedId] = Field(default_factory=list)
     from_report_pass: bool = False
+    # View reports that read this cube; a cube no dashboard embeds is only
+    # registered while one of them is read.
+    reader_report_ids: List[NormalizedId] = Field(default_factory=list)
 
 
 class CheckpointDraft(BaseModel):
@@ -83,6 +86,7 @@ class CheckpointDraft(BaseModel):
     linked_report_ids: List[str] = Field(default_factory=list)
     dashboard_ids: List[str] = Field(default_factory=list)
     from_report_pass: bool = False
+    reader_report_ids: List[str] = Field(default_factory=list)
     outcome: MicroStrategyReadOutcome = MicroStrategyReadOutcome.COMPLETE
 
     def mark_incomplete(self) -> None:
@@ -108,6 +112,7 @@ class CheckpointDraft(BaseModel):
             referenced_object_ids=self.referenced_object_ids,
             dashboard_ids=self.dashboard_ids,
             from_report_pass=self.from_report_pass,
+            reader_report_ids=self.reader_report_ids,
         )
 
 
