@@ -88,6 +88,21 @@ def test_add_and_remove_upstream_metric() -> None:
     assert _metric_urns(chart) == [METRIC_B]
 
 
+@pytest.mark.parametrize("entity", _consumers(), ids=lambda e: e.urn.entity_type)
+def test_set_keeps_existing_edge_metadata(entity: Consumer) -> None:
+    stamp = models.AuditStampClass(time=5, actor="urn:li:corpuser:ingestion")
+    entity._set_aspect(
+        models.UpstreamMetricsClass(
+            metrics=[models.EdgeClass(destinationUrn=METRIC_A, created=stamp)]
+        )
+    )
+    entity.set_upstream_metrics([METRIC_A, METRIC_B])
+
+    aspect = _emitted(entity)["upstreamMetrics"]
+    assert isinstance(aspect, models.UpstreamMetricsClass)
+    assert [e.created for e in aspect.metrics] == [stamp, None]
+
+
 def test_rejects_non_metric_input() -> None:
     chart = Chart(platform="looker", name="revenue_chart")
     with pytest.raises(InvalidUpstreamUrnError):
