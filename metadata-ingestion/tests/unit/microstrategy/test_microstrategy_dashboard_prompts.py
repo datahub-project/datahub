@@ -127,7 +127,7 @@ def _enrich(
 def test_prompt_blocked_dashboard_still_counts_as_read() -> None:
     client = _PromptedClient([_LOCATION])
 
-    source, dashboard, complete = _enrich(client)
+    source, dashboard, complete = _enrich(client, {"answer_dashboard_prompts": False})
 
     assert complete
     assert client.answers is None
@@ -138,7 +138,7 @@ def test_prompt_blocked_dashboard_still_counts_as_read() -> None:
 def test_required_element_prompt_is_answered_with_first_element() -> None:
     client = _PromptedClient([_LOCATION, _DIVISION])
 
-    source, dashboard, complete = _enrich(client, {"answer_dashboard_prompts": True})
+    source, dashboard, complete = _enrich(client)
 
     assert complete
     assert client.answers == [
@@ -160,7 +160,6 @@ def test_configured_answer_is_looked_up_across_element_pages() -> None:
     _enrich(
         client,
         {
-            "answer_dashboard_prompts": True,
             "dashboard_prompt_answers": {"Enter Location": ["1037"]},
         },
     )
@@ -175,7 +174,6 @@ def test_unknown_configured_answer_leaves_prompts_unanswered() -> None:
     source, _, complete = _enrich(
         client,
         {
-            "answer_dashboard_prompts": True,
             "dashboard_prompt_answers": {"P-LOC": ["9999"]},
         },
     )
@@ -191,7 +189,7 @@ def test_failed_answer_is_retried_next_run() -> None:
         answer_error=MicroStrategyAPIError("server error", status_code=500),
     )
 
-    source, dashboard, complete = _enrich(client, {"answer_dashboard_prompts": True})
+    source, dashboard, complete = _enrich(client)
 
     assert not complete
     assert all(viz.details_unread for viz in dashboard.visualizations)

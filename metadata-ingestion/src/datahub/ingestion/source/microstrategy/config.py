@@ -416,15 +416,15 @@ class MicroStrategyConfig(
         ),
     )
     answer_dashboard_prompts: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Answer a dashboard's prompts when its visualizations are refused "
             "(HTTP 406) for unanswered prompts, so their details can be read. "
             "Each prompt gets its `dashboard_prompt_answers` entry, else its "
             "default, else (for a required element prompt) the first element "
-            "MicroStrategy lists; other prompts are left unanswered. Off by "
-            "default because answering prompts runs the dashboard against the "
-            "warehouse."
+            "MicroStrategy lists; other prompts are left unanswered. Answering "
+            "runs the dashboard against the warehouse, as reading an unprompted "
+            "dashboard's visualizations already does."
         ),
     )
     dashboard_prompt_answers: Dict[str, List[str]] = Field(
