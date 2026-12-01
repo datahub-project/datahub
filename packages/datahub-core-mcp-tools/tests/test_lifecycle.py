@@ -218,6 +218,18 @@ def test_an_entity_that_does_not_exist_is_not_created(graph: MagicMock) -> None:
     graph.execute_graphql.assert_not_called()
 
 
+def test_a_column_is_refused(graph: MagicMock) -> None:
+    # Its dataset exists, but GMS would create a schemaField entity to hold the stage.
+    column = (
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD),col_a)"
+    )
+
+    with pytest.raises(ToolError, match="not columns"):
+        set_lifecycle_stage(column, stage_urn=STAGE_URN)
+
+    graph.execute_graphql.assert_not_called()
+
+
 def test_a_write_gms_did_not_apply_is_an_error(graph: MagicMock) -> None:
     graph.execute_graphql.return_value = {"setLifecycleStage": False}
 
