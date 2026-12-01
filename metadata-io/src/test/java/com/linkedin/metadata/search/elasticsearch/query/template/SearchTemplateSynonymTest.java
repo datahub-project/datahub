@@ -8,12 +8,20 @@ import static org.testng.Assert.assertTrue;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchFieldConfig;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
 import com.linkedin.search.template.SearchFieldBoost;
 import com.linkedin.search.template.SearchFieldBoostArray;
 import com.linkedin.search.template.SearchFieldOverrides;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.testng.annotations.Test;
 
 public class SearchTemplateSynonymTest {
@@ -157,6 +165,32 @@ public class SearchTemplateSynonymTest {
     // A body may branch on the list at write time.
     SearchTemplateMustache.validationContext(
         "{{#exactSynonyms}}{ \"term\": { \"name\": \"{{synonym}}\" } }{{/exactSynonyms}}");
+  }
+
+  /**
+   * Matched fields take no rendered exactSynonyms list, and need none: the list is not empty only
+   * when the whole query is a term of an equivalence line, and the synonym graph the scan reads
+   * takes that term at the first word and gives it the members of every line that lists it. Checked
+   * for every term of the synonym files the analyzers load.
+   */
+  @Test
+  public void testMatchExpansionsHoldEveryWholeQuerySynonym() throws IOException {
+    List<String> lines = new ArrayList<>();
+    for (Resource file :
+        new PathMatchingResourcePatternResolver()
+            .getResources("classpath*:elasticsearch/synonyms/*.txt")) {
+      try (InputStream in = file.getInputStream()) {
+        lines.addAll(new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().toList());
+      }
+    }
+    Set<String> terms = SearchTemplateSynonyms.parse(lines).keySet();
+    assertFalse(terms.isEmpty());
+    for (String term : terms) {
+      List<String> graph = SearchTemplateSynonyms.matchExpansions(term);
+      for (String synonym : SearchTemplateSynonyms.wholeQuery(term)) {
+        assertTrue(graph.contains(MatchedFields.fold(synonym)), term + ": " + synonym);
+      }
+    }
   }
 
   /** Repeated whitespace inside the query reads as one space, as the analyzers split words. */
