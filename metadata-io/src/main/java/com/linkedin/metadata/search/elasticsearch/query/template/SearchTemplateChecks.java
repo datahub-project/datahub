@@ -50,6 +50,24 @@ public final class SearchTemplateChecks {
   static final List<String> MOST_FLAGS =
       List.of("a.b.c.d-e_f", "a1-b_c_d_e", "a1.b.c.d-e_f", "a1b2c3-d_e_f_g", "a1b2c3.d.e.f-g_h");
 
+  /** The variables a search fills from the query text, all empty for a blank query. */
+  private static final List<String> QUERY_TEXT_KEYS =
+      List.of(
+          SearchTemplateContextVariables.QUERY,
+          SearchTemplateContextVariables.RAW,
+          SearchTemplateContextVariables.ESCAPED,
+          SearchTemplateContextVariables.NORMALIZED,
+          SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+          SearchTemplateContextVariables.UNQUOTED_QUERY,
+          SearchTemplateContextVariables.UNQUOTED,
+          SearchTemplateContextVariables.FUZZY_QUERY,
+          SearchTemplateContextVariables.FUZZY,
+          SearchTemplateContextVariables.BROAD_QUERY,
+          SearchTemplateContextVariables.LIGHT_QUERY_TEXT,
+          SearchTemplateContextVariables.SHORTENED,
+          SearchTemplateContextVariables.LAST_SEGMENT,
+          SearchTemplateContextVariables.NORMALIZED_LAST_SEGMENT);
+
   private static final List<String> SYNONYM_KEYS =
       List.of(
           SearchTemplateContextVariables.SYNONYM_QUERIES,
@@ -617,6 +635,11 @@ public final class SearchTemplateChecks {
       boolean synonyms) {
     Map<String, Object> context = new LinkedHashMap<>(sample);
     shape.putContext(context, SearchTemplateNormalizationPolicy.MAX_SYNONYM_CAP);
+    // A blank query fills every query-text variable with nothing, so a section that tests the
+    // text renders as that search renders it, and no context pairs blank-query flags with text.
+    if (shape.raw.isEmpty()) {
+      QUERY_TEXT_KEYS.forEach(key -> context.put(key, ""));
+    }
     for (String key : SYNONYM_KEYS) {
       if (synonyms) {
         context.put(key, sample.get(key));

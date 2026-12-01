@@ -582,6 +582,31 @@ public class SearchTemplateRenderTest {
     }
   }
 
+  /**
+   * A blank query fills its query-text variables with nothing, as a search does, so the blank
+   * one-word context never renders a section that tests the text beside the blank-query flags.
+   */
+  @Test
+  public void testTheBlankOneWordContextHasNoQueryText() {
+    Map<String, Object> sample = SearchTemplateMustache.validationContext("{}");
+    Map<String, Object> blank =
+        SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of(""), false);
+    for (String key :
+        List.of(
+            SearchTemplateContextVariables.QUERY,
+            SearchTemplateContextVariables.RAW,
+            SearchTemplateContextVariables.UNQUOTED,
+            SearchTemplateContextVariables.NORMALIZED,
+            SearchTemplateContextVariables.FUZZY)) {
+      assertEquals(blank.get(key), "", key);
+    }
+    Map<String, Object> word =
+        SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of("a"), false);
+    assertEquals(
+        word.get(SearchTemplateContextVariables.RAW),
+        sample.get(SearchTemplateContextVariables.RAW));
+  }
+
   private static List<String> probes(String rendered) throws Exception {
     List<String> values = new ArrayList<>();
     for (JsonNode probe : SearchTemplateFixtures.JSON.readTree(rendered).findValues("probe")) {
