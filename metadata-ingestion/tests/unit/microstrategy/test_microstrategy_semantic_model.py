@@ -31,6 +31,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     ContainerClass,
     DataPlatformInstanceClass,
+    DatasetPropertiesClass,
     DerivedMetricInputClass,
     ERModelRelationshipCardinalityClass,
     MetricInfoClass,
@@ -232,6 +233,9 @@ def test_table_becomes_semantic_model_dataset_with_dimension_and_measure_fields(
     assert isinstance(props, SemanticModelPropertiesClass)
     assert props.alias == "SALES"
     assert props.semanticModel == model_urn
+    dataset_props = aspects[dataset_urn]["DatasetPropertiesClass"]
+    assert isinstance(dataset_props, DatasetPropertiesClass)
+    assert dataset_props.name == "SALES"
 
     schema_meta = aspects[dataset_urn]["SchemaMetadataClass"]
     assert isinstance(schema_meta, SchemaMetadataClass)

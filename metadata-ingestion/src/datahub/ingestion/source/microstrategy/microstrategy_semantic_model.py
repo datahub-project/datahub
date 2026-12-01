@@ -502,6 +502,9 @@ class MicroStrategySemanticModelMapper:
                 env=self.config.env,
                 extra_aspects=self._container_aspects(project_container_key),
             )
+            # Without a display name the UI shows the urn's dotted name
+            # (instance.project id.alias) instead of the logical table's.
+            dataset.set_display_name(table_info.alias)
             if table_info.warehouse_urns:
                 dataset.set_upstreams([*table_info.warehouse_urns])
             datasets.append(dataset)
