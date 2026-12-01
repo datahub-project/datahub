@@ -14,11 +14,13 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
+import com.datahub.context.OperationFingerprint;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Owner;
@@ -38,6 +40,7 @@ import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
 import com.linkedin.metadata.entity.TestEntityRegistry;
@@ -70,6 +73,7 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.SearchTestUtils;
 import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import org.mockito.ArgumentCaptor;
@@ -294,6 +298,58 @@ public class UpdateGraphIndicesServiceTest {
     // Delete all edges where this entity is a lifecycle owner
     verify(mockWriteDAO, times(1))
         .deleteByQuery(eq(TEST_OP_CONTEXT), eq(GraphFilters.ALL), eq(containerUrn.toString()));
+  }
+
+  @Test
+  public void testKeyDeleteOfDeletedEntityRemovesIncomingEdges() {
+    OperationContext opContext = contextWhereEntityExists(TEST_URN, false);
+
+    test.handleChangeEvent(opContext, datasetKeyDeleteEvent());
+
+    verify(mockWriteDAO, times(1))
+        .deleteByQuery(eq(opContext), eq(edgesOf(TEST_URN, RelationshipDirection.OUTGOING)));
+    verify(mockWriteDAO, times(1))
+        .deleteByQuery(eq(opContext), eq(edgesOf(TEST_URN, RelationshipDirection.INCOMING)));
+    verify(mockWriteDAO, times(1))
+        .deleteByQuery(eq(opContext), eq(GraphFilters.ALL), eq(TEST_URN.toString()));
+  }
+
+  @Test
+  public void testKeyDeleteOfRecreatedEntityKeepsIncomingEdges() {
+    // The dataset was hard-deleted and created again before the delete reached the graph index.
+    // Edges pointing at it (e.g. a job's Produces edge) come from other entities' current aspects,
+    // whose change events may already have been indexed, so they must survive the late delete.
+    OperationContext opContext = contextWhereEntityExists(TEST_URN, true);
+
+    test.handleChangeEvent(opContext, datasetKeyDeleteEvent());
+
+    verify(mockWriteDAO, times(1))
+        .deleteByQuery(eq(opContext), eq(edgesOf(TEST_URN, RelationshipDirection.OUTGOING)));
+    verify(mockWriteDAO, never())
+        .deleteByQuery(eq(opContext), eq(edgesOf(TEST_URN, RelationshipDirection.INCOMING)));
+    verify(mockWriteDAO, times(1))
+        .deleteByQuery(eq(opContext), eq(GraphFilters.ALL), eq(TEST_URN.toString()));
+  }
+
+  private static OperationContext contextWhereEntityExists(@Nonnull Urn urn, boolean exists) {
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry()).thenReturn(TEST_OP_CONTEXT.getEntityRegistry());
+    when(aspectRetriever.entityExists(any(OperationFingerprint.class), eq(Set.of(urn))))
+        .thenReturn(Map.of(urn, exists));
+    return TestOperationContexts.systemContextNoSearchAuthorization(aspectRetriever);
+  }
+
+  private static MetadataChangeLog datasetKeyDeleteEvent() {
+    return new MetadataChangeLog()
+        .setChangeType(ChangeType.DELETE)
+        .setEntityType(TEST_URN.getEntityType())
+        .setEntityUrn(TEST_URN)
+        .setAspectName(Constants.DATASET_KEY_ASPECT_NAME);
+  }
+
+  private static GraphFilters edgesOf(@Nonnull Urn urn, RelationshipDirection direction) {
+    return GraphFilters.from(
+        createUrnFilter(urn), Set.of(), new RelationshipFilter().setDirection(direction));
   }
 
   @Test

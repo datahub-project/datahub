@@ -226,6 +226,16 @@ public interface GraphService {
   void removeNode(@Nonnull final OperationContext opContext, @Nonnull final Urn urn);
 
   /**
+   * Like {@link #removeNode}, but keeps the edges pointing at the node. Used when a delete is
+   * applied after the node was created again: those edges come from other nodes' current aspects.
+   * Implementations that don't override this remove the incoming edges too.
+   */
+  default void removeNodeKeepingIncomingEdges(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    removeNode(opContext, urn);
+  }
+
+  /**
    * Removes edges of the given relationship types from the given node after applying the
    * relationship filter.
    *
