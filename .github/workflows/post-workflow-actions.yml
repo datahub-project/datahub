@@ -161,6 +161,7 @@ jobs:
     runs-on: ubuntu-22.04
     # Only retrigger workflows known to have flaky tests, on first failure only,
     # and only when triggered by workflow_run (not workflow_dispatch).
+    # notify-slack-failure lists the same workflows to alert on a cancelled retry.
     if: >-
       github.event_name == 'workflow_run' &&
       (
@@ -196,14 +197,15 @@ jobs:
   # Notify Slack on CI failure on protected branches.
   # Fires when:
   #   - workflow_dispatch with notify_slack=true (manual testing)
-  #   - workflow_run that failed, timed out, or was cancelled on a rerun,
+  #   - workflow_run that failed, timed out, or whose automatic retry was cancelled,
   #       - triggered by schedule/release
   #       - or a push to a protected branch (default, release/*)
   # Skipped when retry-on-failure has rerun the failed jobs: the rerun's
   # completion notifies instead, so a retried run sends one failure alert.
-  # A cancelled rerun also notifies, since its failed first attempt did not.
-  # Nightly Docker Test's concurrency group cancels its rerun when another
-  # nightly run starts.
+  # A cancelled automatic retry (attempt 2 of a workflow retry-on-failure
+  # reruns) also notifies, since its failed first attempt did not. Nightly
+  # Docker Test's concurrency group cancels its rerun when another nightly run
+  # starts. The workflow list must match retry-on-failure's.
   notify-slack-failure:
     name: Notify Slack on CI failure
     needs: [retry-on-failure]
@@ -214,7 +216,8 @@ jobs:
           || (github.event_name == 'workflow_run'
               && (contains(fromJSON('["failure","timed_out"]'), github.event.workflow_run.conclusion)
                   || (github.event.workflow_run.conclusion == 'cancelled'
-                      && github.event.workflow_run.run_attempt > 1))
+                      && github.event.workflow_run.run_attempt == 2
+                      && contains(fromJSON('["Docker Build, Scan, Test","E2E Tests","metadata-io","Nightly Docker Test"]'), github.event.workflow_run.name)))
               && (contains(fromJSON('["schedule","release"]'), github.event.workflow_run.event)
                   || (github.event.workflow_run.event == 'push'
                       && (github.event.workflow_run.head_branch == github.event.repository.default_branch
