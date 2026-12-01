@@ -124,7 +124,13 @@ def set_lifecycle_stage(
             "out to clear the stage."
         )
     # GMS writes the stage onto any URN, so a mistyped one would become a new,
-    # empty entity.
+    # empty entity. A column has no entity of its own to check (require_existing
+    # checks its dataset), and stages are set on whole entities.
+    if urn.startswith("urn:li:schemaField:"):
+        raise ToolError(
+            f"{tool}: lifecycle stages are set on entities, not columns. Pass the "
+            "dataset's URN instead of the schemaField URN."
+        )
     require_existing(get_read_backend(), urn)
 
     result = graphql_helpers.execute_write(

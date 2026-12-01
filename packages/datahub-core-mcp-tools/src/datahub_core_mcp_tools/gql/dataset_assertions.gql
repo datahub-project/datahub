@@ -244,7 +244,7 @@ query SearchDatasetAssertions(
                   displayMessage #[since cloud=0.3.17]
                 }
                 severity #[since oss=1.6.0 cloud=1.0.1]
-                metric { #[since cloud=0.3.16]
+                metric { #[since cloud=0.3.16.3]
                   value
                 }
               }
