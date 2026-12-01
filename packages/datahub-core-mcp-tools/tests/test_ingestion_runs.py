@@ -242,12 +242,17 @@ def test_a_status_filter_reads_the_widest_window(
         {"urn": f"urn:li:dataHubExecutionRequest:{i}", "result": {"status": s}}
         for i, s in enumerate(["SUCCESS", "SUCCESS", "FAILURE", "FAILURE"])
     ]
-    backend.source_runs = {"name": "pg", "executions": {"executionRequests": runs}}
+    backend.source_runs = {
+        "name": "pg",
+        "executions": {"total": 120, "executionRequests": runs},
+    }
 
     result = list_ingestion_runs(source_urn=SOURCE_URN, status="failure", limit=1)
 
     assert backend.executions_calls == [(SOURCE_URN, 0, ingestion_runs.MAX_LISTED_RUNS)]
     assert [r["urn"] for r in result["runs"]] == ["urn:li:dataHubExecutionRequest:2"]
+    # The filter looked at the latest runs only, out of every run the source has.
+    assert (result["searched_runs"], result["total_runs"]) == (4, 120)
 
     backend.source_runs = None
     with pytest.raises(ToolError, match="No ingestion source exists"):

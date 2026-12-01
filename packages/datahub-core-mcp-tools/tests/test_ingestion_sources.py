@@ -44,9 +44,9 @@ class _Sources:
     def ingestion_source(self, urn: str) -> Optional[JsonObject]:
         return self.sources.get(urn)
 
-    def ingestion_sources(self, variables: JsonObject) -> list[JsonObject]:
+    def ingestion_sources(self, variables: JsonObject) -> JsonObject:
         self.list_inputs.append(variables)
-        return self.listed
+        return {"total": 7, "ingestionSources": list(self.listed)}
 
 
 @pytest.fixture
@@ -145,10 +145,12 @@ def test_list_returns_each_source_with_its_latest_run(
         {"urn": "urn:li:dataHubIngestionSource:new", "name": "new", "type": "file"},
     ]
 
-    result = list_ingestion_sources(query="pg", count=1000)
+    result = list_ingestion_sources(query="pg", count=1000, start=5)
 
-    assert backend.list_inputs == [{"start": 0, "count": 100, "query": "pg"}]
+    assert backend.list_inputs == [{"start": 5, "count": 100, "query": "pg"}]
     assert result["count"] == 2
+    # More match than were returned, so the caller can page on.
+    assert (result["start"], result["total"]) == (5, 7)
     assert result["sources"][0]["latest_run"] == {
         "execution_urn": EXECUTION_URN,
         "status": "SUCCESS",

@@ -10,6 +10,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
 from datahub_core_mcp_tools.mcp_server import register_tools
+from datahub_core_mcp_tools.tools import ingestion_recipes
 from datahub_core_mcp_tools.tools.ingestion_recipes import (
     checked_recipe,
     get_recipe_schema,
@@ -26,7 +27,11 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
         "source": {
             "config": {
                 "password": "hunter2",
-                "aws_access_key_id": "AKIAEXAMPLE",
+                "aws_secret_access_key": "AKIAEXAMPLE",
+                "aws_access_key_id": "AKIAIDENTIFIER",
+                "private_key_id": "0123abcd",
+                "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+                "pin_password": 1234,
                 "token": "${API_TOKEN}",
                 "private_key_path": "/keys/rsa.p8",
                 "options": {"connect_args": {"client_secret": "s3cret"}},
@@ -38,7 +43,8 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
 
     assert literal_secret_paths(recipe) == [
         "source.config.password",
-        "source.config.aws_access_key_id",
+        "source.config.aws_secret_access_key",
+        "source.config.pin_password",
         "source.config.options.connect_args.client_secret",
         "sink.config.servers[0].api_key",
     ]
@@ -191,3 +197,15 @@ async def test_registered_recipe_tools_are_read_only_and_take_a_json_string() ->
         assert tools[name].annotations.read_only_hint is True
         assert tools[name].meta["fastmcp"]["tags"] == ["ingestion"]
     assert "/data/x.json" in result.data["recipe_template"]
+
+
+def test_an_sdk_too_old_to_validate_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    def too_old(parsed: object, source_type: str) -> None:
+        raise ingestion_recipes._NoRecipeSupport()
+
+    monkeypatch.setattr(ingestion_recipes, "_validate_config", too_old)
+
+    result = validate_recipe(FILE_RECIPE)
+
+    assert result["schema_checked"] is False
+    assert "too old" in result["note"]

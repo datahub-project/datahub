@@ -92,14 +92,18 @@ def stored_recipe(source: JsonObject) -> JsonObject:
 
 @read_only
 def list_ingestion_sources(
-    query: Optional[str] = None, count: int = 50, source_urn: Optional[str] = None
+    query: Optional[str] = None,
+    count: int = 50,
+    source_urn: Optional[str] = None,
+    start: int = 0,
 ) -> dict:
     """List ingestion sources with their type, schedule and latest run status (`datahub ingest list-source-runs`).
 
     Pass `source_urn` to get that one source in full instead: its recipe,
     executor, schedule and CLI version pin. Credentials stored as literal
     values are masked. A source created a few seconds ago may not appear in
-    the list yet; read it by `source_urn`.
+    the list yet; read it by `source_urn`. `total` counts every matching source;
+    pass `start` to page past the first `count`.
     """
     if source_urn is not None:
         source = dict(existing_source(source_urn))
@@ -112,12 +116,16 @@ def list_ingestion_sources(
         return source
 
     count = min(max(1, count), MAX_LISTED_SOURCES)
-    sources = get_read_backend().ingestion_sources(
-        {"start": 0, "count": count, "query": (query or "").strip() or "*"}
+    start = max(0, start)
+    listed = get_read_backend().ingestion_sources(
+        {"start": start, "count": count, "query": (query or "").strip() or "*"}
     )
+    sources = listed.get("ingestionSources")
     rows = []
-    for source in sources:
-        executions = source.get("executions")
+    for listed_source in sources if isinstance(sources, list) else []:
+        if not isinstance(listed_source, dict):
+            continue
+        executions = listed_source.get("executions")
         runs = (
             executions.get("executionRequests")
             if isinstance(executions, dict)
@@ -127,10 +135,10 @@ def list_ingestion_sources(
         result = latest.get("result") if isinstance(latest, dict) else None
         rows.append(
             {
-                "urn": source.get("urn"),
-                "name": source.get("name"),
-                "type": source.get("type"),
-                "schedule": source.get("schedule"),
+                "urn": listed_source.get("urn"),
+                "name": listed_source.get("name"),
+                "type": listed_source.get("type"),
+                "schedule": listed_source.get("schedule"),
                 "latest_run": {
                     "execution_urn": latest.get("urn"),
                     **(result if isinstance(result, dict) else {}),
@@ -139,7 +147,13 @@ def list_ingestion_sources(
                 else None,
             }
         )
-    return {"sources": rows, "count": len(rows)}
+    total = listed.get("total")
+    return {
+        "sources": rows,
+        "count": len(rows),
+        "start": start,
+        "total": total if isinstance(total, int) else len(rows),
+    }
 
 
 def create_ingestion_source(

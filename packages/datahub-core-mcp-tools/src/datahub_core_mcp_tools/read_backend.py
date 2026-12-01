@@ -167,9 +167,10 @@ class ReadBackend(Protocol):
         GMS has none at ``urn``."""
         ...
 
-    def ingestion_sources(self, variables: JsonObject) -> list[JsonObject]:
-        """``listIngestionSources`` for the ``input`` of ``ingestion.gql``: each
-        source's urn, name, type, schedule and latest run."""
+    def ingestion_sources(self, variables: JsonObject) -> JsonObject:
+        """``listIngestionSources`` for the ``input`` of ``ingestion.gql``: the
+        ``total`` and each source's urn, name, type, schedule and latest run
+        (``ingestionSources``)."""
         ...
 
     def ingestion_executions(
@@ -504,17 +505,14 @@ class GraphQLReadBackend:
             ).get("ingestionSource"),
         )
 
-    def ingestion_sources(self, variables: JsonObject) -> list[JsonObject]:
+    def ingestion_sources(self, variables: JsonObject) -> JsonObject:
         result = graphql_helpers.execute_graphql(
             self.graph,
             query=graphql_helpers.load_gql_document("ingestion.gql"),
             variables={"input": variables},
             operation_name="listIngestionSources",
         )
-        sources = (result.get("listIngestionSources") or {}).get(
-            "ingestionSources"
-        ) or []
-        return [cast(JsonObject, s) for s in sources if isinstance(s, dict)]
+        return cast(JsonObject, result.get("listIngestionSources") or {})
 
     def ingestion_executions(
         self, urn: str, start: int, count: int

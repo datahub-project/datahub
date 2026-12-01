@@ -38,7 +38,19 @@ _SECRET_KEY_RE = re.compile(
     r"|credential",
     re.IGNORECASE,
 )
-_NON_SECRET_KEY_SUFFIXES = ("_path", "_file", "_url", "_uri", "_name", "_env")
+# Identifiers and type names too: private_key_id, subject_token_type and
+# aws_access_key_id name a credential without being one (the secret half, such
+# as aws_secret_access_key, is still matched).
+_NON_SECRET_KEY_SUFFIXES = (
+    "_path",
+    "_file",
+    "_url",
+    "_uri",
+    "_name",
+    "_env",
+    "_id",
+    "_type",
+)
 _SECRET_REFERENCE_RE = re.compile(r"^\$\{[^}]+\}$")
 # Validation resolves ${...} references to this, never to this server's own
 # environment, which holds its credentials.
@@ -63,12 +75,17 @@ def literal_secret_paths(value: object, path: str = "") -> list[str]:
         for key, child in value.items():
             child_path = f"{path}.{key}" if path else str(key)
             key_text = str(key).lower()
+            # A number is a literal too (password: 123456); a boolean is a switch.
+            literal = (isinstance(child, str) and child) or (
+                isinstance(child, (int, float)) and not isinstance(child, bool)
+            )
             if (
-                isinstance(child, str)
-                and child
+                literal
                 and _SECRET_KEY_RE.search(key_text)
                 and not key_text.endswith(_NON_SECRET_KEY_SUFFIXES)
-                and not _SECRET_REFERENCE_RE.match(child.strip())
+                and not (
+                    isinstance(child, str) and _SECRET_REFERENCE_RE.match(child.strip())
+                )
             ):
                 found.append(child_path)
             else:
@@ -252,6 +269,10 @@ class _PlaceholderResolver:
         return _SECRET_PLACEHOLDER
 
 
+class _NoRecipeSupport(Exception):
+    """This server's acryl-datahub predates recipe validation."""
+
+
 def _validate_config(
     parsed: JsonObject, source_type: str
 ) -> Optional[_ConfigValidation]:
@@ -261,8 +282,8 @@ def _validate_config(
             validate_recipe as validate_source_recipe,
         )
         from datahub.ingestion.source.source_registry import source_registry
-    except ImportError:
-        return None
+    except ImportError as e:
+        raise _NoRecipeSupport() from e
     try:
         source_registry.get(source_type)
     except Exception as e:
@@ -307,18 +328,26 @@ def validate_recipe(recipe: str) -> dict:
     except ToolError as e:
         errors.append(str(e))
     else:
-        checked = _validate_config(parsed, source_type)
-        if checked is None:
+        try:
+            checked = _validate_config(parsed, source_type)
+        except _NoRecipeSupport:
             extra["note"] = (
-                f"This MCP server cannot load the {source_type} connector, so "
-                "its field names and types were not checked. The executor "
-                "checks them when it runs the recipe."
+                "This MCP server's acryl-datahub is too old to check recipe "
+                "fields (it needs 1.8.0 or newer), so field names and types were "
+                "not checked. The executor checks them when it runs the recipe."
             )
         else:
-            schema_checked = True
-            errors.extend(checked["errors"])
-            if checked["warnings"]:
-                extra["warnings"] = checked["warnings"]
+            if checked is None:
+                extra["note"] = (
+                    f"This MCP server cannot load the {source_type} connector, so "
+                    "its field names and types were not checked. The executor "
+                    "checks them when it runs the recipe."
+                )
+            else:
+                schema_checked = True
+                errors.extend(checked["errors"])
+                if checked["warnings"]:
+                    extra["warnings"] = checked["warnings"]
     return {
         "valid": not errors,
         "errors": errors,

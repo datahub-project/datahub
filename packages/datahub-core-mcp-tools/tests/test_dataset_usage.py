@@ -59,8 +59,8 @@ class FakeBackend:
     def ingestion_source(self, urn: str) -> dict | None:
         return None
 
-    def ingestion_sources(self, variables: dict) -> list:
-        return []
+    def ingestion_sources(self, variables: dict) -> dict:
+        return {}
 
     def ingestion_executions(self, urn: str, start: int, count: int) -> dict | None:
         return None

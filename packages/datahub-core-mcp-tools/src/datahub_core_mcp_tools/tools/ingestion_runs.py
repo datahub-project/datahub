@@ -324,10 +324,19 @@ def list_ingestion_runs(
         rows = (
             [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
         )
+        total = executions.get("total") if isinstance(executions, dict) else None
+        out: dict = {
+            "source_urn": urn,
+            "source_name": source.get("name"),
+            "total_runs": total if isinstance(total, int) else len(rows),
+        }
         if status:
             wanted = status.strip().upper()
+            # Only the latest window is read, so say how far the filter looked.
+            out["searched_runs"] = len(rows)
             rows = [r for r in rows if _result(r).get("status") == wanted][:limit]
-        return {"source_urn": urn, "source_name": source.get("name"), "runs": rows}
+        out["runs"] = rows
+        return out
 
     assert execution_urn is not None
     urn = _execution_urn(execution_urn)
