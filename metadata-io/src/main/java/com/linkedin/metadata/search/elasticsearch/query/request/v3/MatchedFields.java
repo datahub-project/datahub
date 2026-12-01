@@ -128,8 +128,9 @@ public final class MatchedFields {
   }
 
   /**
-   * The fields among {@code fields} whose value in {@code source} matches, the best matches first
-   * and then in the order of {@code fields}.
+   * The fields among {@code fields} whose value in {@code source} matches, in level order rather
+   * than in the order of {@code fields}: those holding a typed word as a word, then inside a
+   * camelCase word, then the same two for a synonym, in the order of {@code fields} within a level.
    */
   @Nonnull
   public List<MatchedField> find(
@@ -170,10 +171,11 @@ public final class MatchedFields {
   }
 
   /**
-   * Level by level, best first, across every group of a name. Each group of a name that matches at
-   * a level is reported, and a name that matched is left out of the levels below. Matches are
-   * reported in level order too, so a caller that reads the first value of several names gets the
-   * best one.
+   * One pass over each group's values, each word classified once. A group keeps its first value at
+   * the best level its words reach, and a name keeps the best level of its groups: a group of the
+   * name at a lower level is left out, and every group at that level is reported. Matches are
+   * reported in level order, then group order, so a caller that reads the first value of several
+   * names gets the best one.
    */
   @Nonnull
   private SearchHitMatches scan(
@@ -183,54 +185,70 @@ public final class MatchedFields {
     if (!hasQueryWords()) {
       return SearchHitMatches.EMPTY;
     }
+    final List<GroupMatch> found = new ArrayList<>();
+    final Map<String, Level> best = new HashMap<>();
+    for (Map.Entry<String, List<String>> group : groups) {
+      final String name = group.getKey();
+      final GroupMatch match = bestValue(name, source, group.getValue(), best.get(name));
+      if (match != null) {
+        found.add(match);
+        best.put(name, match.level());
+      }
+    }
     final List<MatchedField> matchedFields = new ArrayList<>();
     final List<MatchEvidence> evidence = new ArrayList<>();
-    final Set<String> matchedNames = new HashSet<>();
     for (Level level : Level.values()) {
-      // With no typed word, only the keyword match at the typed word level and synonyms can match
-      if (level.synonym ? synonymStems.isEmpty() : level.part && lastQueryForms.isEmpty()) {
-        continue;
-      }
-      final Set<String> levelNames = new HashSet<>();
-      for (Map.Entry<String, List<String>> group : groups) {
-        final String name = group.getKey();
-        if (matchedNames.contains(name)) {
+      for (GroupMatch match : found) {
+        if (match.level() != level || best.get(match.name()) != level) {
           continue;
         }
-        final ValueMatch match = firstValue(source, group.getValue(), level);
-        if (match != null) {
-          levelNames.add(name);
-          matchedFields.add(
-              new MatchedField().setName(name).setValue(fragment(match.text(), match.start())));
-          if (includeExplain) {
-            evidence.add(evidence(name, match.text(), match.start()));
-          }
+        matchedFields.add(
+            new MatchedField()
+                .setName(match.name())
+                .setValue(fragment(match.text(), match.start())));
+        if (includeExplain) {
+          evidence.add(evidence(match.name(), match.text(), match.start()));
         }
       }
-      matchedNames.addAll(levelNames);
     }
     return new SearchHitMatches(matchedFields, evidence);
   }
 
-  /** The first value along {@code paths} that matches at {@code level}. */
+  /**
+   * The first value along {@code paths} at the best level its words reach, or null. {@code floor}
+   * is the level the name already matched at, so only a value at that level or better is looked
+   * for, and the paths are read only up to a typed whole word, which nothing beats.
+   */
   @Nullable
-  private ValueMatch firstValue(
+  private GroupMatch bestValue(
+      @Nonnull final String name,
       @Nonnull final Map<String, Object> source,
       @Nonnull final List<String> paths,
-      @Nonnull final Level level) {
+      @Nullable final Level floor) {
+    // Levels with a lower ordinal are looked for: the floor or better, then only better than the
+    // value found
+    int bound = floor == null ? Level.values().length : floor.ordinal() + 1;
+    GroupMatch best = null;
     for (String path : paths) {
       for (Object value : values(at(source, path))) {
         final String text = String.valueOf(value);
-        final int start = firstMatch(text, level);
-        if (start >= 0) {
-          return new ValueMatch(text, start);
+        final WordMatch match = firstMatch(text, bound);
+        if (match != null) {
+          best = new GroupMatch(name, match.level(), text, match.start());
+          bound = match.level().ordinal();
+          if (bound == 0) {
+            return best;
+          }
         }
       }
     }
-    return null;
+    return best;
   }
 
-  private record ValueMatch(@Nonnull String text, int start) {}
+  private record GroupMatch(
+      @Nonnull String name, @Nonnull Level level, @Nonnull String text, int start) {}
+
+  private record WordMatch(@Nonnull Level level, int start) {}
 
   /**
    * How a value matched, best first. A camelCase word matches by its parts, as the index splits it,
@@ -239,23 +257,16 @@ public final class MatchedFields {
    * synonym.
    */
   private enum Level {
-    TYPED_WORD(false, false),
-    TYPED_PART(false, true),
-    SYNONYM_WORD(true, false),
-    SYNONYM_PART(true, true);
-
-    private final boolean synonym;
-    private final boolean part;
-
-    Level(final boolean synonym, final boolean part) {
-      this.synonym = synonym;
-      this.part = part;
-    }
+    TYPED_WORD,
+    TYPED_PART,
+    SYNONYM_WORD,
+    SYNONYM_PART
   }
 
   /**
    * {@code names} reports a fetched path under another name. A nulled URN label is fetched from the
-   * aspect field that stores its parsed name.
+   * aspect field that stores its parsed name. Results come back in level order, as from {@link
+   * #find(Map, Collection)}, not in the order of {@code fields}.
    */
   @Nonnull
   public List<MatchedField> find(
@@ -358,56 +369,75 @@ public final class MatchedFields {
   }
 
   /**
-   * Where the first word of a value that matches at {@code level} starts, or -1, read word by word
-   * so that a long value is scanned only up to its first match.
+   * The best level, with an ordinal below {@code bound}, that a word of the value reaches, and
+   * where the first word at that level starts, or null. The value is read word by word, each word
+   * classified once, and only up to a word at the best level a word can reach.
    */
-  private int firstMatch(@Nonnull final String text, @Nonnull final Level level) {
-    if (level == Level.TYPED_WORD && lastQueryForms.isEmpty()) {
+  @Nullable
+  private WordMatch firstMatch(@Nonnull final String text, final int bound) {
+    int top = Level.TYPED_WORD.ordinal();
+    if (lastQueryForms.isEmpty()) {
       // No query word is long enough for the analyzers, so a hit matched on a keyword clause: the
-      // whole value, folded, equals the query or starts with it
-      return !keywordQuery.isEmpty()
-              && ESUtils.keywordNormalize(text.trim()).startsWith(keywordQuery)
-          ? 0
-          : -1;
+      // whole value, folded, equals the query or starts with it. Only a synonym matches a word.
+      if (!keywordQuery.isEmpty()
+          && ESUtils.keywordNormalize(text.trim()).startsWith(keywordQuery)) {
+        return new WordMatch(Level.TYPED_WORD, 0);
+      }
+      top = Level.SYNONYM_WORD.ordinal();
     }
+    WordMatch found = null;
+    int limit = bound;
     final Matcher matcher = WORD.matcher(text);
-    while (matcher.find()) {
-      if (matches(matcher.group(), level)) {
-        return matcher.start();
+    while (limit > top && matcher.find()) {
+      final Level level = wordLevel(matcher.group(), limit);
+      if (level != null) {
+        found = new WordMatch(level, matcher.start());
+        limit = level.ordinal();
       }
     }
-    return -1;
+    return found;
   }
 
   /**
-   * Whether one word of a value matches at {@code level}. A prefix of a word glued from camelCase
-   * parts, such as {@code data} in {@code DataEngineering}, counts with the parts, so a value that
-   * holds the query as a word wins; the glued word itself, or its stem, still counts as a word.
+   * The best level, with an ordinal below {@code limit}, at which one word of a value matches, or
+   * null, from its forms, their stems and its camel-case parts, each worked out once. A prefix of a
+   * word glued from camelCase parts, such as {@code data} in {@code DataEngineering}, counts with
+   * the parts, so a value that holds the query as a word wins; the glued word itself, or its stem,
+   * still counts as a word.
    */
-  private boolean matches(@Nonnull final String word, @Nonnull final Level level) {
-    if (level.synonym) {
-      for (String form : level.part ? partForms(word) : forms(word)) {
-        if (synonymStems.contains(stem(form))) {
-          return true;
-        }
-      }
-      return false;
+  @Nullable
+  private Level wordLevel(@Nonnull final String word, final int limit) {
+    boolean typed = false;
+    boolean prefix = false;
+    boolean synonym = false;
+    for (String form : forms(word)) {
+      final String stemmed = stem(form);
+      typed |= queryStems.contains(stemmed);
+      prefix |= isPrefix(form);
+      synonym |= synonymStems.contains(stemmed);
     }
-    final boolean glued = !camelParts(word).isEmpty();
-    if (!level.part) {
-      for (String form : forms(word)) {
-        if (queryStems.contains(stem(form)) || (!glued && isPrefix(form))) {
-          return true;
-        }
-      }
-      return false;
+    final List<String> parts = camelParts(word);
+    final boolean glued = !parts.isEmpty();
+    if (typed || (prefix && !glued)) {
+      return Level.TYPED_WORD;
     }
-    for (String form : partForms(word)) {
-      if (isPrefix(form) || queryStems.contains(stem(form))) {
-        return true;
-      }
+    if (limit <= Level.TYPED_PART.ordinal()) {
+      return null;
     }
-    return glued && forms(word).stream().anyMatch(this::isPrefix);
+    boolean typedPart = prefix && glued;
+    boolean synonymPart = false;
+    for (String form : partForms(parts)) {
+      final String stemmed = stem(form);
+      typedPart |= isPrefix(form) || queryStems.contains(stemmed);
+      synonymPart |= synonymStems.contains(stemmed);
+    }
+    if (typedPart) {
+      return Level.TYPED_PART;
+    }
+    if (synonym && limit > Level.SYNONYM_WORD.ordinal()) {
+      return Level.SYNONYM_WORD;
+    }
+    return synonymPart && limit > Level.SYNONYM_PART.ordinal() ? Level.SYNONYM_PART : null;
   }
 
   /** Whether a form starts with a form of the query's last word, as the phrase prefix matches. */
@@ -443,18 +473,19 @@ public final class MatchedFields {
   @Nonnull
   private List<String> valueForms(@Nonnull final String word) {
     final List<String> forms = forms(word);
-    forms.addAll(partForms(word));
+    forms.addAll(partForms(camelParts(word)));
     return forms;
   }
 
   /**
-   * The forms of the words inside one word of a stored value, as the index analyzers split it. The
-   * search analyzers do not split a word, so a query word has only {@link #forms}.
+   * The forms of the words inside one word of a stored value, its {@link #camelParts}, as the index
+   * analyzers split it. The search analyzers do not split a word, so a query word has only {@link
+   * #forms}.
    */
   @Nonnull
-  private List<String> partForms(@Nonnull final String word) {
+  private List<String> partForms(@Nonnull final List<String> parts) {
     final List<String> forms = new ArrayList<>();
-    for (String part : camelParts(word)) {
+    for (String part : parts) {
       for (String form : forms(part)) {
         if (!forms.contains(form)) {
           forms.add(form);
@@ -506,6 +537,14 @@ public final class MatchedFields {
 
   @Nonnull
   private static String asciiFold(@Nonnull final String word) {
+    int ascii = 0;
+    while (ascii < word.length() && word.charAt(ascii) < 0x80) {
+      ascii++;
+    }
+    // ASCII folds to itself, so most words skip the copy
+    if (ascii == word.length()) {
+      return word;
+    }
     final char[] chars = word.toCharArray();
     // A character folds to at most four
     final char[] folded = new char[chars.length * 4];
