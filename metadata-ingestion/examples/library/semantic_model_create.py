@@ -16,7 +16,12 @@ URN patterns, the ``Semantic Model Dataset`` subtype, the
 ``semanticModelProperties`` / ``metricInfo.semanticModel`` membership pointers,
 the schemaField-anchored ``semanticFieldAnnotation`` MCPs, the required-expression
 fallback (``ORDERS.order_id``), aiContext-only-when-non-empty, and
-``metricUpstreams.datasetUpstreams`` pointing at SMDs.
+``metricUpstreams`` pointing at SMDs and their columns.
+
+Column-level lineage takes two hops: ``total_revenue`` reads the logical
+column ``ORDERS.amount`` (``metricUpstreams.fieldUpstreams``), and the logical
+dataset maps ``amount`` to the physical ``raw.orders.amount`` column
+(``upstreamLineage.fineGrainedLineages``).
 """
 
 import json
@@ -29,7 +34,7 @@ from datahub.metadata.schema_classes import (
     ERModelRelationshipCardinalityClass,
     SemanticFieldTypeClass,
 )
-from datahub.metadata.urns import SemanticModelUrn
+from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk import (
     AiContextInput,
     DialectExpressionInput,
@@ -79,9 +84,19 @@ def build_graph() -> tuple[SemanticModel, List[Entity]]:
                 ),
                 aggregation_function="SUM",
                 ai_context=AiContextInput(synonyms=["revenue"]),
+                terms=["urn:li:glossaryTerm:Revenue"],
             ),
         ],
-        upstreams=[make_dataset_urn(platform, "raw.orders")],
+        # Logical -> physical lineage, at table and column level:
+        # { physical dataset: { logical column: [physical columns] } }
+        upstreams={
+            make_dataset_urn(platform, "raw.orders"): {
+                "order_id": ["order_id"],
+                "customer_id": ["customer_id"],
+                "order_ts": ["created_at"],
+                "amount": ["amount"],
+            }
+        },
     )
 
     customers_ds = SemanticModelDataset(
@@ -115,7 +130,9 @@ def build_graph() -> tuple[SemanticModel, List[Entity]]:
         expression=DialectExpressionInput(
             expression="SUM(ORDERS.amount)", dialect=DialectClass.SNOWFLAKE
         ),
-        upstream_datasets=[orders_ds.urn],
+        # The parent logical dataset is added to the upstream datasets
+        # automatically, as the server requires.
+        upstream_fields=[SchemaFieldUrn(orders_ds.urn, "amount")],
         ai_context=AiContextInput(synonyms=["revenue"]),
     )
     double_revenue = Metric(

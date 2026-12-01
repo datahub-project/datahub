@@ -15,6 +15,20 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Python SDK: stricter lineage inputs on charts, dashboards and datasets
+
+These changes affect scripts that use the Python SDK (`datahub.sdk`):
+
+- `Chart` input datasets and `Dataset` upstreams now only accept dataset URNs. Passing any
+  other URN, such as a metric, raises an error instead of writing an invalid edge. To record
+  that a chart, dashboard or dataset reads a metric, use the new `upstream_metrics` argument.
+- `Dashboard.set_input_datasets` now replaces the dashboard's input datasets, as
+  `Chart.set_input_datasets` already did. It used to add them to the existing list. Use
+  `add_input_dataset` to add one dataset.
+- A `Metric` now always writes its column lineage list, which is empty unless you set
+  `upstream_fields`. Re-emitting a metric built from scratch therefore clears column lineage
+  written by someone else. To keep it, read the metric with `client.entities.get` and update it.
+
 ### Model plugins that declare a plugin class that cannot be loaded ([#21461](https://github.com/datahub-project/datahub/pull/21461))
 
 A model plugin whose `entity-registry.yaml` names a validator, mutation hook, side effect or
