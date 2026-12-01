@@ -28,8 +28,16 @@ import org.opensearch.index.query.QueryBuilders;
  * Elasticsearch bodies are parsed. Postgres bodies are rendered only.
  */
 public final class SearchTemplateChecks {
-  private static final Pattern NAME_ONLY_SECTION =
-      Pattern.compile("\\{\\{[#^]\\s*" + SearchTemplateContextVariables.NAME_ONLY + "\\s*}}");
+  // A body that reads one of these renders differently for a one-word query
+  private static final Pattern ONE_WORD_KEYS =
+      Pattern.compile(
+          "\\{\\{[#^&]?\\s*("
+              + SearchTemplateContextVariables.NAME_ONLY
+              + "|"
+              + SearchTemplateContextVariables.HAS_LIGHT_FIELDS
+              + "|"
+              + SearchTemplateContextVariables.LIGHT_FIELDS_JSON
+              + ")\\s*}}");
 
   /**
    * For each kind of one-word query, a real query with the fewest flags that kind can have and one
@@ -507,7 +515,7 @@ public final class SearchTemplateChecks {
           properties.hasRetrieval() ? properties.getRetrieval() : null,
           merged || properties.hasRetrieval());
     }
-    if (NAME_ONLY_SECTION.matcher(source).find()) {
+    if (ONE_WORD_KEYS.matcher(source).find()) {
       int wildcardMinimumLength =
           SearchTemplateNormalizationPolicy.resolve(
                   properties.hasNormalization() ? properties.getNormalization() : null)
@@ -556,9 +564,10 @@ public final class SearchTemplateChecks {
   }
 
   /**
-   * The sample renders nameOnly false, the multi-word branch, so a body that uses the section is
-   * also checked as real one-word queries render it, each context set from the shape of one query
-   * by the code a search uses, so it holds no mix of flags that no query has.
+   * The sample renders nameOnly false, the multi-word branch, with light fields, which a one-word
+   * query has none of, so a body that reads either is also checked as real one-word queries render
+   * it, each context set from the shape of one query by the code a search uses, so it holds no mix
+   * of flags that no query has.
    *
    * <p>The flags that differ between one-word queries: {@code multiWord}, {@code letterDigitParts}
    * and {@code flags.alphanumericSplit}, which a word has when it splits at a letter/digit
@@ -598,8 +607,9 @@ public final class SearchTemplateChecks {
     return contexts;
   }
 
+  @VisibleForTesting
   @Nonnull
-  private static Map<String, Object> oneWordContext(
+  static Map<String, Object> oneWordContext(
       @Nonnull Map<String, Object> sample,
       @Nonnull SearchTemplateQueryShape shape,
       boolean synonyms) {

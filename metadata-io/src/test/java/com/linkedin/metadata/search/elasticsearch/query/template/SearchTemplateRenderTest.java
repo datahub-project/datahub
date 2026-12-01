@@ -64,6 +64,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ForkJoinPool;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
@@ -469,6 +471,109 @@ public class SearchTemplateRenderTest {
             + ", { \"term\": { \"id\": \"{{unquoted}}\" } },"
             + branch.get(1)
             + "{{/nameOnly}} ] } }");
+  }
+
+  /**
+   * A one-word query has no light fields, so a body that renders a clause only for them must still
+   * be valid JSON without them, and its one-word branch is not counted with them.
+   */
+  @Test
+  public void testWriteChecksRenderAOneWordQueryWithoutLightFields() {
+    SearchTemplateProperties leadingComma =
+        template(
+            "LightFieldsLeadingComma",
+            "{ \"bool\": { \"should\": [ {{#hasLightFields}}{ \"match_all\": {} }{{/hasLightFields}}"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(leadingComma, 10));
+    SearchTemplateProperties counted =
+        template(
+            "LightFieldsCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#hasLightFields}}, { \"term\": { \"name\": \"{{unquoted}}\" } }{{/hasLightFields}}"
+                + " {{#nameOnly}}, { \"term\": { \"id\": \"{{unquoted}}\" } }{{/nameOnly}} ] } }");
+    SearchTemplateChecks.check(counted, 2);
+    // No nameOnly section: reading hasLightFields is enough to check the one-word render
+    SearchTemplateProperties dangling =
+        template(
+            "LightFieldsDangling",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{^hasLightFields}}, { \"term\": { \"id\": \"{{unquoted}}\" } },{{/hasLightFields}}"
+                + " ] } }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+  }
+
+  /**
+   * For a query of each kind of one word, the write check's context has the sections a search's
+   * context has, and the same light fields, synonyms aside: they come from the synonym files, which
+   * any word can be in or not.
+   */
+  @Test
+  public void testOneWordWriteContextsHoldTheSectionsOfTheSearchContext() {
+    List<String> sections =
+        List.of(
+            SearchTemplateContextVariables.NAME_ONLY,
+            SearchTemplateContextVariables.MULTI_WORD,
+            SearchTemplateContextVariables.LONG_QUERY,
+            SearchTemplateContextVariables.LONG_PHRASE,
+            SearchTemplateContextVariables.DOTTED_QUERY,
+            SearchTemplateContextVariables.DOTTED,
+            SearchTemplateContextVariables.FULLY_QUALIFIED_NAME,
+            SearchTemplateContextVariables.DEEP_PATH,
+            SearchTemplateContextVariables.LONG_EXACT_NAME,
+            SearchTemplateContextVariables.OPERATOR_ESCAPED,
+            SearchTemplateContextVariables.SPACELESS_IDENTIFIER,
+            SearchTemplateContextVariables.WHOLE_IDENTIFIER,
+            SearchTemplateContextVariables.LETTER_DIGIT_PARTS,
+            SearchTemplateContextVariables.FQN_PARTS,
+            SearchTemplateContextVariables.SPACELESS_DOTTED,
+            SearchTemplateContextVariables.WILDCARD_TERM,
+            SearchTemplateContextVariables.HAS_LIGHT_FIELDS,
+            SearchTemplateContextVariables.FLAGS
+                + "."
+                + SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+            SearchTemplateContextVariables.FLAGS
+                + "."
+                + SearchTemplateContextVariables.EXACT_NAME_LETTER_DIGIT);
+    StringBuilder body =
+        new StringBuilder(
+            "{ \"bool\": { \"should\": [ { \"term\": { \"probe\": \"{{lightFieldsJson}}\" } }");
+    for (String section : sections) {
+      body.append(" {{#")
+          .append(section)
+          .append("}}, { \"term\": { \"probe\": \"")
+          .append(section)
+          .append("\" } }{{/")
+          .append(section)
+          .append("}}");
+    }
+    body.append(" ] } }");
+    harness.store("urn:li:searchTemplate:probe", template("Probe", body.toString()));
+    Map<String, Object> sample = SearchTemplateMustache.validationContext(body.toString());
+    List<String> words = new ArrayList<>(SearchTemplateChecks.FEWEST_FLAGS);
+    words.addAll(SearchTemplateChecks.MOST_FLAGS);
+    for (String word : words) {
+      String written =
+          SearchTemplateJson.parseQuery(
+                  SearchTemplateMustache.render(
+                      body.toString(),
+                      SearchTemplateChecks.oneWordContext(
+                          sample, SearchTemplateQueryShape.of(word), false)))
+              .toString();
+      List<String> searched = probes(render("urn:li:searchTemplate:probe", word, true));
+      assertTrue(searched.contains(SearchTemplateContextVariables.NAME_ONLY), word);
+      assertEquals(probes(written), searched, word);
+    }
+  }
+
+  private static List<String> probes(String rendered) {
+    List<String> values = new ArrayList<>();
+    Matcher matcher =
+        Pattern.compile("\"probe\"\\s*:\\s*\\{\\s*\"value\"\\s*:\\s*\"([^\"]*)\"")
+            .matcher(rendered);
+    while (matcher.find()) {
+      values.add(matcher.group(1));
+    }
+    return values;
   }
 
   /**

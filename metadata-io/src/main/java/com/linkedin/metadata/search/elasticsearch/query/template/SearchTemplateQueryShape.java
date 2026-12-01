@@ -222,6 +222,12 @@ public final class SearchTemplateQueryShape {
             : SearchTemplateMustache.synonymElements(cappedExactSynonyms));
     set(context, SearchTemplateContextVariables.WILDCARD_TERM, wildcardTerm);
     flag(context, SearchTemplateContextVariables.NAME_ONLY, nameOnly);
+    // A search gives a one-word query no light fields, so a context filled for a longer query does
+    // not keep them
+    if (nameOnly) {
+      context.remove(SearchTemplateContextVariables.HAS_LIGHT_FIELDS);
+      context.put(SearchTemplateContextVariables.LIGHT_FIELDS_JSON, "[]");
+    }
     flag(context, SearchTemplateContextVariables.MULTI_WORD, multiWord);
     flag(context, SearchTemplateContextVariables.LONG_QUERY, longQuery);
     flag(context, SearchTemplateContextVariables.LONG_PHRASE, longQuery);
