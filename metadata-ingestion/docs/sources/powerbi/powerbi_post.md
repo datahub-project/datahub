@@ -157,7 +157,7 @@ source:
       oracle_dsn: ORCL.HR # Oracle: database.schema; the database is used only with default_database (below)
 ```
 
-If a required level still cannot be resolved (for other platforms, the database), lineage for that table is skipped with a `Can not determine qualified table name` warning (`Cannot build two-tier ODBC table name` for Oracle and Hive) that names the DSN.
+If a required level still cannot be resolved (for other platforms, the database), lineage for that table is skipped with a `Can not determine qualified table name` warning (`Cannot build two-tier ODBC table name` for Oracle and Hive) that names the DSN. A navigation step without a `Kind` of `Database`, `Schema`, `Table` or `View`, such as `Source{[Name="sales"]}`, names a level that cannot be placed, so the table is skipped with an `ODBC navigation level not recognised` warning instead of filling that level from `dsn_to_database_schema`.
 
 Oracle over ODBC emits `schema.table` by default. If your Oracle ingestion uses `add_database_name_to_urn: true`, set `default_database` under `server_to_platform_instance`. For a DSN-only connection string the key is the DSN name, not a TNS alias. The database then comes from navigation, then the `dsn_to_database_schema` value, then `default_database`:
 

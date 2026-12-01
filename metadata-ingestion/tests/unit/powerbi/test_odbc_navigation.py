@@ -1,7 +1,7 @@
 """ODBC hierarchical navigation: per-platform upstream URN shapes, built end to end
 through the M-Query parser. Pure parsing, so these run as unit tests."""
 
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import pytest
 
@@ -706,6 +706,52 @@ def test_odbc_navigation_warns_and_skips(
     assert expected_warning_title in warning_titles, (
         f"Expected warning '{expected_warning_title}'; got: {warning_titles}"
     )
+
+
+@pytest.mark.parametrize(
+    "step, dsn_mapping",
+    [
+        pytest.param('[Name="sales"]', {"d1": "other_db"}, id="no-kind-with-mapping"),
+        pytest.param('[Name="sales"]', {}, id="no-kind-without-mapping"),
+        pytest.param('[Name="sales",Kind="Folder"]', {}, id="unknown-kind"),
+    ],
+)
+def test_odbc_navigation_step_without_known_kind_warns_and_skips(
+    step: str, dsn_mapping: Dict[str, str]
+) -> None:
+    """A step without a recognised Kind names a level we cannot place, so the
+    table is skipped rather than backfilling that level from the DSN mapping,
+    which could point at another database on the same DSN."""
+    table = powerbi_data_classes.Table(
+        columns=[],
+        measures=[],
+        expression=(
+            'let\n    Source = Odbc.DataSource("driver={SnowflakeDSIIDriver};'
+            'dsn=d1", [HierarchicalNavigation=true]),\n'
+            f"    db = Source{{{step}}}[Data],\n"
+            '    s = db{[Name="dbo",Kind="Schema"]}[Data],\n'
+            '    t = s{[Name="orders",Kind="Table"]}[Data]\nin\n    t'
+        ),
+        name="orders",
+        full_name="sales.dbo.orders",
+    )
+    reporter = PowerBiDashboardSourceReport()
+    ctx, config, platform_instance_resolver = get_default_instances(
+        {"dsn_to_database_schema": dsn_mapping}
+    )
+
+    lineages = parser.get_upstream_tables(
+        table,
+        reporter,
+        ctx=ctx,
+        config=config,
+        platform_instance_resolver=platform_instance_resolver,
+    )
+
+    assert combine_upstreams_from_lineage(lineages) == []
+    assert [w.title for w in reporter.warnings] == [
+        "ODBC navigation level not recognised"
+    ]
 
 
 def test_odbc_braced_dsn_keys_still_match():

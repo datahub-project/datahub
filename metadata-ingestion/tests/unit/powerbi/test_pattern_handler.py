@@ -1210,23 +1210,29 @@ def test_odbc_navigation_treats_empty_names_as_missing(
 
 
 @pytest.mark.parametrize(
-    "navigation",
+    "navigation, expected_title",
     [
         # Navigation stops before a Table/View leaf.
-        _nav_accessor(("Database", "DB"), ("Schema", "S")),
-        # Leaf addressed with Item= and no Kind.
-        IdentifierAccessor(
-            identifier="db",
-            items={"Kind": "Database", "Name": "db"},
-            next=IdentifierAccessor(
-                identifier="t", items={"Item": "orders"}, next=None
+        (
+            _nav_accessor(("Database", "DB"), ("Schema", "S")),
+            "ODBC navigation has no table",
+        ),
+        # Leaf addressed with Item= and no Kind: its level is unknown.
+        (
+            IdentifierAccessor(
+                identifier="db",
+                items={"Kind": "Database", "Name": "db"},
+                next=IdentifierAccessor(
+                    identifier="t", items={"Item": "orders"}, next=None
+                ),
             ),
+            "ODBC navigation level not recognised",
         ),
     ],
     ids=["no-leaf", "item-without-kind"],
 )
 def test_odbc_navigation_without_table_reports_its_own_warning(
-    navigation: IdentifierAccessor,
+    navigation: IdentifierAccessor, expected_title: str
 ) -> None:
     """dsn_to_database_schema cannot supply a table, so a missing leaf must not
     point users at it; the warning carries the navigation items instead."""
@@ -1248,8 +1254,8 @@ def test_odbc_navigation_without_table_reports_its_own_warning(
 
     assert result.upstreams == []
     titles = [w.title for w in instance.reporter.warnings]
-    assert titles == ["ODBC navigation has no table"]
-    assert "navigation=" in str(instance.reporter.warnings[0].context)
+    assert titles == [expected_title]
+    assert "navigation" in str(instance.reporter.warnings[0].context)
 
 
 @pytest.mark.parametrize(

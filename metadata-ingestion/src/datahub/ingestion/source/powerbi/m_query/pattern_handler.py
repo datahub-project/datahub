@@ -2202,6 +2202,10 @@ class NativeQueryLineage(AbstractLineage):
         )
 
 
+_ODBC_NAVIGATION_KINDS: FrozenSet[str] = frozenset(
+    {"Database", "Schema", "Table", "View"}
+)
+
 # Platforms whose standalone connectors emit schema.table URNs by default.
 # ODBC nav for these must not prepend Kind=Database or a dsn_to_database_schema
 # database onto Schema+Table (that would force three-part URNs that mismatch
@@ -2984,7 +2988,22 @@ class OdbcLineage(AbstractLineage):
             items = temp_accessor.items
             navigation_items.append(items)
             kind = items.get("Kind")
-            if kind in ("Database", "Schema", "Table", "View") and not isinstance(
+            if items and kind not in _ODBC_NAVIGATION_KINDS:
+                # A step without a recognised Kind (M allows Source{[Name="x"]})
+                # still names a level; we cannot tell which, and backfilling
+                # that level from dsn_to_database_schema could point lineage at
+                # another database on the same DSN.
+                self.reporter.warning(
+                    title="ODBC navigation level not recognised",
+                    message=(
+                        "An ODBC navigation step has no Kind of Database, Schema, "
+                        "Table or View, so its level is unknown; skipping lineage. "
+                        "Add the Kind to the navigation step in Power BI."
+                    ),
+                    context=f"table-name={self.table.full_name}, navigation-step={items}",
+                )
+                return Lineage.empty()
+            if kind in _ODBC_NAVIGATION_KINDS and not isinstance(
                 items.get("Name"), str
             ):
                 # get_record_field_values leaves out a Name it cannot resolve (a
