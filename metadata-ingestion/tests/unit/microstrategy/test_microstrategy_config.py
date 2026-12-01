@@ -183,3 +183,13 @@ def test_chapter_page_structured_properties_can_be_enabled() -> None:
     )
 
     assert config.emit_chapter_page_structured_properties is True
+
+
+def test_referenced_metric_scope_requires_the_semantic_model() -> None:
+    with pytest.raises(ValidationError):
+        MicroStrategyConfig.model_validate(
+            {
+                "base_url": "https://mstr.example.com/MicroStrategyLibrary",
+                "semantic_model_metric_scope": "referenced",
+            }
+        )
