@@ -21,7 +21,6 @@ from datahub.metadata.schema_classes import (
     DataProcessInstanceRunResultClass,
     DataProcessRunStatusClass,
     DataProcessTypeClass,
-    StatusClass,
     SubTypesClass,
 )
 from datahub.metadata.urns import DataPlatformInstanceUrn, DataPlatformUrn
@@ -274,9 +273,7 @@ class DataProcessInstance:
         """Generates mcps from the object"""
 
         # Instance first: instance-scoped write policies read the stored
-        # instance, and these aspects may be sent as separate requests. The
-        # UPSERT status keeps auto-status from sending a PATCH, which needs
-        # EDIT and can be authorized before the instance is stored.
+        # instance, and these aspects may be sent as separate requests.
         assert self._platform
         if self.data_platform_instance:
             yield MetadataChangeProposalWrapper(
@@ -284,9 +281,6 @@ class DataProcessInstance:
                 aspect=DataPlatformInstanceClass(
                     platform=self._platform, instance=self.data_platform_instance
                 ),
-            )
-            yield MetadataChangeProposalWrapper(
-                entityUrn=str(self.urn), aspect=StatusClass(removed=False)
             )
 
         mcp = MetadataChangeProposalWrapper(

@@ -224,10 +224,7 @@ class TestDataProcessInstance(unittest.TestCase):
         mcps = list(instance.generate_mcp(None, materialize_iolets=False))
 
         assert mcps[0].aspectName == "dataPlatformInstance"
-        # An UPSERT status right after the instance keeps auto-status from
-        # sending a PATCH, which needs EDIT before the instance is stored.
-        assert mcps[1].aspectName == "status"
-        assert mcps[1].changeType == models.ChangeTypeClass.UPSERT
+        assert "status" not in [m.aspectName for m in mcps]
 
 
 if __name__ == "__main__":
