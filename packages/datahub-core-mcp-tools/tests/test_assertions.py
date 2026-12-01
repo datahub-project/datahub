@@ -672,8 +672,13 @@ def test_get_dataset_assertions_no_truncation_flag_within_budget(
     [
         (DATASET_URN, False, "not found"),
         ("users", True, "search"),
+        (
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD),col_a)",
+            True,
+            "not a column",
+        ),
     ],
-    ids=["missing", "a-name"],
+    ids=["missing", "a-name", "a-column"],
 )
 def test_bad_urns_are_tool_errors_before_any_search(
     graph: MagicMock, urn: str, exists: bool, message: str

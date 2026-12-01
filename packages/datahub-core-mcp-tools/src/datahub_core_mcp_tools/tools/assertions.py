@@ -2,6 +2,7 @@
 
 from typing import Annotated, Any, Literal, Optional, cast
 
+from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from .. import arg_validation, entity_cleaning, graphql_helpers
@@ -290,6 +291,12 @@ def get_dataset_assertions(
         get_dataset_assertions(urn="urn:li:dataset:...", run_events_count=5)
     """
     urn = arg_validation.require_urn(urn, tool="get_dataset_assertions")
+    if urn.startswith("urn:li:schemaField:"):
+        # Assertions are indexed on their dataset, so a column URN matches none.
+        raise ToolError(
+            "get_dataset_assertions: pass the dataset's URN, not a column's, and "
+            "name the column in `column`."
+        )
     start = max(0, start)
     count = max(1, min(count, MAX_PAGE_SIZE))
     run_limit = max(MIN_RUN_EVENTS, min(run_events_count, MAX_RUN_EVENTS))
