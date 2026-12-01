@@ -17,8 +17,10 @@ the one you are on and the one you are moving to, not just the target.
 
 ### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
 
-**Affected config:** MicroStrategy recipes with `extract_model_lineage` on (the default) whose documents or reports
-have no report SQL lineage, because `extract_report_sql_lineage` is off or the SQL view could not be read.
+**Affected config:** MicroStrategy recipes with `extract_lineage` and `extract_model_lineage` on (both default) whose
+dossier, document or report datasets have no SQL lineage: document datasets when
+`extract_document_dataset_sql_lineage` is off, report datasets when `extract_report_sql_lineage` is off, and any
+dataset whose SQL view could not be read.
 
 **Now:** those datasets get warehouse table and column upstreams from the logical tables that hold their attributes and
 facts. When an attribute or fact is in more than one table, no upstream is guessed for it.
