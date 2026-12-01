@@ -236,11 +236,14 @@ class CubeSemanticModelMapper:
     def _browse_path_aspects(self) -> List[BrowsePathsV2Class]:
         # The semanticModel entity does not accept a container aspect (it is
         # absent from the entity registry, so GMS rejects the whole write
-        # batch carrying the model), which also means the server cannot derive
-        # the model's browse path from a parent container the way it does for
-        # the logical datasets. Emit browsePathsV2 directly instead, in the
-        # shape the SDK builds for a ContainerKey parent: the platform
-        # instance first (when configured), then the container chain.
+        # batch carrying the model). Without that aspect, the ingestion
+        # browse-path processor (AutoBrowsePathV2Processor), which derives
+        # paths from the container aspect, has nothing to work from. Emit
+        # browsePathsV2 directly instead, in the shape the SDK builds for a
+        # ContainerKey parent: the platform instance first (when configured),
+        # then the container chain.
+        # TODO: once the SDK's SemanticModel accepts a browse_path parameter,
+        # pass browse_path=self._container_key there and drop this method.
         path_reversed = [self._container_key.as_urn()]
         parent_key = self._container_key.parent_key()
         while parent_key is not None:
