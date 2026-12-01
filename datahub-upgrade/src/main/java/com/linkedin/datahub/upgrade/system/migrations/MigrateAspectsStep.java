@@ -20,7 +20,6 @@ import com.linkedin.metadata.entity.ebean.PartitionedStream;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.validation.ValidationException;
-import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
@@ -279,7 +278,7 @@ public class MigrateAspectsStep implements UpgradeStep {
           .aspectSpec(systemAspect.getAspectSpec())
           .recordTemplate(systemAspect.getRecordTemplate())
           .auditStamp(systemAspect.getAuditStamp())
-          .systemMetadata(withAppSource(systemAspect.getSystemMetadata()))
+          .systemMetadata(SystemUpdateMetadata.fromStored(systemAspect.getSystemMetadata()))
           .headers(versionHeaders(systemAspect.getSystemMetadata().getVersion()))
           .build(opContext.getAspectRetriever());
     } catch (ValidationException e) {
@@ -317,9 +316,5 @@ public class MigrateAspectsStep implements UpgradeStep {
     Map<String, String> headers = new HashMap<>();
     headers.put(HTTP_HEADER_IF_VERSION_MATCH, version);
     return headers;
-  }
-
-  private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    return SystemUpdateMetadata.fromStored(systemMetadata);
   }
 }

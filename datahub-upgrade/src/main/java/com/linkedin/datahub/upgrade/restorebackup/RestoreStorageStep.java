@@ -298,7 +298,7 @@ public class RestoreStorageStep implements UpgradeStep {
       // 5. Write the row back using the EntityService
       final long version = aspect.getKey().getVersion();
       final AuditStamp auditStamp = toAuditStamp(aspect);
-      final SystemMetadata storedSystemMetadata = SystemUpdateMetadata.fromStoredRow(aspect);
+      final SystemMetadata storedSystemMetadata = SystemUpdateMetadata.forRestoredRow(aspect);
       pendingWrites.add(
           new PendingWrite(
               urn,
