@@ -27,6 +27,7 @@ import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.entity.versioning.snapshot.SnapshotMarkerTestContexts;
 import com.linkedin.metadata.key.DomainKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.ScrollResult;
@@ -104,10 +105,13 @@ public class DomainReferenceDetachSideEffectTest {
   }
 
   private List<MCPItem> run(MCLItem item) {
+    return run(OperationFingerprint.EMPTY, item);
+  }
+
+  private List<MCPItem> run(OperationFingerprint fingerprint, MCLItem item) {
     DomainReferenceDetachSideEffect test = new DomainReferenceDetachSideEffect();
     test.setConfig(CONFIG);
-    return test.postMCPSideEffect(OperationFingerprint.EMPTY, List.of(item), retrieverContext)
-        .toList();
+    return test.postMCPSideEffect(fingerprint, List.of(item), retrieverContext).toList();
   }
 
   private static Domains domainsAspect(Urn domainUrn) {
@@ -163,6 +167,39 @@ public class DomainReferenceDetachSideEffectTest {
         output.stream().map(MCPItem::getUrn).collect(Collectors.toSet()),
         Set.of(PRODUCT_URN, DATASET_URN));
     output.forEach(item -> assertRemoveDomainPatch(item, item.getUrn()));
+  }
+
+  @Test
+  public void testSnapshotsFoundByTheAllVersionsScanAreNotPatched() {
+    final Urn snapshot =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table~1,PROD)");
+    ScrollResult scroll = new ScrollResult();
+    SearchEntity head = new SearchEntity();
+    head.setEntity(DATASET_URN);
+    SearchEntity snapshotHit = new SearchEntity();
+    snapshotHit.setEntity(snapshot);
+    scroll.setEntities(new SearchEntityArray(List.of(head, snapshotHit)));
+    when(mockSearchRetriever.scroll(any(), any(), any(), any(), any(), any())).thenReturn(scroll);
+    when(mockAspectRetriever.getLatestAspectObjects(any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              @SuppressWarnings("unchecked")
+              Set<Urn> urns = invocation.getArgument(1);
+              Map<Urn, Map<String, Aspect>> result = new HashMap<>();
+              for (Urn urn : urns) {
+                result.put(
+                    urn, Map.of(DOMAINS_ASPECT_NAME, new Aspect(domainsAspect(DOMAIN_URN).data())));
+              }
+              return result;
+            });
+
+    List<MCPItem> output =
+        run(
+            SnapshotMarkerTestContexts.withSnapshotDatasets(snapshot),
+            domainKeyMcl(ChangeType.DELETE));
+
+    assertEquals(output.size(), 1);
+    assertRemoveDomainPatch(output.get(0), DATASET_URN);
   }
 
   @Test

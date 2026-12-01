@@ -563,10 +563,9 @@ public class ESUtils {
     }
     if (Boolean.TRUE.equals(
         opContext.getSearchContext().getSearchFlags().isFilterNonLatestVersions())) {
-      BoolQueryBuilder filterNonLatestVersions =
-          ESUtils.buildFilterNonLatestEntities(
-              opContext, queryFilterRewriteChain, searchableFieldTypes);
-      finalQueryBuilder.must(filterNonLatestVersions);
+      finalQueryBuilder.must(
+          ESUtils.buildLatestVersionClause(
+              opContext, queryFilterRewriteChain, searchableFieldTypes, filter));
     }
     if (!finalQueryBuilder.should().isEmpty()) {
       finalQueryBuilder.minimumShouldMatch(1);
@@ -1996,6 +1995,8 @@ public class ESUtils {
       @Nullable EntityIndexConfiguration entityIndexConfiguration) {
     boolean removedInOrFilter = false;
     boolean lifecycleStageInOrFilter = false;
+    // A filter that names URNs explicitly must also reach entities in hidden lifecycle stages.
+    final boolean urnsNamedExplicitly = !explicitlyNamedUrns(filter).isEmpty();
     if (filter != null) {
       for (var or : filter.getOr()) {
         for (var criterion : or.getAnd()) {
@@ -2017,6 +2018,7 @@ public class ESUtils {
     // Exclude entities in hidden lifecycle stages unless the caller opted in or already filters.
     if (!Boolean.TRUE.equals(searchFlags.isIncludeHiddenLifecycleStages())
         && !lifecycleStageInOrFilter
+        && !urnsNamedExplicitly
         && !hiddenLifecycleStageUrns.isEmpty()) {
       // V3 stores the raw stage URN on the keyword root. V2 stores it on .keyword and normalizes
       // the root, so a term on the root would not match the URN.
@@ -2055,6 +2057,104 @@ public class ESUtils {
             opContext,
             queryFilterRewriteChain);
     return QueryBuilders.boolQuery().should(isLatest).should(isNotVersioned).minimumShouldMatch(1);
+  }
+
+  private static final String SCHEMA_FIELD_ALIASES_KEYWORD = "schemaFieldAliases.keyword";
+  private static final String IS_SNAPSHOT_FIELD_NAME = "isSnapshot";
+
+  /**
+   * URNs (or schema field aliases) a filter names positively. Only EQUAL/IN criteria that are not
+   * negated on {@code urn} / {@code schemaFieldAliases.keyword} count, and only when every OR
+   * branch carries one; otherwise the result is empty so no admit clause is added. Map key is the
+   * field the values were named on.
+   */
+  @Nonnull
+  static Map<String, Set<String>> explicitlyNamedUrnsByField(@Nullable Filter filter) {
+    if (filter == null || !filter.hasOr() || filter.getOr().isEmpty()) {
+      return Collections.emptyMap();
+    }
+    final Map<String, Set<String>> named = new HashMap<>();
+    for (ConjunctiveCriterion or : filter.getOr()) {
+      boolean branchHasUrn = false;
+      if (or.hasAnd()) {
+        for (Criterion criterion : or.getAnd()) {
+          final String field = criterion.getField();
+          final boolean urnField =
+              "urn".equals(field)
+                  || SCHEMA_FIELD_ALIASES_KEYWORD.equals(field)
+                  || "schemaFieldAliases".equals(field);
+          if (!urnField
+              || criterion.isNegated()
+              || (criterion.getCondition() != Condition.EQUAL
+                  && criterion.getCondition() != Condition.IN)) {
+            continue;
+          }
+          final List<String> values = criterion.getValues();
+          // An empty positive URN criterion matches nothing, so that branch cannot leak anything.
+          branchHasUrn = true;
+          if (values.isEmpty()) {
+            continue;
+          }
+          named
+              .computeIfAbsent(
+                  "urn".equals(field) ? "urn" : SCHEMA_FIELD_ALIASES_KEYWORD, k -> new HashSet<>())
+              .addAll(values);
+        }
+      }
+      if (!branchHasUrn) {
+        return Collections.emptyMap();
+      }
+    }
+    return named;
+  }
+
+  @Nonnull
+  static Set<String> explicitlyNamedUrns(@Nullable Filter filter) {
+    return explicitlyNamedUrnsByField(filter).values().stream()
+        .flatMap(Set::stream)
+        .collect(Collectors.toSet());
+  }
+
+  /**
+   * The clause applied when {@code filterNonLatestVersions} is on: superseded versions are hidden,
+   * and, unless the caller set {@code useHeadInsteadOfLatestSnapshot=false}, so are version
+   * snapshots (only the live HEAD of a snapshotted entity is returned). Entities named explicitly
+   * by URN in the filter bypass both.
+   */
+  @Nonnull
+  public static QueryBuilder buildLatestVersionClause(
+      @Nonnull OperationContext opContext,
+      @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
+      Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
+      @Nullable Filter filter) {
+    final BoolQueryBuilder nonLatest =
+        buildFilterNonLatestEntities(opContext, queryFilterRewriteChain, searchableFieldTypes);
+    QueryBuilder visible = nonLatest;
+    if (!Boolean.FALSE.equals(
+        opContext.getSearchContext().getSearchFlags().isUseHeadInsteadOfLatestSnapshot())) {
+      final ConjunctiveCriterion isSnapshotCriterion = new ConjunctiveCriterion();
+      final CriterionArray isSnapshotArray = new CriterionArray();
+      isSnapshotArray.add(
+          CriterionUtils.buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, "true"));
+      isSnapshotCriterion.setAnd(isSnapshotArray);
+      visible =
+          QueryBuilders.boolQuery()
+              .must(nonLatest)
+              .mustNot(
+                  ESUtils.buildConjunctiveFilterQuery(
+                      isSnapshotCriterion,
+                      false,
+                      searchableFieldTypes,
+                      opContext,
+                      queryFilterRewriteChain));
+    }
+    final Map<String, Set<String>> named = explicitlyNamedUrnsByField(filter);
+    if (named.isEmpty()) {
+      return visible;
+    }
+    final BoolQueryBuilder withAdmit = QueryBuilders.boolQuery().should(visible);
+    named.forEach((field, values) -> withAdmit.should(QueryBuilders.termsQuery(field, values)));
+    return withAdmit.minimumShouldMatch(1);
   }
 
   public static Optional<String> getSystemModifiedAtFieldName(

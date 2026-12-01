@@ -245,6 +245,108 @@ public class ESUtilsTest {
     assertFalse(withoutFlag.contains("isLatest"), withoutFlag);
   }
 
+  private static Filter urnFilter(String... urns) {
+    return new Filter()
+        .setOr(
+            new ConjunctiveCriterionArray(
+                new ConjunctiveCriterion()
+                    .setAnd(new CriterionArray(buildCriterion("urn", Condition.EQUAL, urns)))));
+  }
+
+  private static String filterQueryWithLatestFlags(Filter filter, Boolean useHead) {
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization()
+            .withSearchFlags(
+                flags -> {
+                  flags.setFilterNonLatestVersions(true);
+                  return useHead == null ? flags : flags.setUseHeadInsteadOfLatestSnapshot(useHead);
+                });
+    return ESUtils.buildFilterQuery(
+            filter, false, new HashMap<>(), opContext, QueryFilterRewriteChain.EMPTY)
+        .toString();
+  }
+
+  @Test
+  public void testLatestVersionClauseHidesSnapshotsByDefaultAndWhenFlagTrue() {
+    assertTrue(filterQueryWithLatestFlags(null, null).contains("isSnapshot"));
+    assertTrue(filterQueryWithLatestFlags(null, true).contains("isSnapshot"));
+  }
+
+  @Test
+  public void testLatestVersionClauseKeepsSnapshotsWhenFlagFalse() {
+    String query = filterQueryWithLatestFlags(null, false);
+    assertFalse(query.contains("isSnapshot"), query);
+    assertTrue(query.contains("isLatest"), query);
+  }
+
+  @Test
+  public void testExplicitUrnBypassesLatestAndSnapshotClauses() {
+    String urn = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)";
+    Filter named = urnFilter(urn);
+    QueryBuilder clause =
+        ESUtils.buildLatestVersionClause(
+            TestOperationContexts.systemContextNoSearchAuthorization()
+                .withSearchFlags(flags -> flags.setFilterNonLatestVersions(true)),
+            QueryFilterRewriteChain.EMPTY,
+            new HashMap<>(),
+            named);
+
+    // visible OR the named URN, so a snapshot named by URN is returned
+    BoolQueryBuilder bool = (BoolQueryBuilder) clause;
+    assertEquals(bool.should().size(), 2, clause.toString());
+    assertTrue(clause.toString().contains(urn), clause.toString());
+  }
+
+  @Test
+  public void testUrnCriterionThatIsNegatedOrInOnlyOneBranchDoesNotAdmit() {
+    Criterion negated = buildCriterion("urn", Condition.EQUAL, "urn:li:dataset:x");
+    negated.setNegated(true);
+    Filter negatedFilter =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion().setAnd(new CriterionArray(negated))));
+    assertTrue(ESUtils.explicitlyNamedUrns(negatedFilter).isEmpty());
+
+    Filter mixed =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion("urn", Condition.EQUAL, "urn:li:dataset:x"))),
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "platform", Condition.EQUAL, "urn:li:dataPlatform:hive")))));
+    assertTrue(ESUtils.explicitlyNamedUrns(mixed).isEmpty());
+  }
+
+  @Test
+  public void testExplicitUrnAlsoBypassesHiddenStageFilterButNotSoftDelete() {
+    String hiddenStage = "urn:li:lifecycleStageType:draft";
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    String named =
+        ESUtils.applyDefaultSearchFilters(
+                opContext,
+                List.of("dataset"),
+                urnFilter("urn:li:dataset:x"),
+                QueryBuilders.boolQuery(),
+                Set.of(hiddenStage))
+            .toString();
+    String unnamed =
+        ESUtils.applyDefaultSearchFilters(
+                opContext, List.of("dataset"), null, QueryBuilders.boolQuery(), Set.of(hiddenStage))
+            .toString();
+
+    assertFalse(named.contains(hiddenStage), named);
+    assertTrue(unnamed.contains(hiddenStage), unnamed);
+    assertTrue(named.contains("removed"), named);
+  }
+
   @Test
   public void testToV3EntityFilter() {
     OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();

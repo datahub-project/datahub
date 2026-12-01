@@ -219,6 +219,13 @@ input SearchFlags {
   filterNonLatestVersions: Boolean
 
   """
+  Only used while filterNonLatestVersions is on. true (default): a version set shows only its live
+  entity (HEAD) and snapshots are hidden. false: the latest clause applies as before, so HEAD and
+  the latest snapshot are visible. Explicit URN filters bypass this.
+  """
+  useHeadInsteadOfLatestSnapshot: Boolean
+
+  """
   Include Elasticsearch scoring explanation in search results.
   Explanations appear in SearchResult.extraProperties with key '_explain'.
   Note: Adds computational overhead - use for debugging only.
