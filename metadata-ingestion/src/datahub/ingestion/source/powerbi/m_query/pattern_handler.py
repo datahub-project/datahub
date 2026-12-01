@@ -2375,12 +2375,16 @@ class OdbcLineage(AbstractLineage):
         platform_detail: Optional[PlatformDetail] = None,
     ) -> Lineage:
         if not query:
-            # query should never be None as it is checked before calling this function.
-            # however, we need to check just in case.
+            # Odbc.Query always routes here, so its SQL argument is None when it
+            # is a parameter or an expression get_db_detail_from_argument cannot
+            # resolve to a literal.
             self.reporter.warning(
-                title="ODBC Query is null",
-                message="No SQL to parse. Skipping Lineage creation.",
-                context=f"table-name={self.table.full_name}",
+                title="ODBC Query SQL not resolved",
+                message=(
+                    "The Odbc.Query SQL argument could not be resolved to a literal "
+                    "(for example a parameter or an expression); skipping lineage."
+                ),
+                context=f"table-name={self.table.full_name}, dsn={dsn}",
             )
             return Lineage.empty()
 

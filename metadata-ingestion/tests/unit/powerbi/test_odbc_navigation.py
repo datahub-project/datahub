@@ -754,6 +754,40 @@ def test_odbc_navigation_step_without_known_kind_warns_and_skips(
     ]
 
 
+@pytest.mark.parametrize(
+    "sql_argument",
+    [
+        pytest.param("SqlParam", id="parameter"),
+        pytest.param('"SELECT * FROM " & TableName', id="expression"),
+    ],
+)
+def test_odbc_query_unresolved_sql_warns_and_skips(sql_argument: str) -> None:
+    table = powerbi_data_classes.Table(
+        columns=[],
+        measures=[],
+        expression=(
+            'let\n    Source = Odbc.Query("driver={MySQL ODBC 9.2 Unicode Driver};'
+            f'dsn=testdb01", {sql_argument})\nin\n    Source'
+        ),
+        name="transactions",
+        full_name="bank.transactions",
+    )
+    reporter = PowerBiDashboardSourceReport()
+    ctx, config, platform_instance_resolver = get_default_instances({})
+
+    lineages = parser.get_upstream_tables(
+        table,
+        reporter,
+        ctx=ctx,
+        config=config,
+        platform_instance_resolver=platform_instance_resolver,
+    )
+
+    assert combine_upstreams_from_lineage(lineages) == []
+    assert [w.title for w in reporter.warnings] == ["ODBC Query SQL not resolved"]
+    assert "dsn=testdb01" in str(reporter.warnings[0].context)
+
+
 def test_odbc_braced_dsn_keys_still_match():
     """Recipes keyed "{My DSN}" for dsn={My DSN} matched before extract_dsn
     stripped the braces, and must keep getting their platform and levels."""
