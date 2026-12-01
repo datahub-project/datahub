@@ -1060,6 +1060,55 @@ def install_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
     raise RuntimeError("abctl install did not succeed")
 
 
+def _remove_persisted_data() -> None:
+    """Remove abctl's persisted data, which `abctl local uninstall --persisted`
+    cannot do on CI: the Postgres container owns pgdata, so the runner user gets
+    "permission denied" and the data stays. Every later `abctl local install` then
+    fails reading pgdata/PG_VERSION, so a retry after a failed install can never
+    succeed. Delete it from a root container instead, using the kind node image
+    the failed install already pulled. Without that image no cluster ever ran,
+    so there is no container-owned data to remove."""
+    data_dir = Path.home() / ".airbyte" / "abctl" / "data"
+    if not data_dir.exists():
+        return
+    try:
+        images = subprocess.run(
+            [
+                "docker",
+                "images",
+                "kindest/node",
+                "--format",
+                "{{.Repository}}:{{.Tag}}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.split()
+        if images:
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--entrypoint",
+                    "find",
+                    "-v",
+                    f"{data_dir}:/data",
+                    images[0],
+                    "/data",
+                    "-mindepth",
+                    "1",
+                    "-delete",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        shutil.rmtree(data_dir)
+    except (subprocess.SubprocessError, OSError) as e:
+        print(f"Could not remove abctl data at {data_dir}: {e}")
+
+
 def cleanup_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
     try:
         cleanup_result = subprocess.run(
@@ -1084,6 +1133,7 @@ def cleanup_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
 
     except (subprocess.TimeoutExpired, Exception):
         pass
+    _remove_persisted_data()
 
 
 def get_airbyte_credentials(abctl_path: Path, test_resources_dir: Path) -> None:
