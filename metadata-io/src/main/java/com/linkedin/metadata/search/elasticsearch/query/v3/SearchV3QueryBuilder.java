@@ -204,6 +204,7 @@ public class SearchV3QueryBuilder {
     boolean clausesMinimum = mergesClauses && SearchTemplateJson.setsMinimum(renderedClauses);
     QueryBuilder built;
     boolean emptiedShouldBody = false;
+    String parsedBody = null;
     if (renderedQuery == null || renderedQuery.isBlank()) {
       built = QueryBuilders.matchAllQuery();
     } else {
@@ -212,10 +213,8 @@ public class SearchV3QueryBuilder {
       String prunedQuery = SearchTemplateFieldPruner.pruneRendered(renderedQuery, removed);
       SearchTemplateJson.rejectForbidden(prunedQuery, "query");
       if (prunedQuery != null) {
-        built =
-            clausesMinimum
-                ? SearchTemplateJson.parseQueryAsWritten(prunedQuery)
-                : SearchTemplateJson.parseQuery(prunedQuery);
+        built = SearchTemplateJson.parseQuery(prunedQuery);
+        parsedBody = prunedQuery;
       } else {
         built = new MatchNoneQueryBuilder();
         emptiedShouldBody =
@@ -235,6 +234,11 @@ public class SearchV3QueryBuilder {
       // nothing. Beside structured-property clauses the body stays one should that never matches:
       // an empty bool there would match every document.
       composed = QueryBuilders.boolQuery();
+    } else if (clausesMinimum && !wrapped && parsedBody != null) {
+      // The clauses merge into the body itself, so their minimum counts its should clauses as the
+      // template wrote them. Beside structured-property clauses the body stays one should, parsed
+      // as every search parses it, so its own minimum counts what it always counted.
+      composed = SearchTemplateJson.parseQueryAsWritten(parsedBody);
     }
     built = composed;
     if (mergesClauses) {

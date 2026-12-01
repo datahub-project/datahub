@@ -652,6 +652,38 @@ public class SearchTemplateRenderTest {
   }
 
   /**
+   * Beside structured-property clauses the body stays one should of the wrapper, parsed as every
+   * search parses it, so its own percentage minimum counts both folded patterns of a wildcard, as
+   * it always did, and still requires one of them.
+   */
+  @Test
+  public void testABodyBesidePropertyClausesKeepsTheFoldEverySearchUses() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } } ],"
+                + " \"filter\": [ { \"term\": { \"removed\": false } } ],"
+                + " \"minimum_should_match\": \"50%\" } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:foldedBesideProperties", properties);
+    JsonNode wrapper =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedBesideProperties", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    JsonNode body = wrapper.get("should").get(0).get("bool");
+    assertNotNull(body, wrapper.toString());
+    assertEquals(body.get("should").size(), 2, wrapper.toString());
+    assertEquals(body.get("minimum_should_match").asText(), "50%", wrapper.toString());
+  }
+
+  /**
    * Beside structured-property clauses a clauses minimum replaces the wrapper's 1, and a write
    * accepts only 1 there. A minimum stored before that check that computes to none keeps the
    * wrapper requiring one of its should clauses, so the body and the property clauses do not turn
