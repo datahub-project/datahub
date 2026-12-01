@@ -22,6 +22,7 @@ from datahub.ingestion.source.unity.proxy_types import (
 from datahub.ingestion.source.unity.source import UnityCatalogSource
 from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
+    DatasetPropertiesClass,
     ERModelRelationshipCardinalityClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
@@ -649,6 +650,78 @@ measures:
     assert source.report.num_metric_view_entries_without_name == 1
     assert source.report.num_metric_view_duplicate_field_names == 1
     assert _report_titles(source).count("Metric view entries skipped") == 1
+
+
+def test_metric_view_properties_land_on_logical_datasets(
+    source: UnityCatalogSource,
+) -> None:
+    yaml_body = """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customers
+    source: c.s.customers
+    on: source.customer_id = customers.id
+    cardinality: many_to_one
+materialization:
+  schedule: every 6 hours
+  mode: relaxed
+dimensions:
+  - name: region
+    expr: customers.region
+    format:
+      type: number
+      decimal_places:
+        type: exact
+        places: 2
+  - name: order_date
+    expr: order_date
+    display_name: Order date
+measures:
+  - name: rolling_orders
+    expr: COUNT(1)
+    window:
+      - order: order_date
+        range: trailing 7 day
+        semiadditive: last
+"""
+    table, schema = _metric_view(yaml_body, columns=("order_date", "region"))
+    # Unity Catalog's own table properties stay off the logical datasets.
+    table.properties = {"metric_view.from.name": "c.s.orders"}
+    proxy = Mock()
+    proxy.tables.return_value = [table]
+    source.unity_catalog_api_proxy = proxy
+    workunits = list(source.process_tables(schema))
+
+    props = _aspects(workunits, DatasetPropertiesClass)
+    root = props[_dataset("source")]
+    customers = props[_dataset("customers")]
+    assert isinstance(root, DatasetPropertiesClass)
+    assert isinstance(customers, DatasetPropertiesClass)
+    root_props = root.customProperties
+    assert root_props["metric_view.spec_version"] == "1.1"
+    assert root_props["metric_view.materialization.mode"] == "relaxed"
+    assert root_props["metric_view.field.rolling_orders.window.range"] == (
+        "trailing 7 day"
+    )
+    assert root_props["metric_view.join.customers.cardinality"] == "many_to_one"
+    assert root_props["metric_view.field.order_date.display_name"] == "Order date"
+    assert "metric_view.field.region.format.type" not in root_props
+    assert "metric_view.from.name" not in root_props
+    assert customers.customProperties == {
+        "metric_view.field.region.format.type": "number",
+        "metric_view.field.region.format.decimal_places.type": "exact",
+        "metric_view.field.region.format.decimal_places.places": "2",
+    }
+
+
+def test_join_without_cardinality_has_no_cardinality_property(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(source, STAR_SCHEMA)
+    root = _aspects(workunits, DatasetPropertiesClass)[_dataset("source")]
+    assert isinstance(root, DatasetPropertiesClass)
+    assert not any(key.startswith("metric_view.join.") for key in root.customProperties)
 
 
 def test_semantic_model_setting_without_metric_views_warns() -> None:

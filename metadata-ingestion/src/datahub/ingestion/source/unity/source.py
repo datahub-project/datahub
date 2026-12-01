@@ -9,7 +9,6 @@ from typing import (
     Any,
     Callable,
     Dict,
-    FrozenSet,
     Iterable,
     List,
     Optional,
@@ -119,9 +118,8 @@ from datahub.ingestion.source.unity.metric_view_semantic_model import (
 )
 from datahub.ingestion.source.unity.metric_view_spec import (
     MetricViewSpec,
-    capped_display_name,
-    capped_synonyms,
     merge_column_metadata,
+    metric_view_custom_properties,
     parse_metric_view_spec,
 )
 from datahub.ingestion.source.unity.platform_resource_repository import (
@@ -242,23 +240,6 @@ def _strip_s3_partition_from_path(path: str) -> str:
     if not cleaned:
         return path
     return f"{scheme}://{'/'.join(cleaned)}"
-
-
-# Known format subkeys per type, from the agent-metadata spec
-_FORMAT_NUMERIC_SUBKEYS = frozenset(
-    {"decimal_places", "hide_group_separator", "abbreviation", "currency_code"}
-)
-_FORMAT_DATE_SUBKEYS = frozenset({"date_format", "leading_zeros"})
-_FORMAT_DATETIME_SUBKEYS = frozenset({"date_format", "time_format", "leading_zeros"})
-_FORMAT_DECIMAL_PLACES_SUBKEYS = frozenset({"type", "places"})
-_FORMAT_KNOWN_SUBKEYS: Dict[str, FrozenSet[str]] = {
-    "number": _FORMAT_NUMERIC_SUBKEYS,
-    "currency": _FORMAT_NUMERIC_SUBKEYS,
-    "percentage": frozenset({"decimal_places", "hide_group_separator"}),
-    "byte": frozenset({"decimal_places", "hide_group_separator"}),
-    "date": _FORMAT_DATE_SUBKEYS,
-    "date_time": _FORMAT_DATETIME_SUBKEYS,
-}
 
 
 # PyYAML's safe_load follows YAML 1.1, which coerces bareword keys/values
@@ -2220,9 +2201,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             and self.config.include_metric_views
             and metric_view_spec is not None
         ):
-            custom_properties.update(
-                self._build_metric_view_spec_custom_props(metric_view_spec)
-            )
+            custom_properties.update(metric_view_spec.custom_properties.flattened())
 
         created: Optional[TimeStampClass] = None
         if table.created_at:
@@ -2532,6 +2511,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
         parsed = parse_metric_view_spec(merge.spec)
         self._report_skipped_metric_view_entries(table, parsed)
+        parsed.custom_properties = metric_view_custom_properties(parsed, self.report)
         return parsed
 
     def _report_skipped_metric_view_entries(
@@ -3080,112 +3060,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 if isinstance(raw_desc, str) and raw_desc.strip():
                     desc_map[key_lower] = raw_desc
         return tag_map, desc_map
-
-    def _build_metric_view_spec_custom_props(
-        self, spec: MetricViewSpec
-    ) -> Dict[str, str]:
-        """Return dataset-level custom properties derived from the metric view YAML spec."""
-        props: Dict[str, str] = {}
-        if spec.filter is not None and spec.filter.strip():
-            props["metric_view.filter"] = spec.filter
-
-        version = spec.raw.get("version")
-        if version is not None:
-            props["metric_view.spec_version"] = str(version)
-
-        joins = spec.raw.get("joins")
-        if isinstance(joins, list) and joins:
-            props["metric_view.joins"] = json.dumps(
-                joins, separators=(",", ":"), default=str
-            )
-
-        mat = spec.raw.get("materialization")
-        if isinstance(mat, dict):
-            if isinstance(mat.get("schedule"), str):
-                props["metric_view.materialization.schedule"] = mat["schedule"]
-            if isinstance(mat.get("mode"), str):
-                props["metric_view.materialization.mode"] = mat["mode"]
-            mvs = mat.get("materialized_views")
-            if isinstance(mvs, list):
-                props["metric_view.materialization.materialized_views"] = json.dumps(
-                    mvs, separators=(",", ":"), default=str
-                )
-
-        props.update(self._build_metric_view_field_custom_props(spec))
-        return props
-
-    def _build_metric_view_field_custom_props(
-        self, spec: MetricViewSpec
-    ) -> Dict[str, str]:
-        """Flatten per-field agent metadata (display_name, synonyms, format, window) into custom properties keyed by metric_view.field.<name>.*."""
-        props: Dict[str, str] = {}
-        for entries in (spec.dimensions, spec.measures):
-            for entry in entries:
-                # Lowercase keeps prop keys consistent with tag/description keys (case-insensitive lookup).
-                prefix = f"metric_view.field.{entry['name'].lower()}"
-                self._add_display_name_prop(entry, prefix, props)
-                self._add_synonyms_props(entry, prefix, props)
-                self._add_format_props(entry, prefix, props)
-                if entries is spec.measures:
-                    self._add_window_props(entry, prefix, props)
-        return props
-
-    def _add_display_name_prop(
-        self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
-    ) -> None:
-        display_name = capped_display_name(entry.get("display_name"), self.report)
-        if display_name is not None:
-            props[f"{prefix}.display_name"] = display_name
-
-    def _add_synonyms_props(
-        self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
-    ) -> None:
-        cleaned = capped_synonyms(entry.get("synonyms"), self.report)
-        if cleaned:
-            props[f"{prefix}.synonyms"] = ",".join(cleaned)
-
-    def _add_format_props(
-        self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
-    ) -> None:
-        fmt = entry.get("format")
-        if not isinstance(fmt, dict):
-            return
-        fmt_type = fmt.get("type")
-        if not isinstance(fmt_type, str):
-            return
-        props[f"{prefix}.format.type"] = fmt_type
-        known = _FORMAT_KNOWN_SUBKEYS.get(fmt_type.lower(), frozenset())
-        for subkey, val in fmt.items():
-            if subkey == "type":
-                continue
-            if subkey not in known:
-                self.report.num_metric_view_format_unknown_subkeys += 1
-                continue
-            if subkey == "decimal_places" and isinstance(val, dict):
-                for dp_key, dp_val in val.items():
-                    if dp_key in _FORMAT_DECIMAL_PLACES_SUBKEYS:
-                        props[f"{prefix}.format.decimal_places.{dp_key}"] = str(dp_val)
-                    else:
-                        self.report.num_metric_view_format_unknown_subkeys += 1
-            else:
-                props[f"{prefix}.format.{subkey}"] = str(val)
-
-    def _add_window_props(
-        self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
-    ) -> None:
-        window = entry.get("window")
-        if not isinstance(window, list) or not window:
-            return
-        if len(window) == 1 and isinstance(window[0], dict):
-            w = window[0]
-            for wk in ("order", "range", "semiadditive"):
-                wv = w.get(wk)
-                if wv is not None:
-                    props[f"{prefix}.window.{wk}"] = str(wv)
-        else:
-            props[f"{prefix}.window"] = json.dumps(
-                window, separators=(",", ":"), default=str
-            )
 
     @staticmethod
     def _create_schema_field(

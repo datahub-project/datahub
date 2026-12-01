@@ -286,6 +286,9 @@ class UnityMetricViewSemanticModelMapper:
         model_browse_path = context.parent_browse_path + [
             BrowsePathEntryClass(id=view_ref.table, urn=model_urn)
         ]
+        custom_properties = self._dataset_custom_properties(
+            spec, logical_tables, dimension_names={d["name"] for d in dimensions}
+        )
         datasets = [
             self._logical_dataset(
                 lt,
@@ -293,8 +296,9 @@ class UnityMetricViewSemanticModelMapper:
                 model_urn=model_urn,
                 context=context,
                 browse_path=model_browse_path,
+                custom_properties=custom_properties[key],
             )
-            for lt in logical_tables.values()
+            for key, lt in logical_tables.items()
         ]
 
         metrics = self._metrics(
@@ -400,6 +404,31 @@ class UnityMetricViewSemanticModelMapper:
             )
         return tables
 
+    @staticmethod
+    def _dataset_custom_properties(
+        spec: MetricViewSpec,
+        logical_tables: Dict[str, _LogicalTable],
+        *,
+        dimension_names: Set[str],
+    ) -> Dict[str, Dict[str, str]]:
+        """`metric_view.*` properties per logical table key.
+
+        A semantic model has no custom properties, so the view-level ones and
+        the measures' (measures are computed at the `source` grain) go on the
+        `source` dataset, and each dimension's on the dataset holding it.
+        """
+        per_field = spec.custom_properties.per_field
+        props: Dict[str, Dict[str, str]] = {key: {} for key in logical_tables}
+        root = props[_SOURCE_KEY]
+        root.update(spec.custom_properties.spec_level)
+        for entry in spec.measures:
+            root.update(per_field.get(entry["name"].lower(), {}))
+        for key, lt in logical_tables.items():
+            for field_path in lt.fields:
+                if field_path in dimension_names:
+                    props[key].update(per_field.get(field_path.lower(), {}))
+        return props
+
     def _attach_lineage_fallback(
         self,
         logical_tables: Dict[str, _LogicalTable],
@@ -471,7 +500,7 @@ class UnityMetricViewSemanticModelMapper:
                 else None
             ),
             is_time_dimension=native_type.lower().startswith(_TIME_TYPE_PREFIXES),
-            ai_context=_ai_context(entry, self.report),
+            ai_context=_ai_context(entry),
         )
         if expr_str:
             target.field_exprs[name] = expr_str
@@ -675,6 +704,7 @@ class UnityMetricViewSemanticModelMapper:
         model_urn: str,
         context: MetricViewEntityContext,
         browse_path: List[BrowsePathEntryClass],
+        custom_properties: Dict[str, str],
     ) -> SemanticModelDataset:
         upstream_refs = (
             [logical_table.ref]
@@ -701,7 +731,7 @@ class UnityMetricViewSemanticModelMapper:
             else None
         )
         name = self._logical_dataset_name(view_ref, logical_table.alias)
-        return SemanticModelDataset(
+        dataset = SemanticModelDataset(
             platform=PLATFORM,
             name=name,
             semantic_model=model_urn,
@@ -718,6 +748,10 @@ class UnityMetricViewSemanticModelMapper:
                 BrowsePathsV2Class(path=browse_path),
             ],
         )
+        # SemanticModelDataset does not take custom properties in its constructor.
+        if custom_properties:
+            dataset.set_custom_properties(custom_properties)
+        return dataset
 
     def _metrics(
         self,
@@ -759,7 +793,8 @@ class UnityMetricViewSemanticModelMapper:
                 if not upstream_keys and not measure_refs:
                     upstream_keys = {_SOURCE_KEY}
 
-            display_name = capped_display_name(entry.get("display_name"), self.report)
+            # The source counted truncations when it built the view's properties.
+            display_name = capped_display_name(entry.get("display_name"), None)
             metrics[key] = Metric(
                 platform=PLATFORM,
                 path=metric_path,
@@ -781,7 +816,7 @@ class UnityMetricViewSemanticModelMapper:
                     else None
                 ),
                 upstream_datasets=sorted(dataset_urns[k] for k in upstream_keys),
-                ai_context=_ai_context(entry, self.report),
+                ai_context=_ai_context(entry),
                 owners=context.owners,
                 domain=context.domain_urn,
                 extra_aspects=[BrowsePathsV2Class(path=browse_path)],
@@ -832,10 +867,8 @@ def _entry_description(entry: Dict[str, Any]) -> Optional[str]:
     return raw if isinstance(raw, str) and raw.strip() else None
 
 
-def _ai_context(
-    entry: Dict[str, Any], report: UnityCatalogReport
-) -> Optional[AiContextInput]:
-    cleaned = [s.strip() for s in capped_synonyms(entry.get("synonyms"), report)]
+def _ai_context(entry: Dict[str, Any]) -> Optional[AiContextInput]:
+    cleaned = [s.strip() for s in capped_synonyms(entry.get("synonyms"), None)]
     return AiContextInput(synonyms=cleaned) if cleaned else None
 
 

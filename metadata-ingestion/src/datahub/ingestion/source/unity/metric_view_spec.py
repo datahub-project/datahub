@@ -1,7 +1,7 @@
 import copy
 import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from datahub.ingestion.source.unity.proxy_types import Table
 from datahub.ingestion.source.unity.report import UnityCatalogReport
@@ -31,6 +31,26 @@ _COLUMN_WINDOW = "metric_view.window"
 _TABLE_FILTER_PROPERTY = "metric_view.where"
 _FORMAT_TYPE = "type"
 
+FIELD_PROPERTY_PREFIX = "metric_view.field."
+JOIN_PROPERTY_PREFIX = "metric_view.join."
+_JOIN_RELY = "rely"
+
+# Known format subkeys per type, from the agent-metadata spec
+_FORMAT_NUMERIC_SUBKEYS = frozenset(
+    {"decimal_places", "hide_group_separator", "abbreviation", "currency_code"}
+)
+_FORMAT_DATE_SUBKEYS = frozenset({"date_format", "leading_zeros"})
+_FORMAT_DATETIME_SUBKEYS = frozenset({"date_format", "time_format", "leading_zeros"})
+_FORMAT_DECIMAL_PLACES_SUBKEYS = frozenset({"type", "places"})
+_FORMAT_KNOWN_SUBKEYS: Dict[str, FrozenSet[str]] = {
+    "number": _FORMAT_NUMERIC_SUBKEYS,
+    "currency": _FORMAT_NUMERIC_SUBKEYS,
+    "percentage": frozenset({"decimal_places", "hide_group_separator"}),
+    "byte": frozenset({"decimal_places", "hide_group_separator"}),
+    "date": _FORMAT_DATE_SUBKEYS,
+    "date_time": _FORMAT_DATETIME_SUBKEYS,
+}
+
 
 @dataclass(frozen=True)
 class MetricViewJoin:
@@ -42,6 +62,22 @@ class MetricViewJoin:
     using: Optional[List[str]]
     cardinality: Optional[str]
     raw: Dict[str, Any]
+
+
+@dataclass
+class MetricViewCustomProperties:
+    """`metric_view.*` custom properties read from a metric view's YAML."""
+
+    # Filter, version, joins and materialization.
+    spec_level: Dict[str, str] = field(default_factory=dict)
+    # Lowercase field name -> its display_name, synonyms, format and window keys.
+    per_field: Dict[str, Dict[str, str]] = field(default_factory=dict)
+
+    def flattened(self) -> Dict[str, str]:
+        props = dict(self.spec_level)
+        for field_props in self.per_field.values():
+            props.update(field_props)
+        return props
 
 
 @dataclass
@@ -61,6 +97,11 @@ class MetricViewSpec:
     duplicate_field_names: List[str] = field(default_factory=list)
     # Dimension and measure entries with no usable name, non-mappings included.
     unnamed_entries: int = 0
+    # Set once per view by the source, so both emission paths share one set and
+    # its report counters are bumped once.
+    custom_properties: MetricViewCustomProperties = field(
+        default_factory=MetricViewCustomProperties
+    )
 
 
 def parse_metric_view_spec(raw: Dict[str, Any]) -> MetricViewSpec:
@@ -280,26 +321,137 @@ def _normalize_format(fmt: object) -> Optional[Dict[str, Any]]:
     return None
 
 
-def capped_display_name(raw: object, report: UnityCatalogReport) -> Optional[str]:
+def capped_display_name(
+    raw: object, report: Optional[UnityCatalogReport]
+) -> Optional[str]:
     if not isinstance(raw, str) or not raw.strip():
         return None
-    if len(raw) > DISPLAY_NAME_MAX_LEN:
+    if len(raw) > DISPLAY_NAME_MAX_LEN and report is not None:
         report.num_metric_view_display_name_truncated += 1
     return raw[:DISPLAY_NAME_MAX_LEN]
 
 
-def capped_synonyms(raw: object, report: UnityCatalogReport) -> List[str]:
+def capped_synonyms(raw: object, report: Optional[UnityCatalogReport]) -> List[str]:
+    """Synonyms within the caps. Pass no report where the view is already counted."""
     if not isinstance(raw, list):
         return []
     cleaned: List[str] = []
     for synonym in raw:
         if not isinstance(synonym, str) or not synonym.strip():
-            report.num_metric_view_synonyms_dropped_invalid += 1
+            if report is not None:
+                report.num_metric_view_synonyms_dropped_invalid += 1
             continue
-        if len(synonym) > SYNONYM_MAX_LEN:
+        if len(synonym) > SYNONYM_MAX_LEN and report is not None:
             report.num_metric_view_synonyms_truncated += 1
         cleaned.append(synonym[:SYNONYM_MAX_LEN])
     if len(cleaned) > SYNONYMS_MAX_COUNT:
-        report.num_metric_view_synonyms_overflow += 1
+        if report is not None:
+            report.num_metric_view_synonyms_overflow += 1
         cleaned = cleaned[:SYNONYMS_MAX_COUNT]
     return cleaned
+
+
+def metric_view_custom_properties(
+    spec: MetricViewSpec, report: UnityCatalogReport
+) -> MetricViewCustomProperties:
+    props = MetricViewCustomProperties()
+    spec_level = props.spec_level
+    if spec.filter is not None and spec.filter.strip():
+        spec_level["metric_view.filter"] = spec.filter
+
+    version = spec.raw.get("version")
+    if version is not None:
+        spec_level["metric_view.spec_version"] = str(version)
+
+    joins = spec.raw.get(_JOINS_KEY)
+    if isinstance(joins, list) and joins:
+        spec_level["metric_view.joins"] = json.dumps(
+            joins, separators=(",", ":"), default=str
+        )
+    for join in spec.joins:
+        prefix = f"{JOIN_PROPERTY_PREFIX}{join.key}"
+        if join.cardinality is not None:
+            spec_level[f"{prefix}.cardinality"] = join.cardinality
+        rely = join.raw.get(_JOIN_RELY)
+        if isinstance(rely, dict):
+            for key, value in rely.items():
+                spec_level[f"{prefix}.{_JOIN_RELY}.{key}"] = str(value).lower()
+
+    mat = spec.raw.get("materialization")
+    if isinstance(mat, dict):
+        if isinstance(mat.get("schedule"), str):
+            spec_level["metric_view.materialization.schedule"] = mat["schedule"]
+        if isinstance(mat.get("mode"), str):
+            spec_level["metric_view.materialization.mode"] = mat["mode"]
+        mvs = mat.get("materialized_views")
+        if isinstance(mvs, list):
+            spec_level["metric_view.materialization.materialized_views"] = json.dumps(
+                mvs, separators=(",", ":"), default=str
+            )
+
+    for entries in (spec.dimensions, spec.measures):
+        for entry in entries:
+            # Lowercase keeps keys consistent with the case-insensitive field lookup.
+            key = entry[_NAME_KEY].lower()
+            prefix = f"{FIELD_PROPERTY_PREFIX}{key}"
+            field_props = props.per_field.setdefault(key, {})
+            display_name = capped_display_name(entry.get("display_name"), report)
+            if display_name is not None:
+                field_props[f"{prefix}.display_name"] = display_name
+            synonyms = capped_synonyms(entry.get("synonyms"), report)
+            if synonyms:
+                field_props[f"{prefix}.synonyms"] = ",".join(synonyms)
+            _add_format_props(entry, prefix, field_props, report)
+            if entries is spec.measures:
+                _add_window_props(entry, prefix, field_props)
+            if not field_props:
+                del props.per_field[key]
+    return props
+
+
+def _add_format_props(
+    entry: Dict[str, Any],
+    prefix: str,
+    props: Dict[str, str],
+    report: UnityCatalogReport,
+) -> None:
+    fmt = entry.get("format")
+    if not isinstance(fmt, dict):
+        return
+    fmt_type = fmt.get(_FORMAT_TYPE)
+    if not isinstance(fmt_type, str):
+        return
+    props[f"{prefix}.format.type"] = fmt_type
+    known = _FORMAT_KNOWN_SUBKEYS.get(fmt_type.lower(), frozenset())
+    for subkey, val in fmt.items():
+        if subkey == _FORMAT_TYPE:
+            continue
+        if subkey not in known:
+            report.num_metric_view_format_unknown_subkeys += 1
+            continue
+        if subkey == "decimal_places" and isinstance(val, dict):
+            for dp_key, dp_val in val.items():
+                if dp_key in _FORMAT_DECIMAL_PLACES_SUBKEYS:
+                    props[f"{prefix}.format.decimal_places.{dp_key}"] = str(dp_val)
+                else:
+                    report.num_metric_view_format_unknown_subkeys += 1
+        else:
+            props[f"{prefix}.format.{subkey}"] = str(val)
+
+
+def _add_window_props(
+    entry: Dict[str, Any], prefix: str, props: Dict[str, str]
+) -> None:
+    window = entry.get("window")
+    if not isinstance(window, list) or not window:
+        return
+    if len(window) == 1 and isinstance(window[0], dict):
+        w = window[0]
+        for wk in ("order", "range", "semiadditive"):
+            wv = w.get(wk)
+            if wv is not None:
+                props[f"{prefix}.window.{wk}"] = str(wv)
+    else:
+        props[f"{prefix}.window"] = json.dumps(
+            window, separators=(",", ":"), default=str
+        )
