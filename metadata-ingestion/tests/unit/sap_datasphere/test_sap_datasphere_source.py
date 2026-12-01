@@ -458,8 +458,8 @@ def test_client_does_not_fetch_token_in_init():
     ],
 )
 def test_dataset_picks_up_custom_props_from_edmx(
-    requests_mock, edmx_label: str, expected_description: Optional[str]
-):
+    requests_mock: rm.Mocker, edmx_label: str, expected_description: Optional[str]
+) -> None:
     edmx_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <edmx:Edmx xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx"
             xmlns="http://docs.oasis-open.org/odata/ns/edm" Version="4.0">
