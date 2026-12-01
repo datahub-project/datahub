@@ -63,23 +63,7 @@ public class BulkListenerFailureHandlingTest {
     IndexRequest indexRequest = new IndexRequest("idx").id("1").source(Collections.emptyMap());
     BulkRequest bulkRequest = new BulkRequest().add(indexRequest);
 
-    BulkItemResponse.Failure failure = mock(BulkItemResponse.Failure.class);
-    when(failure.getStatus()).thenReturn(RestStatus.CONFLICT);
-    when(failure.getMessage()).thenReturn("version_conflict_engine_exception");
-
-    BulkItemResponse item = mock(BulkItemResponse.class);
-    when(item.isFailed()).thenReturn(true);
-    when(item.getFailure()).thenReturn(failure);
-    when(item.getFailureMessage()).thenReturn("version_conflict_engine_exception");
-    when(item.getOpType()).thenReturn(DocWriteRequest.OpType.INDEX);
-    when(item.status()).thenReturn(RestStatus.CONFLICT);
-
-    BulkResponse response = mock(BulkResponse.class);
-    when(response.hasFailures()).thenReturn(true);
-    when(response.getItems()).thenReturn(new BulkItemResponse[] {item});
-    when(response.getIngestTookInMillis()).thenReturn(BulkResponse.NO_INGEST_TOOK);
-    when(response.getTook()).thenReturn(org.opensearch.common.unit.TimeValue.timeValueMillis(1));
-    when(response.buildFailureMessage()).thenReturn("conflict");
+    BulkResponse response = conflictResponse(DocWriteRequest.OpType.INDEX);
 
     listener.afterBulk(1L, bulkRequest, response);
 
@@ -107,23 +91,7 @@ public class BulkListenerFailureHandlingTest {
     IndexRequest indexRequest = new IndexRequest("idx").id("1").source(Collections.emptyMap());
     BulkRequest bulkRequest = new BulkRequest().add(indexRequest);
 
-    BulkItemResponse.Failure failure = mock(BulkItemResponse.Failure.class);
-    when(failure.getStatus()).thenReturn(RestStatus.CONFLICT);
-    when(failure.getMessage()).thenReturn("version_conflict_engine_exception");
-
-    BulkItemResponse item = mock(BulkItemResponse.class);
-    when(item.isFailed()).thenReturn(true);
-    when(item.getFailure()).thenReturn(failure);
-    when(item.getFailureMessage()).thenReturn("version_conflict_engine_exception");
-    when(item.getOpType()).thenReturn(DocWriteRequest.OpType.INDEX);
-    when(item.status()).thenReturn(RestStatus.CONFLICT);
-
-    BulkResponse response = mock(BulkResponse.class);
-    when(response.hasFailures()).thenReturn(true);
-    when(response.getItems()).thenReturn(new BulkItemResponse[] {item});
-    when(response.getIngestTookInMillis()).thenReturn(BulkResponse.NO_INGEST_TOOK);
-    when(response.getTook()).thenReturn(org.opensearch.common.unit.TimeValue.timeValueMillis(1));
-    when(response.buildFailureMessage()).thenReturn("conflict");
+    BulkResponse response = conflictResponse(DocWriteRequest.OpType.INDEX);
 
     listener.afterBulk(1L, bulkRequest, response);
     assertEquals(tracker.getPendingItems(), 0);
@@ -145,23 +113,7 @@ public class BulkListenerFailureHandlingTest {
     IndexRequest indexRequest = new IndexRequest("idx").id("1").source(Collections.emptyMap());
     BulkRequest bulkRequest = new BulkRequest().add(indexRequest);
 
-    BulkItemResponse.Failure failure = mock(BulkItemResponse.Failure.class);
-    when(failure.getStatus()).thenReturn(RestStatus.CONFLICT);
-    when(failure.getMessage()).thenReturn("version_conflict_engine_exception");
-
-    BulkItemResponse item = mock(BulkItemResponse.class);
-    when(item.isFailed()).thenReturn(true);
-    when(item.getFailure()).thenReturn(failure);
-    when(item.getFailureMessage()).thenReturn("version_conflict_engine_exception");
-    when(item.getOpType()).thenReturn(DocWriteRequest.OpType.INDEX);
-    when(item.status()).thenReturn(RestStatus.CONFLICT);
-
-    BulkResponse response = mock(BulkResponse.class);
-    when(response.hasFailures()).thenReturn(true);
-    when(response.getItems()).thenReturn(new BulkItemResponse[] {item});
-    when(response.getIngestTookInMillis()).thenReturn(BulkResponse.NO_INGEST_TOOK);
-    when(response.getTook()).thenReturn(org.opensearch.common.unit.TimeValue.timeValueMillis(1));
-    when(response.buildFailureMessage()).thenReturn("conflict");
+    BulkResponse response = conflictResponse(DocWriteRequest.OpType.INDEX);
 
     listener.afterBulk(1L, bulkRequest, response);
     assertEquals(tracker.getPendingItems(), 0);
@@ -184,23 +136,7 @@ public class BulkListenerFailureHandlingTest {
             .opType(DocWriteRequest.OpType.CREATE);
     BulkRequest bulkRequest = new BulkRequest().add(createRequest);
 
-    BulkItemResponse.Failure failure = mock(BulkItemResponse.Failure.class);
-    when(failure.getStatus()).thenReturn(RestStatus.CONFLICT);
-    when(failure.getMessage()).thenReturn("version_conflict_engine_exception");
-
-    BulkItemResponse item = mock(BulkItemResponse.class);
-    when(item.isFailed()).thenReturn(true);
-    when(item.getFailure()).thenReturn(failure);
-    when(item.getFailureMessage()).thenReturn("version_conflict_engine_exception");
-    when(item.getOpType()).thenReturn(DocWriteRequest.OpType.CREATE);
-    when(item.status()).thenReturn(RestStatus.CONFLICT);
-
-    BulkResponse response = mock(BulkResponse.class);
-    when(response.hasFailures()).thenReturn(true);
-    when(response.getItems()).thenReturn(new BulkItemResponse[] {item});
-    when(response.getIngestTookInMillis()).thenReturn(BulkResponse.NO_INGEST_TOOK);
-    when(response.getTook()).thenReturn(org.opensearch.common.unit.TimeValue.timeValueMillis(1));
-    when(response.buildFailureMessage()).thenReturn("conflict");
+    BulkResponse response = conflictResponse(DocWriteRequest.OpType.CREATE);
 
     listener.afterBulk(1L, bulkRequest, response);
     verify(requeue, never()).accept(any());
@@ -220,23 +156,12 @@ public class BulkListenerFailureHandlingTest {
     IndexRequest indexRequest = new IndexRequest("idx").id("1").source(Collections.emptyMap());
     BulkRequest bulkRequest = new BulkRequest().add(indexRequest);
 
-    BulkItemResponse.Failure failure = mock(BulkItemResponse.Failure.class);
-    when(failure.getStatus()).thenReturn(RestStatus.BAD_REQUEST);
-    when(failure.getMessage()).thenReturn("mapper_parsing_exception");
-
-    BulkItemResponse item = mock(BulkItemResponse.class);
-    when(item.isFailed()).thenReturn(true);
-    when(item.getFailure()).thenReturn(failure);
-    when(item.getFailureMessage()).thenReturn("mapper_parsing_exception");
-    when(item.getOpType()).thenReturn(DocWriteRequest.OpType.INDEX);
-    when(item.status()).thenReturn(RestStatus.BAD_REQUEST);
-
-    BulkResponse response = mock(BulkResponse.class);
-    when(response.hasFailures()).thenReturn(true);
-    when(response.getItems()).thenReturn(new BulkItemResponse[] {item});
-    when(response.getIngestTookInMillis()).thenReturn(BulkResponse.NO_INGEST_TOOK);
-    when(response.getTook()).thenReturn(org.opensearch.common.unit.TimeValue.timeValueMillis(1));
-    when(response.buildFailureMessage()).thenReturn("mapper");
+    BulkResponse response =
+        failureResponse(
+            DocWriteRequest.OpType.INDEX,
+            RestStatus.BAD_REQUEST,
+            "mapper_parsing_exception",
+            "mapper");
 
     listener.afterBulk(1L, bulkRequest, response);
     verify(requeue, never()).accept(any());
@@ -267,6 +192,33 @@ public class BulkListenerFailureHandlingTest {
     assertEquals(V3BulkWriteAccounting.snapshot().staleVersionRejected(), 1);
     verify(metricUtils)
         .increment(BulkListener.class, V3BulkWriteAccounting.STALE_VERSION_REJECTED_METRIC, 1d);
+  }
+
+  private static BulkResponse conflictResponse(DocWriteRequest.OpType opType) {
+    return failureResponse(
+        opType, RestStatus.CONFLICT, "version_conflict_engine_exception", "conflict");
+  }
+
+  private static BulkResponse failureResponse(
+      DocWriteRequest.OpType opType, RestStatus status, String message, String summary) {
+    BulkItemResponse.Failure failure = mock(BulkItemResponse.Failure.class);
+    when(failure.getStatus()).thenReturn(status);
+    when(failure.getMessage()).thenReturn(message);
+
+    BulkItemResponse item = mock(BulkItemResponse.class);
+    when(item.isFailed()).thenReturn(true);
+    when(item.getFailure()).thenReturn(failure);
+    when(item.getFailureMessage()).thenReturn(message);
+    when(item.getOpType()).thenReturn(opType);
+    when(item.status()).thenReturn(status);
+
+    BulkResponse response = mock(BulkResponse.class);
+    when(response.hasFailures()).thenReturn(true);
+    when(response.getItems()).thenReturn(new BulkItemResponse[] {item});
+    when(response.getIngestTookInMillis()).thenReturn(BulkResponse.NO_INGEST_TOOK);
+    when(response.getTook()).thenReturn(org.opensearch.common.unit.TimeValue.timeValueMillis(1));
+    when(response.buildFailureMessage()).thenReturn(summary);
+    return response;
   }
 
   private static BulkResponse v3ConflictResponse() {
