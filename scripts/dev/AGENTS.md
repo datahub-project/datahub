@@ -58,7 +58,7 @@ without changing the machine default. Select the default instance for this shell
 with `eval "$(scripts/dev/datahub-dev.sh shell-env)"`. Stop retains the profiles.
 See [README.md](README.md) for details and offline tests.
 
-**CI:** `.github/workflows/docker-free-e2e.yml` runs the pytest smoke suite on this stack (label `docker-free:pytests` on a PR). See [`smoke-test/README.md`](../../smoke-test/README.md#the-docker-free-pytest-lane-in-ci).
+**CI:** `.github/workflows/docker-free-e2e.yml` runs the pytest smoke suite on this stack, called by `e2e-tests.yml` on pushes to `master` and on PRs with the `docker-free:pytests` label. See [`smoke-test/README.md`](../../smoke-test/README.md#the-docker-free-pytest-lane-in-ci).
 
 ## Remote Runners
 
