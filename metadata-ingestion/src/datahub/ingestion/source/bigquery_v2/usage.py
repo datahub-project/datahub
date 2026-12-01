@@ -818,10 +818,11 @@ class BigQueryUsageExtractor:
 
         if event is None:
             logger.warning(
+                f"{getattr(entry, 'log_name', None)}-{getattr(entry, 'insert_id', None)} "
                 f"Unable to parse {type(entry)} missing read {missing_read_entry}, "
                 f"missing query {missing_query_entry} missing v2 {missing_query_entry_v2}"
             )
-            # The entry holds the query text and the user; keep it out of the run log.
+            # The entry holds the query text and the user, so only DEBUG gets it.
             logger.debug(f"Unparsed log entry: {entry}")
             return None
 

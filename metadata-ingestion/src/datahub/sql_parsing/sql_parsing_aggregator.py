@@ -169,8 +169,7 @@ class ObservedQuery:
     extra_info: Optional[dict] = None
     # Emitted as queryProperties.customProperties on the Query entity.
     custom_properties: Optional[Dict[str, str]] = None
-    # The platform's own id for the query (e.g. a BigQuery job id), so that a parse
-    # failure in the report can be looked up on the platform.
+    # The platform's own query id (e.g. a BigQuery job id), to find a failed query there.
     source_query_id: Optional[str] = None
 
 

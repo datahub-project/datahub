@@ -488,12 +488,14 @@ class TestFailureWarningsHoldNoEventData:
         entry = v1_query_entry(query=self.SECRET_QUERY)
         job_event = entry.payload["serviceData"]["jobCompletedEvent"]
         job_event["renamed_job"] = job_event.pop("job")
+        entry.insert_id = "insert-1"  # type: ignore[attr-defined]
 
         with caplog.at_level(logging.WARNING):
             assert extractor._parse_bigquery_log_entry(entry) is None
 
         warnings = " ".join(r.getMessage() for r in caplog.records)
         assert "Unable to parse" in warnings
+        assert "insert-1" in warnings
         assert "secret_literal" not in warnings
         assert ACTOR not in warnings
 

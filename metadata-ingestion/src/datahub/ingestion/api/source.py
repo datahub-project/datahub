@@ -167,8 +167,8 @@ class StructuredLogs(Report):
                     exc_info=exc,
                 )
 
-            # Add the simple exception details to the context, capped like the context.
-            # The cap limits size only: the message can still quote source data.
+            # Add the simple exception details to the context.
+            # Capped like the context; that limits size, not what the message quotes.
             exc_str = str(exc)
             if len(exc_str) > _MAX_CONTEXT_STRING_LENGTH:
                 exc_str = f"{exc_str[:_MAX_CONTEXT_STRING_LENGTH]} ..."
