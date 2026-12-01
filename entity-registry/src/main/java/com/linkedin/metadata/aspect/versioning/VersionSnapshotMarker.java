@@ -1,0 +1,122 @@
+package com.linkedin.metadata.aspect.versioning;
+
+import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.StringMap;
+import com.linkedin.mxe.SystemMetadata;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+/**
+ * Server-set marker that identifies a write as part of a version snapshot.
+ *
+ * <p>The marker is a system metadata property whose value is the snapshot's own URN. Matching on
+ * the URN, not just on the key being present, matters: versioning side effects copy the triggering
+ * item's system metadata onto the items they generate (e.g. the {@code isLatest} patch on the live
+ * entity), and those items must not be treated as snapshot writes.
+ */
+public final class VersionSnapshotMarker {
+
+  public static final String SYSTEM_METADATA_KEY = "versionSnapshot";
+
+  /**
+   * System metadata property on the KEY row of a snapshot (and of a column copy) holding the URN of
+   * its HEAD (for a column copy, HEAD's column URN). Written once, by the snapshot create batch.
+   */
+  public static final String HEAD_KEY = "versionSnapshotHead";
+
+  private VersionSnapshotMarker() {}
+
+  /** True when this write was made by createVersionSnapshot for {@code urn} itself. */
+  public static boolean isSnapshotWrite(@Nonnull Urn urn, @Nullable SystemMetadata systemMetadata) {
+    if (systemMetadata == null || !systemMetadata.hasProperties()) {
+      return false;
+    }
+    return urn.toString().equals(systemMetadata.getProperties().get(SYSTEM_METADATA_KEY));
+  }
+
+  /** True when the system metadata carries a snapshot marker for any URN. */
+  public static boolean hasMarker(@Nullable SystemMetadata systemMetadata) {
+    return systemMetadata != null
+        && systemMetadata.hasProperties()
+        && systemMetadata.getProperties().containsKey(SYSTEM_METADATA_KEY);
+  }
+
+  /** Returns {@code systemMetadata} with the marker for {@code snapshotUrn} set, in place. */
+  @Nonnull
+  public static SystemMetadata mark(
+      @Nonnull SystemMetadata systemMetadata, @Nonnull Urn snapshotUrn) {
+    StringMap properties =
+        systemMetadata.hasProperties()
+            ? new StringMap(systemMetadata.getProperties())
+            : new StringMap();
+    properties.put(SYSTEM_METADATA_KEY, snapshotUrn.toString());
+    systemMetadata.setProperties(properties);
+    return systemMetadata;
+  }
+
+  /**
+   * True when an MCL / write event concerns a snapshot row: the marker is on the new system
+   * metadata or on the previous one (a delete event carries the marker only on the previous side).
+   * Either argument may be null.
+   */
+  public static boolean isSnapshotEvent(
+      @Nullable SystemMetadata systemMetadata, @Nullable SystemMetadata previousSystemMetadata) {
+    return hasMarker(systemMetadata) || hasMarker(previousSystemMetadata);
+  }
+
+  /** The HEAD URN recorded on a key row's system metadata, or null when absent / unparseable. */
+  @Nullable
+  public static Urn headOf(@Nullable SystemMetadata systemMetadata) {
+    if (systemMetadata == null || !systemMetadata.hasProperties()) {
+      return null;
+    }
+    String head = systemMetadata.getProperties().get(HEAD_KEY);
+    if (head == null) {
+      return null;
+    }
+    try {
+      return Urn.createFromString(head);
+    } catch (java.net.URISyntaxException e) {
+      return null;
+    }
+  }
+
+  /**
+   * Copies the marker (and the HEAD pointer, when present) from a snapshot's key-row system
+   * metadata onto {@code target}, in place, and returns {@code target}. No-op when {@code keyRow}
+   * carries no marker. Used to carry the marker onto rows written later (e.g. system-update
+   * rewrites) from the KEY row, never from the same aspect's previous row.
+   */
+  @Nonnull
+  public static SystemMetadata copyFrom(
+      @Nullable SystemMetadata keyRow, @Nonnull SystemMetadata target) {
+    if (!hasMarker(keyRow)) {
+      return target;
+    }
+    StringMap properties =
+        target.hasProperties() ? new StringMap(target.getProperties()) : new StringMap();
+    properties.put(SYSTEM_METADATA_KEY, keyRow.getProperties().get(SYSTEM_METADATA_KEY));
+    String head = keyRow.getProperties().get(HEAD_KEY);
+    if (head != null) {
+      properties.put(HEAD_KEY, head);
+    }
+    target.setProperties(properties);
+    return target;
+  }
+
+  /**
+   * Removes the marker and the HEAD pointer from {@code systemMetadata}, in place, and returns it.
+   * Used on writes from non-system sources (e.g. the MCP topic), which must never carry markers.
+   */
+  @Nullable
+  public static SystemMetadata strip(@Nullable SystemMetadata systemMetadata) {
+    if (systemMetadata == null || !systemMetadata.hasProperties()) {
+      return systemMetadata;
+    }
+    StringMap properties = new StringMap(systemMetadata.getProperties());
+    properties.remove(SYSTEM_METADATA_KEY);
+    properties.remove(HEAD_KEY);
+    systemMetadata.setProperties(properties);
+    return systemMetadata;
+  }
+}

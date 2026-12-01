@@ -82,4 +82,15 @@ record VersionProperties {
        "fieldType": "BOOLEAN"
    }
   isLatest: optional boolean
+
+  /**
+   * True on a version snapshot: an immutable copy of the live entity (HEAD) with its own URN.
+   * Unset on HEAD and on unversioned or append-only versions. Set by createVersionSnapshot only.
+   */
+  @Searchable = {
+    "queryByDefault": false,
+    "fieldType": "BOOLEAN",
+    "fieldName": "isSnapshot"
+  }
+  isSnapshot: optional boolean
 }
