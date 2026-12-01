@@ -1097,8 +1097,19 @@ def test_dataset_without_sql_context_uses_fields_the_model_maps_to_one_table() -
 
     lineage = _maybe_aspect(workunits, UpstreamLineageClass)
     assert lineage is not None
-    assert [upstream.dataset for upstream in lineage.upstreams] == [
-        "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.orders.fact_orders,PROD)"
+    fact_orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.orders.fact_orders,PROD)"
+    assert [upstream.dataset for upstream in lineage.upstreams] == [fact_orders]
+    assert [
+        (fine_grained.downstreams, fine_grained.upstreams)
+        for fine_grained in lineage.fineGrainedLineages or []
+    ] == [
+        (
+            [
+                "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:"
+                "microstrategy,prod.project-1.dash-1.ds-1,PROD),Revenue)"
+            ],
+            [f"urn:li:schemaField:({fact_orders},net_sales_amt)"],
+        )
     ]
 
 
@@ -3280,3 +3291,25 @@ def test_document_uses_the_chart_inputs_it_is_given() -> None:
 
     dashboard_info = _aspect(workunits, DashboardInfoClass)
     assert not dashboard_info.datasetEdges
+
+
+@pytest.mark.parametrize("details_unread", [False, True])
+def test_chart_without_its_runtime_detail_keeps_its_metric_links(
+    details_unread: bool,
+) -> None:
+    mapper = _mapper()
+    mapper.tracks_metric_consumers = True
+    dashboard = _definition()
+    visualization = dashboard.visualizations[0].model_copy(
+        update={"object_ids": ["METRIC-1"], "details_unread": details_unread}
+    )
+
+    list(
+        mapper.gen_chart_workunits(
+            "project-1", dashboard, visualization, mapper.project_key("project-1")
+        )
+    )
+
+    chart_urn = mapper.chart_urn("project-1", dashboard.id, visualization.key)
+    # Not recorded, so the full link write leaves the last run's links alone.
+    assert (chart_urn in mapper.take_metric_consumers()) != details_unread
