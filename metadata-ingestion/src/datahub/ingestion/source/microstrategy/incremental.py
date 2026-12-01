@@ -118,6 +118,10 @@ class ReportDatasetPlan(BaseModel):
             if readers and report_id not in registered and readers <= self.dirty:
                 self.dirty.add(report_id)
 
+    def keep_unread(self, report_id: str) -> None:
+        # A failed lookup does not mean the report left the pass.
+        self.reports_in_pass.add(report_id)
+
     def mark_reports_left_report_pass(self) -> None:
         for report_id, previous in self.previous_reports.items():
             if previous.from_report_pass and report_id not in self.reports_in_pass:
@@ -219,6 +223,7 @@ class ReportDatasetFingerprintInput(BaseModel):
     report: Optional[ObjectSignature]
     dashboards: Dict[str, Optional[str]]
     from_report_pass: bool
+    dependencies: List[DependencySignature]
 
 
 class ProjectSalt(BaseModel):
@@ -274,13 +279,9 @@ class ProjectFingerprinter:
         body = f"{self._project_salt()}|{_canonical_json(payload)}"
         return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
-    def object_fingerprint(
-        self,
-        mstr_object: MicroStrategyObject,
-        folder_path: Optional[str],
-        dependency_ids: Sequence[str],
-        lookup: ObjectLookup,
-    ) -> str:
+    def _dependencies(
+        self, dependency_ids: Sequence[str], lookup: ObjectLookup
+    ) -> List[DependencySignature]:
         dependencies = []
         for dependency_id in sorted(dependency_ids, key=normalize_object_id):
             dependency = lookup(self.project_id, dependency_id)
@@ -290,11 +291,20 @@ class ProjectFingerprinter:
                     signature=ObjectSignature.of(dependency) if dependency else None,
                 )
             )
+        return dependencies
+
+    def object_fingerprint(
+        self,
+        mstr_object: MicroStrategyObject,
+        folder_path: Optional[str],
+        dependency_ids: Sequence[str],
+        lookup: ObjectLookup,
+    ) -> str:
         return self._digest(
             ObjectFingerprintInput(
                 target=ObjectSignature.of(mstr_object),
                 folder_path=folder_path,
-                dependencies=dependencies,
+                dependencies=self._dependencies(dependency_ids, lookup),
             )
         )
 
@@ -303,12 +313,15 @@ class ProjectFingerprinter:
         report_object: Optional[MicroStrategyObject],
         dashboard_fingerprints: Mapping[str, Optional[str]],
         from_report_pass: bool,
+        dependency_ids: Sequence[str],
+        lookup: ObjectLookup,
     ) -> str:
         return self._digest(
             ReportDatasetFingerprintInput(
                 report=ObjectSignature.of(report_object) if report_object else None,
                 dashboards=dict(dashboard_fingerprints),
                 from_report_pass=from_report_pass,
+                dependencies=self._dependencies(dependency_ids, lookup),
             )
         )
 
@@ -483,6 +496,8 @@ class MicroStrategyChangeDetector:
                 lookup_report_object(fingerprinter.project_id, report_id),
                 dashboard_fingerprints,
                 previous.from_report_pass,
+                previous.dependency_ids,
+                lookup_report_object,
             )
             return fingerprint == previous_fingerprint and stamped_and_present(
                 graph,
