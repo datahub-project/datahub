@@ -266,6 +266,10 @@ public class SearchTemplateFieldPrunerTest {
 
     assertEquals(pruned.path("should").size(), 2, pruned.toString());
     assertTrue(pruned.path("should").get(0).has("match_none"), pruned.toString());
+    assertEquals(
+        pruned.path("should").get(1).path("term").path("platform").asText(),
+        "hive",
+        pruned.toString());
     assertEquals(pruned.path("minimum_should_match").asInt(), 2, pruned.toString());
   }
 
