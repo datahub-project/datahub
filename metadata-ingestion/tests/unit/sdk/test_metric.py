@@ -131,6 +131,9 @@ def test_metric_upstream_fields() -> None:
 
     metric.set_upstream_fields(SchemaFieldUrn.from_string(_AMOUNT_FIELD))
     assert metric.upstream_fields == [_AMOUNT_FIELD]
+    assert _orders_metric(
+        upstream_fields=SchemaFieldUrn.from_string(_AMOUNT_FIELD)
+    ).upstream_fields == [_AMOUNT_FIELD]
 
     metric.set_upstream_fields([])
     assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == []
