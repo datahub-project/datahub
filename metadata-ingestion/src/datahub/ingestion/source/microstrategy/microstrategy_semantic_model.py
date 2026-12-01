@@ -186,8 +186,9 @@ class MicroStrategySemanticModelMapper:
         # reported against the metric.
         self.cached_metric_model = cached_metric_model
         self.graph = graph
-        # Normalized metric id -> urn of every metric in DataHub after this
-        # pass, and whether the pass read the whole metric scope.
+        # Normalized metric id -> urn of each metric this pass emitted or
+        # confirmed present in DataHub (metrics out of scope are not here), and
+        # whether the pass read the whole metric scope.
         self.metric_urns: Dict[str, str] = {}
         self.metrics_complete = False
         # A metric whose model failed and whose presence in DataHub is unknown
@@ -456,6 +457,7 @@ class MicroStrategySemanticModelMapper:
             return SqlViewLineage()
         sql = physical_table.get("sqlStatement")
         if not isinstance(sql, str):
+            self.report.report_semantic_model_table_without_warehouse_name()
             return SqlViewLineage()
         # Fact and attribute expressions name the view's output columns, so the
         # parse traces those columns and each field takes the union of its own.

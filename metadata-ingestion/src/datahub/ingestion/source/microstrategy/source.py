@@ -742,8 +742,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.report.report_chapter_page_structured_property_definition_emitted()
 
     def _warn_if_every_sql_view_failed(self) -> None:
-        parsed = self.report.sql_views_parsed
-        # Cache hits count in sql_views_parsed; a failure counts once, plus its reuses.
+        # Cache hits count as parsed; a failure counts once, plus its reuses.
+        # Logical views share the failure counters, so they count here too.
+        parsed = self.report.sql_views_parsed + self.report.logical_views_parsed
         failed = (
             self.report.sql_parse_failure_count
             + self.report.sql_parse_failure_cache_hits
@@ -4436,6 +4437,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if not dashboard.visualizations:
             return True
         if self._execution_limit_reached(project_id):
+            _mark_details_unread(dashboard)
             return False
         try:
             instance_id = self._dashboard_instance(project_id, dashboard_object)
@@ -4449,12 +4451,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 context=f"project_id={project_id}, dashboard_id={dashboard.id}",
                 exc=error,
             )
+            _mark_details_unread(dashboard)
             return False
 
         complete = True
         enriched = []
         for visualization in dashboard.visualizations:
-            if not visualization.chapter_key:
+            if not visualization.chapter_key or not visualization.native_key:
                 enriched.append(visualization)
                 continue
             try:
@@ -4477,7 +4480,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     exc=error,
                 )
-                enriched.append(visualization)
+                enriched.append(_details_unread(visualization))
                 complete = False
                 continue
 
@@ -4508,7 +4511,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     exc=error,
                 )
-                enriched.append(visualization)
+                enriched.append(_details_unread(visualization))
                 complete = False
         dashboard.visualizations = enriched
         return complete
@@ -5793,6 +5796,19 @@ def _recording_urns(
         if checkpoint is not None and workunit.is_primary_source:
             checkpoint.urns.extend(_checkpoint_urns(workunit))
         yield workunit
+
+
+def _details_unread(visualization: Visualization) -> Visualization:
+    return visualization.model_copy(update={"details_unread": True})
+
+
+def _mark_details_unread(dashboard: DashboardDefinition) -> None:
+    dashboard.visualizations = [
+        _details_unread(visualization)
+        if visualization.chapter_key and visualization.native_key
+        else visualization
+        for visualization in dashboard.visualizations
+    ]
 
 
 def _mark_incomplete(checkpoint: Optional[CheckpointDraft]) -> None:
