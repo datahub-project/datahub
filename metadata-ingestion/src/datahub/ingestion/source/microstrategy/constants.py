@@ -343,11 +343,15 @@ MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE = re.compile(
 )
 # The same commentary glued to the end of the last SQL pass (the statement
 # splitter only breaks before a new SQL keyword), where it makes sqlglot read
-# the whole statement as unparseable and return no tables. The closing bracket
-# ends a line, either on its own or after the last step, with any line ending.
+# the whole statement as unparseable and return no tables. The block is the
+# trailer: numbered step lines, closed by "]" after the last step or on its own
+# line, at the very end of the text. A step naming a bracketed object does not
+# end it early, and a truncated block followed by SQL is left alone.
 MSTR_ENGINE_COMMENTARY_RE = re.compile(
-    r"^[ \t]*\[Analytical engine calculation steps:.*?\][ \t]*(?=\r|\n|\Z)",
-    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+    r"^[ \t]*\[Analytical engine calculation steps:[ \t]*(?:\r\n|\r|\n)"
+    r"(?:[ \t]*\d+\.[^\r\n]*(?:\r\n|\r|\n))*"
+    r"(?:[ \t]*\d+\.[^\r\n]*)?\][ \t]*\s*\Z",
+    re.IGNORECASE | re.MULTILINE,
 )
 # Captures the target name of a CREATE ... TABLE statement, tolerating any
 # modifiers between CREATE and TABLE (VOLATILE, MULTISET, SET, GLOBAL TEMPORARY,
@@ -433,21 +437,33 @@ MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
     "mariadb": 2,
 }
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
-# Fewest parts a warehouse table name needs to be able to join a native
-# dataset: Teradata and Athena name tables database.table, and the Oracle
-# source defaults to schema.table, so two parts are complete there.
 # Browse folder that holds a project's semantic model logical datasets.
 MSTR_SEMANTIC_MODEL_BROWSE_FOLDER = "Semantic Model"
-MSTR_PLATFORM_MIN_NAME_PARTS = {
-    "athena": 2,
-    "mariadb": 2,
-    "mysql": 2,
-    "oracle": 2,
-    "teradata": 2,
+# Platforms whose native names are always <database>.table, where that database
+# (an Athena/Glue database, a Teradata database) is what MicroStrategy calls the
+# table's schema or prefix. A configured database is never part of the name.
+MSTR_SCHEMA_QUALIFIED_PLATFORMS = frozenset({"athena", "teradata"})
+# Platforms whose native dataset names are always database.schema.table, so a
+# two-part name parsed from SQL can never join. Any other platform, including
+# free-text ones from datasource_platform_mapping (hive, clickhouse), may use
+# two-part names, so only a bare table name is too short there.
+MSTR_THREE_PART_NAME_PLATFORMS = frozenset(
+    {
+        "bigquery",
+        "databricks",
+        "mssql",
+        "postgres",
+        "presto",
+        "redshift",
+        "snowflake",
+        "trino",
+    }
+)
+# Dummy one-row tables that a SQL view can select from without reading data,
+# by the platforms that have them.
+MSTR_DUMMY_TABLE_PLATFORMS = {
+    "dual": frozenset({"mariadb", "mysql", "oracle"}),
 }
-# Dummy one-row tables (Oracle, MySQL) that a SQL view can select from without
-# reading data.
-MSTR_DUMMY_TABLE_NAMES = frozenset({"dual"})
 
 # Keywords and function names excluded when extracting column identifiers from
 # model expression text (e.g. `SUM(QTY_SOLD * UNIT_PRICE)` must yield only the

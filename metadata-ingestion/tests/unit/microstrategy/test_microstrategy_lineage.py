@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, List, NoReturn, Optional, Sequence
+from typing import Any, Dict, List, NoReturn, Optional
 from unittest import mock
 
 import pytest
@@ -11,6 +11,7 @@ from datahub.ingestion.source.microstrategy.config import (
     MicroStrategyConfig,
 )
 from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_ENGINE_COMMENTARY_RE,
     MSTR_SQLGLOT_SUPPRESSED_PREFIXES,
 )
 from datahub.ingestion.source.microstrategy.lineage import (
@@ -57,7 +58,6 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sqlglot_lineage import SqlParsingDebugInfo, SqlParsingResult
-from datahub.utilities.urn_aliases.resolver import lowercased_urn
 
 _CONTEXT = WarehouseLineageContext(
     platform="snowflake", env="PROD", database="SALES_DB", schema="SALES"
@@ -74,9 +74,9 @@ _FACT_SALES = (
 )
 
 
-def _extractor(**overrides: object) -> MicroStrategyLineageExtractor:
+def _extractor() -> MicroStrategyLineageExtractor:
     config = MicroStrategyConfig.model_validate(
-        {"base_url": "https://mstr.example.com/MicroStrategyLibrary", **overrides}
+        {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
     )
     return MicroStrategyLineageExtractor(
         config, MicroStrategyReport(), SpillConnection()
@@ -199,8 +199,7 @@ def test_datasource_platform_mapping_unmapped_uses_defaults() -> None:
     assert context is not None
     assert context.platform_instance is None
     assert context.env == "PROD"
-    assert context.matches_urn_casing
-    assert context.lowercase_urns
+    assert context.convert_urns_to_lowercase is True
 
 
 def test_datasource_platform_mapping_defaults_fill_unnamed_database_and_schema() -> (
@@ -2420,192 +2419,80 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
     )
 
 
-_ORACLE = WarehouseLineageContext(platform="oracle", env="PROD")
-_AIRFLOW_ORDERS = (
-    "urn:li:dataset:(urn:li:dataPlatform:oracle,FINANCE.orders_snapshot,PROD)"
-)
-
-
-def _graph_with_datasets(*urns: str, fields: Sequence[str] = ()) -> mock.MagicMock:
-    graph = mock.MagicMock()
-    graph.get_entities.return_value = {}
-    # Keyed like GMS's alias index: only the dataset name lowercased.
-    graph.get_dataset_urns_ignoring_case.side_effect = lambda lowered: [
-        urn for urn in urns if (lowercased_urn(urn) or urn) == lowered
-    ]
-    graph.get_schema_metadata.return_value = SchemaMetadataClass(
-        schemaName="orders",
-        platform="urn:li:dataPlatform:oracle",
-        version=0,
-        hash="",
-        platformSchema=OtherSchemaClass(rawSchema=""),
-        fields=[
-            SchemaFieldClass(
-                fieldPath=field,
-                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
-                nativeDataType="NUMBER",
-            )
-            for field in fields
-        ],
-    )
-    return graph
-
-
-def test_warehouse_table_takes_the_casing_of_its_one_datahub_match() -> None:
-    extractor = _extractor()
-    graph = _graph_with_datasets(_AIRFLOW_ORDERS, fields=["Amount"])
-
-    lineage = extractor.warehouse_lineage_from_sql(
-        "select AMOUNT from FINANCE.ORDERS_SNAPSHOT", _ORACLE, ["AMOUNT"], graph=graph
-    )
-
-    assert lineage.upstream_urns == [_AIRFLOW_ORDERS]
-    assert lineage.field_upstreams == {
-        "AMOUNT": [f"urn:li:schemaField:({_AIRFLOW_ORDERS},Amount)"]
-    }
-    assert extractor.report.warehouse_urns_matched_ignoring_case == 1
-
-
-def test_model_table_takes_the_casing_of_its_one_datahub_match() -> None:
-    extractor = _extractor()
-    graph = _graph_with_datasets(_AIRFLOW_ORDERS)
-    context = WarehouseLineageContext(platform="oracle", env="PROD", schema="FINANCE")
-
-    assert extractor.warehouse_dataset_urn(context, "ORDERS_SNAPSHOT", graph) == (
-        _AIRFLOW_ORDERS
-    )
-
-
 @pytest.mark.parametrize(
-    "context, datasets, ambiguous",
+    "platform, sql, expected",
     [
+        # A mapped platform with two-part native names keeps schema.table.
         (
-            _ORACLE,
-            [
-                _AIRFLOW_ORDERS,
-                "urn:li:dataset:(urn:li:dataPlatform:oracle,FINANCE.Orders_Snapshot,PROD)",
-            ],
-            1,
+            "hive",
+            "select * from sales.orders",
+            ["urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)"],
         ),
+        ("snowflake", "select * from sales.orders", []),
+        ("oracle", "select 1 from dual", []),
         (
-            WarehouseLineageContext(
-                platform="oracle", env="PROD", convert_urns_to_lowercase=True
-            ),
-            [_AIRFLOW_ORDERS],
-            0,
+            "hive",
+            "select * from sales.dual",
+            ["urn:li:dataset:(urn:li:dataPlatform:hive,sales.dual,PROD)"],
         ),
     ],
-    ids=["two_casings", "explicit_casing"],
 )
-def test_warehouse_table_keeps_its_fallback_casing_without_one_match(
-    context: WarehouseLineageContext, datasets: List[str], ambiguous: int
+def test_sql_view_names_need_three_parts_only_on_three_part_platforms(
+    platform: str, sql: str, expected: List[str]
 ) -> None:
     extractor = _extractor()
-    graph = _graph_with_datasets(*datasets)
+    context = WarehouseLineageContext(platform=platform, env="PROD")
 
-    lineage = extractor.warehouse_lineage_from_sql(
-        "select AMOUNT from FINANCE.ORDERS_SNAPSHOT", context, [], graph=graph
-    )
+    lineage = extractor.warehouse_lineage_from_sql(sql, context, [])
 
-    # The SQL parser's own fallback for a table DataHub has no schema for.
-    assert lineage.upstream_urns == [
-        "urn:li:dataset:(urn:li:dataPlatform:oracle,finance.orders_snapshot,PROD)"
-    ]
-    assert extractor.report.warehouse_urns_ambiguous_case == ambiguous
+    assert sorted(lineage.upstream_urns) == expected
 
 
-def test_connection_entry_without_casing_keeps_the_datasource_entry_casing() -> None:
-    datasource = DatasourceReference.model_validate(
-        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
-    )
-    mapping = {
-        "Oracle Finance": ConnectionPlatformConfig(convert_urns_to_lowercase=False),
-        "Oracle Finance Connection": ConnectionPlatformConfig(
-            platform_instance="finance"
-        ),
-    }
-    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
-    assert context is not None
-    connection = DatasourceConnection.model_validate(
-        {"id": "conn-1", "name": "Oracle Finance Connection", "driverType": "odbc"}
-    )
-
-    result = warehouse_context_with_connection(context, connection, datasource, mapping)
-
-    assert result.platform_instance == "finance"
-    assert result.convert_urns_to_lowercase is False
-    assert not result.matches_urn_casing
-
-
-def test_datasource_casing_applies_when_its_connection_entry_leaves_it_unset() -> None:
-    datasource = DatasourceReference.model_validate(
-        {
-            "id": "source-1",
-            "name": "Oracle Finance",
-            "database": {
-                "type": "oracle",
-                "connection": {"id": "conn-1", "name": "Oracle Finance Connection"},
-            },
-        }
-    )
-    mapping = {
-        "Oracle Finance": ConnectionPlatformConfig(
-            convert_urns_to_lowercase=False, convert_column_urns_to_lowercase=True
-        ),
-        "Oracle Finance Connection": ConnectionPlatformConfig(
-            platform_instance="finance"
-        ),
-    }
-
-    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
-
-    assert context is not None
-    assert context.platform_instance == "finance"
-    assert context.convert_urns_to_lowercase is False
-    assert context.convert_column_urns_to_lowercase is True
-
-
-def test_matched_table_whose_schema_fetch_fails_gets_no_column_lineage() -> None:
+def test_logical_view_parses_are_counted_apart_from_sql_views() -> None:
     extractor = _extractor()
-    graph = _graph_with_datasets(_AIRFLOW_ORDERS)
-    graph.get_schema_metadata.side_effect = ConnectionError("gms unavailable")
 
-    lineage = extractor.warehouse_lineage_from_sql(
-        "select AMOUNT from FINANCE.ORDERS_SNAPSHOT", _ORACLE, ["AMOUNT"], graph=graph
+    extractor.warehouse_lineage_from_sql(
+        "select * from sales_db.sales.orders", _CONTEXT, [], logical_view=True
     )
 
-    assert lineage.upstream_urns == [_AIRFLOW_ORDERS]
-    assert lineage.field_upstreams == {}
+    assert extractor.report.logical_views_parsed == 1
+    assert extractor.report.sql_views_parsed == 0
 
 
-def test_failed_casing_lookup_is_retried_on_the_next_parse() -> None:
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_schema_qualified_platforms_never_take_the_default_database(
+    platform: str,
+) -> None:
     extractor = _extractor()
-    graph = _graph_with_datasets(_AIRFLOW_ORDERS)
-    lookup = graph.get_dataset_urns_ignoring_case.side_effect
-    graph.get_dataset_urns_ignoring_case.side_effect = [
-        ConnectionError("gms unavailable"),
-        lookup(lowercased_urn(_AIRFLOW_ORDERS)),
-    ]
-    sql = "select AMOUNT from FINANCE.ORDERS_SNAPSHOT"
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="awsdatacatalog", schema="sales"
+    )
 
-    first = extractor.warehouse_lineage_from_sql(sql, _ORACLE, [], graph=graph)
-    second = extractor.warehouse_lineage_from_sql(sql, _ORACLE, [], graph=graph)
-
-    assert first.upstream_urns != [_AIRFLOW_ORDERS]
-    assert second.upstream_urns == [_AIRFLOW_ORDERS]
+    assert extractor.warehouse_dataset_urn(context, "orders") == (
+        f"urn:li:dataset:(urn:li:dataPlatform:{platform},sales.orders,PROD)"
+    )
 
 
-def test_matched_table_whose_schema_fetch_fails_is_parsed_again() -> None:
-    extractor = _extractor()
-    graph = _graph_with_datasets(_AIRFLOW_ORDERS, fields=["Amount"])
-    schema = graph.get_schema_metadata.return_value
-    graph.get_schema_metadata.side_effect = [ConnectionError("gms unavailable"), schema]
-    sql = "select AMOUNT from FINANCE.ORDERS_SNAPSHOT"
+def test_engine_commentary_naming_a_bracketed_object_is_removed_whole() -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate metric: [Revenue]\n"
+        "\t2.  Perform cross-tabbing\n"
+        "]\n"
+    )
 
-    first = extractor.warehouse_lineage_from_sql(sql, _ORACLE, ["AMOUNT"], graph=graph)
-    second = extractor.warehouse_lineage_from_sql(sql, _ORACLE, ["AMOUNT"], graph=graph)
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
 
-    assert first.field_upstreams == {}
-    assert second.field_upstreams == {
-        "AMOUNT": [f"urn:li:schemaField:({_AIRFLOW_ORDERS},Amount)"]
-    }
+    assert result.upstream_urns == [_FACT_SALES]
+
+
+def test_truncated_engine_commentary_never_removes_tsql_brackets() -> None:
+    sql = (
+        "select a.region from [sales_db].[dbo].[fact_sales] a\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate WJXBFS1\n"
+        "select b.region from [sales_db].[dbo].[region_dim]"
+    )
+
+    assert MSTR_ENGINE_COMMENTARY_RE.sub("", sql) == sql

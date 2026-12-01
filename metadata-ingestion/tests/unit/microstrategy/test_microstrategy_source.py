@@ -7066,3 +7066,48 @@ def test_derived_metric_with_an_expression_still_404s_quietly() -> None:
 
     assert source.report.report_derived_metric_models_absent == 1
     assert source.report.metric_expression_api_failures == 0
+
+
+def test_failed_report_definition_marks_a_dashboard_registered_dataset_unread() -> None:
+    source = _per_report_source({"emit_semantic_model_entities": True})
+    source._shared_report_dataset(
+        "project-1",
+        _SHARING_DASHBOARD,
+        DatasetObject.model_validate({"id": "report-1", "name": "Sales"}),
+    )
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales", "type": "3"}
+    )
+
+    entry = source._register_report_dataset("project-1", report_object, None)
+
+    # No object ids and an unread definition: the previous links are kept.
+    assert entry.dataset.definition_unread
+
+
+def test_dashboard_object_ids_reach_a_dataset_whose_report_definition_failed() -> None:
+    source = _per_report_source({"emit_semantic_model_entities": True})
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales", "type": "3"}
+    )
+    source._register_report_dataset("project-1", report_object, None)
+    dashboard_dataset = DatasetObject.model_validate(
+        {"id": "report-1", "name": "Sales"}
+    )
+    dashboard_dataset.object_ids = ["METRIC-1"]
+
+    shared = source._shared_report_dataset(
+        "project-1", _SHARING_DASHBOARD, dashboard_dataset
+    )
+
+    assert shared.object_ids == ["METRIC-1"]
+
+
+def test_failed_metric_presence_check_fails_the_run() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
+    source.ctx.graph = graph
+
+    assert source._datahub_has_metrics() is False
+    assert source.report.failures
