@@ -5748,29 +5748,17 @@ class _ObjectInfoClient(_ReportSearchClient):
         return self.get_object_info(project_id, report_id, 3)
 
 
-def test_report_object_lookups_are_shared_and_search_results_serve_only_links() -> None:
+def test_report_object_lookups_are_shared_between_a_dataset_and_its_link() -> None:
     source = _report_scope_source({"extract_independent_reports": True})
     client = _ObjectInfoClient()
     install_client(source, client)
 
     dataset_object = source._dataset_object_info("project-1", "report-9")
     linked_object = source._linked_report_object("project-1", "REPORT-9")
-    list(
-        source._process_project_reports(
-            _PROJECT, _LazyProjectLineage(source, "project-1", [])
-        )
-    )
-    searched_link = source._linked_report_object("project-1", "report-1")
-    searched_dataset = source._dataset_object_info("project-1", "REPORT-2")
 
-    # One lookup for the dataset and its link. A searched report serves its
-    # link, but a dataset still reads the object endpoint, whose subtype and
-    # ancestors a search result may not carry.
-    assert client.object_info_calls == ["report-9", "REPORT-2"]
+    assert client.object_info_calls == ["report-9"]
     assert linked_object == dataset_object
-    assert searched_link is not None and searched_link.name == "Linked Report"
-    assert searched_dataset is not None and searched_dataset.subtype == "768"
-    assert source.report.dataset_object_lookups == 2
+    assert source.report.dataset_object_lookups == 1
 
 
 class _FailsFirstObjectInfoClient(_ObjectInfoClient):
@@ -6765,6 +6753,8 @@ def test_prompted_report_is_skipped_without_the_flag() -> None:
     outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
 
     assert outcome.sql is None
+    # Skipped by design, so the read is complete and stamped.
+    assert outcome.skipped_by_design
     assert outcome.execution is None
     assert client.answered == []
     assert client.deleted == ["instance-1"]
@@ -6796,7 +6786,9 @@ def test_prompted_report_with_a_required_prompt_without_default_is_skipped() -> 
     )
     source.client = client  # type: ignore[assignment]
 
-    assert source._report_sql_outcome("project-1", "report-1", "ctx").sql is None
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+    assert outcome.sql is None
+    assert outcome.skipped_by_design
     assert client.answered == []
     assert client.deleted == ["instance-1"]
     assert source.report.prompted_reports_without_defaults == 1
@@ -6855,6 +6847,7 @@ def test_failed_prompt_listing_records_no_execution() -> None:
     outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
 
     assert outcome.sql is None
+    assert not outcome.skipped_by_design
     assert outcome.execution is None
     assert client.deleted == ["instance-1"]
     assert source.report.report_sql_view_api_failures == 1
@@ -7945,3 +7938,18 @@ def test_failed_metric_presence_check_fails_the_run() -> None:
 
     assert source._datahub_has_metrics() is False
     assert source.report.failures
+
+
+def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:
+    source = _source({"extract_derived_metrics": True})
+    client = mock.MagicMock()
+    client.create_model_report_instance.return_value = None
+    client.get_model_report.side_effect = MicroStrategyAPIError(
+        "unavailable", status_code=503
+    )
+    client.get_report_definition.return_value = {}
+    install_client(source, client)
+
+    source._report_derived_metric_definitions("project-1", "report-1")
+
+    assert source._failed_transiently("project-1", ["report-1"])

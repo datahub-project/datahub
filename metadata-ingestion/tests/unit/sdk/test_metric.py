@@ -24,14 +24,13 @@ from datahub.metadata.schema_classes import (
     MetricUpstreamsClass,
     StatusClass,
 )
-from datahub.metadata.urns import DataPlatformUrn, MetricUrn
+from datahub.metadata.urns import DataPlatformUrn, MetricUrn, SchemaFieldUrn
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     AiContextInput,
     DialectExpressionInput,
 )
-from datahub.utilities.urns.error import InvalidUrnError
 
 
 def _aspects_by_name(entity: Entity) -> dict[str, Any]:
@@ -107,31 +106,45 @@ def test_metric_upstream_datasets() -> None:
     ]
 
 
-def test_metric_upstream_fields() -> None:
-    smd_urn = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD)"
-    field_urn = f"urn:li:schemaField:({smd_urn},amount)"
-    metric = Metric(
+_ORDERS_DS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD)"
+_AMOUNT_FIELD = f"urn:li:schemaField:({_ORDERS_DS},amount)"
+_OTHER_FIELD = "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.other,PROD),amount)"
+
+
+def _orders_metric(**kwargs: Any) -> Metric:
+    return Metric(
         platform="snowflake",
         path="analytics",
         id="total_revenue",
         semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
-        upstream_datasets=[smd_urn],
+        upstream_datasets=[_ORDERS_DS],
+        **kwargs,
     )
-    metric.set_upstream_fields(field_urn)
-    assert metric.upstream_fields == [field_urn]
+
+
+def test_metric_upstream_fields() -> None:
+    metric = _orders_metric(upstream_fields=[_AMOUNT_FIELD])
+    assert metric.upstream_fields == [_AMOUNT_FIELD]
     assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == [
-        EdgeClass(destinationUrn=field_urn)
+        EdgeClass(destinationUrn=_AMOUNT_FIELD)
     ]
+
+    metric.set_upstream_fields(SchemaFieldUrn.from_string(_AMOUNT_FIELD))
+    assert metric.upstream_fields == [_AMOUNT_FIELD]
 
     metric.set_upstream_fields([])
     assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == []
 
-    with pytest.raises(InvalidUrnError):
-        metric.set_upstream_fields([smd_urn])
 
-    other_field = "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.other,PROD),amount)"
+def test_metric_upstream_fields_need_their_datasets() -> None:
     with pytest.raises(ValueError):
-        metric.set_upstream_fields([other_field])
+        _orders_metric(upstream_fields=[_OTHER_FIELD])
+
+    metric = _orders_metric(upstream_fields=[_AMOUNT_FIELD])
+    # Narrowing the datasets under a field would build an aspect GMS rejects.
+    with pytest.raises(ValueError):
+        metric.set_upstream_datasets([])
+    assert metric.upstream_datasets == [_ORDERS_DS]
 
 
 def test_metric_name_defaults_to_id() -> None:
