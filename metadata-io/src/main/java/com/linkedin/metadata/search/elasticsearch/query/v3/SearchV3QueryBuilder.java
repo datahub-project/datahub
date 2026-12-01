@@ -203,27 +203,36 @@ public class SearchV3QueryBuilder {
     boolean mergesClauses = renderedClauses != null && !renderedClauses.isBlank();
     boolean clausesMinimum = mergesClauses && SearchTemplateJson.setsMinimum(renderedClauses);
     QueryBuilder built;
+    boolean emptiedShouldBody = false;
     if (renderedQuery == null || renderedQuery.isBlank()) {
       built = QueryBuilders.matchAllQuery();
     } else {
       // A body whose every clause targeted an empty or removed field searches nothing. Matching
-      // everything instead would return the whole index for any text. Under a clauses minimum, a
-      // should-only body stays a bool of match_none, so the clauses' should clauses still count
-      // against that minimum as they do beside structured-property clauses.
+      // everything instead would return the whole index for any text.
       String prunedQuery = SearchTemplateFieldPruner.pruneRendered(renderedQuery, removed);
       SearchTemplateJson.rejectForbidden(prunedQuery, "query");
       if (prunedQuery != null) {
         built = SearchTemplateJson.parseQuery(prunedQuery);
-      } else if (clausesMinimum
-          && SearchTemplateJson.shouldOnly(SearchTemplateJson.parseQuery(renderedQuery))) {
-        built = QueryBuilders.boolQuery().should(new MatchNoneQueryBuilder());
       } else {
         built = new MatchNoneQueryBuilder();
+        emptiedShouldBody =
+            clausesMinimum
+                && SearchTemplateJson.shouldClausesOnly(renderedQuery)
+                && SearchTemplateJson.holdsMatchableShould(renderedClauses);
       }
     }
-    built =
+    QueryBuilder composed =
         propertyClauses(
             built, queried, properties, query, template.getStructuredPropertyQuery(), bridge);
+    if (emptiedShouldBody && composed == built) {
+      // A pruned should clause of the body leaves the clauses minimum's count, so a body of should
+      // clauses that pruning emptied adds nothing, and the clauses' own should clauses meet the
+      // minimum. When none of those can match, no clause of the query reads the text, so it still
+      // searches nothing. Beside structured-property clauses the body stays one should that never
+      // matches: an empty bool there would match every document.
+      composed = QueryBuilders.boolQuery();
+    }
+    built = composed;
     if (mergesClauses) {
       built = SearchTemplateJson.mergeClauses(built, renderedClauses);
     }

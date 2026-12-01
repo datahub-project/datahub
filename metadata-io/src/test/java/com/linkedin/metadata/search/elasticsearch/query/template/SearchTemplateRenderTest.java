@@ -455,8 +455,98 @@ public class SearchTemplateRenderTest {
             .get("bool");
     assertNull(bool.get("must"), bool.toString());
     assertEquals(bool.get("minimum_should_match").asText(), "1");
-    assertTrue(bool.get("should").toString().contains("match_none"), bool.toString());
-    assertTrue(bool.get("should").toString().contains("\"urn\""), bool.toString());
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertEquals(bool.get("should").size(), 1, bool.toString());
+    assertTrue(bool.get("should").get(0).toString().contains("\"urn\""), bool.toString());
+  }
+
+  /**
+   * An emptied body is judged as JSON, so a clause left on a blank field name does not fail the
+   * search. Its should clauses leave the count, so a percentage minimum counts only the clauses'
+   * should clauses, and the body's own minimum, which the clauses minimum replaces, does not stop
+   * them from meeting it.
+   */
+  @Test
+  public void testAnEmptiedShouldBodyLeavesThePercentageCount() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "EmptiedShouldBody",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ],"
+                + " \"minimum_should_match\": 2 } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": \"100%\","
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+            + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:emptiedShouldBody", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:emptiedShouldBody", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertNull(bool.get("must"), bool.toString());
+    assertEquals(bool.get("minimum_should_match").asText(), "100%");
+    assertEquals(bool.get("should").size(), 2, bool.toString());
+    assertFalse(bool.get("should").toString().contains("match_none"), bool.toString());
+  }
+
+  /**
+   * An emptied should-only body searches nothing when the clauses have no should clause of their
+   * own that can match, or when structured-property clauses wrap it: an empty bool would match
+   * every document.
+   */
+  @Test
+  public void testAnEmptiedShouldBodyStillMatchesNothingOnItsOwn() throws Exception {
+    String body =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] } }";
+    String functionScore =
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }";
+    SearchTemplateProperties minimumOnly = template("EmptiedMinimumOnly", body);
+    minimumOnly.setClauses("{ \"minimum_should_match\": 1 }");
+    minimumOnly.setFunctionScore(functionScore);
+    harness.store("urn:li:searchTemplate:emptiedMinimumOnly", minimumOnly);
+    String rendered = render("urn:li:searchTemplate:emptiedMinimumOnly", "orders", true);
+    assertTrue(rendered.contains("match_none"), rendered);
+    assertFalse(rendered.contains("match_all"), rendered);
+
+    // Every should clause of the clauses was pruned too, so no clause reads the text: a 50%
+    // minimum over what is left would require none and admit every document the filter allows.
+    SearchTemplateProperties nothingLeft = template("EmptiedNothingLeft", body);
+    nothingLeft.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": \"50%\","
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    nothingLeft.setFunctionScore(functionScore);
+    harness.store("urn:li:searchTemplate:emptiedNothingLeft", nothingLeft);
+    JsonNode required =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:emptiedNothingLeft", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool")
+            .get("must");
+    assertNotNull(required, "the emptied body is not required");
+    assertTrue(required.toString().contains("match_none"), required.toString());
+
+    SearchTemplateProperties wrapped = template("EmptiedBesideProperties", body);
+    wrapped.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    wrapped.setFunctionScore(functionScore);
+    exactValue(wrapped);
+    harness.store("urn:li:searchTemplate:emptiedBesideProperties", wrapped);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:emptiedBesideProperties", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    for (JsonNode clause : bool.get("should")) {
+      assertFalse(clause.has("bool") && clause.get("bool").isEmpty(), "an empty bool: " + bool);
+    }
+    assertTrue(bool.get("should").get(0).has("match_none"), bool.toString());
   }
 
   /**

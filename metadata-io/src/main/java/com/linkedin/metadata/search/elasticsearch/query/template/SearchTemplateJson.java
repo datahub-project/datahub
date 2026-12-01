@@ -229,6 +229,47 @@ public final class SearchTemplateJson {
         && bool.minimumShouldMatch() == null;
   }
 
+  /**
+   * Whether a rendered body is a bool whose only clauses are should clauses. It is read as JSON, so
+   * a body that pruning emptied need not parse: it can still hold a clause on a blank field name.
+   * Its own {@code minimum_should_match} is not read, since a clauses minimum replaces it.
+   */
+  public static boolean shouldClausesOnly(@Nonnull String renderedBody) {
+    JsonNode root = read(renderedBody);
+    JsonNode bool = root.isObject() && root.size() == 1 ? root.get("bool") : null;
+    return bool != null
+        && bool.isObject()
+        && holdsClauses(bool.get("should"))
+        && !holdsClauses(bool.get("must"))
+        && !holdsClauses(bool.get("filter"))
+        && !holdsClauses(bool.get("must_not"));
+  }
+
+  /**
+   * Whether rendered clauses add a should clause of their own that can match. A clause that pruning
+   * left as {@code match_none} cannot.
+   */
+  public static boolean holdsMatchableShould(@Nonnull String clausesJson) {
+    JsonNode should = read(clausesJson).get("should");
+    if (should != null && should.isObject()) {
+      return !should.has("match_none");
+    }
+    if (should == null || !should.isArray()) {
+      return false;
+    }
+    for (JsonNode clause : should) {
+      if (!(clause.isObject() && clause.has("match_none"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A bool clause list written as one object, or an array that holds a clause. */
+  private static boolean holdsClauses(@Nullable JsonNode clauses) {
+    return clauses != null && (clauses.isObject() || (clauses.isArray() && !clauses.isEmpty()));
+  }
+
   /** Whether rendered clauses set a {@code minimum_should_match} of their own. */
   public static boolean setsMinimum(@Nonnull String clausesJson) {
     return clausesMinimum(read(clausesJson)) != null;

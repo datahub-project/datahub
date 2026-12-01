@@ -585,11 +585,11 @@ public final class SearchTemplateChecks {
 
   /**
    * What the merged write check would reject in a merged template's clauses minimum, or null: a
-   * minimum above its composed query's should clause count, rendered with the write-time sample, or
-   * a minimum other than 1 while its structured-property clauses run. Property references resolve
-   * as the write check resolves them. A reference that does not resolve, or a body or clauses that
-   * cannot be rendered or parsed, counts as null: the child's own write check reports that, not a
-   * parent's.
+   * minimum that renders to a value a search rejects, one above its composed query's should clause
+   * count, rendered with the write-time sample, or one {@link #propertyWrapperProblem} rejects
+   * while its structured-property clauses run. Property references resolve as the write check
+   * resolves them. A reference that does not resolve, or a body or clauses that cannot be rendered
+   * or parsed, counts as null: the child's own write check reports that, not a parent's.
    */
   @Nullable
   public static String clausesMinimumProblem(

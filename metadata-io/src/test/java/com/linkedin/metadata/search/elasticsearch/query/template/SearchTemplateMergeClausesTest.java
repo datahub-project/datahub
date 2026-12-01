@@ -100,14 +100,17 @@ public class SearchTemplateMergeClausesTest {
     }
   }
 
-  /** A minimum that renders blank, such as a Mustache section the query leaves off, sets none. */
+  /**
+   * A minimum that renders blank, such as a Mustache section the query leaves off, sets none, so
+   * the body's own minimum stays.
+   */
   @Test
-  public void aBlankMinimumSetsNone() {
+  public void aBlankMinimumKeepsTheBodysMinimum() {
     for (String blank : List.of("\"\"", "\"  \"")) {
       QueryBuilder merged =
           SearchTemplateJson.mergeClauses(
-              shouldOnly(), "{ \"minimum_should_match\": " + blank + " }");
-      assertNull(((BoolQueryBuilder) merged).minimumShouldMatch(), blank);
+              shouldOnly().minimumShouldMatch(2), "{ \"minimum_should_match\": " + blank + " }");
+      assertEquals(((BoolQueryBuilder) merged).minimumShouldMatch(), "2", blank);
     }
   }
 
