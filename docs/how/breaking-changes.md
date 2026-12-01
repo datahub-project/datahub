@@ -36,7 +36,7 @@ After upgrading, `search.template.clauses.unmatchableMinimum` counts searches wh
 
 **Rollback:** a release without this change ignores the key again, and it drops a request's whole `clauses`, `filter` and `must` included, when the request empties the clauses' `should` under a minimum.
 
-### dbt and SQLMesh clear the lineage of a model left with no upstreams ([#PR_NUMBER](https://github.com/datahub-project/datahub/pull/PR_NUMBER))
+### dbt and SQLMesh clear the lineage of a model left with no upstreams ([#21747](https://github.com/datahub-project/datahub/pull/21747))
 
 **Before:** a dbt model or snapshot, or a SQLMesh model, whose upstreams were all removed from the project
 kept its previous lineage, because no lineage was sent for it.
