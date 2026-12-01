@@ -24,25 +24,26 @@ import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 /**
- * Synonyms from the files the analyzers already load. Template lists take no explicit {@code a =>
- * x, y} rules: as whole-term synonyms they scored {@code cac} as an exact name match for {@code
- * customer}. The matched-field scan takes their outputs, as the analyzers emit them, but not one
- * word of a multi-word term on the same rule.
+ * Synonyms from the files the analyzers already load. Template lists look the query and each of its
+ * tokens up as typed, lower case, as they always have, and take no explicit {@code a => x, y}
+ * rules: as whole-term synonyms they scored {@code cac} as an exact name match for {@code
+ * customer}. The matched-field scan reads the query by its words, as the analyzers do, and takes
+ * their outputs, as the analyzers emit them, but not one word of a multi-word term on the same
+ * rule.
  */
 @Slf4j
 public final class SearchTemplateSynonyms {
   private static final String SYNONYM_FILES = "classpath*:elasticsearch/synonyms/*.txt";
-  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
   // A word is a run of letters, digits, marks and underscores, as MatchedFields splits a query.
   private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}\\p{M}_]+");
   private static volatile Catalog installed;
 
   /**
-   * Two views of the synonym files. {@code templates} keeps the last line that lists a term, as
-   * template lists always have: the shipped exact-name terms loop over {@code synonyms}, so giving
-   * a term the members of all its lines would also give those members the exact-name boost. {@code
-   * graph} is the synonym map the analyzers build, with every line of a term and the explicit
-   * rules, and only the matched-field scan reads it.
+   * Two views of the synonym files. {@code templates} keeps the last line that lists a term, keyed
+   * by the term as written, as template lists always have: the shipped exact-name terms loop over
+   * {@code synonyms}, so giving a term the members of all its lines would also give those members
+   * the exact-name boost. {@code graph} is the synonym map the analyzers build, with every line of
+   * a term and the explicit rules, and only the matched-field scan reads it.
    */
   private record Catalog(
       @Nonnull Map<String, List<String>> templates, @Nonnull SynonymGraph graph) {}
@@ -158,21 +159,17 @@ public final class SearchTemplateSynonyms {
     }
   }
 
-  /** Other members of the equivalence class for the query and for each of its one-word tokens. */
+  /** Other members of the equivalence class for the query and for each of its tokens. */
   @Nonnull
   public static List<String> expansions(@Nonnull String query) {
-    String text = normalize(query);
+    String text = query.toLowerCase(Locale.ROOT).trim();
     if (text.isEmpty()) {
       return List.of();
     }
     Map<String, List<String>> templates = current().templates();
-    Set<String> found = new LinkedHashSet<>(others(templates, text));
+    Set<String> found = new LinkedHashSet<>(templates.getOrDefault(text, List.of()));
     for (String token : text.split("\\s+")) {
-      // As before word keys, a token is looked up only when it is one word with nothing around
-      // it, so data-platform team does not take the synonyms of data platform
-      if (token.equals(wordKey(token))) {
-        found.addAll(others(templates, token));
-      }
+      found.addAll(templates.getOrDefault(token, List.of()));
     }
     found.remove(text);
     return List.copyOf(found);
@@ -185,8 +182,7 @@ public final class SearchTemplateSynonyms {
    */
   @Nonnull
   public static List<String> wholeQuery(@Nonnull String query) {
-    String text = normalize(query);
-    return text.isEmpty() ? List.of() : others(current().templates(), text);
+    return current().templates().getOrDefault(query.toLowerCase(Locale.ROOT).trim(), List.of());
   }
 
   /**
@@ -200,8 +196,8 @@ public final class SearchTemplateSynonyms {
   }
 
   /**
-   * A term or query as the catalogs key it: its words one space apart, as the analyzers split them,
-   * so {@code multi-factor authentication} and {@code multi factor authentication} are one.
+   * A term as the synonym graph keys it: its words one space apart, as the analyzers split them, so
+   * {@code multi-factor authentication} and {@code multi factor authentication} are one.
    */
   @Nonnull
   private static String wordKey(@Nonnull String text) {
@@ -263,23 +259,6 @@ public final class SearchTemplateSynonyms {
     return words;
   }
 
-  /** Lower case, with each run of whitespace one space, as the analyzers split the words. */
-  @Nonnull
-  private static String normalize(@Nonnull String query) {
-    return WHITESPACE.matcher(query.toLowerCase(Locale.ROOT).trim()).replaceAll(" ");
-  }
-
-  /**
-   * The terms of the last line that lists the words of {@code text}, without {@code text} itself.
-   * Another spelling of the same words stays: a keyword clause compares it as another value.
-   */
-  @VisibleForTesting
-  @Nonnull
-  static List<String> others(@Nonnull Map<String, List<String>> catalog, @Nonnull String text) {
-    List<String> terms = catalog.getOrDefault(wordKey(text), List.of());
-    return terms.stream().filter(term -> !term.equals(text)).toList();
-  }
-
   @Nonnull
   private static Catalog load() {
     List<String> lines = new ArrayList<>();
@@ -307,20 +286,15 @@ public final class SearchTemplateSynonyms {
   }
 
   /**
-   * The terms of the last line that lists a term, as the template lists read them, keyed by the
-   * term's words. Each spelling of a term on the line is kept, so a lookup can leave out only its
-   * own.
+   * Each term's other members from the last line that lists it, keyed by the term as written, lower
+   * case, as the template lists read them.
    */
   @Nonnull
   static Map<String, List<String>> lastLines(@Nonnull List<String> lines) {
     Map<String, List<String>> map = new LinkedHashMap<>();
     for (List<String> terms : equivalenceLines(lines)) {
-      List<String> line = List.copyOf(new LinkedHashSet<>(terms));
-      for (String term : line) {
-        String key = wordKey(term);
-        if (!key.isEmpty()) {
-          map.put(key, line);
-        }
+      for (String term : terms) {
+        map.put(term, terms.stream().filter(other -> !other.equals(term)).toList());
       }
     }
     return Map.copyOf(map);

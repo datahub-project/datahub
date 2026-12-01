@@ -111,24 +111,22 @@ public class SearchTemplateSynonymTest {
   }
 
   /**
-   * Template lists compare words, as the analyzers split them, so the whole query finds a phrase
-   * whatever separates its words, and keeps another spelling of it, which a keyword clause compares
-   * as another value. A token is looked up only when it is one word, as before word keys.
+   * Template lists look the whole query and each of its tokens up as typed, lower case, as they
+   * always have, so another spelling of a phrase is not found. The matched-field graph reads the
+   * query by its words, as the analyzers split them, and finds it.
    */
   @Test
-  public void templateListsFindAPhraseByItsWords() {
+  public void templateListsReadTheQueryAsTyped() {
     Map<String, List<String>> mfa =
         SearchTemplateSynonyms.lastLines(List.of("mfa, multi-factor authentication, 2fa"));
-    assertEquals(
-        SearchTemplateSynonyms.others(mfa, "multi-factor authentication"), List.of("mfa", "2fa"));
-    assertEquals(
-        SearchTemplateSynonyms.others(mfa, "multi factor authentication"),
-        List.of("mfa", "multi-factor authentication", "2fa"));
-    assertEquals(SearchTemplateSynonyms.wholeQuery("data platform"), List.of("dataplatform"));
-    assertEquals(
-        SearchTemplateSynonyms.wholeQuery("Data-Platform"),
-        List.of("data platform", "dataplatform"));
-    assertTrue(SearchTemplateSynonyms.wholeQuery("\"data platform\"").contains("dataplatform"));
+    assertEquals(mfa.get("multi-factor authentication"), List.of("mfa", "2fa"));
+    assertNull(mfa.get("multi factor authentication"));
+    assertEquals(SearchTemplateSynonyms.wholeQuery("Data Platform"), List.of("dataplatform"));
+    for (String query : List.of("data-platform", "Data.Platform", "data  platform", "staging.")) {
+      assertTrue(SearchTemplateSynonyms.wholeQuery(query).isEmpty(), query);
+      assertTrue(SearchTemplateSynonyms.expansions(query).isEmpty(), query);
+      assertFalse(SearchTemplateSynonyms.matchExpansions(query).isEmpty(), query);
+    }
     assertFalse(SearchTemplateSynonyms.expansions("data-platform team").contains("dataplatform"));
     assertTrue(SearchTemplateSynonyms.wholeQuery("s3").contains("s_3"));
     assertTrue(SearchTemplateSynonyms.wholeQuery("s_3").contains("s3"));
@@ -136,7 +134,7 @@ public class SearchTemplateSynonymTest {
 
   /**
    * A line that lists two spellings of a phrase gives each spelling the other, whichever comes
-   * last, as the lists did before word keys: a keyword clause compares them as different values.
+   * last: each spelling is its own term, and a keyword clause compares them as different values.
    */
   @Test
   public void templateListsGiveEachSpellingOfAPhraseTheOther() {
@@ -146,15 +144,15 @@ public class SearchTemplateSynonymTest {
             "mfa, multi factor authentication, multi-factor authentication")) {
       Map<String, List<String>> catalog = SearchTemplateSynonyms.lastLines(List.of(line));
       assertEquals(
-          Set.copyOf(SearchTemplateSynonyms.others(catalog, "multi-factor authentication")),
+          Set.copyOf(catalog.get("multi-factor authentication")),
           Set.of("mfa", "multi factor authentication"),
           line);
       assertEquals(
-          Set.copyOf(SearchTemplateSynonyms.others(catalog, "multi factor authentication")),
+          Set.copyOf(catalog.get("multi factor authentication")),
           Set.of("mfa", "multi-factor authentication"),
           line);
       assertEquals(
-          Set.copyOf(SearchTemplateSynonyms.others(catalog, "mfa")),
+          Set.copyOf(catalog.get("mfa")),
           Set.of("multi-factor authentication", "multi factor authentication"),
           line);
     }
@@ -168,8 +166,7 @@ public class SearchTemplateSynonymTest {
   public void templateListsKeepATermsLastLine() {
     List<String> lines = List.of("org, organization", "organization, organisation");
     assertEquals(
-        SearchTemplateSynonyms.others(SearchTemplateSynonyms.lastLines(lines), "organization"),
-        List.of("organisation"));
+        SearchTemplateSynonyms.lastLines(lines).get("organization"), List.of("organisation"));
     assertEquals(
         SearchTemplateSynonyms.parse(lines).get("organization"), List.of("org", "organisation"));
     assertTrue(
@@ -223,16 +220,18 @@ public class SearchTemplateSynonymTest {
     }
   }
 
-  /** Repeated whitespace inside the query reads as one space, as the analyzers split words. */
+  /**
+   * The matched-field graph reads repeated whitespace inside the query as one space, as the
+   * analyzers split words. Template lists read the query as typed, so they do not.
+   */
   @Test
-  public void testRepeatedSpacesInsideTheQueryFindTheSamePhrase() {
-    List<String> phrase = SearchTemplateSynonyms.wholeQuery("data platform");
-    assertFalse(phrase.isEmpty());
-    assertEquals(SearchTemplateSynonyms.wholeQuery("Data  platform"), phrase);
-    assertEquals(SearchTemplateSynonyms.wholeQuery(" data \t platform "), phrase);
-    assertEquals(
-        SearchTemplateSynonyms.expansions("data  platform"),
-        SearchTemplateSynonyms.expansions("data platform"));
+  public void testRepeatedSpacesInsideTheQueryFindTheSamePhraseInTheGraph() {
+    List<String> phrase = SearchTemplateSynonyms.matchExpansions("data platform");
+    assertTrue(phrase.contains("dataplatform"), phrase.toString());
+    assertEquals(SearchTemplateSynonyms.matchExpansions("Data  platform"), phrase);
+    assertEquals(SearchTemplateSynonyms.matchExpansions(" data \t platform "), phrase);
+    assertTrue(SearchTemplateSynonyms.wholeQuery("data  platform").isEmpty());
+    assertEquals(SearchTemplateSynonyms.wholeQuery(" data platform "), List.of("dataplatform"));
   }
 
   @Test

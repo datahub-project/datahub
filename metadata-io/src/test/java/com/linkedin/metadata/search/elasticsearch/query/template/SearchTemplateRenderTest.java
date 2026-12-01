@@ -260,16 +260,22 @@ public class SearchTemplateRenderTest {
   }
 
   /**
-   * A token is looked up only when it is one word, as before word keys, so data-platform team, like
-   * data platform team, gives the shipped templates no synonym of data platform.
+   * Template lists look the query and its tokens up as typed, as they did before matched fields
+   * read synonyms, so the shipped templates take the synonyms of staging and data platform for
+   * those queries only, not for another spelling of them.
    */
   @Test
-  public void testAHyphenatedTokenTakesNoPhraseSynonymInTheShippedTemplates() {
+  public void testTheShippedTemplatesTakeTemplateSynonymsAsTyped() {
     harness.installShippedTemplates();
     for (String urn : List.of(SEARCH_TEMPLATE_FULLTEXT_URN, "urn:li:searchTemplate:light")) {
-      for (String query : List.of("data-platform team", "data platform team")) {
-        String rendered = render(urn, query, true);
-        assertFalse(rendered.contains("dataplatform"), urn + " " + query);
+      assertTrue(render(urn, "staging", true).contains("stg"), urn);
+      assertTrue(render(urn, "data platform", true).contains("dataplatform"), urn);
+      for (String query : List.of("staging.", "Staging!")) {
+        assertFalse(render(urn, query, true).contains("stg"), urn + " " + query);
+      }
+      for (String query :
+          List.of("data-platform", "Data.Platform", "data  platform", "data-platform team")) {
+        assertFalse(render(urn, query, true).contains("dataplatform"), urn + " " + query);
       }
     }
   }
