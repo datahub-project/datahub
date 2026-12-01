@@ -527,7 +527,25 @@ public class DeleteEntityServiceDependentTest {
         .deleteEntity(opContext, DATASET);
 
     verifyDeleted(ASSERTION);
-    verifyNoInteractions(searchService);
+    // Only the assertion index lookup; the references pass of each dependent still scrolls search.
+    verify(searchService, never())
+        .filter(
+            any(OperationContext.class),
+            eq(Constants.ASSERTION_ENTITY_NAME),
+            any(Filter.class),
+            isNull(),
+            anyInt(),
+            nullable(Integer.class));
+    verify(searchService, never())
+        .structuredScroll(
+            any(OperationContext.class),
+            eq(List.of(Constants.ASSERTION_ENTITY_NAME)),
+            anyString(),
+            any(Filter.class),
+            isNull(),
+            nullable(String.class),
+            anyString(),
+            anyInt());
   }
 
   /** Known dependents from a cleanup: one that still knows them lets the retry finish. */

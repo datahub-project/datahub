@@ -384,10 +384,14 @@ public class HardDeleteServiceTest {
         references.choice(), HardDeleteService.ReferenceCleanup.Choice.REFERENCES_THEN_ENTITY);
   }
 
-  /** An absent entity is handled here as today; its references are still offered. */
+  /**
+   * An absent entity (a retry after its key delete): its references are offered, and the entities
+   * that still depend on it are deleted here. Its key is not deleted again.
+   */
   @Test
-  public void deleteReferencesThenEntityOfAnAbsentEntityOffersOnlyTheReferences() {
-    when(entityService.captureDeleteCeiling(any(), eq(URN))).thenReturn(Optional.empty());
+  public void deleteReferencesThenEntityOfAnAbsentEntityOffersReferencesAndDeletesDependents() {
+    final Urn dependent = UrnUtils.getUrn("urn:li:assertion:dependent");
+    dependsOnAbsentUrn(dependent);
     when(dispatcher.dispatch(opContext, HardDeleteRequest.references(URN))).thenReturn(true);
 
     final HardDeleteService.ReferenceCleanup references =
@@ -397,26 +401,51 @@ public class HardDeleteServiceTest {
     // Only the references were taken: the entity was already gone here, so not HANDED_OFF.
     assertNotSame(references, HardDeleteService.HANDED_OFF);
     verify(dispatcher, times(1)).dispatch(any(), any());
+    verify(deleteEntityService).findDependents(any(), eq(URN), anyInt());
+    verify(deleteEntityService).deleteReferencesTo(opContext, dependent, false);
+    verify(entityService).deleteUrn(any(), eq(dependent), any(DeleteCeiling.class));
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(URN), anyBoolean());
     verify(entityService, never()).deleteUrn(any(), eq(URN), any(DeleteCeiling.class));
-    verifyNoInteractions(deleteEntityService);
+    verify(entityService, never()).deleteUrn(any(), eq(URN));
   }
 
-  /** An absent entity that stays here only cleans references. The graph is not paged first. */
+  /**
+   * An absent entity that stays here: its dependents are deleted, then the cleanup cleans its
+   * references. The graph is not paged or counted first, and its key is not deleted again.
+   */
   @Test
-  public void deleteReferencesThenEntityOfAnAbsentEntityOnlyCleansReferences() {
-    when(entityService.captureDeleteCeiling(any(), eq(URN))).thenReturn(Optional.empty());
+  public void deleteReferencesThenEntityOfAnAbsentEntityCleansReferencesAndDeletesDependents() {
+    final Urn dependent = UrnUtils.getUrn("urn:li:assertion:dependent");
+    dependsOnAbsentUrn(dependent);
 
     final HardDeleteService.ReferenceCleanup references =
         service(true, dispatcher).deleteReferencesThenEntity(opContext, URN, Supplier::get);
-    verifyNoDelete();
-    verifyNoInteractions(deleteEntityService);
+    verify(entityService).deleteUrn(any(), eq(dependent), any(DeleteCeiling.class));
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(URN), anyBoolean());
     references.run();
 
+    verify(deleteEntityService).findDependents(any(), eq(URN), anyInt());
+    verify(deleteEntityService).deleteReferencesTo(opContext, dependent, false);
     verify(deleteEntityService).deleteReferencesTo(opContext, URN, false);
     verify(deleteEntityService, never()).deleteGraphReferences(any(), any());
     verify(deleteEntityService, never()).countGraphReferrers(any(), any());
     assertEquals(references.choice(), HardDeleteService.ReferenceCleanup.Choice.PENDING);
-    verifyNoDelete();
+    verify(entityService, never()).deleteUrn(any(), eq(URN), any(DeleteCeiling.class));
+    verify(entityService, never()).deleteUrn(any(), eq(URN));
+  }
+
+  /** {@link #URN} is gone, and {@code dependent}, which still depends on it, exists. */
+  private void dependsOnAbsentUrn(final Urn dependent) {
+    when(entityService.captureDeleteCeiling(any(), eq(URN))).thenReturn(Optional.empty());
+    when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(true);
+    when(deleteEntityService.getDependentDeleteLimit()).thenReturn(LIMIT);
+    when(deleteEntityService.findDependents(any(), eq(URN), anyInt()))
+        .thenReturn(List.of(dependent));
+    when(deleteEntityService.isDependent(any(), eq(URN), eq(dependent))).thenReturn(true);
+    when(entityService.captureDeleteCeiling(any(), eq(dependent)))
+        .thenReturn(Optional.of(new DeleteCeiling(Map.of("assertionKey", 1L), 3L)));
+    when(entityService.deleteUrn(any(), eq(dependent), any(DeleteCeiling.class)))
+        .thenReturn(keyDeleted(dependent, 1));
   }
 
   /**
