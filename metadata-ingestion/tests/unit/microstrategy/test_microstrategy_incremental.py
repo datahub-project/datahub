@@ -2271,6 +2271,23 @@ def test_kept_cube_keeps_the_readers_this_run_saw() -> None:
     ]
 
 
+def test_kept_cube_keeps_a_reader_whose_read_failed() -> None:
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={
+            "CUBE-1": ReportDatasetCheckpoint(reader_report_ids=["REPORT-FAILED"]),
+            "REPORT-FAILED": ReportDatasetCheckpoint(from_report_pass=True),
+        },
+        candidates=[],
+        unchanged=set(),
+    )
+    # Re-read this run, but its read failed, so it never registered the cube.
+    plan.dirty.add("REPORT-FAILED")
+    plan.note_failed_readers({"REPORT-FAILED"})
+
+    assert plan.kept_reports()["CUBE-1"].reader_report_ids == ["REPORT-FAILED"]
+
+
 def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
     urns = [
         f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,ds-{index},PROD)"

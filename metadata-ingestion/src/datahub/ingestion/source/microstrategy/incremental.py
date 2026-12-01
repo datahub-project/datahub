@@ -67,6 +67,8 @@ class ReportDatasetPlan(BaseModel):
     _embedders: Dict[str, Set[str]] = PrivateAttr(default_factory=dict)
     # Report id -> the view reports that registered it as their cube this run.
     _registered_readers: Dict[str, Set[str]] = PrivateAttr(default_factory=dict)
+    # View reports whose read failed this run; they may still read their cube.
+    _failed_readers: Set[str] = PrivateAttr(default_factory=set)
 
     def model_post_init(self, __context: object) -> None:
         candidates = set(self.candidates)
@@ -150,6 +152,9 @@ class ReportDatasetPlan(BaseModel):
     def note_registered_readers(self, report_id: str, readers: Set[str]) -> None:
         self._registered_readers.setdefault(report_id, set()).update(readers)
 
+    def note_failed_readers(self, report_ids: Set[str]) -> None:
+        self._failed_readers.update(report_ids)
+
     def kept_reports(self) -> Dict[str, ReportDatasetCheckpoint]:
         return {
             report_id: self._with_current_readers(report_id, previous)
@@ -161,9 +166,12 @@ class ReportDatasetPlan(BaseModel):
         self, report_id: str, previous: ReportDatasetCheckpoint
     ) -> ReportDatasetCheckpoint:
         # A reader skipped as unchanged still reads the cube; a re-read one
-        # counts only if it registered the cube again this run.
+        # counts only if it registered the cube again this run, or failed to
+        # read and so may still read it.
         readers = {
-            reader for reader in previous.reader_report_ids if reader not in self.dirty
+            reader
+            for reader in previous.reader_report_ids
+            if reader not in self.dirty or reader in self._failed_readers
         } | self._registered_readers.get(report_id, set())
         if readers == set(previous.reader_report_ids):
             return previous
