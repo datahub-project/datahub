@@ -27,11 +27,17 @@ from loguru import logger
 
 from ._version import __version__
 from .client_retries import use_no_replay_retries
-from .gms_server_info import GmsServerInfo, GmsServerInfoCache
+from .gms_server_info import GmsServerInfo, GmsServerInfoCache, fetch_gms_config
 from .graphql_helpers import with_datahub_client
 from .mcp_instructions import InstructionSize, build_instructions
 from .mcp_server import register_tools
-from .telemetry import Ping, TelemetryMiddleware, ping_server_start, sdk_ping
+from .telemetry import (
+    Ping,
+    TelemetryMiddleware,
+    flush_telemetry,
+    ping_server_start,
+    sdk_ping,
+)
 from .tool_context import ToolContext
 from .version_filter import VersionFilterMiddleware
 
@@ -54,7 +60,10 @@ class _ClientMiddleware(Middleware):
         except Exception as e:
             # Tools then run as if the version were unknown: every selection is
             # kept and the SDK strips what GMS lacks.
-            logger.warning(f"Could not read the GMS version: {e}")
+            # The class only: a requests error can carry the GMS URL, credentials included.
+            logger.warning(
+                f"Could not read the GMS version ({type(e).__name__}); continuing without it"
+            )
             return ToolContext()
 
     async def on_message(
@@ -67,6 +76,17 @@ class _ClientMiddleware(Middleware):
 
 def _gms_url(client: DataHubClient) -> str:
     return client._graph.config.server
+
+
+def _server_info_for(client: DataHubClient) -> Callable[[], GmsServerInfo]:
+    """The client's GMS, from its /config (cached), read through the client's own
+    session so its TLS settings (a custom CA, a client certificate) apply."""
+    session = getattr(client._graph, "_session", None)
+    cache = GmsServerInfoCache(
+        fetch_config=lambda url: fetch_gms_config(url, session=session)
+    )
+    gms_url = _gms_url(client)
+    return lambda: cache.get(gms_url)
 
 
 def client_from_env() -> DataHubClient:
@@ -101,12 +121,10 @@ def build_stdio_server(
         server_info: The connected GMS; read from its /config (cached) by default.
         telemetry_ping: Sends product telemetry; the SDK's by default.
     """
+    # Embedders may pass any client; it must never replay a write either.
+    use_no_replay_retries(client)
     if server_info is None:
-        cache = GmsServerInfoCache()
-        gms_url = _gms_url(client)
-
-        def server_info() -> GmsServerInfo:
-            return cache.get(gms_url)
+        server_info = _server_info_for(client)
 
     mcp = FastMCP[None](name="datahub", version=__version__)
     served = register_tools(mcp, is_oss=True, groups=groups)
@@ -132,15 +150,14 @@ def main() -> None:
     logger.remove()
     logger.add(sys.stderr, level="INFO")
     client = client_from_env()
-    gms_url = _gms_url(client)
-    cache = GmsServerInfoCache()
-
-    def server_info() -> GmsServerInfo:
-        return cache.get(gms_url)
-
+    server_info = _server_info_for(client)
     mcp = build_stdio_server(client, server_info=server_info)
     ping_server_start(deployment=DEPLOYMENT, server_info=server_info)
-    mcp.run(transport="stdio", show_banner=False)
+    try:
+        mcp.run(transport="stdio", show_banner=False)
+    finally:
+        # Send the last calls' events before the process exits.
+        flush_telemetry()
 
 
 if __name__ == "__main__":

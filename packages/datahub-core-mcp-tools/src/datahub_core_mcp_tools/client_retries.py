@@ -10,7 +10,23 @@ from datahub.sdk.main_client import DataHubClient
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-NO_REPLAY_RETRIES = Retry(
+
+class _ThrottleOnlyRetry(Retry):
+    """Honors Retry-After only on 429.
+
+    urllib3 also retries a 413 or 503 that carries Retry-After, whatever the
+    method; GMS may have run that request, so it is never replayed.
+    """
+
+    def is_retry(
+        self, method: str, status_code: int, has_retry_after: bool = False
+    ) -> bool:
+        return super().is_retry(
+            method, status_code, has_retry_after and status_code == 429
+        )
+
+
+NO_REPLAY_RETRIES = _ThrottleOnlyRetry(
     total=2,
     connect=2,  # the request never reached GMS
     read=0,  # it may have: never replay
@@ -26,8 +42,15 @@ NO_REPLAY_RETRIES = Retry(
 
 def use_no_replay_retries(client: DataHubClient) -> None:
     """Make ``client`` retry only requests GMS never ran (see NO_REPLAY_RETRIES)."""
-    # The SDK exposes no setting for which failures to retry; replace its adapter.
-    session = client._graph._session
-    adapter = HTTPAdapter(max_retries=NO_REPLAY_RETRIES)
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
+    # The SDK exposes no setting for which failures to retry, so swap the retry
+    # policy on the adapters it mounted, keeping their pool sizes, TCP keepalive
+    # and reconnect handling.
+    session = getattr(client._graph, "_session", None)
+    if session is None:
+        return
+    for prefix in ("http://", "https://"):
+        adapter = session.adapters.get(prefix)
+        if isinstance(adapter, HTTPAdapter):
+            adapter.max_retries = NO_REPLAY_RETRIES
+        else:
+            session.mount(prefix, HTTPAdapter(max_retries=NO_REPLAY_RETRIES))

@@ -71,7 +71,7 @@ than the slowest tool call.
 
 ## Usage events
 
-Each tool call is recorded in DataHub's own usage analytics as a `ToolInvocation` event,
+Each served tool call is recorded in DataHub's own usage analytics as a `ToolInvocation` event,
 attributed to the caller: the service posts it to GMS's `/openapi/v1/tracking/track` with the
 caller's own token, naming the user GMS verified for that token (the system user while GMS auth
 is off). The event names the tool, its group (`read` or `write`), the MCP client, the duration,
@@ -85,22 +85,23 @@ so they never slow or fail a call.
 proxies only `/mcp`, so it is reachable only where the service's own port is. Besides the
 process metrics:
 
-| Metric                                      | Labels             | Meaning                                                       |
-| ------------------------------------------- | ------------------ | ------------------------------------------------------------- |
-| `datahub_ai_mcp_tool_calls_total`           | `tool`, `outcome`  | Tool calls; `outcome` is `ok`, `error` or `cancelled`         |
-| `datahub_ai_mcp_tool_call_duration_seconds` | `tool`             | Tool call latency                                             |
-| `datahub_ai_mcp_auth_failures_total`        | `reason`           | `/mcp` requests refused before reaching a tool                |
-| `datahub_ai_gms_request_duration_seconds`   | `endpoint`         | Latency of requests to GMS made for callers, retries included |
-| `datahub_ai_gms_request_errors_total`       | `endpoint`, `kind` | Failed GMS requests: `timeout`, `connection`, `rejected`, ... |
-| `datahub_ai_usage_events_dropped_total`     |                    | Usage events dropped because the send queue was full          |
+| Metric                                      | Labels             | Meaning                                                                                               |
+| ------------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------- |
+| `datahub_ai_mcp_tool_calls_total`           | `tool`, `outcome`  | Tool calls; `outcome` is `ok`, `error` or `cancelled`                                                 |
+| `datahub_ai_mcp_tool_call_duration_seconds` | `tool`             | Tool call latency                                                                                     |
+| `datahub_ai_mcp_auth_failures_total`        | `reason`           | `/mcp` requests refused before reaching a tool                                                        |
+| `datahub_ai_gms_request_duration_seconds`   | `endpoint`         | Latency of requests to GMS made for callers, retries included                                         |
+| `datahub_ai_gms_request_errors_total`       | `endpoint`, `kind` | Failed GMS requests: `timeout`, `connection`, `rejected`, `throttled`, `client_error`, `server_error` |
+| `datahub_ai_usage_events_dropped_total`     |                    | Usage events dropped because the send queue was full                                                  |
 
 A call to a tool the server doesn't serve is counted under `tool="other"`.
 
 ## Telemetry
 
 Like the DataHub CLI, the service sends anonymous usage telemetry: one event when it starts and
-one per tool call, with the tool's name, the MCP client's name and version, timings, result
-size, the error's class when a call fails, and the GMS version. Events never include tool
+one per tool call, with the tool's name, the MCP client's name and version and its HTTP user
+agent, timings, result size, the error's class when a call fails, the auth and response modes,
+and the GMS version and server type. Events never include tool
 arguments, results, error messages or who called. Turn them off with
 `DATAHUB_TELEMETRY_ENABLED=false`.
 

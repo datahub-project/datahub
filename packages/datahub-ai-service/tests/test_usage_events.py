@@ -1,7 +1,7 @@
 import asyncio
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 import pytest
@@ -38,7 +38,11 @@ class Posts:
         raise AssertionError(f"expected {count} usage events, got {self.posted}")
 
 
-def _app(gms: FakeGms, posts: Posts, **config: Any) -> Any:
+def _app(
+    gms: FakeGms,
+    posts: Callable[[dict[str, Any], Optional[str]], None],
+    **config: Any,
+) -> Any:
     return create_app(
         AiServiceConfig(gms_url="http://gms.invalid:8080", **config),
         client_factory=FakeClientFactory(gms),
@@ -237,14 +241,7 @@ async def test_gms_refusing_events_never_affects_calls(gms: FakeGms) -> None:
     def refuse(event: dict[str, Any], token: Optional[str]) -> None:
         raise httpx.HTTPError("GMS answered 500")
 
-    app = create_app(
-        AiServiceConfig(gms_url="http://gms.invalid:8080"),
-        client_factory=FakeClientFactory(gms),
-        server_info=lambda: gms.server_info(),
-        telemetry_ping=lambda name, properties: None,
-        usage_event_post=refuse,
-    )
-    async with serve(app) as url, _client(url, "alice-token") as client:
+    async with serve(_app(gms, refuse)) as url, _client(url, "alice-token") as client:
         result = await client.call_tool("get_me")
 
     assert result.data["data"]["corpUser"]["urn"] == "urn:li:corpuser:alice"

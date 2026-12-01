@@ -38,8 +38,6 @@ def _gms_endpoint(url: str) -> str:
         return "graphql"
     if "/openapi/" in path:
         return "openapi"
-    if path.endswith("/config"):
-        return "config"
     return "other"
 
 
@@ -81,15 +79,15 @@ class ServiceMetrics:
         )
         self.gms_request_duration = Histogram(
             "datahub_ai_gms_request_duration_seconds",
-            "How long requests to GMS took, including retries.",
+            "How long requests to GMS made for MCP callers took, including retries.",
             ["endpoint"],
             buckets=_GMS_BUCKETS,
             registry=self.registry,
         )
         self.gms_request_errors = Counter(
             "datahub_ai_gms_request_errors",
-            "Requests to GMS that failed, by kind (timeout, connection, "
-            "rejected, throttled, server_error).",
+            "Requests to GMS made for MCP callers that failed, by kind (timeout, "
+            "connection, rejected, throttled, client_error, server_error).",
             ["endpoint", "kind"],
             registry=self.registry,
         )
@@ -137,6 +135,8 @@ class ServiceMetrics:
             kind = "rejected"
         elif status == 429:
             kind = "throttled"
+        elif status is not None and 400 <= status < 500:
+            kind = "client_error"
         elif status is not None and status >= 500:
             kind = "server_error"
         if kind is not None:

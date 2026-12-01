@@ -125,8 +125,8 @@ class UsageEventSender:
             return timestamp_ms
 
     def close(self) -> None:
-        self._dispatch.close()
-        if self._session is not None:
+        # A send still running would use the session, so keep it open then.
+        if self._dispatch.close() and self._session is not None:
             self._session.close()
 
     def _post_to_gms(self, event: dict[str, Any], token: Optional[str]) -> None:

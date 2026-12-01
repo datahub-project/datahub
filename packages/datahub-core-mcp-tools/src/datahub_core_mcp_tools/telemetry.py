@@ -230,6 +230,7 @@ class BackgroundDispatcher:
         )
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._stop = threading.Event()
 
     def __call__(self, task: Callable[[], None]) -> None:
         try:
@@ -256,23 +257,35 @@ class BackgroundDispatcher:
                 thread.start()
                 self._thread = thread
 
-    def close(self, timeout_seconds: float = 1.0) -> None:
-        """Send what's queued, waiting at most ``timeout_seconds``; then stop."""
+    def close(self, timeout_seconds: float = 1.0) -> bool:
+        """Send what's queued within ``timeout_seconds`` in all, then stop.
+
+        Whether the worker stopped: when it did not, a task may still be running.
+        """
         thread = self._thread
         if thread is None:
-            return
+            return True
+        deadline = time.monotonic() + timeout_seconds
         try:
             self._queue.put(None, timeout=timeout_seconds)
         except queue.Full:
-            return
-        thread.join(timeout_seconds)
+            # No room for the stop marker: stop after the current task instead.
+            self._stop.set()
+        thread.join(max(0.0, deadline - time.monotonic()))
+        if thread.is_alive():
+            self._stop.set()
+            return False
         with self._lock:
-            if self._thread is thread and not thread.is_alive():
+            if self._thread is thread:
                 self._thread = None
+        return True
 
     def _run(self) -> None:
-        while True:
-            task = self._queue.get()
+        while not self._stop.is_set():
+            try:
+                task = self._queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
             if task is None:
                 return
             try:
@@ -282,6 +295,11 @@ class BackgroundDispatcher:
 
 
 _background = BackgroundDispatcher()
+
+
+def flush_telemetry(timeout_seconds: float = 2.0) -> None:
+    """Send the product telemetry still queued, for a process about to exit."""
+    _background.close(timeout_seconds)
 
 
 def sdk_ping(event_name: str, properties: dict[str, Any]) -> None:
@@ -338,6 +356,7 @@ def _server_properties(
             "server_version": "unknown",
             "server_env": "unknown",
             "server_type": "unknown",
+            "server_is_cloud": None,
         }
 
 

@@ -160,3 +160,25 @@ def test_gms_requests_are_measured(gms: str) -> None:
         )
         == 1
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [
+        (401, "rejected"),
+        (429, "throttled"),
+        (404, "client_error"),
+        (503, "server_error"),
+    ],
+)
+def test_gms_error_kinds(status: int, kind: str) -> None:
+    metrics = ServiceMetrics()
+
+    metrics.observe_gms_request("http://gms:8080/api/graphql", 0.1, status=status)
+
+    assert (
+        metrics.registry.get_sample_value(
+            "datahub_ai_gms_request_errors_total", {"endpoint": "graphql", "kind": kind}
+        )
+        == 1
+    )

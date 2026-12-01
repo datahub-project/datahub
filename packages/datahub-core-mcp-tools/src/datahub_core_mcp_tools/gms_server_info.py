@@ -78,8 +78,11 @@ class GmsServerInfo:
         return None if parsed == _UNKNOWN_VERSION else parsed
 
 
-def fetch_gms_config(gms_url: str) -> Mapping[str, Any]:
-    response = requests.get(
+def fetch_gms_config(
+    gms_url: str, session: Optional[requests.Session] = None
+) -> Mapping[str, Any]:
+    """GMS's /config, through ``session`` when given (keeping its TLS settings)."""
+    response = (session or requests).get(
         f"{gms_url.rstrip('/')}/config", timeout=CONFIG_REQUEST_TIMEOUT_SECONDS
     )
     response.raise_for_status()

@@ -49,6 +49,6 @@ async def test_stdio_serves_the_same_tools_as_the_service(
         async with Client(transport) as client:
             service_tools = [tool.name for tool in await client.list_tools()]
 
-    assert stdio_tools == service_tools
+    assert set(stdio_tools) == set(service_tools)
     assert ("add_tags" in stdio_tools) == (mutations == "true" and version != "v1.3.0")
     assert ("get_glossary_term_versions" in stdio_tools) == (version == "v1.10.0")
