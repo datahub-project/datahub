@@ -2377,7 +2377,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     for dashboard_id in entry.dashboard_ids
                 ]
                 checkpoint.from_report_pass = entry.from_report_pass
-                checkpoint.reader_report_ids = sorted(entry.reader_report_ids)
+                checkpoint.reader_report_ids = sorted(
+                    entry.reader_report_ids
+                    | self._failed_previous_readers(project_id, cache_key.report_id)
+                )
             workunits = self._build_report_dataset_workunits(
                 project_id, entry, predefined_folders, checkpoint, cached_only
             )
@@ -2432,6 +2435,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project_keys: Sequence["_ReportDatasetKey"],
     ) -> Set[str]:
         # The datasets _keep_unemitted_report_datasets keeps once the loop ends.
+        if plan is not None:
+            plan.note_failed_readers(self._failed_reader_ids())
         unchanged = set(plan.kept_reports()) if plan is not None else set()
         in_loop = {normalize_object_id(key.report_id) for key in project_keys}
         kept = {normalize_object_id(report_id) for report_id in unchanged}
@@ -2489,6 +2494,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
     ) -> None:
+        if plan is not None:
+            plan.note_failed_readers(self._failed_reader_ids())
         unchanged = plan.kept_reports() if plan is not None else {}
         for report_id, previous in unchanged.items():
             self._keep_report_dataset(project_id, report_id, previous)
@@ -2823,6 +2830,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 entry.cube_definition_retryable = False
             entry.referenced_by_report = True
             entry.reader_report_ids.add(reader_id)
+
+    def _failed_reader_ids(self) -> Set[str]:
+        return self._changes.failed_reports | self._changes.unread_report_definitions
+
+    def _failed_previous_readers(self, project_id: str, report_id: str) -> Set[str]:
+        # A reader that failed this run may still read the cube, so it stays a
+        # reader and a later cube change re-reads it.
+        previous = self._object_state.previous_report_dataset(project_id, report_id)
+        if previous is None:
+            return set()
+        return set(previous.reader_report_ids) & self._failed_reader_ids()
 
     def _is_cube_entry(
         self, project_id: str, entry: "_ReportDatasetEntry", cached_only: bool = True
