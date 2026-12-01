@@ -212,6 +212,10 @@ export class LineageBasePage extends BasePage {
     return this.page.getByTestId(`rf__edge-${nodeUrn}::${colName}-${entityUrn}::`);
   }
 
+  getEntityToColumnEdge(entityUrn: string, nodeUrn: string, colName: string): Locator {
+    return this.page.getByTestId(`rf__edge-${entityUrn}::-${nodeUrn}::${colName}`);
+  }
+
   /** Assert a rendered edge is drawn with the lineage arrowhead marker (i.e. it's a real arrow). */
   async checkEdgeHasArrowMarker(edge: Locator): Promise<void> {
     // eslint-disable-next-line playwright/no-raw-locators -- ReactFlow edge path has no test id of its own
