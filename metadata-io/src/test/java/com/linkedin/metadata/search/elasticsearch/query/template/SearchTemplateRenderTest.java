@@ -320,6 +320,51 @@ public class SearchTemplateRenderTest {
     assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
   }
 
+  /**
+   * The one-word branch of nameOnly gets the sample's rules, such as no top-level function_score.
+   */
+  @Test
+  public void testWriteChecksRejectATopLevelFunctionScoreInTheOneWordBranch() {
+    SearchTemplateProperties properties =
+        template(
+            "NameOnlyFunctionScore",
+            "{{#nameOnly}}{ \"function_score\": { \"query\": { \"match_all\": {} } } }{{/nameOnly}}"
+                + "{{^nameOnly}}{ \"match_all\": {} }{{/nameOnly}}");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 10));
+  }
+
+  /** The one-word branch of nameOnly in aggregations and sort is parsed too. */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchOfAggregationsAndSort() {
+    SearchTemplateProperties aggregations =
+        template("NameOnlyAggregations", "{ \"match_all\": {} }");
+    aggregations.setAggregations(
+        "{ \"facet\": { \"terms\": { \"field\": \"platform.keyword\" } }{{#nameOnly}},{{/nameOnly}} }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(aggregations, 10));
+    SearchTemplateProperties sort = template("NameOnlySort", "{ \"match_all\": {} }");
+    sort.setSort("[ { \"name\": { \"order\": \"asc\" } }{{#nameOnly}},{{/nameOnly}} ]");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(sort, 10));
+  }
+
+  /**
+   * multiWord counts the words after the letter/digit split, so a one-word query such as orders2017
+   * has it and a plain word does not. The one-word branch is checked both ways.
+   */
+  @Test
+  public void testWriteChecksRejectAMalformedOneWordBranchWithAndWithoutMultiWord() {
+    for (String section : List.of("{{^multiWord}}", "{{#multiWord}}")) {
+      SearchTemplateProperties dangling =
+          template(
+              "NameOnlyMultiWordDangling",
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                  + " {{#nameOnly}}"
+                  + section
+                  + ", { \"term\": { \"id\": \"{{unquoted}}\" } },{{/multiWord}}{{/nameOnly}} ] } }");
+      assertThrows(
+          section, SearchTemplateException.class, () -> SearchTemplateChecks.check(dangling, 10));
+    }
+  }
+
   @Test
   public void testBoostListRendersOneWeightAndCannotBeSpoofed() {
     SearchTemplateProperties weighted = template("Viewer", "{ \"match_all\": {} }");

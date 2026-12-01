@@ -473,117 +473,134 @@ public final class SearchTemplateChecks {
     // Sample values so a stored native mixed query renders to valid JSON at write time.
     mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
     mustache.put("embeddingField", "embeddings.vector");
-    Map<String, Object> spliced = new LinkedHashMap<>(mustache);
-    for (Map.Entry<String, String> entry : fragments.entrySet()) {
-      String rendered = render(entry.getValue(), mustache);
-      if (rendered != null) {
-        spliced.put(entry.getKey(), rendered);
-      }
-    }
-    String renderedQuery = render(query, spliced);
-    String renderedClauses = render(clauses, mustache);
-    String renderedFunctionScore = render(functionScore, mustache);
-    String renderedRescore = render(rescore, mustache);
-    String renderedKnn = render(knn, mustache);
-    String renderedAggregations = render(aggregations, mustache);
-    String renderedSort = render(sort, mustache);
+    Sections sections =
+        new Sections(query, clauses, functionScore, rescore, knn, aggregations, sort);
+    Sections sample = renderSections(sections, fragments, mustache);
     if (properties.getDialect() != SearchTemplateDialect.ELASTICSEARCH) {
       return;
     }
-    rejectForbidden(renderedQuery, "query");
-    rejectForbidden(renderedClauses, "clauses");
-    rejectForbidden(renderedFunctionScore, "functionScore");
-    rejectForbidden(renderedRescore, "rescore");
-    rejectForbidden(renderedKnn, "knn");
-    rejectForbidden(renderedAggregations, "aggregations");
-    rejectForbidden(renderedSort, "sort");
-    if (SearchTemplateJson.isTopLevelFunctionScore(renderedQuery)) {
-      throw new SearchTemplateException(
-          "Search template query cannot be a top-level function_score");
-    }
-    if (renderedRescore != null && SearchTemplateJson.boostModeReplace(renderedFunctionScore)) {
-      throw new SearchTemplateException(
-          "Search template rescore cannot be combined with functionScore.boost_mode replace");
-    }
-    if (renderedRescore != null && SearchTemplateJson.sortClauseCount(renderedSort) > 0) {
-      throw new SearchTemplateException("Search template rescore cannot be combined with sort");
-    }
-    if (renderedKnn != null) {
+    checkRendered(sample, maxLeafClauses, "");
+    // The search reads knn settings and the blend from knn rendered with the sample, so only the
+    // sample checks them
+    if (sample.knn() != null) {
       checkKnn(
-          renderedKnn,
+          sample.knn(),
           properties.hasRetrieval() ? properties.getRetrieval() : null,
           merged || properties.hasRetrieval());
     }
     // A template that inherits a keywordRerank knn and adds a sort keeps keyword order on a sorted
     // search, so an existing sorted child stays writable. Any other knn with a sort is rejected.
-    if (renderedKnn != null
+    if (sample.knn() != null
         && !knnInherited
-        && SearchTemplateJson.sortClauseCount(renderedSort) > 0) {
+        && SearchTemplateJson.sortClauseCount(sample.sort()) > 0) {
       throw new SearchTemplateException(
           "Search template knn cannot be combined with a sort that renders clauses at write time."
               + " A sort that renders empty here is accepted: a query it orders keeps that order"
               + " and is not reranked");
     }
-    if (renderedQuery != null) {
-      SearchTemplateJson.parseQuery(renderedQuery);
-    }
-    if (renderedAggregations != null) {
-      SearchTemplateJson.parseAggregations(renderedAggregations);
-    }
-    if (renderedSort != null) {
-      SearchTemplateJson.parseSort(renderedSort);
-    }
-    int leaves = composedLeaves(renderedQuery, renderedClauses, renderedFunctionScore);
-    leaves += SearchTemplateJson.rescoreLeaves(renderedRescore);
-    if (leaves > maxLeafClauses) {
-      throw new SearchTemplateException(
-          "Search template has " + leaves + " leaf clauses and the limit is " + maxLeafClauses);
-    }
     if (NAME_ONLY_SECTION.matcher(source).find()) {
-      checkOneWordBranch(
-          query, clauses, functionScore, rescore, fragments, mustache, maxLeafClauses);
+      for (Map<String, Object> oneWord : oneWordContexts(mustache)) {
+        checkRendered(
+            renderSections(sections, fragments, oneWord), maxLeafClauses, " for a one-word query");
+      }
     }
   }
 
-  /**
-   * The sample renders nameOnly false, the multi-word branch. A one-word query renders the other
-   * branch, so a body that uses the section is also parsed and counted that way.
-   */
-  private static void checkOneWordBranch(
+  /** The sections of a template that render with the Mustache context. */
+  private record Sections(
       @Nullable String query,
       @Nullable String clauses,
       @Nullable String functionScore,
       @Nullable String rescore,
+      @Nullable String knn,
+      @Nullable String aggregations,
+      @Nullable String sort) {}
+
+  /** Renders the fragments first, so the query can splice them. */
+  @Nonnull
+  private static Sections renderSections(
+      @Nonnull Sections sections,
       @Nonnull Map<String, String> fragments,
-      @Nonnull Map<String, Object> mustache,
-      int maxLeafClauses) {
-    Map<String, Object> oneWord = new LinkedHashMap<>(mustache);
-    oneWord.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
-    Map<String, Object> spliced = new LinkedHashMap<>(oneWord);
+      @Nonnull Map<String, Object> context) {
+    Map<String, Object> spliced = new LinkedHashMap<>(context);
     for (Map.Entry<String, String> entry : fragments.entrySet()) {
-      String rendered = render(entry.getValue(), oneWord);
+      String rendered = render(entry.getValue(), context);
       if (rendered != null) {
         spliced.put(entry.getKey(), rendered);
       }
     }
-    String renderedQuery = render(query, spliced);
-    String renderedClauses = render(clauses, oneWord);
-    String renderedFunctionScore = render(functionScore, oneWord);
-    String renderedRescore = render(rescore, oneWord);
-    rejectForbidden(renderedQuery, "query");
-    rejectForbidden(renderedClauses, "clauses");
-    rejectForbidden(renderedFunctionScore, "functionScore");
-    rejectForbidden(renderedRescore, "rescore");
-    if (renderedQuery != null) {
-      SearchTemplateJson.parseQuery(renderedQuery);
+    return new Sections(
+        render(sections.query(), spliced),
+        render(sections.clauses(), context),
+        render(sections.functionScore(), context),
+        render(sections.rescore(), context),
+        render(sections.knn(), context),
+        render(sections.aggregations(), context),
+        render(sections.sort(), context));
+  }
+
+  /**
+   * The sample renders nameOnly false, the multi-word branch, so a body that uses the section is
+   * also checked as a one-word query renders it. multiWord, longQuery and longPhrase count the
+   * words after the letter/digit split: a word such as orders2017 has them, as the sample does, and
+   * a plain word has none.
+   */
+  @Nonnull
+  private static List<Map<String, Object>> oneWordContexts(@Nonnull Map<String, Object> sample) {
+    Map<String, Object> split = new LinkedHashMap<>(sample);
+    split.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
+    Map<String, Object> plain = new LinkedHashMap<>(split);
+    plain.remove(SearchTemplateContextVariables.MULTI_WORD);
+    plain.remove(SearchTemplateContextVariables.LONG_QUERY);
+    plain.remove(SearchTemplateContextVariables.LONG_PHRASE);
+    return List.of(split, plain);
+  }
+
+  /**
+   * The checks on the sections as one context renders them, run for the sample and for each
+   * one-word context. {@code shape} names the context in a message, empty for the sample.
+   */
+  private static void checkRendered(
+      @Nonnull Sections rendered, int maxLeafClauses, @Nonnull String shape) {
+    rejectForbidden(rendered.query(), "query");
+    rejectForbidden(rendered.clauses(), "clauses");
+    rejectForbidden(rendered.functionScore(), "functionScore");
+    rejectForbidden(rendered.rescore(), "rescore");
+    rejectForbidden(rendered.knn(), "knn");
+    rejectForbidden(rendered.aggregations(), "aggregations");
+    rejectForbidden(rendered.sort(), "sort");
+    if (SearchTemplateJson.isTopLevelFunctionScore(rendered.query())) {
+      throw new SearchTemplateException(
+          "Search template query cannot be a top-level function_score" + shape);
     }
-    int leaves = composedLeaves(renderedQuery, renderedClauses, renderedFunctionScore);
-    leaves += SearchTemplateJson.rescoreLeaves(renderedRescore);
+    if (rendered.rescore() != null
+        && SearchTemplateJson.boostModeReplace(rendered.functionScore())) {
+      throw new SearchTemplateException(
+          "Search template rescore cannot be combined with functionScore.boost_mode replace"
+              + shape);
+    }
+    if (rendered.rescore() != null && SearchTemplateJson.sortClauseCount(rendered.sort()) > 0) {
+      throw new SearchTemplateException(
+          "Search template rescore cannot be combined with sort" + shape);
+    }
+    if (rendered.query() != null) {
+      SearchTemplateJson.parseQuery(rendered.query());
+    }
+    if (rendered.aggregations() != null) {
+      SearchTemplateJson.parseAggregations(rendered.aggregations());
+    }
+    if (rendered.sort() != null) {
+      SearchTemplateJson.parseSort(rendered.sort());
+    }
+    int leaves = composedLeaves(rendered.query(), rendered.clauses(), rendered.functionScore());
+    leaves += SearchTemplateJson.rescoreLeaves(rendered.rescore());
     if (leaves > maxLeafClauses) {
       throw new SearchTemplateException(
           "Search template has "
               + leaves
-              + " leaf clauses for a one-word query and the limit is "
+              + " leaf clauses"
+              + shape
+              + " and the limit is "
               + maxLeafClauses);
     }
   }
