@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import List, Optional, Sequence, Type, Union
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple, Type, Union
 
 from typing_extensions import Self, TypeAlias
 
 from datahub.emitter.mce_builder import parse_ts_millis
+from datahub.errors import InvalidUpstreamUrnError
 from datahub.metadata.schema_classes import (
     AiContextClass,
     DerivedMetricInputClass,
@@ -17,7 +18,13 @@ from datahub.metadata.schema_classes import (
     MetricUpstreamsClass,
     StatusClass,
 )
-from datahub.metadata.urns import DatasetUrn, MetricUrn, SemanticModelUrn, Urn
+from datahub.metadata.urns import (
+    DatasetUrn,
+    MetricUrn,
+    SchemaFieldUrn,
+    SemanticModelUrn,
+    Urn,
+)
 from datahub.sdk._semantic_shared import (
     AiContextInput,
     DialectExpressionInput,
@@ -30,20 +37,25 @@ from datahub.sdk._semantic_shared import (
 )
 from datahub.sdk._shared import (
     DomainInputType,
+    HasBrowsePath,
     HasDomain,
     HasInstitutionalMemory,
     HasOwnership,
     HasPlatformInstance,
     HasStructuredProperties,
+    HasSubtype,
     HasTags,
     HasTerms,
     LinksInputType,
     OwnersInputType,
+    ParentContainerInputType,
     StructuredPropertyInputType,
     TagsInputType,
     TermsInputType,
+    parse_dataset_urn_input,
 )
 from datahub.sdk.entity import Entity, ExtraAspectsType
+from datahub.utilities.urns.error import InvalidUrnError
 
 __all__ = [
     "AiContextInput",
@@ -53,15 +65,71 @@ __all__ = [
     "MetricExpressionInputType",
     "SemanticModelInputType",
     "UpstreamDatasetInputType",
+    "UpstreamFieldInputType",
 ]
 
 SemanticModelInputType: TypeAlias = Union[str, SemanticModelUrn]
 DerivedFromInputType: TypeAlias = Union[str, MetricUrn]
 UpstreamDatasetInputType: TypeAlias = Union[str, DatasetUrn]
+UpstreamFieldInputType: TypeAlias = Union[str, SchemaFieldUrn]
+
+_DERIVED_FROM_HINT = "For metric-to-metric lineage, use derived_from."
+
+
+class _ResolvedUpstreams(NamedTuple):
+    datasets: Tuple[str, ...]
+    fields: Tuple[str, ...]
+
+
+def _parse_upstream_dataset(value: UpstreamDatasetInputType) -> str:
+    return str(
+        parse_dataset_urn_input(
+            value, input_name="upstream_datasets", metric_hint=_DERIVED_FROM_HINT
+        )
+    )
+
+
+def _parse_upstream_field(value: UpstreamFieldInputType) -> SchemaFieldUrn:
+    try:
+        field = (
+            value
+            if isinstance(value, SchemaFieldUrn)
+            else SchemaFieldUrn.from_string(str(value))
+        )
+        DatasetUrn.from_string(field.parent)
+    except InvalidUrnError as e:
+        raise InvalidUpstreamUrnError(
+            f"upstream_fields entry is not a schemaField URN of a dataset: "
+            f"{str(value)!r}."
+        ) from e
+    return field
+
+
+def _resolve_upstreams(
+    *,
+    datasets: Sequence[UpstreamDatasetInputType],
+    fields: Sequence[UpstreamFieldInputType],
+) -> _ResolvedUpstreams:
+    """Parse and de-duplicate upstreams, adding each field's parent dataset.
+
+    The server requires every field's parent in ``datasetUpstreams``. Order is
+    kept: the caller's datasets first, then parents only reachable via fields.
+    """
+    dataset_urns: Dict[str, None] = {}
+    for ds in as_input_list(datasets):
+        dataset_urns[_parse_upstream_dataset(ds)] = None
+    field_urns: Dict[str, None] = {}
+    for f in as_input_list(fields):
+        field = _parse_upstream_field(f)
+        dataset_urns.setdefault(str(DatasetUrn.from_string(field.parent)), None)
+        field_urns[str(field)] = None
+    return _ResolvedUpstreams(datasets=tuple(dataset_urns), fields=tuple(field_urns))
 
 
 class Metric(
     HasPlatformInstance,
+    HasSubtype,
+    HasBrowsePath,
     HasOwnership,
     HasInstitutionalMemory,
     HasTags,
@@ -75,18 +143,25 @@ class Metric(
     A semantic-model-backed metric points at its owning model via
     ``metricInfo.semanticModel`` (``ModeledBy``). Its lineage flows
     ``Metric -> Logical Dataset -> Physical Dataset`` via
-    ``metricUpstreams.datasetUpstreams`` (pointing at Semantic Model Dataset
-    URNs) and each logical dataset's ``upstreamLineage``.
+    ``metricUpstreams`` (pointing at Semantic Model Dataset URNs) and each
+    logical dataset's ``upstreamLineage``.
 
     This builder emits semantic-model-backed metrics; ``semantic_model`` is
     required. Pass ``upstream_datasets`` with the logical-dataset URNs the
-    metric reads from so lineage is authored.
+    metric reads from so lineage is authored, and ``upstream_fields`` with the
+    logical columns (``schemaField`` URNs) for column-level lineage. A field's
+    parent dataset is added to ``upstream_datasets`` automatically, as the
+    server requires. The logical-to-physical column mapping does not belong
+    here: it lives on the logical dataset's ``upstreamLineage``.
 
     ``metricRelationships`` is always emitted (even with empty ``derivedFrom``)
     so ``hasParentMetric`` indexes as false. ``metricUpstreams`` is likewise
-    always emitted (even with empty ``datasetUpstreams``) so re-emits clear
-    stale upstreams. ``metricInfo.expression`` is optional and is omitted when
-    not provided.
+    always emitted with both lists (possibly empty), because it is a snapshot:
+    re-emits clear stale dataset and column edges. ``metricInfo.expression``
+    is optional and is omitted when not provided.
+
+    Semantic models and metrics cannot have a ``container`` aspect; use
+    ``browse_path`` to place the metric in the browse tree.
 
     Server compatibility: requires a server build that includes the
     semanticModel/metric model (operator's responsibility — no automatic
@@ -110,12 +185,16 @@ class Metric(
         platform_instance: Optional[str] = None,
         name: Optional[str] = None,
         description: Optional[str] = None,
+        external_url: Optional[str] = None,
         created: Optional[datetime] = None,
         last_modified: Optional[datetime] = None,
         expression: Optional[MetricExpressionInputType] = None,
         derived_from: Optional[Sequence[DerivedFromInputType]] = None,
         upstream_datasets: Optional[Sequence[UpstreamDatasetInputType]] = None,
+        upstream_fields: Optional[Sequence[UpstreamFieldInputType]] = None,
         ai_context: Optional[AiContextInput] = None,
+        subtype: Optional[str] = None,
+        browse_path: Optional[ParentContainerInputType] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -138,6 +217,8 @@ class Metric(
             self.set_name(name)
         if description is not None:
             self.set_description(description)
+        if external_url is not None:
+            self.set_external_url(external_url)
         if created is not None:
             self.set_created(created)
         if last_modified is not None:
@@ -148,8 +229,15 @@ class Metric(
             self.set_ai_context(ai_context)
         # Always emit metricRelationships so hasParentMetric indexes as false.
         self.set_derived_from(derived_from or [])
-        # Always emit metricUpstreams so re-emits clear stale datasetUpstreams.
-        self.set_upstream_datasets(upstream_datasets or [])
+        # Always emit metricUpstreams with both lists so re-emits clear stale
+        # dataset and column edges.
+        self.set_upstream_datasets(
+            upstream_datasets or [], upstream_fields=upstream_fields or []
+        )
+        if subtype is not None:
+            self.set_subtype(subtype)
+        if browse_path is not None:
+            self.set_browse_path(browse_path)
         if owners is not None:
             self.set_owners(owners)
         if links is not None:
@@ -161,8 +249,7 @@ class Metric(
         if domain is not None:
             self.set_domain(domain)
         if structured_properties is not None:
-            for key, value in structured_properties.items():
-                self.set_structured_property(property_urn=key, values=value)
+            self._set_structured_properties_input(structured_properties)
 
     @classmethod
     def _new_from_graph(cls, urn: Urn, current_aspects: object) -> Self:  # type: ignore[override]
@@ -208,6 +295,13 @@ class Metric(
 
     def set_description(self, description: str) -> None:
         self._ensure_metric_props().description = description
+
+    @property
+    def external_url(self) -> Optional[str]:
+        return self._ensure_metric_props().externalUrl
+
+    def set_external_url(self, external_url: str) -> None:
+        self._ensure_metric_props().externalUrl = external_url
 
     @property
     def created(self) -> Optional[datetime]:
@@ -283,6 +377,11 @@ class Metric(
         if all(d.destinationUrn != dest for d in rels.derivedFrom):
             rels.derivedFrom.append(DerivedMetricInputClass(destinationUrn=dest))
 
+    def remove_derived_from(self, metric: DerivedFromInputType) -> None:
+        rels = self._ensure_metric_relationships()
+        dest = str(metric)
+        rels.derivedFrom = [d for d in rels.derivedFrom if d.destinationUrn != dest]
+
     def _ensure_metric_upstreams(self) -> MetricUpstreamsClass:
         upstreams = self._get_aspect(MetricUpstreamsClass)
         if upstreams is None:
@@ -297,18 +396,117 @@ class Metric(
             return []
         return [edge.destinationUrn for edge in upstreams.datasetUpstreams]
 
+    @property
+    def upstream_fields(self) -> List[str]:
+        upstreams = self._get_aspect(MetricUpstreamsClass)
+        if upstreams is None or upstreams.fieldUpstreams is None:
+            return []
+        return [edge.destinationUrn for edge in upstreams.fieldUpstreams]
+
+    def _write_upstreams(self, resolved: _ResolvedUpstreams) -> None:
+        upstreams = self._ensure_metric_upstreams()
+        # Keep the existing edge object for an unchanged URN, so a graph-hydrated
+        # metric does not lose the edge's created/properties on re-emit.
+        existing: Dict[str, EdgeClass] = {
+            edge.destinationUrn: edge
+            for edge in [
+                *(upstreams.datasetUpstreams or []),
+                *(upstreams.fieldUpstreams or []),
+            ]
+        }
+        upstreams.datasetUpstreams = [
+            existing.get(urn) or EdgeClass(destinationUrn=urn)
+            for urn in resolved.datasets
+        ]
+        upstreams.fieldUpstreams = [
+            existing.get(urn) or EdgeClass(destinationUrn=urn)
+            for urn in resolved.fields
+        ]
+
     def set_upstream_datasets(
-        self, upstream_datasets: Sequence[UpstreamDatasetInputType]
+        self,
+        upstream_datasets: Sequence[UpstreamDatasetInputType],
+        *,
+        upstream_fields: Optional[Sequence[UpstreamFieldInputType]] = None,
     ) -> None:
-        """Set the logical (or physical) dataset URNs this metric reads from.
+        """Set the datasets (and optionally the columns) this metric reads from.
 
         For semantic-model-backed metrics these should be Semantic Model
         Dataset URNs so lineage flows Metric → SMD → Physical Dataset.
+
+        Args:
+            upstream_datasets: The full set of upstream datasets.
+            upstream_fields: ``None`` (default) keeps the current column edges
+                whose dataset is still upstream, so a dataset-only update does
+                not wipe column lineage written earlier. A list, including
+                ``[]``, replaces the column edges; their parent datasets are
+                added to ``upstream_datasets``.
         """
-        self._ensure_metric_upstreams().datasetUpstreams = [
-            EdgeClass(destinationUrn=str(DatasetUrn.from_string(str(ds))))
-            for ds in as_input_list(upstream_datasets)
-        ]
+        if upstream_fields is None:
+            datasets = {
+                _parse_upstream_dataset(ds) for ds in as_input_list(upstream_datasets)
+            }
+            upstream_fields = [
+                f
+                for f in self.upstream_fields
+                if SchemaFieldUrn.from_string(f).parent in datasets
+            ]
+        self._write_upstreams(
+            _resolve_upstreams(datasets=upstream_datasets, fields=upstream_fields)
+        )
+
+    def add_upstream_dataset(self, upstream_dataset: UpstreamDatasetInputType) -> None:
+        self._write_upstreams(
+            _resolve_upstreams(
+                datasets=[*self.upstream_datasets, upstream_dataset],
+                fields=self.upstream_fields,
+            )
+        )
+
+    def remove_upstream_dataset(
+        self, upstream_dataset: UpstreamDatasetInputType
+    ) -> None:
+        """Remove an upstream dataset together with its column edges."""
+        dataset = _parse_upstream_dataset(upstream_dataset)
+        self._write_upstreams(
+            _resolve_upstreams(
+                datasets=[ds for ds in self.upstream_datasets if ds != dataset],
+                fields=[
+                    f
+                    for f in self.upstream_fields
+                    if SchemaFieldUrn.from_string(f).parent != dataset
+                ],
+            )
+        )
+
+    def set_upstream_fields(
+        self, upstream_fields: Sequence[UpstreamFieldInputType]
+    ) -> None:
+        """Replace the column edges, keeping the current upstream datasets.
+
+        Each field's parent dataset is added to the upstream datasets.
+        """
+        self._write_upstreams(
+            _resolve_upstreams(datasets=self.upstream_datasets, fields=upstream_fields)
+        )
+
+    def add_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
+        self._write_upstreams(
+            _resolve_upstreams(
+                datasets=self.upstream_datasets,
+                fields=[*self.upstream_fields, upstream_field],
+            )
+        )
+
+    def remove_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
+        """Remove a column edge. Its parent dataset stays upstream."""
+        field = str(_parse_upstream_field(upstream_field))
+        self._write_upstreams(
+            _resolve_upstreams(
+                datasets=self.upstream_datasets,
+                fields=[f for f in self.upstream_fields if f != field],
+            )
+        )
 
     @property
     def ai_context(self) -> Optional[AiContextClass]:

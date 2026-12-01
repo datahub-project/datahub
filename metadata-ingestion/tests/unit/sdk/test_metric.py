@@ -4,8 +4,8 @@ These tests assert the producer contract for the ``metric`` entity: URN
 pattern, ``metricInfo`` shape (with optional expression and semantic-model
 back-ref), the always-emitted ``metricRelationships`` (so ``hasParentMetric``
 indexes as false), the always-emitted ``metricUpstreams`` (empty clears stale
-upstreams), aiContext-only-when-non-empty, and
-``metricUpstreams.datasetUpstreams`` for Metric → SMD lineage.
+upstreams), aiContext-only-when-non-empty, and ``metricUpstreams`` for
+Metric → SMD table and column lineage.
 """
 
 from datetime import datetime, timezone
@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from datahub.errors import InvalidUpstreamUrnError, SdkUsageError
 from datahub.metadata.schema_classes import (
     AiContextClass,
     DerivedMetricInputClass,
@@ -24,7 +25,7 @@ from datahub.metadata.schema_classes import (
     MetricUpstreamsClass,
     StatusClass,
 )
-from datahub.metadata.urns import DataPlatformUrn, MetricUrn
+from datahub.metadata.urns import DataPlatformUrn, MetricUrn, SchemaFieldUrn
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
@@ -377,3 +378,129 @@ def test_clear_hydrated_ai_context_emits_empty_overwrite() -> None:
     assert cleared.instructions is None
     assert cleared.examples is None
     assert cleared.customInstructions is None
+
+
+_ORDERS = (
+    "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders,PROD)"
+)
+_CUSTOMERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.customers,PROD)"
+_AMOUNT = f"urn:li:schemaField:({_ORDERS},amount)"
+_DISCOUNT = f"urn:li:schemaField:({_CUSTOMERS},discount)"
+
+
+def _metric(**kwargs: Any) -> Metric:
+    return Metric(
+        platform="snowflake",
+        path="analytics",
+        id="revenue",
+        semantic_model=_SM,
+        **kwargs,
+    )
+
+
+def test_field_upstreams_always_emitted_and_empty_by_default() -> None:
+    upstreams = _aspects_by_name(_metric())["metricUpstreams"]
+    assert upstreams.datasetUpstreams == []
+    assert upstreams.fieldUpstreams == []
+
+
+def test_upstream_fields_add_their_parent_datasets() -> None:
+    # Plain strings and SchemaFieldUrn objects are both accepted.
+    metric = _metric(
+        upstream_datasets=[_ORDERS],
+        upstream_fields=[_AMOUNT, SchemaFieldUrn(_CUSTOMERS, "discount")],
+    )
+    assert metric.upstream_datasets == [_ORDERS, _CUSTOMERS]
+    assert metric.upstream_fields == [_AMOUNT, _DISCOUNT]
+    upstreams = _aspects_by_name(metric)["metricUpstreams"]
+    assert upstreams.fieldUpstreams == [
+        EdgeClass(destinationUrn=_AMOUNT),
+        EdgeClass(destinationUrn=_DISCOUNT),
+    ]
+
+
+def test_set_upstream_datasets_keeps_fields_unless_replaced() -> None:
+    metric = _metric(upstream_fields=[_AMOUNT, _DISCOUNT])
+
+    # None (default) keeps the fields whose dataset is still upstream.
+    metric.set_upstream_datasets([_ORDERS])
+    assert metric.upstream_datasets == [_ORDERS]
+    assert metric.upstream_fields == [_AMOUNT]
+
+    # An explicit empty list clears the column edges.
+    metric.set_upstream_datasets([_ORDERS], upstream_fields=[])
+    assert metric.upstream_fields == []
+
+
+def test_dataset_and_field_add_remove() -> None:
+    metric = _metric()
+    metric.add_upstream_field(_AMOUNT)
+    metric.add_upstream_field(_AMOUNT)
+    assert metric.upstream_datasets == [_ORDERS]
+    assert metric.upstream_fields == [_AMOUNT]
+
+    metric.add_upstream_dataset(_CUSTOMERS)
+    metric.remove_upstream_field(_AMOUNT)
+    assert metric.upstream_datasets == [_ORDERS, _CUSTOMERS]
+    assert metric.upstream_fields == []
+
+    # Removing a dataset also drops its columns, so the server's
+    # field-parent rule keeps holding.
+    metric.set_upstream_fields([_AMOUNT, _DISCOUNT])
+    metric.remove_upstream_dataset(_ORDERS)
+    assert metric.upstream_datasets == [_CUSTOMERS]
+    assert metric.upstream_fields == [_DISCOUNT]
+
+
+def test_bad_upstream_input_raises_one_error_type() -> None:
+    metric_urn = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,other)"
+    for kwargs in (
+        {"upstream_datasets": [metric_urn]},
+        {"upstream_fields": ["not-a-urn"]},
+        {"upstream_fields": [f"urn:li:schemaField:({metric_urn},x)"]},
+    ):
+        with pytest.raises(InvalidUpstreamUrnError):
+            _metric(**kwargs)
+    # Callers catching either base class keep working.
+    with pytest.raises(SdkUsageError, match="derived_from"):
+        _metric(upstream_datasets=[metric_urn])
+
+
+def test_hydrated_metric_keeps_fields_and_edge_metadata_on_dataset_update() -> None:
+    metric = _metric(upstream_fields=[_AMOUNT])
+    upstreams = metric._get_aspect(MetricUpstreamsClass)
+    assert upstreams is not None and upstreams.fieldUpstreams is not None
+    upstreams.fieldUpstreams[0].properties = {"source": "ingestion"}
+
+    hydrated = Metric._new_from_graph(metric.urn, dict(metric._aspects))
+    hydrated.set_upstream_datasets([_ORDERS, _CUSTOMERS])
+
+    emitted = _aspects_by_name(hydrated)["metricUpstreams"]
+    assert [e.destinationUrn for e in emitted.datasetUpstreams] == [_ORDERS, _CUSTOMERS]
+    assert emitted.fieldUpstreams == [
+        EdgeClass(destinationUrn=_AMOUNT, properties={"source": "ingestion"})
+    ]
+
+
+def test_remove_derived_from() -> None:
+    parent = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,orders)"
+    metric = _metric(derived_from=[parent])
+    metric.remove_derived_from(parent)
+    assert metric.derived_from == []
+
+
+def test_metric_external_url_subtype_and_browse_path() -> None:
+    metric = _metric(
+        external_url="https://example.com/metrics/revenue",
+        subtype="Simple Metric",
+        browse_path=["analytics", "orders_model"],
+    )
+    aspects = _aspects_by_name(metric)
+    assert aspects["metricInfo"].externalUrl == "https://example.com/metrics/revenue"
+    assert aspects["subTypes"].typeNames == ["Simple Metric"]
+    assert [e.id for e in aspects["browsePathsV2"].path] == [
+        "analytics",
+        "orders_model",
+    ]
+    # Metrics cannot carry a container aspect.
+    assert "container" not in aspects

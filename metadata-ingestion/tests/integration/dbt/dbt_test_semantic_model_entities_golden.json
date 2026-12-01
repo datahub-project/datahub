@@ -7993,7 +7993,8 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
                 }
-            ]
+            ],
+            "fieldUpstreams": []
         }
     },
     "systemMetadata": {
@@ -8126,7 +8127,8 @@
     "aspectName": "metricUpstreams",
     "aspect": {
         "json": {
-            "datasetUpstreams": []
+            "datasetUpstreams": [],
+            "fieldUpstreams": []
         }
     },
     "systemMetadata": {
@@ -8259,7 +8261,8 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
                 }
-            ]
+            ],
+            "fieldUpstreams": []
         }
     },
     "systemMetadata": {
@@ -8392,7 +8395,8 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
                 }
-            ]
+            ],
+            "fieldUpstreams": []
         }
     },
     "systemMetadata": {
@@ -8525,7 +8529,8 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
                 }
-            ]
+            ],
+            "fieldUpstreams": []
         }
     },
     "systemMetadata": {
