@@ -2138,16 +2138,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if not self.config.extract_report_definitions:
             return None
 
-        # Last reader, so a miss is fetched without being cached.
-        cached = self._report_v2_payload_cache.get(
-            object_cache_key(project_id, report_object.id)
-        )
-        response = None if isinstance(cached, Unset) else cached
         try:
-            if response is None:
-                response = self.client.get_report_definition(
-                    project_id, report_object.id
-                )
+            # Cached: the derived-metric pass can read the same payload next.
+            response = self._report_v2_payload(project_id, report_object.id)
         except MicroStrategyAPIError as error:
             self.report.report_report_definition_api_failure()
             self.report.warning(

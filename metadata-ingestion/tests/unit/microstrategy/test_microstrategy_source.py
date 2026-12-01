@@ -4507,6 +4507,20 @@ def test_per_report_failed_dashboard_is_not_recorded_on_the_shared_dataset() -> 
     assert len(source.report.warnings) == 1
 
 
+def test_report_definition_is_fetched_once_for_both_of_its_readers() -> None:
+    source = _per_report_source({"extract_report_definitions": True})
+    client = _SharedReportClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "rep-1", "name": "Sales Report", "type": "3"}
+    )
+
+    assert source._fetch_report_definition(_PROJECT.id, report_object) is not None
+    source._report_v2_payload(_PROJECT.id, "rep-1")
+
+    assert client.report_definitions == ["rep-1"]
+
+
 def test_per_report_each_project_gets_its_own_dataset() -> None:
     source = _per_report_source()
     source.client = _SharedReportClient()  # type: ignore[assignment]

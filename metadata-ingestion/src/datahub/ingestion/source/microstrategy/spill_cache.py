@@ -34,10 +34,11 @@ class SpillConnection(Closeable):
                 self._wrapper.execute(f"DROP TABLE IF EXISTS {tablename}")
 
     def close(self) -> None:
+        # Held through the close so no cache uses a store mid-close.
         with self.lock:
-            wrapper, self._wrapper = self._wrapper, None
-        if wrapper is not None:
-            wrapper.close()
+            if self._wrapper is not None:
+                self._wrapper.close()
+                self._wrapper = None
 
 
 class _PendingLoad:
@@ -126,11 +127,9 @@ class SpillCache(Closeable, Generic[_V]):
         store, self._store = self._store, None
         if store is None or store.closed:
             return
-        # close() flushes dirty in-memory entries to SQLite, and the table is
-        # dropped right after, so that serialization would be thrown away.
-        store._active_object_cache.clear()
+        # The table is dropped right after, so flushing would be thrown away.
         try:
-            store.close()
+            store.close(flush=False)
         finally:
             self._connection.drop_table(self._tablename)
 

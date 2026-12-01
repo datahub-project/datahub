@@ -81,6 +81,9 @@ def test_values_spill_to_disk_and_a_stored_none_is_not_a_miss() -> None:
         for index in range(5):
             cache.put(f"key-{index}", _report_object(f"R-{index}"))
         cache.put("failed", None)
+        # With one entry kept in memory, the rest must already be in SQLite.
+        rows = cache._connection.get().execute("SELECT COUNT(*) FROM objects")
+        assert rows.fetchone()[0] >= 5
 
         with mock.patch.object(
             FileBackedDict, "__len__", side_effect=AssertionError("len() called")
