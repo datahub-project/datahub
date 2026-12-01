@@ -13,6 +13,7 @@ from requests.sessions import Session, SessionRedirectMixin
 
 import datahub._version as datahub_version
 from datahub.cli import config_utils
+from datahub.configuration import env_vars
 
 # Re-exported: the helper moved to datahub.configuration.gms_url so that
 # DatahubClientConfig can apply it without an import cycle; callers that
@@ -393,33 +394,34 @@ def is_same_gms_origin(configured_url: str, server: str) -> bool:
     )
 
 
+# Servers already warned about not receiving env OAuth, so the warning fires once per
+# server (as for the system credentials in rest_emitter). A test asserting it must clear it.
+_ENV_AUTH_SKIPPED_SERVERS: set[str] = set()
+
+
 def resolve_env_auth_config(server: str) -> Optional[AuthConfig]:
     """Env OAuth (``DATAHUB_AUTH_TYPE``) for a client given no credentials.
 
-    Applied only when ``server`` matches ``DATAHUB_GMS_URL``, the same rule as
-    the system client credentials. Returns None otherwise or when unset.
+    Applied only when ``server`` is ``__from_env__`` or matches the env-configured
+    GMS, the same rule as the system client credentials. Returns None otherwise or
+    when unset. A malformed config raises only where it would apply.
     """
-    env_auth = build_auth_config_from_env()
-    if env_auth is None:
+    if not env_vars.get_auth_type():
         return None
-
     env_url = config_utils.get_url_from_env()
-    if env_url is None:
-        log.warning(
-            "DATAHUB_AUTH_TYPE is set but DATAHUB_GMS_URL is not; not applying "
-            "env OAuth to %s. Set DATAHUB_GMS_URL to inherit env auth.",
-            server,
-        )
+    if server != "__from_env__" and (
+        env_url is None or not is_same_gms_origin(env_url, server)
+    ):
+        if server not in _ENV_AUTH_SKIPPED_SERVERS:
+            _ENV_AUTH_SKIPPED_SERVERS.add(server)
+            log.warning(
+                "Not applying env OAuth (DATAHUB_AUTH_TYPE) to %s: it does not match "
+                "the env-configured server (%s). Set DATAHUB_GMS_URL to this server.",
+                server,
+                env_url or "none set",
+            )
         return None
-    if not is_same_gms_origin(env_url, server):
-        log.warning(
-            "Not applying env OAuth (DATAHUB_AUTH_TYPE) to %s — it does not match "
-            "the env-configured server %s.",
-            server,
-            env_url,
-        )
-        return None
-    return env_auth
+    return build_auth_config_from_env()
 
 
 def guess_frontend_url_from_gms_url(gms_url: str) -> str:

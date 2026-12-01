@@ -5,6 +5,7 @@ could use without importing that connector. Connector-family builders live in
 small helper modules beside the tests (e.g. ``tests/unit/sql_test_helpers.py``).
 """
 
+import os
 import pathlib
 import re
 import sqlite3
@@ -52,8 +53,7 @@ def _no_ambient_credentials(monkeypatch):
     # process env, so a machine with any of them exported would change what auth
     # tests assert. A test that wants one set uses monkeypatch.setenv, which runs
     # after this fixture and wins.
-    for var in (
-        "DATAHUB_AUTH_TYPE",
+    for var in [v for v in os.environ if v.startswith("DATAHUB_AUTH_")] + [
         "DATAHUB_GMS_URL",
         "DATAHUB_GMS_HOST",
         "DATAHUB_GMS_PORT",
@@ -61,7 +61,7 @@ def _no_ambient_credentials(monkeypatch):
         "DATAHUB_GMS_TOKEN",
         "DATAHUB_SYSTEM_CLIENT_ID",
         "DATAHUB_SYSTEM_CLIENT_SECRET",
-    ):
+    ]:
         monkeypatch.delenv(var, raising=False)
 
 

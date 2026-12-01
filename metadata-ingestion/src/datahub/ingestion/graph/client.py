@@ -392,7 +392,8 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         # re-resolving from the rebuilt config would drop OAuth credentials, or —
         # under the sink's origin guard — attach them to a host it just refused.
         # Static tokens / system auth are baked headers, re-derived from `token`
-        # and extra_headers above, so this only ever moves OAuth.
+        # and extra_headers above; this moves only session auth (env OAuth, a
+        # caller's `auth=`, or the sink's resolved auth).
         # TODO(oauth): also retain the declarative AuthConfig on the config, so a
         # client re-derived from graph.config keeps it, not just the session.
         graph._session.auth = emitter._session.auth

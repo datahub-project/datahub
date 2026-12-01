@@ -1,5 +1,6 @@
 import pytest
 
+from datahub.configuration.common import ConfigurationError
 from datahub.emitter.rest_emitter import DataHubRestEmitter
 from datahub.emitter.token_provider import StaticTokenProvider, TokenProviderAuth
 from datahub.ingestion.graph.client import DataHubGraph
@@ -48,6 +49,23 @@ def test_emitter_env_oauth_needs_matching_gms_url(monkeypatch, env_url):
     emitter = DataHubRestEmitter(gms_server="http://gms")
     assert emitter._session.auth is None
     assert "Authorization" not in emitter._session.headers
+
+
+@pytest.mark.parametrize(
+    "server, raises", [("http://gms", True), ("http://other-gms", False)]
+)
+def test_emitter_malformed_env_oauth_raises_only_when_it_applies(
+    monkeypatch, server, raises
+):
+    # azure_entra without its required vars is malformed. It fails loudly for a
+    # client it would authenticate, and is ignored for any other server.
+    monkeypatch.setenv("DATAHUB_AUTH_TYPE", "azure_entra")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
+    if raises:
+        with pytest.raises(ConfigurationError):
+            DataHubRestEmitter(gms_server=server)
+    else:
+        assert DataHubRestEmitter(gms_server=server)._session.auth is None
 
 
 def test_emitter_explicit_token_beats_env_oauth(monkeypatch):

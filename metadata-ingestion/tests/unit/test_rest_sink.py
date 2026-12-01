@@ -505,13 +505,14 @@ def test_sink_declines_env_oauth_on_origin_mismatch(monkeypatch):
     assert emitter.to_graph()._session.auth is None
 
 
-def test_sink_applies_env_oauth_on_origin_match(monkeypatch):
+@pytest.mark.parametrize("server", ["http://gms:8080", "__from_env__"])
+def test_sink_applies_env_oauth_on_origin_match(monkeypatch, server):
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
     monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms:8080")
-    config = DatahubRestSinkConfig(server="http://gms:8080")
+    config = DatahubRestSinkConfig(server=server)
     emitter = DatahubRestSink._make_emitter(
         config, DatahubRestSink._resolve_auth(config)
     )
