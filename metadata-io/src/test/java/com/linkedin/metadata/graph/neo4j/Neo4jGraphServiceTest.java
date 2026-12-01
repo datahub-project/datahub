@@ -865,13 +865,14 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
     createTestDataForRelatedEntities();
 
     // graph query centering around source
-    GraphFilters graphFilters = new GraphFilters(
-        newFilter(Collections.singletonMap("urn", domainMiddle.toString())),
-        EMPTY_FILTER,
-        Set.of("domain"),
-        Set.of("domain"),
-        Set.of(isPartOf),
-        newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING));
+    GraphFilters graphFilters =
+        new GraphFilters(
+            newFilter(Collections.singletonMap("urn", domainMiddle.toString())),
+            EMPTY_FILTER,
+            Set.of("domain"),
+            Set.of("domain"),
+            Set.of(isPartOf),
+            newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING));
 
     // fetch related entities
     var result =
@@ -890,10 +891,11 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
     // - each child domain is a "destination" of the returned relation
     final var entities = result.getEntities();
     assertEquals(entities.size(), 3);
-    entities.forEach(related -> {
-      assertTrue(related.getDestinationUrn().startsWith("urn:li:domain:sub-"));
-      assertEquals(domainMiddle.toString(), related.getSourceUrn());
-    });
+    entities.forEach(
+        related -> {
+          assertTrue(related.getDestinationUrn().startsWith("urn:li:domain:sub-"));
+          assertEquals(domainMiddle.toString(), related.getSourceUrn());
+        });
   }
 
   @Test
@@ -909,13 +911,14 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
     createTestDataForRelatedEntities();
 
     // graph query collecting destinations incoming to source
-    GraphFilters graphFilters = new GraphFilters(
-        EMPTY_FILTER,
-        newFilter(Collections.singletonMap("urn", domainMiddle.toString())),
-        Set.of("domain"),
-        Set.of("domain"),
-        Set.of(isPartOf),
-        newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.OUTGOING));
+    GraphFilters graphFilters =
+        new GraphFilters(
+            EMPTY_FILTER,
+            newFilter(Collections.singletonMap("urn", domainMiddle.toString())),
+            Set.of("domain"),
+            Set.of("domain"),
+            Set.of(isPartOf),
+            newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.OUTGOING));
 
     // fetch related entities
     var result =
@@ -934,10 +937,11 @@ public class Neo4jGraphServiceTest extends GraphServiceTestBaseNoVia {
     // - each child domain is a "source" of the returned relation
     final var entities = result.getEntities();
     assertEquals(entities.size(), 3);
-    entities.forEach(related -> {
-      assertTrue(related.getSourceUrn().startsWith("urn:li:domain:sub-"));
-      assertEquals(domainMiddle.toString(), related.getDestinationUrn());
-    });
+    entities.forEach(
+        related -> {
+          assertTrue(related.getSourceUrn().startsWith("urn:li:domain:sub-"));
+          assertEquals(domainMiddle.toString(), related.getDestinationUrn());
+        });
   }
 
   // Helper method to create test data
