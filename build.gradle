@@ -1243,13 +1243,8 @@ tasks.register('agentDocsLint', Exec) {
   group = 'verification'
   description = 'Check agent-instruction files for guide-chain size, BUGBOT.md size and paths that no longer exist'
   workingDir = projectDir
-  inputs.files(fileTree(projectDir) {
-    include '**/AGENTS.md', '**/CLAUDE.md', '**/BUGBOT.md', '**/SKILL.md'
-    include '.claude/**/*.md', '.cursor/rules/*.mdc', '.github/copilot-instructions.md'
-    exclude '**/node_modules/**', '**/venv/**', '**/build/**', '**/.gradle/**'
-  })
-  inputs.file('.github/scripts/check_agent_docs.py')
-  inputs.file('.github/scripts/check_agent_docs_baseline.txt')
+  // No inputs/outputs on purpose: deleting any tracked file can create a dead
+  // path, so the task runs every time (it takes about a second).
   commandLine 'python3', '.github/scripts/check_agent_docs.py'
 }
 

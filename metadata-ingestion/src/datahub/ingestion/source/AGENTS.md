@@ -6,12 +6,18 @@ Review-time mirror of these rules: `metadata-ingestion/.cursor/BUGBOT.md`.
 
 ## Strategic over tactical
 
-- Fix or extend the framework (`src/datahub/ingestion/api/`, `source/common/`,
+- (blocking) Fix or extend the framework (`src/datahub/ingestion/api/`, `source/common/`,
   `src/datahub/sql_parsing/`, `src/datahub/sdk/`, `src/datahub/utilities/`) rather than
   patch one connector. A second connector needing the same thing is the signal to build a
   shared abstraction.
-- Search those packages before adding a helper; reviewers reject re-implementations
-  (pagination loops, URN builders, subtype constants outside `source/common/subtypes.py`).
+- The architecture is the record, not this file: read those packages and the nearest
+  mature connector before writing, and reuse the interface you find even if it needs
+  extending. Reviewers reject re-implementations (pagination loops, URN builders, subtype
+  constants outside `source/common/subtypes.py`).
+- Decided once, not to be re-opened per connector: `SqlParsingAggregator` + `SchemaResolver`
+  for SQL and column lineage, `StatefulIngestionSourceBase` for state and stale-entity
+  removal, `PlatformDetail` and `AllowDenyPattern` for config, the pydantic field helpers,
+  the secret registry for credentials. Everything else is discovered, not listed here.
 - Never add a one-off mode flag to a shared helper for one connector; wrap at the call site.
 - If a connector-local workaround is unavoidable, say so in the PR and name the framework gap.
 
@@ -71,8 +77,8 @@ Configs". On top of that:
 
 ## Partial reads and stale-entity removal
 
-- A capped, denied, timed-out or otherwise partial listing is `report.failure`, not
-  `warning`: only `report.failures` stops `StaleEntityRemovalHandler` from soft-deleting
+- (blocking) A capped, denied, timed-out or otherwise partial listing is `report.failure`,
+  not `warning`: only `report.failures` stops `StaleEntityRemovalHandler` from soft-deleting
   everything it did not see (`source/state/stale_entity_removal_handler.py`). Example:
   `source/bigquery_v2/bigquery_schema_gen.py`.
 - Never drop data silently: every `except` on the ingestion path ends in a `report.*` call

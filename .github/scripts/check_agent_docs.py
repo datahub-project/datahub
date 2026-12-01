@@ -73,7 +73,7 @@ class Finding:
     kind: str  # "stack", "budget", "shim", "fence" or "ref"
     key: str  # chars or lines for the size kinds, the dead token for ref, else ""
     message: str
-    # Other files that share responsibility (the guide chain for a stack finding).
+    # Other files that share responsibility (the guide chain, the shim beside a guide).
     related: tuple[Path, ...] = field(default=(), compare=False)
 
     def __str__(self) -> str:
@@ -95,9 +95,65 @@ def git(
 
 
 def tracked_files(root: Path) -> list[str]:
-    result = git(["ls-files"], root)
+    result = git(["ls-files", "-z"], root)
     result.check_returncode()
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    return [p for p in result.stdout.split("\0") if p]
+
+
+@dataclass(frozen=True)
+class TrackedIndex:
+    """What ``git ls-files`` knows, indexed once so each lookup is cheap."""
+
+    files: frozenset[str]
+    dirs: frozenset[str]  # every ancestor directory of a tracked file
+    by_segment: dict[
+        str, tuple[str, ...]
+    ]  # path segment -> tracked paths containing it
+    symlinks: frozenset[
+        str
+    ]  # tracked paths that are symlinks (their contents are not listed)
+
+    @classmethod
+    def build(cls, root: Path, tracked: list[str]) -> TrackedIndex:
+        dirs: set[str] = set()
+        by_segment: dict[str, list[str]] = {}
+        for path in tracked:
+            parts = path.split("/")
+            for i in range(1, len(parts)):
+                dirs.add("/".join(parts[:i]))
+            for segment in set(parts):
+                by_segment.setdefault(segment, []).append(path)
+        symlinks = frozenset(p for p in tracked if (root / p).is_symlink())
+        return cls(
+            frozenset(tracked),
+            frozenset(dirs),
+            {k: tuple(v) for k, v in by_segment.items()},
+            symlinks,
+        )
+
+    def exists(self, posix: str) -> bool:
+        return posix in ("", ".") or posix in self.files or posix in self.dirs
+
+    def under_symlink(self, posix: str) -> bool:
+        """Whether some ancestor of ``posix`` is a tracked symlink, whose contents
+        git never lists and ``check-ignore`` refuses to resolve."""
+        parts = posix.split("/")
+        return any("/".join(parts[:i]) in self.symlinks for i in range(1, len(parts)))
+
+    def tail_match(self, token: str) -> bool:
+        """Whether some tracked path equals ``token`` or ends with it at a segment
+        boundary (docs often name files by their tail, e.g. ``source/sql/sql_config.py``)."""
+        last = token.rstrip("/").rsplit("/", 1)[-1]
+        needle = "/" + token
+        for path in self.by_segment.get(last, ()):
+            haystack = "/" + path
+            if (
+                haystack == needle
+                or haystack.endswith(needle)
+                or (needle + "/") in haystack
+            ):
+                return True
+        return False
 
 
 def tracked_agent_files(root: Path, tracked: list[str]) -> list[Path]:
@@ -116,21 +172,26 @@ def tracked_agent_files(root: Path, tracked: list[str]) -> list[Path]:
 def gitignored(paths: list[str], root: Path) -> dict[str, tuple[str, str]]:
     """Map each ignored path in ``paths`` to ``(gitignore source, pattern)``.
 
-    One subprocess call. Negated patterns (``!foo``) are not matches. A directory
-    pattern such as ``foo/`` only matches a path with a trailing slash, so callers
-    pass both forms when they mean a directory.
+    One subprocess call, NUL-delimited so patterns and paths may contain ``:``
+    or non-ASCII characters. Negated patterns (``!foo``) are not matches. A
+    directory pattern such as ``foo/`` only matches a path with a trailing slash,
+    so callers pass both forms when they mean a directory. Paths under a tracked
+    symlink must not be probed: git refuses them.
     """
     if not paths:
         return {}
     result = git(
-        ["check-ignore", "-v", "--no-index", "--stdin"], root, "\n".join(paths) + "\n"
+        ["check-ignore", "-v", "-z", "--no-index", "--stdin"],
+        root,
+        "\0".join(paths) + "\0",
     )
-    # Exit code 1 means "nothing ignored"; 128 means "not a git repo".
+    # Exit code 1 means "nothing ignored"; anything else is a real failure.
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f"git check-ignore failed: {result.stderr.strip()}")
+    fields = result.stdout.split("\0")
     matches: dict[str, tuple[str, str]] = {}
-    for line in result.stdout.splitlines():
-        head, _, path = line.rpartition("\t")
-        source_and_line, _, pattern = head.rpartition(":")
-        source, _, _ = source_and_line.rpartition(":")
+    for i in range(0, len(fields) - 3, 4):
+        source, _line, pattern, path = fields[i : i + 4]
         if path and not pattern.startswith("!"):
             matches[path] = (source, pattern)
     return matches
@@ -182,19 +243,21 @@ def lint_shims(root: Path, tracked: list[str]) -> list[Finding]:
         sibling = guide.with_name(
             "CLAUDE.md" if guide.name == "AGENTS.md" else "AGENTS.md"
         )
+        related: tuple[Path, ...] = ()
         if guide.name == "AGENTS.md":
             text = _read(root, sibling) if sibling in guides else None
             if sibling not in guides:
                 msg = f"no {sibling.name} beside it; add one containing exactly `{SHIM_CONTENT}`"
             elif text is None or not is_shim(text):
                 msg = f"{sibling.name} must contain exactly `{SHIM_CONTENT}`; move its content here"
+                related = (sibling,)
             else:
                 continue
         elif sibling not in guides:
             msg = "guides live in AGENTS.md; rename this file and leave a shim"
         else:
             continue
-        findings.append(Finding(guide, 1, "shim", "", msg))
+        findings.append(Finding(guide, 1, "shim", "", msg, related=related))
     return findings
 
 
@@ -283,7 +346,7 @@ def collapse(posix: str) -> str | None:
     return "/".join(parts)
 
 
-def _candidates(token: str, file_rel: Path, is_link: bool) -> list[Path]:
+def _candidates(token: str, file_rel: Path, is_link: bool) -> list[str]:
     """Where a reference may point. A link resolves against the file's directory
     (or the repo root when it starts with ``/``); a backticked path may be written
     from the file's directory or any parent up to the repo root."""
@@ -292,38 +355,15 @@ def _candidates(token: str, file_rel: Path, is_link: bool) -> list[Path]:
     else:
         bases = [p.as_posix() for p in [file_rel.parent, *file_rel.parent.parents]]
     resolved = [collapse(f"{b}/{token}") for b in bases]
-    return [Path(r) for r in resolved if r is not None]
-
-
-def tracked_path_exists(candidate: Path, tracked_set: set[str]) -> bool:
-    """Case-sensitive existence against ``git ls-files``: a tracked file, or a
-    directory some tracked file lives under."""
-    posix = candidate.as_posix()
-    if posix in (".", ""):
-        return True
-    return posix in tracked_set or any(t.startswith(posix + "/") for t in tracked_set)
-
-
-def tracked_tail_match(token: str, tracked: list[str]) -> bool:
-    """Whether some tracked path equals ``token`` or ends with it at a segment
-    boundary (docs often name files by their tail, e.g. ``source/sql/sql_config.py``)."""
-    needle = "/" + token
-    for path in tracked:
-        haystack = "/" + path
-        if (
-            haystack == needle
-            or haystack.endswith(needle)
-            or (needle + "/") in haystack
-        ):
-            return True
-    return False
+    return [r for r in resolved if r is not None]
 
 
 def referenced_tokens(
     lines: list[str],
 ) -> tuple[list[tuple[int, str, bool]], int | None]:
     """Return ``(tokens, open_fence_line)``: each token as ``(line, token, is_link)``,
-    and the line of a code fence still open at end of file, if any."""
+    and the line of a code fence still open at end of file, if any. Links are
+    matched on the line with code spans removed, so a quoted example is not a link."""
     tokens: list[tuple[int, str, bool]] = []
     in_fence = False
     fence_marker = ""
@@ -343,8 +383,9 @@ def referenced_tokens(
             token = match.group(1).strip()
             if is_path_candidate(token):
                 tokens.append((index, token, False))
-        targets = [m.group(1) for m in MARKDOWN_LINK_RE.finditer(line)]
-        ref_def = REFERENCE_DEF_RE.match(line)
+        prose = BACKTICK_RE.sub("", line)
+        targets = [m.group(1) for m in MARKDOWN_LINK_RE.finditer(prose)]
+        ref_def = REFERENCE_DEF_RE.match(prose)
         if ref_def:
             targets.append(ref_def.group(1))
         for target in targets:
@@ -354,13 +395,12 @@ def referenced_tokens(
     return tokens, (fence_line if in_fence else None)
 
 
-def lint_file(path: Path, root: Path, tracked: list[str]) -> list[Finding]:
+def lint_file(path: Path, root: Path, index: TrackedIndex) -> list[Finding]:
     rel = path.relative_to(root)
     text = _read(root, rel)
     if text is None:
         return [Finding(rel, 1, "ref", "", "Unable to read file as UTF-8")]
     lines = text.splitlines()
-    tracked_set = set(tracked)
 
     findings: list[Finding] = []
     budget = LINE_BUDGETS.get(path.name)
@@ -388,26 +428,34 @@ def lint_file(path: Path, root: Path, tracked: list[str]) -> list[Finding]:
             )
         )
 
-    # First pass: everything resolvable from the tracked file list. Second pass:
+    # First pass: everything resolvable from the tracked index (a path under a
+    # tracked symlink is checked on disk, since git never lists it). Second pass:
     # one batched git check-ignore for what is left, so generated (gitignored)
     # paths count, unless the match is a blanket rule rather than build output.
-    unresolved: dict[str, tuple[int, str, bool, list[Path]]] = {}
+    unresolved: dict[str, tuple[int, str, bool, list[str]]] = {}
     for line_no, token, is_link in tokens:
         normalized = normalize_token(token)
         if not normalized or normalized in unresolved:
             continue
         candidates = _candidates(normalized, rel, is_link)
-        if any(tracked_path_exists(c, tracked_set) for c in candidates):
+        if any(index.exists(c) for c in candidates):
             continue
-        if not is_link and tracked_tail_match(normalized, tracked):
+        if any(index.under_symlink(c) and (root / c).exists() for c in candidates):
             continue
-        unresolved[normalized] = (line_no, token, is_link, candidates)
+        if not is_link and index.tail_match(normalized):
+            continue
+        unresolved[normalized] = (
+            line_no,
+            token,
+            is_link,
+            [c for c in candidates if not index.under_symlink(c)],
+        )
 
     probes = [
         form
         for _, _, _, candidates in unresolved.values()
         for c in candidates
-        for form in (c.as_posix(), c.as_posix() + "/")
+        for form in (c, c + "/")
     ]
     ignored = gitignored(probes, root)
 
@@ -415,7 +463,7 @@ def lint_file(path: Path, root: Path, tracked: list[str]) -> list[Finding]:
         generated = any(
             form in ignored and ignore_match_is_generated(rel, *ignored[form])
             for c in candidates
-            for form in (c.as_posix(), c.as_posix() + "/")
+            for form in (c, c + "/")
         )
         if generated:
             continue
@@ -554,6 +602,7 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     root = (root or Path(__file__).resolve().parents[2]).resolve()
     baseline_path = root / BASELINE_FILE
     tracked = tracked_files(root)
+    index = TrackedIndex.build(root, tracked)
     if args.paths:
         paths = [Path(p) if Path(p).is_absolute() else root / p for p in args.paths]
         missing = [p for p in paths if not p.exists()]
@@ -564,7 +613,7 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
 
     findings: list[Finding] = []
     for path in sorted(set(paths)):
-        findings.extend(lint_file(path, root, tracked))
+        findings.extend(lint_file(path, root, index))
     wanted = {p.resolve().relative_to(root) for p in paths}
     for finding in [*lint_shims(root, tracked), *lint_stacks(root, tracked)]:
         involved = {finding.path, *finding.related}

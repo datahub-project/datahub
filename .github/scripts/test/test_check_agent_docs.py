@@ -26,7 +26,7 @@ def _tracked(root: Path) -> list[str]:
 
 
 def _lint(path: Path, root: Path) -> list[linter.Finding]:
-    return linter.lint_file(path, root, _tracked(root))
+    return linter.lint_file(path, root, linter.TrackedIndex.build(root, _tracked(root)))
 
 
 def _git(root: Path, *args: str) -> str:
@@ -176,18 +176,53 @@ def test_backtick_tail_match_but_not_link_tail_match(tmp_path: Path) -> None:
     assert [(f.kind, f.key) for f in findings] == [("ref", "source/sql/sql_config.py")]
 
 
-def test_tracked_tail_match_is_anchored_at_segment_boundaries() -> None:
-    tracked = [
-        "mod/src/pkg/ingestion/source/sql/sql_config.py",
-        "docs/some/page.mdx",
-        "src/a/b/mod.pyi",
-        "x/ingestion/api/base.py",
-    ]
+def test_tracked_tail_match_is_anchored_at_segment_boundaries(tmp_path: Path) -> None:
+    index = linter.TrackedIndex.build(
+        tmp_path,
+        [
+            "mod/src/pkg/ingestion/source/sql/sql_config.py",
+            "docs/some/page.mdx",
+            "src/a/b/mod.pyi",
+            "x/ingestion/api/base.py",
+        ],
+    )
 
-    assert linter.tracked_tail_match("source/sql/sql_config.py", tracked)
-    assert linter.tracked_tail_match("ingestion/api", tracked)  # directory tail
-    assert not linter.tracked_tail_match("some/page.md", tracked)  # .md vs .mdx
-    assert not linter.tracked_tail_match("a/b/mod.py", tracked)  # .py vs .pyi
+    assert index.tail_match("source/sql/sql_config.py")
+    assert index.tail_match("ingestion/api")  # directory tail
+    assert not index.tail_match("some/page.md")  # .md vs .mdx
+    assert not index.tail_match("a/b/mod.py")  # .py vs .pyi
+    assert index.exists("x/ingestion") and not index.exists("x/ingestion/api/base")
+
+
+def test_paths_under_a_tracked_symlink_are_checked_on_disk(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, "real/env/docker.env", "")
+    (tmp_path / "link").symlink_to("real", target_is_directory=True)
+    path = _write(
+        tmp_path,
+        "AGENTS.md",
+        "- `link/env/docker.env` exists; `link/env/nope.env` does not.\n",
+    )
+    tracked = ["AGENTS.md", "link", "real/env/docker.env"]  # git lists the link itself
+
+    findings = linter.lint_file(
+        path, tmp_path, linter.TrackedIndex.build(tmp_path, tracked)
+    )
+
+    assert [f.key for f in findings] == ["link/env/nope.env"]
+
+
+def test_a_quoted_link_example_in_a_code_span_is_not_a_link(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path, "AGENTS.md", "- Write links as `[label](path/to/doc.md)`.\n"
+    )
+
+    assert _lint(path, tmp_path) == []
+
+
+def test_check_ignore_failure_is_raised_not_swallowed(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError):
+        linter.gitignored(["x"], tmp_path)  # not a git repo: exit 128
 
 
 def test_gitignore_tolerates_build_output_but_not_blanket_rules(tmp_path: Path) -> None:
@@ -216,6 +251,24 @@ def test_gitignore_tolerates_build_output_but_not_blanket_rules(tmp_path: Path) 
     assert [f.key for f in _lint(under_blanket, tmp_path)] == [
         ".github/missing/tags.yaml"
     ]
+
+
+def test_subset_run_on_a_non_shim_claude_md_reports_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    repo = _repo(
+        tmp_path,
+        {
+            "AGENTS.md": "root",
+            "CLAUDE.md": "@AGENTS.md\n",
+            "mod/AGENTS.md": "m",
+            "mod/CLAUDE.md": "# not a shim\n\n@AGENTS.md\n",
+            ".github/scripts/check_agent_docs_baseline.txt": "",
+        },
+    )
+
+    assert linter.main(["mod/CLAUDE.md"], root=repo) == 1
+    assert "must contain exactly" in capsys.readouterr().err
 
 
 def test_which_ignore_matches_count_as_generated() -> None:
