@@ -2224,6 +2224,13 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
     )
 
 
+@pytest.mark.parametrize("table_name", ["sales..orders", "db..orders"])
+def test_table_name_with_an_empty_part_gets_no_lineage(table_name: str) -> None:
+    context = WarehouseLineageContext(platform="snowflake", env="PROD")
+
+    assert _physical_table_name({"tableName": table_name}, context) is None
+
+
 @pytest.mark.parametrize("platform", ["athena", "teradata"])
 def test_two_part_platform_table_takes_its_database(platform: str) -> None:
     context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")

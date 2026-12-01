@@ -836,6 +836,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             not self._skips_unchanged()
             or fingerprinter is None
             or checkpoint.outcome != MicroStrategyReadOutcome.COMPLETE
+            or not self._metric_dependencies_known(project.id)
         ):
             return None
         return fingerprinter.object_fingerprint(
@@ -2088,6 +2089,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 )
         self._keep_unemitted_report_datasets(project_id, plan, settled)
 
+    def _keep_unread_linked_report(self, project_id: str, report_id: str) -> None:
+        normalized = normalize_object_id(report_id)
+        self._changes.unread_linked_reports.add(normalized)
+        if self._changes.report_plan is not None:
+            self._changes.report_plan.keep_unread(normalized)
+        if self.config.per_report or not self._object_state.is_checkpointing_enabled():
+            return
+        previous = self._object_state.previous_report(project_id, report_id)
+        if previous is not None:
+            self._keep_report(project_id, report_id, _without_fingerprint(previous))
+
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
     ) -> None:
@@ -2095,15 +2107,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         for report_id, previous in unchanged.items():
             self._keep_report_dataset(project_id, report_id, previous)
             self.report.report_report_dataset_skipped_unchanged()
-        # A dashboard that failed to read may have been a dataset's only embedder.
+        # A dashboard that failed to read may have been a dataset's only
+        # embedder, and a linked report whose lookup failed was not read.
         failed = self._changes.failed_dashboards
+        unread = self._changes.unread_linked_reports
         for report_id, previous in self._object_state.previous_report_datasets(
             project_id
         ).items():
             if (
                 report_id not in settled
                 and report_id not in unchanged
-                and failed.intersection(previous.dashboard_ids)
+                and (report_id in unread or failed.intersection(previous.dashboard_ids))
             ):
                 self._keep_report_dataset(
                     project_id, report_id, _without_fingerprint(previous)
@@ -2181,9 +2195,21 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             fingerprinter = self._changes.fingerprinter
             if cached_only or self._report_dataset_incomplete(entry, previous):
                 self._keep_previous_urns(checkpoint, previous)
-            elif self._skips_unchanged() and fingerprinter is not None:
+            elif (
+                self._skips_unchanged()
+                and fingerprinter is not None
+                and self._metric_dependencies_known(project_id)
+            ):
                 checkpoint.stamped_urn = self.lineage.report_dataset_urn(
                     project_id, dataset
+                )
+                checkpoint.dependency_ids = _unique_object_ids(
+                    (
+                        [entry.report_definition.source_id]
+                        if entry.report_definition and entry.report_definition.source_id
+                        else []
+                    )
+                    + self._metric_dependency_ids(project_id, [dataset])
                 )
                 checkpoint.fingerprint = fingerprinter.report_dataset_fingerprint(
                     self._fingerprint_object_info(project_id, dataset.id),
@@ -2194,6 +2220,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         for dashboard_id in checkpoint.dashboard_ids
                     },
                     entry.from_report_pass,
+                    checkpoint.dependency_ids,
+                    self._fingerprint_object_info,
                 )
         yield from _recording_urns(
             self.mapper.gen_report_dataset_workunits(
@@ -2554,6 +2582,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAPIError as error:
             # Recorded metric dependencies then look changed, so their
             # dashboards and reports are read again rather than skipped.
+            self._changes.metric_search_failed = True
             self.report.warning(
                 title="Metric search failed for change detection",
                 message=(
@@ -2563,6 +2592,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 exc=error,
             )
             return {}
+
+    def _metric_dependencies_known(self, project_id: str) -> bool:
+        # Without the metric list a fingerprint would leave out the metrics
+        # its object uses, so a later metric edit would never be seen.
+        self._project_metrics(project_id)
+        return not self._changes.metric_search_failed
 
     def _metric_dependency_ids(
         self, project_id: str, datasets: Sequence[DatasetObject]
@@ -2943,7 +2978,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         def iter_linked_objects() -> Iterator[MicroStrategyObject]:
             for report_id in sorted(linked_report_ids):
                 report_object = self._linked_report_object(project_id, report_id)
-                if report_object is not None:
+                if report_object is None:
+                    self._keep_unread_linked_report(project_id, report_id)
+                else:
                     yield report_object
 
         allowed_reports = self._allowed_candidates(
@@ -4776,6 +4813,9 @@ class _ProjectChangeState(BaseModel):
     report_plan: Optional[ReportDatasetPlan] = None
     # The project's metrics by normalized id, searched once on first use.
     metrics: Optional[Dict[str, MicroStrategyObject]] = None
+    metric_search_failed: bool = False
+    # Linked reports whose lookup failed: their last read stays.
+    unread_linked_reports: Set[str] = Field(default_factory=set)
 
 
 class _ReportDatasetKey(BaseModel):
@@ -4887,6 +4927,7 @@ class _LazyProjectLineage:
         self._counted_tables: Set[str] = set()
         self._table_connection_unavailable = False
         self._lookup_failed = False
+        self._warned_unresolved_table = False
 
     def _resolve(self, part: str, fetch: Callable[[], _T]) -> Optional[_T]:
         """Run a project-level lookup once. An unexpected error is reported

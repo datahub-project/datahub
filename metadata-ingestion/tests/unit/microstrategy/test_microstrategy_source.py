@@ -4629,6 +4629,20 @@ def test_per_report_failed_dashboard_is_not_recorded_on_the_shared_dataset() -> 
     assert len(source.report.warnings) == 1
 
 
+def test_report_definition_is_fetched_once_for_both_of_its_readers() -> None:
+    source = _per_report_source({"extract_report_definitions": True})
+    client = _SharedReportClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "rep-1", "name": "Sales Report", "type": "3"}
+    )
+
+    assert source._fetch_report_definition(_PROJECT.id, report_object) is not None
+    source._report_v2_payload(_PROJECT.id, "rep-1")
+
+    assert client.report_definitions == ["rep-1"]
+
+
 def test_per_report_each_project_gets_its_own_dataset() -> None:
     source = _per_report_source()
     source.client = _SharedReportClient()  # type: ignore[assignment]
@@ -6063,6 +6077,30 @@ def test_mixed_warehouse_project_resolves_model_lineage_per_table(
     assert source.report.model_tables_without_warehouse_context == 2
 
 
+def test_each_mixed_warehouse_project_warns_about_its_unresolved_tables(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    install_client(
+        source, ModelTablesClient([model_table("unlinked_orders", "fact-1", None)])
+    )
+    for project_id in ("project-1", "project-2"):
+        assert (
+            _LazyProjectLineage(
+                source, project_id, mixed_datasources
+            ).model_lineage_index
+            is not None
+        )
+
+    warned = [
+        str(w.context)
+        for w in source.report.warnings
+        if "Logical Tables Without Source Warehouse" in str(w.title)
+    ]
+    assert any("project-1" in context for context in warned)
+    assert any("project-2" in context for context in warned)
+
+
 def test_mixed_warehouse_project_warning_names_platforms_and_mapping(
     mixed_datasources: List[Datasource],
 ) -> None:
@@ -6804,9 +6842,19 @@ def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None
     client.get_model_report.side_effect = MicroStrategyAPIError(
         "unavailable", status_code=503
     )
-    client.get_report_definition.return_value = {}
+    client.get_report_definition.return_value = {
+        "definition": {
+            "availableObjects": {
+                "metrics": [
+                    {"id": "D-1", "name": "Plan", "type": "metric", "derived": True}
+                ]
+            }
+        }
+    }
     install_client(source, client)
 
-    source._report_derived_metric_definitions("project-1", "report-1")
+    definitions = source._report_derived_metric_definitions("project-1", "report-1")
 
+    client.get_report_definition.assert_called_once_with("project-1", "report-1")
+    assert [definition.id for definition in definitions or []] == ["D-1"]
     assert source._failed_transiently("project-1", ["report-1"])
