@@ -384,6 +384,27 @@ public class MatchedFieldsTest {
   }
 
   /**
+   * A prefix of an underscore part counts as a word, as the part itself does, unless that part is
+   * glued from camelCase parts: for orders dail, stgOrders_daily ranks with Daily report, as it
+   * does for orders daily, and for stg it ranks below a value that holds stg as a word.
+   */
+  @Test
+  public void testAPrefixOfAnUnderscorePartCountsAsAWord() {
+    Map<String, Object> source = new HashMap<>();
+    source.put("name", "stgOrders_daily");
+    source.put("description", "Daily report");
+    List<String> fields = List.of("name", "description");
+    for (String query : List.of("orders daily", "orders dail")) {
+      assertEquals(
+          names(new MatchedFields(query, 3, List.of()).find(source, fields)), fields, query);
+    }
+    source.put("description", "stg tables");
+    assertEquals(
+        names(new MatchedFields("stg", 3, List.of()).find(source, fields)),
+        List.of("description", "name"));
+  }
+
+  /**
    * When no query word is long enough for the analyzers, the hit matched on a keyword clause, so a
    * value that equals the query matches at the typed level, ahead of a synonym. A value that only
    * starts with the query matched no clause: the keyword clauses compare whole values.

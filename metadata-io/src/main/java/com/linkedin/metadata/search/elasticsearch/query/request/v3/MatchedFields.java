@@ -422,32 +422,38 @@ public final class MatchedFields {
   /**
    * The best level, with an ordinal below {@code limit}, at which one word of a value matches, or
    * null, from its forms, their stems and its camel-case parts, each worked out once. A prefix of a
-   * word glued from camelCase parts, such as {@code data} in {@code DataEngineering}, counts with
-   * the parts, so a value that holds the query as a word wins; the glued word itself, or its stem,
-   * still counts as a word.
+   * word or of an underscore part glued from camelCase parts, such as {@code data} in {@code
+   * DataEngineering}, counts with the parts, so a value that holds the query as a word wins; the
+   * glued word itself, or its stem, still counts as a word, and so does a prefix of a part that is
+   * not glued, such as {@code dail} in {@code stgOrders_daily}.
    */
   @Nullable
   private Level wordLevel(@Nonnull final String word, final int limit) {
     boolean typed = false;
     boolean prefix = false;
+    boolean gluedPrefix = false;
     boolean synonym = false;
     for (String form : forms(word)) {
       final String stemmed = stem(form);
       typed |= queryStems.contains(stemmed);
-      prefix |= isPrefix(form);
+      if (isPrefix(form)) {
+        if (glued(word, form)) {
+          gluedPrefix = true;
+        } else {
+          prefix = true;
+        }
+      }
       synonym |= synonymStems.contains(stemmed);
     }
-    final List<String> parts = camelParts(word);
-    final boolean glued = !parts.isEmpty();
-    if (typed || (prefix && !glued)) {
+    if (typed || prefix) {
       return Level.TYPED_WORD;
     }
     if (limit <= Level.TYPED_PART.ordinal()) {
       return null;
     }
-    boolean typedPart = prefix && glued;
+    boolean typedPart = gluedPrefix;
     boolean synonymPart = false;
-    for (String form : partForms(parts)) {
+    for (String form : partForms(camelParts(word))) {
       final String stemmed = stem(form);
       typedPart |= isPrefix(form) || queryStems.contains(stemmed);
       synonymPart |= synonymStems.contains(stemmed);
@@ -459,6 +465,21 @@ public final class MatchedFields {
       return Level.SYNONYM_WORD;
     }
     return synonymPart && limit > Level.SYNONYM_PART.ordinal() ? Level.SYNONYM_PART : null;
+  }
+
+  /**
+   * Whether the piece of {@code word} that {@code form} folds, the word or one of its underscore
+   * parts, is glued from camelCase parts.
+   */
+  private static boolean glued(@Nonnull final String word, @Nonnull final String form) {
+    if (form.indexOf('_') < 0) {
+      for (String piece : UNDERSCORES.split(word)) {
+        if (SearchTemplateSynonyms.fold(piece).equals(form)) {
+          return !camelParts(piece).isEmpty();
+        }
+      }
+    }
+    return !camelParts(word).isEmpty();
   }
 
   /** Whether a form starts with a form of the query's last word, as the phrase prefix matches. */
