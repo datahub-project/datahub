@@ -51,6 +51,7 @@ from datahub.ingestion.source.kafka_connect.common import (
     KafkaConnectLineage,
     KafkaConnectSourceConfig,
     KafkaConnectSourceReport,
+    get_connector_external_url,
     get_platform_instance,
     transform_connector_config,
 )
@@ -105,6 +106,22 @@ class CatalogLineageOutcome(Enum):
 class CatalogLineageResult:
     outcome: CatalogLineageOutcome
     lineages: List[KafkaConnectLineage] = field(default_factory=list)
+
+
+def start_jvm_for_java_regex() -> None:
+    """Start the JVM that Java-regex matching (topics.regex, Debezium include/exclude
+    lists, RegexRouter transforms) runs on, if it is not running yet. Nothing starts
+    it at import time, so callers that evaluate those regexes must call this first."""
+    if jpype.isJVMStarted():
+        return
+    try:
+        jpype.startJVM(*prepare_jvm_settings())
+    except (RuntimeError, ValueError) as e:
+        # Degrade like transform_plugins does on first use instead of failing the
+        # source. ValueError covers jpype's JVMNotFoundException.
+        logger.warning(
+            f"Could not start a JVM: {e}. Java-regex matching will be skipped."
+        )
 
 
 @platform_name("Kafka Connect")
@@ -190,16 +207,7 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
 
         self._catalog = self._create_catalog()
 
-        if not jpype.isJVMStarted():
-            try:
-                jpype.startJVM(*prepare_jvm_settings())
-            except (RuntimeError, ValueError) as e:
-                # The JVM only powers Java-regex transform evaluation; degrade
-                # like transform_plugins does at import instead of failing the
-                # source. ValueError covers jpype's JVMNotFoundException.
-                logger.warning(
-                    f"Could not start a JVM: {e}. RegexRouter transforms will be skipped."
-                )
+        start_jvm_for_java_regex()
 
     def _create_catalog(self) -> Optional[ConnectorCatalog]:
         if not self.config.confluent_catalog.enabled:
@@ -1031,7 +1039,8 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
         connector_type = connector.type
         connector_class = connector.config.get(CONNECTOR_CLASS)
         flow_property_bag = connector.flow_property_bag
-        # connector_url = connector.url  # NOTE: this will expose connector credential when used
+        # Not connector.url: it derives from connect_uri, which may embed credentials.
+        external_url = get_connector_external_url(self.config, connector)
         flow_urn = builder.make_data_flow_urn(
             self.platform,
             connector_name,
@@ -1045,7 +1054,7 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
                 name=connector_name,
                 description=f"{connector_type.capitalize()} connector using `{connector_class}` plugin.",
                 customProperties=flow_property_bag,
-                # externalUrl=connector_url, # NOTE: this will expose connector credential when used
+                externalUrl=external_url,
             ),
         ).as_workunit()
 
