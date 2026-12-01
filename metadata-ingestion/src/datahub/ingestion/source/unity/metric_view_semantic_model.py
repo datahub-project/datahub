@@ -260,7 +260,7 @@ class UnityMetricViewSemanticModelMapper:
 
         logical_tables = self._logical_tables(table, spec)
         if spec.shape_issues:
-            self.report.num_metric_view_joins_skipped += len(spec.shape_issues)
+            self.report.num_metric_view_joins_skipped += spec.skipped_joins
             self.report.warning(
                 title="Metric view YAML entries skipped",
                 message="Parts of the metric view's YAML could not be mapped, so "

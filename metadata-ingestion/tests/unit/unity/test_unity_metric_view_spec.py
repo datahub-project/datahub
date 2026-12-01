@@ -132,6 +132,40 @@ joins:
     assert spec.shape_issues == ["join name 'Customers' is used twice"]
 
 
+def test_duplicate_measure_name_keeps_first() -> None:
+    spec = _parse(
+        """
+source: cat.sch.orders
+measures:
+  - name: m
+    expr: COUNT(1)
+  - name: M
+    expr: SUM(x)
+"""
+    )
+    assert spec.measures == [{"name": "m", "expr": "COUNT(1)"}]
+    assert spec.duplicate_measure_names == ["M"]
+
+
+def test_joins_nested_under_a_skipped_join_are_counted() -> None:
+    spec = _parse(
+        """
+source: cat.sch.orders
+joins:
+  - source: cat.sch.customers
+    joins:
+      - name: nation
+        source: cat.sch.nation
+        joins:
+          - name: region
+            source: cat.sch.region
+      - just_a_string
+"""
+    )
+    assert spec.joins == []
+    assert spec.skipped_joins == 4
+
+
 def test_unnamed_entries_are_reported() -> None:
     spec = _parse(
         """

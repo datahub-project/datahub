@@ -2519,22 +2519,31 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _report_skipped_metric_view_entries(
         self, table: Table, spec: MetricViewSpec
     ) -> None:
-        if not spec.unnamed_entries and not spec.duplicate_field_names:
+        if not (
+            spec.unnamed_entries
+            or spec.duplicate_field_names
+            or spec.duplicate_measure_names
+        ):
             return
         self.report.num_metric_view_entries_without_name += spec.unnamed_entries
         self.report.num_metric_view_duplicate_field_names += len(
             spec.duplicate_field_names
+        )
+        self.report.num_metric_view_duplicate_measure_names += len(
+            spec.duplicate_measure_names
         )
         issues: List[str] = []
         if spec.unnamed_entries:
             issues.append(f"{spec.unnamed_entries} entries without a name")
         if spec.duplicate_field_names:
             issues.append(f"repeated field names {spec.duplicate_field_names!r}")
+        if spec.duplicate_measure_names:
+            issues.append(f"repeated measure names {spec.duplicate_measure_names!r}")
         self.report.warning(
             title="Metric view entries skipped",
             message="Some field or measure entries in the metric view's YAML have no "
-            "name, or repeat the name of an earlier field, so they were left out. "
-            "Where a name repeats, the first definition is kept.",
+            "name, or repeat the name of an earlier field or measure, so they were "
+            "left out. Where a name repeats, the first definition is kept.",
             context=f"{table.ref.qualified_table_name}: {'; '.join(issues)}",
         )
 

@@ -82,7 +82,8 @@ class MetricViewCustomProperties:
 
 @dataclass
 class MetricViewSpec:
-    # The YAML as loaded. Never modified, so its custom properties (e.g. the
+    # The YAML this spec was parsed from, after column metadata is merged in.
+    # Parsing does not rewrite it, so custom properties built from it (e.g. the
     # materialization's own `dimensions`) keep the names the author wrote.
     raw: Dict[str, Any]
     source: Optional[str]
@@ -92,9 +93,11 @@ class MetricViewSpec:
     filter: Optional[str] = None
     comment: Optional[str] = None
     shape_issues: List[str] = field(default_factory=list)
-    # Join entries left out of `joins`: not a mapping, no name, or a repeated name.
+    # Join entries left out of `joins`: not a mapping, no name, or a repeated
+    # name, plus every join nested under one of them.
     skipped_joins: int = 0
     duplicate_field_names: List[str] = field(default_factory=list)
+    duplicate_measure_names: List[str] = field(default_factory=list)
     # Dimension and measure entries with no usable name, non-mappings included.
     unnamed_entries: int = 0
     # Set once per view by the source, so both emission paths share one set and
@@ -123,17 +126,41 @@ def parse_metric_view_spec(raw: Dict[str, Any]) -> MetricViewSpec:
 
     # The reference documents `fields` as the preferred name and accepts
     # `dimensions` as its synonym, so a view may declare both.
-    seen: Set[str] = set()
-    for section in (_FIELDS_KEY, _DIMENSIONS_KEY):
-        for entry in _named_entries(raw.get(section), spec):
-            key = entry[_NAME_KEY].lower()
-            if key in seen:
-                spec.duplicate_field_names.append(entry[_NAME_KEY])
-                continue
-            seen.add(key)
-            spec.dimensions.append(entry)
-    spec.measures = _named_entries(raw.get(_MEASURES_KEY), spec)
+    spec.dimensions = _first_by_name(
+        _named_entries(raw.get(_FIELDS_KEY), spec)
+        + _named_entries(raw.get(_DIMENSIONS_KEY), spec),
+        spec.duplicate_field_names,
+    )
+    spec.measures = _first_by_name(
+        _named_entries(raw.get(_MEASURES_KEY), spec), spec.duplicate_measure_names
+    )
     return spec
+
+
+def _first_by_name(
+    entries: List[Dict[str, Any]], duplicates: List[str]
+) -> List[Dict[str, Any]]:
+    """Keep the first entry per case-insensitive name; record the others."""
+    seen: Set[str] = set()
+    kept: List[Dict[str, Any]] = []
+    for entry in entries:
+        key = entry[_NAME_KEY].lower()
+        if key in seen:
+            duplicates.append(entry[_NAME_KEY])
+            continue
+        seen.add(key)
+        kept.append(entry)
+    return kept
+
+
+def _nested_join_count(join: Dict[str, Any]) -> int:
+    nested = join.get(_JOINS_KEY)
+    if not isinstance(nested, list):
+        return 0
+    return sum(
+        1 + (_nested_join_count(child) if isinstance(child, dict) else 0)
+        for child in nested
+    )
 
 
 def _collect_joins(
@@ -154,13 +181,13 @@ def _collect_joins(
         name = join.get(_NAME_KEY)
         if not isinstance(name, str) or not name:
             spec.shape_issues.append("join has no name")
-            spec.skipped_joins += 1
+            spec.skipped_joins += 1 + _nested_join_count(join)
             continue
         key = name.lower()
         if key in seen:
             # A repeated name would merge two tables onto one alias.
             spec.shape_issues.append(f"join name {name!r} is used twice")
-            spec.skipped_joins += 1
+            spec.skipped_joins += 1 + _nested_join_count(join)
             continue
         seen.add(key)
 

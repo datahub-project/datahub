@@ -28,6 +28,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     DatasetPropertiesClass,
     ERModelRelationshipCardinalityClass,
+    MetricInfoClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
     SchemaMetadataClass,
@@ -418,8 +419,6 @@ def test_measures_become_metrics_with_lineage(source: UnityCatalogSource) -> Non
 def test_view_filter_is_recorded_without_rewriting_the_expression(
     source: UnityCatalogSource,
 ) -> None:
-    from datahub.metadata.schema_classes import MetricInfoClass
-
     workunits = _emit(source, STAR_SCHEMA)
     info = _aspects(workunits, MetricInfoClass)[_metric("revenue")]
     assert isinstance(info, MetricInfoClass)
@@ -641,6 +640,26 @@ joins:
     assert "Metric view table has no upstream lineage" in _report_titles(source)
 
 
+def test_only_skipped_joins_count_as_joins_skipped(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: [c.s.orders]
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id
+""",
+    )
+
+    assert _aspects(workunits, SemanticModelInfoClass)
+    assert "Metric view YAML entries skipped" in _report_titles(source)
+    assert source.report.num_metric_view_joins_skipped == 0
+
+
 def test_malformed_joins_are_reported(source: UnityCatalogSource) -> None:
     yaml_body = """
 version: 1.1
@@ -676,14 +695,24 @@ dimensions:
     expr: other_region
 measures:
   - expr: COUNT(1)
+  - name: orders
+    expr: COUNT(1)
+  - name: Orders
+    expr: SUM(amount)
 """
     workunits = _emit(source, yaml_body)
 
     schema = _aspects(workunits, SchemaMetadataClass)[_dataset("source")]
     assert isinstance(schema, SchemaMetadataClass)
     assert sorted(f.fieldPath for f in schema.fields) == ["order_date", "region"]
+    (metric_info,) = _aspects(workunits, MetricInfoClass).values()
+    assert isinstance(metric_info, MetricInfoClass)
+    assert metric_info.expression is not None
+    (dialect,) = metric_info.expression.dialects
+    assert dialect.expression == "COUNT(1)"
     assert source.report.num_metric_view_entries_without_name == 1
     assert source.report.num_metric_view_duplicate_field_names == 1
+    assert source.report.num_metric_view_duplicate_measure_names == 1
     assert _report_titles(source).count("Metric view entries skipped") == 1
 
 
