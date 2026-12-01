@@ -195,6 +195,9 @@ class SqlViewLineage:
     # upstream warehouse schemaField urns feeding that field.
     upstream_urns: List[str] = field(default_factory=list)
     field_upstreams: Dict[str, List[str]] = field(default_factory=dict)
+    # An upstream table's schema could not be read, so the edges above may be
+    # missing columns DataHub already holds.
+    lookup_failed: bool = False
 
 
 class _SqlViewParseStatus(StrEnum):
@@ -587,8 +590,9 @@ class MicroStrategyLineageExtractor:
         if parsed.status == _SqlViewParseStatus.NO_STATEMENTS:
             return SqlViewLineage()
         self.report.report_sql_view_parsed()
+        lookup_failed = bool(parsed.failed_lookup_urns)
         if parsed.status == _SqlViewParseStatus.FAILED:
-            return SqlViewLineage()
+            return SqlViewLineage(lookup_failed=lookup_failed)
 
         field_upstreams: Dict[str, List[str]] = {}
         for column, upstream_urns in parsed.column_upstreams.items():
@@ -603,6 +607,7 @@ class MicroStrategyLineageExtractor:
                 field_path: _dedupe_sorted(urns)
                 for field_path, urns in field_upstreams.items()
             },
+            lookup_failed=lookup_failed,
         )
 
     def _parse_sql_view_cached(
