@@ -100,8 +100,9 @@ tests:
 
   - path: "tests/e2e/audit_events/audit_events_test.py"
     tags:
+      feature-user: [analytics, authorization]
       feature-dev: [mce-mcl-pipeline]
-      technical-layer: [kafka-events]
+      technical-layer: [kafka-events, openapi]
 
   # ── authorization/ ──────────────────────────────────────────
 
