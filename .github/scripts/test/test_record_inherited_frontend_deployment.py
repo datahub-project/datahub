@@ -49,6 +49,7 @@ class FakeClient:
         self.created: list[dict[str, Any]] = []
         self.status_posts: list[tuple[int, dict[str, Any]]] = []
         self.changed: dict[tuple[str, str], list[str] | None | Exception] = {}
+        self.compared: list[str] = []
         self._next_id = 100
 
     def list_deployments(
@@ -62,6 +63,7 @@ class FakeClient:
 
     def changed_paths(self, repo: str, base: str, head: str) -> list[str] | None:
         assert repo == "acme/datahub"
+        self.compared.append(base)
         changed = self.changed.get((base, head), [])
         if isinstance(changed, Exception):
             raise changed
@@ -346,19 +348,10 @@ def test_compares_each_published_sha_once() -> None:
     ]
     client.statuses = {4: [_success(OLDER_URL)], 3: [_success(OLDER_URL)]}
     client.changed[("rrrr", "cccc")] = None
-    compares: list[str] = []
-    original = client.changed_paths
-
-    def counting(repo: str, base: str, head: str) -> list[str] | None:
-        compares.append(base)
-        return original(repo, base, head)
-
-    client.changed_paths = counting  # type: ignore[method-assign]
-
     result = _record(client, "cccc")
 
     assert result.action == "skipped_no_ancestor_publish"
-    assert compares == ["rrrr"]
+    assert client.compared == ["rrrr"]
 
 
 def test_an_existing_base_is_kept_when_no_ancestor_is_found() -> None:
@@ -391,19 +384,10 @@ def test_stops_comparing_after_the_limit() -> None:
         client.changed[(f"r{index}", "cccc")] = None
     # The oldest publish is an ancestor, but past the limit.
     client.changed[(f"r{limit}", "cccc")] = []
-    compares: list[str] = []
-    original = client.changed_paths
-
-    def counting(repo: str, base: str, head: str) -> list[str] | None:
-        compares.append(base)
-        return original(repo, base, head)
-
-    client.changed_paths = counting  # type: ignore[method-assign]
-
     result = _record(client, "cccc")
 
     assert result.action == "skipped_no_ancestor_publish"
-    assert len(compares) == limit
+    assert len(client.compared) == limit
     assert client.created == []
 
 
