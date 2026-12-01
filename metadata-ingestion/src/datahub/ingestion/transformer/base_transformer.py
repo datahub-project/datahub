@@ -1,3 +1,4 @@
+import copy
 import logging
 from abc import ABCMeta, abstractmethod
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -61,7 +62,7 @@ class SingleAspectTransformer(HandleEndOfStreamTransformer, metaclass=ABCMeta):
         pass
 
 
-class SourcePatchAwareTransformer(metaclass=ABCMeta):
+class SourcePatchAwareTransformer(SingleAspectTransformer, metaclass=ABCMeta):
     """A SingleAspectTransformer whose aspect a source may emit as a PATCH.
 
     A raw PATCH passes through transformers unchanged. For an entity with no full
@@ -72,10 +73,16 @@ class SourcePatchAwareTransformer(metaclass=ABCMeta):
 
     @abstractmethod
     def patch_for_patched_entity(
-        self, entity_urn: str
+        self,
+        entity_urn: str,
+        source_patches: Sequence[MetadataChangeProposalClass],
     ) -> Optional[MetadataChangeProposalClass]:
         """Return a PATCH that adds this transformer's values to the entity, or
-        None to add nothing."""
+        None to add nothing.
+
+        source_patches are the source's PATCHes of this aspect for the entity, in
+        the order they arrived.
+        """
 
 
 class MultipleAspectTransformer(HandleEndOfStreamTransformer, metaclass=ABCMeta):
@@ -218,8 +225,10 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
     def _record_source_patch(self, mcp: MetadataChangeProposalClass) -> None:
         assert mcp.entityUrn
         record_entry = self.entity_map.get(mcp.entityUrn, {"seen": {}})
+        # A processed entity already got this transformer's values in its full
+        # aspect, and the source's later PATCH only changes the source's own values.
         if "seen" in record_entry:
-            record_entry["seen"]["source_patch"] = True
+            record_entry["seen"].setdefault("source_patches", []).append(mcp)
             self.entity_map[mcp.entityUrn] = record_entry
 
     def _mark_processed(self, entity_urn: str) -> None:
@@ -434,11 +443,17 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
         for urn, state in self.entity_map.items():
             if (
                 "seen" in state
-                and state["seen"].get("source_patch")
+                and state["seen"].get("source_patches")
                 and isinstance(self, SourcePatchAwareTransformer)
             ):
-                patch_mcp = self.patch_for_patched_entity(urn)
+                source_patches = state["seen"]["source_patches"]
+                patch_mcp = self.patch_for_patched_entity(urn, source_patches)
                 if patch_mcp is not None:
+                    # Keep the run's systemMetadata (runId and so on), as the full
+                    # aspect branch below does, so rollback covers these values.
+                    patch_mcp.systemMetadata = copy.deepcopy(
+                        source_patches[0].systemMetadata
+                    )
                     yield RecordEnvelope(
                         record=patch_mcp,
                         metadata=_update_work_unit_id(
@@ -447,7 +462,6 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                             urn=urn,
                         ),
                     )
-                self._mark_processed(urn)
             elif "seen" in state:
                 last_seen_mcp = state["seen"].get("mcp")
                 last_seen_mce_system_metadata = state["seen"].get("mce")
@@ -634,7 +648,6 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                 continue
             elif (
                 isinstance(envelope.record, MetadataChangeProposalClass)
-                and isinstance(self, SingleAspectTransformer)
                 and isinstance(self, SourcePatchAwareTransformer)
                 and envelope.record.changeType == ChangeTypeClass.PATCH
                 and envelope.record.aspectName == self.aspect_name()
