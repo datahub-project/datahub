@@ -103,6 +103,7 @@ def test_generated_paths_are_valid_without_being_tracked(tmp_path: Path) -> None
         "mod/AGENTS.md",
         "- `docs/generated/x.md`, `docs/generated/`, `scripts/generated/flags.json`, `build/libs/x.jar`,\n"
         "  `smoke-test/venv/bin/python`, `node_modules/pkg/index.js`.\n"
+        "- `docs-website/graphql/combined.graphql` is generated, `docs-website/graphql/combined.graphql.bak` is not.\n"
         "- But `.claude/skills/gone/SKILL.md` and `docs/wip/x.md` are dead.\n",
     )
 
@@ -110,6 +111,7 @@ def test_generated_paths_are_valid_without_being_tracked(tmp_path: Path) -> None
 
     assert sorted(f.key for f in findings) == [
         ".claude/skills/gone/SKILL.md",
+        "docs-website/graphql/combined.graphql.bak",
         "docs/wip/x.md",
     ]
 

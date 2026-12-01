@@ -52,7 +52,7 @@ AGENT_PATH_GLOBS = (
 GENERATED_PREFIXES = (
     "docs/generated/",
     "docs-website/genDocs/",
-    "docs-website/graphql/combined.graphql",
+    "docs-website/graphql/combined.graphql/",  # a file: the slash makes the match exact
     "docs-website/static/schemas/",
     "scripts/generated/",
     "metadata-ingestion/src/datahub/metadata/",

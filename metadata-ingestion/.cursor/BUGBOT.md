@@ -88,7 +88,8 @@ retries without backoff and error classification, then:
 - Medium–High.
 
 If a connector adds a one-off flag to a shared helper, re-implements a helper that
-exists in `src/datahub/ingestion/source/common/`, `sql_parsing/` or `utilities/`, or patches locally
+exists in `src/datahub/ingestion/source/common/`, `src/datahub/sql_parsing/` or
+`src/datahub/utilities/`, or patches locally
 what the framework should own, then:
 
 - Medium. Ask for the shared abstraction or an explicit note of the framework gap.
