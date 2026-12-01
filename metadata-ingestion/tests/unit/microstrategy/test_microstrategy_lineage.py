@@ -2444,7 +2444,11 @@ def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
 
 
 @pytest.mark.parametrize("platform", ["athena", "teradata"])
-def test_two_part_platform_table_takes_its_database(platform: str) -> None:
-    context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")
+def test_two_part_platform_table_takes_its_schema_as_the_database(
+    platform: str,
+) -> None:
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="catalog", schema="sales"
+    )
 
     assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"
