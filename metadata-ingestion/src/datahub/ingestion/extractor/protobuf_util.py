@@ -7,7 +7,7 @@ import sys
 import threading
 from copy import deepcopy
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from typing import (
     Any,
@@ -343,6 +343,44 @@ def _create_schema_field(path: List[str], field: FieldDescriptor) -> _PathAndFie
     return _PathAndField(field_path, schema_field)
 
 
+def _resolve_schema_path(base_dir: str, name: str) -> Optional[Path]:
+    """Return the path for a schema file named `name` inside `base_dir`.
+
+    Return None unless the name is a relative ".proto" path that resolves to a
+    location strictly inside `base_dir`, with no directory named "*_pb2".
+    """
+    if (
+        not name.endswith(".proto")
+        or "\\" in name
+        or PureWindowsPath(name).anchor
+        or os.path.isabs(name)
+    ):
+        return None
+    try:
+        base = Path(base_dir).resolve()
+        target = (base / name).resolve()
+    except (OSError, ValueError):
+        return None
+    if target == base or not target.is_relative_to(base):
+        return None
+    if any(part.endswith("_pb2") for part in target.relative_to(base).parts[:-1]):
+        return None
+    return target
+
+
+def _is_same_file(path: Path, other: Optional[Path]) -> bool:
+    # samefile also catches names that differ only in case on case-insensitive
+    # file systems (macOS, Windows).
+    if other is None:
+        return False
+    if path == other:
+        return True
+    try:
+        return path.exists() and other.exists() and os.path.samefile(path, other)
+    except OSError:
+        return False
+
+
 def _from_protobuf_schema_to_descriptors(
     main_schema: ProtobufSchema, imported_schemas: Optional[List[ProtobufSchema]] = None
 ) -> Optional[FileDescriptor]:
@@ -385,6 +423,13 @@ def _from_protobuf_schema_to_descriptors(
                 )
 
         with TemporaryDirectory() as tmpdir, _add_sys_path(tmpdir):
+            if _resolve_schema_path(tmpdir, main_schema.name) is None:
+                logger.warning(
+                    f"Skipping protobuf schema with invalid name {main_schema.name!r}: "
+                    "the name must be a relative .proto path inside the schema directory"
+                )
+                return None
+            main_path = _resolve_schema_path(tmpdir, main_schema.name)
             for schema in imported_schemas:
                 #
                 # Ignore google/protobuf modules but allow google/type modules
@@ -396,10 +441,24 @@ def _from_protobuf_schema_to_descriptors(
                 )
                 if not should_skip_schema:
                     #
-                    # This is just in case one of the referenced schemas has '/' in their name
+                    # Referenced schemas may have '/' in their name, e.g. "com/acme/foo.proto".
+                    # The name must stay inside tmpdir, so check it before mkdir or write.
                     #
-                    full_path = os.path.join(tmpdir, schema.name)
-                    Path(full_path).parent.mkdir(parents=True, exist_ok=True)
+                    full_path = _resolve_schema_path(tmpdir, schema.name)
+                    if (
+                        full_path is not None
+                        and schema is not main_schema
+                        and _is_same_file(full_path, main_path)
+                    ):
+                        full_path = None
+                    if full_path is None:
+                        logger.warning(
+                            f"Skipping protobuf schema with invalid name {schema.name!r}: "
+                            "the name must be a relative .proto path inside the schema directory, "
+                            "different from the main schema"
+                        )
+                        continue
+                    full_path.parent.mkdir(parents=True, exist_ok=True)
                     with open(full_path, "w") as temp_file:
                         temp_file.writelines(schema.content)
 
