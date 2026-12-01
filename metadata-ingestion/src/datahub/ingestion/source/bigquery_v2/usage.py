@@ -297,12 +297,15 @@ class BigQueryUsageState(Closeable):
         )
 
 
-def _audit_event_job_name(audit_event: AuditEvent) -> Optional[str]:
-    if audit_event.query_event:
-        return audit_event.query_event.job_name
-    if audit_event.read_event:
-        return audit_event.read_event.jobName
-    return None
+def _describe_audit_event(audit_event: AuditEvent) -> str:
+    if audit_event.query_event and audit_event.query_event.job_name:
+        return f"job {audit_event.query_event.job_name}"
+    read_event = audit_event.read_event
+    if read_event and read_event.jobName:
+        return f"job {read_event.jobName}"
+    if read_event:
+        return f"read of {read_event.resource} at {read_event.timestamp}"
+    return "audit event without a job"
 
 
 class BigQueryUsageExtractor:
@@ -490,7 +493,7 @@ class BigQueryUsageExtractor:
             except Exception as e:
                 self.report.warning(
                     message="Unable to store usage event",
-                    context=f"job {_audit_event_job_name(audit_event)}",
+                    context=_describe_audit_event(audit_event),
                     exc=e,
                 )
 
@@ -515,7 +518,7 @@ class BigQueryUsageExtractor:
                 except Exception as e:
                     self.report.warning(
                         message="Unable to generate operation workunit",
-                        context=f"job {_audit_event_job_name(audit_event)}",
+                        context=_describe_audit_event(audit_event),
                         exc=e,
                     )
 
@@ -816,8 +819,10 @@ class BigQueryUsageExtractor:
         if event is None:
             logger.warning(
                 f"Unable to parse {type(entry)} missing read {missing_read_entry}, "
-                f"missing query {missing_query_entry} missing v2 {missing_query_entry_v2} for {entry}"
+                f"missing query {missing_query_entry} missing v2 {missing_query_entry_v2}"
             )
+            # The entry holds the query text and the user; keep it out of the run log.
+            logger.debug(f"Unparsed log entry: {entry}")
             return None
 
         return AuditEvent.create(event)
@@ -854,8 +859,9 @@ class BigQueryUsageExtractor:
             logger.warning(
                 f"{audit_metadata['logName']}-{audit_metadata['insertId']} "
                 f"Unable to parse audit metadata missing QueryEvent keys:{str(missing_query_event)} "
-                f"ReadEvent keys: {str(missing_read_event)} for {audit_metadata}"
+                f"ReadEvent keys: {str(missing_read_event)}"
             )
+            logger.debug(f"Unparsed audit metadata: {audit_metadata}")
             return None
 
         return AuditEvent.create(event)

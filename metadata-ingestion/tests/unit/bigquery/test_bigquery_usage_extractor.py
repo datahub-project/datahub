@@ -2,6 +2,7 @@
 storing them in BigQueryUsageState, and turning them into operation and usage
 workunits."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Collection, Optional, Sequence
 from unittest.mock import MagicMock, create_autospec, patch
@@ -465,6 +466,36 @@ class TestFailureWarningsHoldNoEventData:
         self._assert_context(
             extractor.report, "Unable to parse usage log entry", PROJECT
         )
+
+    def test_read_event_without_a_job_names_the_table(self) -> None:
+        extractor = make_extractor()
+        event = read_event("users", reason="TABLEDATA_LIST_REQUEST")
+        event.jobName = None
+
+        with patch.object(
+            extractor, "_store_usage_event", side_effect=RuntimeError("boom")
+        ):
+            extractor._ingest_events([AuditEvent(read_event=event)], set(), MagicMock())
+
+        self._assert_context(
+            extractor.report, "Unable to store usage event", "read of projects/"
+        )
+
+    def test_entry_with_missing_keys_is_not_logged_in_full(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        extractor = make_extractor()
+        entry = v1_query_entry(query=self.SECRET_QUERY)
+        job_event = entry.payload["serviceData"]["jobCompletedEvent"]
+        job_event["renamed_job"] = job_event.pop("job")
+
+        with caplog.at_level(logging.WARNING):
+            assert extractor._parse_bigquery_log_entry(entry) is None
+
+        warnings = " ".join(r.getMessage() for r in caplog.records)
+        assert "Unable to parse" in warnings
+        assert "secret_literal" not in warnings
+        assert ACTOR not in warnings
 
 
 @pytest.mark.parametrize("skip", [True, False])
