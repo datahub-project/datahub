@@ -20,7 +20,7 @@
                 "odcs.tenant": "acme"
             },
             "name": "customers_full \u2014 customers",
-            "description": "Master table of customers.",
+            "description": "Master table of customers.\n\n**purpose**: Customer master records used by the CDP.\n\n**usage**: Joinable to orders and events on customer_id.\n\n**limitations**: Non-PII columns only available outside the data perimeter.",
             "tags": []
         }
     },
@@ -85,6 +85,17 @@
                                 "tag": "urn:li:tag:pii"
                             }
                         ]
+                    },
+                    "glossaryTerms": {
+                        "terms": [
+                            {
+                                "urn": "urn:li:glossaryTerm:classification-confidential"
+                            }
+                        ],
+                        "auditStamp": {
+                            "time": 0,
+                            "actor": "urn:li:corpuser:datahub"
+                        }
                     },
                     "isPartOfKey": false
                 },
@@ -1108,6 +1119,17 @@
                                     }
                                 ]
                             },
+                            "glossaryTerms": {
+                                "terms": [
+                                    {
+                                        "urn": "urn:li:glossaryTerm:classification-confidential"
+                                    }
+                                ],
+                                "auditStamp": {
+                                    "time": 0,
+                                    "actor": "urn:li:corpuser:datahub"
+                                }
+                            },
                             "isPartOfKey": false
                         },
                         {
@@ -1341,7 +1363,7 @@
                 "odcs.tenant": "acme"
             },
             "name": "customers_full \u2014 orders",
-            "description": "Order events.",
+            "description": "Order events.\n\n**purpose**: Customer master records used by the CDP.\n\n**usage**: Joinable to orders and events on customer_id.\n\n**limitations**: Non-PII columns only available outside the data perimeter.",
             "tags": []
         }
     },
