@@ -12,6 +12,10 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 `/openapi/v1/events/audit/search`
 
+## Required Privilege
+
+The caller needs the **Get Analytics** privilege (`GET_ANALYTICS_PRIVILEGE`) or **Manage System Operations**. **View Analytics** alone is not enough. Other callers get `403 Forbidden`.
+
 ## Overview
 
 This API allows you to search for audit events that occur within DataHub. Audit events track various actions performed by users and systems, providing a comprehensive history of activities and changes within your DataHub instance.
