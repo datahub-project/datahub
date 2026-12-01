@@ -636,9 +636,7 @@ public class JavaEntityClientTest {
     MetadataChangeProposal first = containerStatus("first");
     MetadataChangeProposal adding = containerStatus("adding");
     MetadataChangeProposal last = containerStatus("last");
-    UnknownReferenceAddedException rejection =
-        new UnknownReferenceAddedException(
-            "adds an unknown reference", adding.getEntityUrn(), adding.getAspectName());
+    UnknownReferenceAddedException rejection = rejecting(adding);
     ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
     when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
         .thenThrow(rejection)
@@ -670,9 +668,7 @@ public class JavaEntityClientTest {
                 GenericRecordUtils.serializeAspect(new DatasetProfile().setTimestampMillis(1L)));
     MetadataChangeProposal adding = containerStatus("adding");
     when(_entityService.ingestProposal(any(OperationContext.class), any(), eq(false)))
-        .thenThrow(
-            new UnknownReferenceAddedException(
-                "adds an unknown reference", adding.getEntityUrn(), adding.getAspectName()));
+        .thenThrow(rejecting(adding));
 
     List<Pair<MetadataChangeProposal, Exception>> rejected =
         getJavaEntityClient().ingestValidProposals(opContext, List.of(profile, adding));
@@ -684,17 +680,13 @@ public class JavaEntityClientTest {
 
   @Test
   void ingestValidProposalsKeepsALaterProposalForTheSameAspect() throws Exception {
-    // The rejection names the urn and aspect only; the first proposal for them is rejected and a
-    // later one for the same aspect is written in the retry.
     MetadataChangeProposal adding = containerStatus("same");
     MetadataChangeProposal later =
         containerStatus("same")
             .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(true)));
     ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
     when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
-        .thenThrow(
-            new UnknownReferenceAddedException(
-                "adds an unknown reference", adding.getEntityUrn(), adding.getAspectName()))
+        .thenThrow(rejecting(adding))
         .thenReturn(List.of());
 
     List<Pair<MetadataChangeProposal, Exception>> rejected =
@@ -709,11 +701,54 @@ public class JavaEntityClientTest {
   }
 
   @Test
+  void ingestValidProposalsKeepsAnEarlierProposalForTheSameAspect() throws Exception {
+    // A valid proposal ahead of the one that adds the reference, for the same urn and aspect: only
+    // the one the rejection names is rejected, and the valid one is written in the retry.
+    MetadataChangeProposal earlier =
+        containerStatus("same")
+            .setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(true)));
+    MetadataChangeProposal adding = containerStatus("same");
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenThrow(rejecting(adding))
+        .thenReturn(List.of());
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient().ingestValidProposals(opContext, List.of(earlier, adding));
+
+    assertEquals(rejected.size(), 1);
+    assertSame(rejected.get(0).getFirst(), adding);
+    assertEquals(
+        written.getAllValues().get(1).getMCPItems().stream()
+            .map(item -> item.getMetadataChangeProposal())
+            .toList(),
+        List.of(earlier));
+  }
+
+  @Test
+  void ingestValidProposalsRethrowsWhenADerivedWriteAddsTheReference() {
+    // A side effect of the group wrote the urn and aspect one proposal also writes, and its write
+    // added the reference: the group fails as a whole rather than rejecting that valid proposal.
+    MetadataChangeProposal proposal = containerStatus("same");
+    MetadataChangeProposal derived = containerStatus("same");
+    UnknownReferenceAddedException rejection = rejecting(derived);
+    when(_entityService.ingestProposal(any(OperationContext.class), any(), eq(false)))
+        .thenThrow(rejection);
+
+    UnknownReferenceAddedException thrown =
+        expectThrows(
+            UnknownReferenceAddedException.class,
+            () -> getJavaEntityClient().ingestValidProposals(opContext, List.of(proposal)));
+
+    assertSame(thrown, rejection);
+    verify(_entityService, times(1))
+        .ingestProposal(any(OperationContext.class), any(), anyBoolean());
+  }
+
+  @Test
   void ingestValidProposalsRethrowsAnUnknownReferenceNoProposalAdds() {
     MetadataChangeProposal proposal = containerStatus("proposal");
-    UnknownReferenceAddedException rejection =
-        new UnknownReferenceAddedException(
-            "added by a write hook", UrnUtils.getUrn("urn:li:container:other"), "status");
+    UnknownReferenceAddedException rejection = rejecting(containerStatus("other"));
     when(_entityService.ingestProposal(any(OperationContext.class), any(), eq(false)))
         .thenThrow(rejection);
 
@@ -785,5 +820,10 @@ public class JavaEntityClientTest {
             .map(item -> item.getMetadataChangeProposal())
             .toList(),
         List.of(valid));
+  }
+
+  private static UnknownReferenceAddedException rejecting(MetadataChangeProposal adding) {
+    return new UnknownReferenceAddedException(
+        "adds an unknown reference", adding.getEntityUrn(), adding.getAspectName(), adding);
   }
 }

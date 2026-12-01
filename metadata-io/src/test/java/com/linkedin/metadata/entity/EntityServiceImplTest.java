@@ -28,6 +28,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
@@ -56,8 +57,11 @@ import com.linkedin.metadata.AspectGenerationUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.batch.PatchMCP;
+import com.linkedin.metadata.aspect.patch.builder.OwnershipPatchBuilder;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.datahubusage.DataHubUsageEventType;
@@ -70,6 +74,7 @@ import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesResult;
 import com.linkedin.metadata.entity.retention.buffer.RetentionBuffer;
+import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.key.CorpUserKey;
@@ -298,6 +303,65 @@ public class EntityServiceImplTest {
         () ->
             EntityServiceImpl.applyUpsert(
                 changeMCP, latestAspect, Collections.emptyList(), null, opContext));
+  }
+
+  @Test
+  public void testAddedUnknownReferenceRejectionNamesTheProposalOfABatch() {
+    // Built as the batch MCP consumer's client builds a group: two proposals for the same urn and
+    // aspect, the later one adding the reference. The rejection names that proposal object.
+    final MetadataChangeProposal valid = ownershipProposal(ownershipOf(ALICE));
+    final MetadataChangeProposal adding = ownershipProposal(ownershipOf(ALICE, NEWER_BOT));
+
+    final UnknownReferenceAddedException rejection =
+        expectThrows(
+            UnknownReferenceAddedException.class,
+            () -> applyBuiltItem(List.of(valid, adding), 1, ownershipOf(ALICE)));
+
+    assertSame(rejection.getProposal(), adding);
+  }
+
+  @Test
+  public void testAddedUnknownReferenceRejectionNamesThePatchProposal() {
+    final MetadataChangeProposal valid = ownershipProposal(ownershipOf(ALICE));
+    final MetadataChangeProposal adding =
+        new OwnershipPatchBuilder()
+            .urn(OWNED_DATASET)
+            .addOwner(NEWER_BOT, OwnershipType.TECHNICAL_OWNER)
+            .build();
+
+    final UnknownReferenceAddedException rejection =
+        expectThrows(
+            UnknownReferenceAddedException.class,
+            () -> applyBuiltItem(List.of(valid, adding), 1, ownershipOf(ALICE)));
+
+    assertSame(rejection.getProposal(), adding);
+  }
+
+  private MetadataChangeProposal ownershipProposal(final Ownership ownership) {
+    return new MetadataChangeProposal()
+        .setEntityUrn(OWNED_DATASET)
+        .setEntityType(OWNED_DATASET.getEntityType())
+        .setAspectName(OWNERSHIP_ASPECT_NAME)
+        .setChangeType(ChangeType.UPSERT)
+        .setAspect(GenericRecordUtils.serializeAspect(ownership));
+  }
+
+  /** Builds the proposals into a batch as the client does and applies the item at {@code index}. */
+  private void applyBuiltItem(
+      final List<MetadataChangeProposal> proposals, final int index, final Ownership stored) {
+    final AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcpsRecordingRejected(
+                proposals, TEST_AUDIT_STAMP, opContext.getRetrieverContext(), false, true)
+            .buildSkippingRejected(opContext);
+    assertTrue(batch.getRejectedProposals().isEmpty());
+    final BatchItem item = List.copyOf(batch.getItems()).get(index);
+    final ChangeMCP changeMCP =
+        item instanceof PatchMCP patch
+            ? patch.applyPatch(stored, opContext.getAspectRetriever())
+            : (ChangeMCP) item;
+    EntityServiceImpl.applyUpsert(
+        changeMCP, storedOwnership(stored), Collections.emptyList(), null, opContext);
   }
 
   @Test

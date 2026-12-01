@@ -617,7 +617,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               "Aspect %s of %s references entity types this version doesn't know: %s",
               changeMCP.getAspectName(), changeMCP.getUrn(), result.added()),
           changeMCP.getUrn(),
-          changeMCP.getAspectName());
+          changeMCP.getAspectName(),
+          changeMCP.getMetadataChangeProposal());
     }
     if (result.preserved() > 0) {
       KEPT_REFERENCES.kept(

@@ -894,10 +894,8 @@ public class JavaEntityClient implements EntityClient {
    * is rejected and the rest are left in {@code remaining} to write again, instead of failing every
    * proposal in the group.
    *
-   * <p>The exception names the urn and aspect, not the proposal, so the first proposal for them is
-   * rejected; if a later one for the same urn and aspect added it, the next write fails again and
-   * rejects that one too. Timeseries aspects were written before that transaction, so they are
-   * removed from {@code remaining} rather than written again.
+   * <p>Timeseries aspects were written before that transaction, so they are removed from {@code
+   * remaining} rather than written again.
    */
   private static void rejectAddingProposal(
       @Nonnull List<MetadataChangeProposal> remaining,
@@ -911,14 +909,27 @@ public class JavaEntityClient implements EntityClient {
         .filter(item -> item.getAspectSpec() != null && item.getAspectSpec().isTimeseries())
         .forEach(
             item -> remaining.removeIf(mcp -> writes(mcp, item.getUrn(), item.getAspectName())));
-    MetadataChangeProposal adding =
-        remaining.stream()
-            .filter(mcp -> writes(mcp, rejection.getUrn(), rejection.getAspectName()))
-            .findFirst()
-            // Added by a write hook, not by a proposal of this group.
-            .orElseThrow(() -> rejection);
-    rejected.add(Pair.of(adding, rejection));
-    remaining.remove(adding);
+    int adding = indexOfAddingProposal(remaining, rejection);
+    rejected.add(Pair.of(remaining.remove(adding), rejection));
+  }
+
+  /**
+   * The position in {@code remaining} of the proposal the rejection names. The rejection carries
+   * the proposal its write was built from, matched by identity: a group can hold several proposals
+   * for the same urn and aspect, and only one of them added the reference. When it is none of them,
+   * the write was derived from the group (a side effect or a write hook added the reference), so
+   * the rejection is rethrown and the group fails as a whole, rather than rejecting a proposal that
+   * may be valid.
+   */
+  private static int indexOfAddingProposal(
+      @Nonnull List<MetadataChangeProposal> remaining,
+      @Nonnull UnknownReferenceAddedException rejection) {
+    for (int i = 0; i < remaining.size(); i++) {
+      if (remaining.get(i) == rejection.getProposal()) {
+        return i;
+      }
+    }
+    throw rejection;
   }
 
   private static boolean writes(
