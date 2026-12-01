@@ -12,6 +12,7 @@ from typing import (
     Set,
     Type,
     TypeVar,
+    Union,
 )
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -56,12 +57,14 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_KEYS_VISUALIZATION_KEY,
     MSTR_KEYS_VISUALIZATION_TYPE,
     MSTR_METRIC_DEFINITION_TYPE_WORDS,
+    MSTR_MODEL_TABLE_DATASOURCE_FIELD,
     MSTR_NON_METRIC_DEFINITION_TYPE_WORDS,
     MSTR_NULL_OBJECT_ID,
     MSTR_OBJECT_ID_PARENT_KEYS,
     MSTR_OBJECT_SUBTYPE_DOCUMENT,
     MSTR_OBJECT_TYPES,
     MSTR_SCHEMA_PARAM_RE,
+    MSTR_SYNTHESIZED_KEY_MARKER,
     MSTR_VIEW_MEDIA_DOSSIER_FLAGS,
     MSTR_VIEW_MEDIA_DOSSIER_MASK,
 )
@@ -149,6 +152,11 @@ class MicroStrategyObject(MicroStrategyBaseModel):
     # that tells a dossier from a Report Services document (both are type 55,
     # subtype 14081).
     view_media: Optional[int] = Field(default=None, alias="viewMedia")
+    # Regenerated on every save; the dossier definition API does not return it.
+    version: Optional[str] = None
+    certified_info: Optional[Dict[str, object]] = Field(
+        default=None, alias="certifiedInfo"
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -377,6 +385,30 @@ class ModelTablesResponse(MicroStrategyBaseModel):
     total: Optional[int] = None
 
 
+class ReportPrompt(MicroStrategyBaseModel):
+    """A prompt of a report instance."""
+
+    id: Optional[str] = None
+    key: Optional[str] = None
+    name: Optional[str] = None
+    type: Optional[str] = None
+    required: bool = False
+    default_answer: Optional[object] = Field(default=None, alias="defaultAnswer")
+
+    def has_default(self) -> bool:
+        return self.default_answer not in (None, [], "")
+
+    def label(self) -> str:
+        return self.name or self.key or self.id or "unnamed"
+
+    def default_answer_payload(self) -> Dict[str, Union[str, bool]]:
+        payload: Dict[str, Union[str, bool]] = {"useDefault": True}
+        for name, value in (("key", self.key), ("id", self.id), ("type", self.type)):
+            if value is not None:
+                payload[name] = value
+        return payload
+
+
 class SqlView(MicroStrategyBaseModel):
     """SQL-view response; the statement may arrive under several keys or nested in `result`."""
 
@@ -479,6 +511,25 @@ class DatasourceReference(MicroStrategyBaseModel):
         return data
 
 
+class ModelTableDatasourceRef(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: Optional[str] = None
+    name: Optional[str] = None
+
+    @classmethod
+    def from_table(
+        cls, table: MicroStrategyDict
+    ) -> Optional["ModelTableDatasourceRef"]:
+        reference = table.get(MSTR_MODEL_TABLE_DATASOURCE_FIELD)
+        if not isinstance(reference, dict):
+            return None
+        return cls(
+            id=_first_str(reference, MSTR_KEYS_ID),
+            name=_first_str(reference, MSTR_KEYS_NAME),
+        )
+
+
 class Datasource(DatasourceReference):
     id: str
     name: str
@@ -548,17 +599,21 @@ class Visualization(MicroStrategyBaseModel):
     # set's units); empty when no runtime grid definition was fetched.
     grid_units: List[GridUnit] = Field(default_factory=list)
     raw: MicroStrategyDict = Field(default_factory=dict)
+    # False when the key was made up from the definition, so the server
+    # cannot be asked about this visualization by key.
+    native_key: bool = True
 
     @model_validator(mode="before")
     @classmethod
     def normalize(cls, data: Any) -> MicroStrategyDict:
         if isinstance(data, dict):
             result = dict(data)
-            key = _first_str(result, MSTR_KEYS_VISUALIZATION_KEY)
-            if not key:
-                seed = json.dumps(data, sort_keys=True, default=str)
-                key = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+            native_key = _first_str(result, MSTR_KEYS_VISUALIZATION_KEY)
+            key = native_key or _visualization_fallback_key(data)
             result["key"] = key
+            result["native_key"] = bool(native_key) and not data.get(
+                MSTR_SYNTHESIZED_KEY_MARKER
+            )
             result["name"] = (
                 _first_str(result, MSTR_KEYS_DISPLAY_NAME) or f"Visualization {key}"
             )
@@ -710,6 +765,10 @@ class FolderPart:
 def normalize_object_id(value: object) -> str:
     """Canonical form for MicroStrategy object-id comparison across APIs."""
     return str(value).strip().upper()
+
+
+def object_cache_key(project_id: str, object_id: str) -> str:
+    return f"{normalize_object_id(project_id)}:{normalize_object_id(object_id)}"
 
 
 def _unwrap_definition(response: MicroStrategyDict) -> MicroStrategyDict:
@@ -873,9 +932,34 @@ def _extract_datasource_reference(
     return None
 
 
+def _visualization_fallback_key(data: MicroStrategyDict) -> str:
+    seed = json.dumps(data, sort_keys=True, default=str)
+    return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+
+
+def _visualizations_under(node: object) -> List[MicroStrategyDict]:
+    """Every visualization in a page subtree: those listed on the page itself
+    and those inside its panel stacks, which nest panels (and further panel
+    stacks) under the page rather than listing them in its
+    `visualizations`."""
+    found: List[MicroStrategyDict] = []
+    if isinstance(node, dict):
+        visualizations = node.get("visualizations")
+        if isinstance(visualizations, list):
+            found.extend(item for item in visualizations if isinstance(item, dict))
+        for key, nested in node.items():
+            if key != "visualizations":
+                found.extend(_visualizations_under(nested))
+    elif isinstance(node, list):
+        for nested in node:
+            found.extend(_visualizations_under(nested))
+    return found
+
+
 def _page_visualizations(chapters: List[object]) -> List[MicroStrategyDict]:
-    """Visualizations placed on dossier pages, each annotated with the chapter
-    and page it sits on: definition key, name and 1-based position."""
+    """Visualizations placed on dossier pages, including those inside panel
+    stacks, each annotated with the chapter and page it sits on: definition
+    key, name and 1-based position."""
     found: List[MicroStrategyDict] = []
     for chapter_index, chapter in enumerate(chapters, start=1):
         if not isinstance(chapter, dict):
@@ -890,13 +974,13 @@ def _page_visualizations(chapters: List[object]) -> List[MicroStrategyDict]:
                 continue
             page_key = _first_str(page, MSTR_KEYS_KEY_ID)
             page_name = _first_str(page, MSTR_KEYS_NAME)
-            visualizations = page.get("visualizations")
-            if not isinstance(visualizations, list):
-                continue
-            for visualization in visualizations:
-                if not isinstance(visualization, dict):
-                    continue
+            for visualization in _visualizations_under(page):
                 annotated = dict(visualization)
+                # Keyed as the unannotated copy the definition walk also finds,
+                # so a visualization without a native key collapses into one.
+                if not _first_str(annotated, MSTR_KEYS_VISUALIZATION_KEY):
+                    annotated["key"] = _visualization_fallback_key(visualization)
+                    annotated[MSTR_SYNTHESIZED_KEY_MARKER] = True
                 if chapter_key:
                     annotated["chapterKey"] = chapter_key
                 if chapter_name:
