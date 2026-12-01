@@ -277,7 +277,9 @@ class _ModelDocumentSlot(threading.local):
 class _PrefetchExecutions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    dashboard_execution: Optional[ExecutionOutcome] = None
+    # Every dashboard execution in order: instance creation, then each read
+    # after answering prompts, so each timeout counts towards the limit.
+    dashboard_executions: List[ExecutionOutcome] = Field(default_factory=list)
     consecutive_timeouts: int = 0
 
     def record(
@@ -286,8 +288,8 @@ class _PrefetchExecutions(BaseModel):
         *,
         is_dashboard: bool = False,
     ) -> None:
-        if is_dashboard:
-            self.dashboard_execution = outcome
+        if is_dashboard and outcome is not None:
+            self.dashboard_executions.append(outcome)
         if outcome == ExecutionOutcome.SUCCEEDED:
             self.consecutive_timeouts = 0
         elif outcome == ExecutionOutcome.TIMED_OUT:
@@ -325,7 +327,7 @@ class _PrefetchedDashboard(BaseModel):
     dossier_sql_rows: Optional[List[Dict[str, object]]] = None
     sql_view_attempted: bool = False
     skipped_report_sql_keys: FrozenSet[str] = frozenset()
-    dashboard_execution: Optional[ExecutionOutcome] = None
+    dashboard_executions: List[ExecutionOutcome] = Field(default_factory=list)
     incomplete: bool = False
 
 
@@ -3081,7 +3083,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             dossier_sql_rows=dossier_sql_rows,
             sql_view_attempted=sql_view_attempted,
             skipped_report_sql_keys=skipped_report_sql_keys,
-            dashboard_execution=executions.dashboard_execution,
+            dashboard_executions=executions.dashboard_executions,
             incomplete=read.outcome != MicroStrategyReadOutcome.COMPLETE,
         )
 
@@ -3104,7 +3106,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         model_lineage_index = lineage_context.model_lineage_index
         prefetched = outcome.unwrap()
-        self._record_execution_outcome(project_id, prefetched.dashboard_execution)
+        self._record_execution_outcomes(project_id, prefetched.dashboard_executions)
         if not isinstance(prefetched.model_document, Unset):
             self._model_document_slot.key = object_cache_key(
                 project_id, dashboard_object.id
@@ -5677,6 +5679,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return False
         self.report.report_execution_skipped_after_timeouts()
         return True
+
+    def _record_execution_outcomes(
+        self, project_id: str, outcomes: List[ExecutionOutcome]
+    ) -> None:
+        for outcome in outcomes:
+            self._record_execution_outcome(project_id, outcome)
 
     def _record_execution_outcome(
         self,

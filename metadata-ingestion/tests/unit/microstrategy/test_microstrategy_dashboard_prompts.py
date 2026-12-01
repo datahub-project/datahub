@@ -5,13 +5,17 @@ import requests
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.microstrategy.client import MicroStrategyAPIError
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
+from datahub.ingestion.source.microstrategy.constants import ExecutionOutcome
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     MicroStrategyObject,
     PromptElement,
     ReportPrompt,
 )
-from datahub.ingestion.source.microstrategy.source import MicroStrategySource
+from datahub.ingestion.source.microstrategy.source import (
+    MicroStrategySource,
+    _PrefetchExecutions,
+)
 
 _LOCATION = ReportPrompt.model_validate(
     {
@@ -114,7 +118,9 @@ class _PromptedClient:
 
 
 def _enrich(
-    client: _PromptedClient, config: Optional[Dict[str, object]] = None
+    client: _PromptedClient,
+    config: Optional[Dict[str, object]] = None,
+    prefetch: Optional[_PrefetchExecutions] = None,
 ) -> tuple:
     source = MicroStrategySource(
         MicroStrategyConfig.model_validate(
@@ -140,6 +146,7 @@ def _enrich(
     dashboard_object = MicroStrategyObject.model_validate(
         {"id": "dash-1", "name": "OFO Summary", "type": 55, "subtype": 14081}
     )
+    source._prefetch_execution_slot.active = prefetch
     complete = source._enrich_visualization_details(
         "project-1", dashboard_object, dashboard
     )
@@ -278,3 +285,20 @@ def test_reads_after_answering_are_bounded_as_executions() -> None:
     assert not complete
     assert client.executed_reads == 2
     assert source.report.execution_timeouts == 2
+
+
+def test_prefetch_keeps_every_execution_outcome_of_a_dashboard() -> None:
+    client = _PromptedClient([_LOCATION])
+    timeout = MicroStrategyAPIError("timed out")
+    timeout.__cause__ = requests.Timeout()
+    client.read_error = timeout
+    executions = _PrefetchExecutions()
+
+    _enrich(client, prefetch=executions)
+
+    assert executions.dashboard_executions == [
+        ExecutionOutcome.SUCCEEDED,
+        ExecutionOutcome.SUCCEEDED,
+        ExecutionOutcome.TIMED_OUT,
+        ExecutionOutcome.TIMED_OUT,
+    ]
