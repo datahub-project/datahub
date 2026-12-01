@@ -144,6 +144,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     sql_parse_failures: LossyList[str] = field(default_factory=LossyList)
     sql_parse_failure_count: int = 0
     sql_views_parsed: int = 0
+    logical_views_parsed: int = 0
     sql_view_rows_unmatched: int = 0
     sql_view_rows_without_context: int = 0
     sql_views_without_statement: int = 0
@@ -577,6 +578,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_sql_view_parsed(self) -> None:
         with self._lock:
             self.sql_views_parsed += 1
+
+    def report_logical_view_parsed(self) -> None:
+        with self._lock:
+            self.logical_views_parsed += 1
 
     def report_sql_view_row_unmatched(self) -> None:
         with self._lock:
