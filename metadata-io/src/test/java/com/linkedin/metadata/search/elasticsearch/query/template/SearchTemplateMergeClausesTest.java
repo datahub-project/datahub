@@ -9,6 +9,7 @@ import static org.testng.Assert.assertTrue;
 
 import java.util.List;
 import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.query.MatchNoneQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.testng.annotations.Test;
@@ -110,6 +111,25 @@ public class SearchTemplateMergeClausesTest {
     assertTrue(SearchTemplateJson.minimumUnmatchable(shouldOnly().minimumShouldMatch(3)));
     assertFalse(SearchTemplateJson.minimumUnmatchable(shouldOnly().minimumShouldMatch("100%")));
     assertFalse(SearchTemplateJson.minimumUnmatchable(shouldOnly().minimumShouldMatch("-1")));
+  }
+
+  /** A match_none should clause counts toward the minimum but never matches. */
+  @Test
+  public void aMatchNoneShouldCountsButCannotMatch() {
+    BoolQueryBuilder oneOfTwo =
+        QueryBuilders.boolQuery()
+            .should(QueryBuilders.matchAllQuery())
+            .should(new MatchNoneQueryBuilder());
+    assertFalse(SearchTemplateJson.minimumUnmatchable(oneOfTwo.minimumShouldMatch("50%")));
+    BoolQueryBuilder oneOfThree =
+        QueryBuilders.boolQuery()
+            .should(QueryBuilders.matchAllQuery())
+            .should(new MatchNoneQueryBuilder())
+            .should(new MatchNoneQueryBuilder());
+    assertTrue(SearchTemplateJson.minimumUnmatchable(oneOfThree.minimumShouldMatch("67%")));
+    assertTrue(
+        SearchTemplateJson.minimumUnmatchable(
+            QueryBuilders.boolQuery().should(new MatchNoneQueryBuilder()).minimumShouldMatch(1)));
   }
 
   private static BoolQueryBuilder shouldOnly() {

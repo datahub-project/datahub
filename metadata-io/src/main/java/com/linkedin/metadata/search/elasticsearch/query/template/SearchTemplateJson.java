@@ -19,6 +19,7 @@ import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.query.AbstractQueryBuilder;
 import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.query.MatchNoneQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.functionscore.FunctionScoreQueryBuilder;
@@ -250,16 +251,19 @@ public final class SearchTemplateJson {
   }
 
   /**
-   * Whether a bool's minimum_should_match asks for more should clauses than it has. Such a bool
-   * matches no document: the engine does not cap the minimum at the should count.
+   * Whether a bool's minimum_should_match asks for more should clauses than can match. Such a bool
+   * matches no document: the engine does not cap the minimum at the should count, and a {@code
+   * match_none} should clause counts toward a percentage or negative minimum but never matches.
    */
   public static boolean minimumUnmatchable(@Nonnull QueryBuilder query) {
     if (!(query instanceof BoolQueryBuilder bool) || bool.minimumShouldMatch() == null) {
       return false;
     }
     int shoulds = bool.should().size();
+    long matchable =
+        bool.should().stream().filter(clause -> !(clause instanceof MatchNoneQueryBuilder)).count();
     try {
-      return Queries.calculateMinShouldMatch(shoulds, bool.minimumShouldMatch()) > shoulds;
+      return Queries.calculateMinShouldMatch(shoulds, bool.minimumShouldMatch()) > matchable;
     } catch (RuntimeException e) {
       return false;
     }

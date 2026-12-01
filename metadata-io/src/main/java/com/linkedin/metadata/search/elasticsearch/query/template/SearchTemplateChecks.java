@@ -648,8 +648,9 @@ public final class SearchTemplateChecks {
       throw new SearchTemplateException(
           "Search template clauses set minimum_should_match "
               + minimum
-              + ", more should clauses than the composed query has, so it would match no document."
-              + " Add should clauses or lower the minimum");
+              + ", more should clauses than the composed query has for the write-time sample query,"
+              + " so such a query would match no document. Add should clauses or lower the"
+              + " minimum");
     }
   }
 
