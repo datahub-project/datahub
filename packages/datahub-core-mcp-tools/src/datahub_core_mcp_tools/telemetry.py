@@ -319,6 +319,8 @@ def gms_server_properties(info: GmsServerInfo) -> dict[str, Any]:
     return {
         "server_version": info.version or "unknown",
         "server_env": info.server_env or "unknown",
+        # Tells a quickstart from a production install, such as one from Helm.
+        "server_type": info.server_type or "unknown",
         "server_is_cloud": info.is_cloud,
     }
 
@@ -332,7 +334,11 @@ def _server_properties(
         return gms_server_properties(server_info())
     except Exception:
         # GMS is unreachable: the event still counts, without its server.
-        return {"server_version": "unknown", "server_env": "unknown"}
+        return {
+            "server_version": "unknown",
+            "server_env": "unknown",
+            "server_type": "unknown",
+        }
 
 
 def tool_call_properties(call: ToolCall) -> dict[str, Any]:

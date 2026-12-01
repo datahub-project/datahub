@@ -53,6 +53,7 @@ class FakeGms:
         return GmsServerInfo(
             version="v1.7.0",
             server_env="core",
+            server_type="quickstart",
             auth_enabled=self.auth_enabled,
             mcp_server_enabled=self.mcp_server_enabled,
         )

@@ -64,6 +64,8 @@ async def test_tool_calls_and_startup_are_pinged(gms: FakeGms) -> None:
     assert call["response_mode"] == "json"
     assert call["server_version"] == "v1.7.0"
     assert call["server_env"] == "core"
+    assert call["server_type"] == "quickstart"
+    assert start["server_type"] == "quickstart"
     assert call["client_name"]
     assert call["http_user_agent"]
     # Product telemetry is anonymous: no caller identity or credential.

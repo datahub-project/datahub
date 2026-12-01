@@ -40,6 +40,10 @@ class GmsServerInfo:
     mcp_server_enabled: Optional[bool] = None
     """``mcpServer.enabled`` (MCP_SERVER_ENABLED); None on a GMS that doesn't report it."""
 
+    server_type: Optional[str] = None
+    """``datahub.serverType`` (DATAHUB_SERVER_TYPE): "quickstart" on a quickstart,
+    "dev" on a development build, "prod" by default (as in the Helm chart)."""
+
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "GmsServerInfo":
         versions = config.get("versions") or {}
@@ -51,6 +55,7 @@ class GmsServerInfo:
         return cls(
             version=datahub_version.get("version") or None,
             server_env=datahub.get("serverEnv") or None,
+            server_type=datahub.get("serverType") or None,
             auth_enabled=enabled if isinstance(enabled, bool) else None,
             mcp_server_enabled=mcp_server_enabled
             if isinstance(mcp_server_enabled, bool)

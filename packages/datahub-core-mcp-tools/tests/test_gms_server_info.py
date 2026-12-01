@@ -40,6 +40,16 @@ def test_from_config(
     assert info.is_cloud == is_cloud
 
 
+def test_server_type() -> None:
+    config = {
+        **_config("v1.9.0"),
+        "datahub": {"serverEnv": "core", "serverType": "quickstart"},
+    }
+
+    assert GmsServerInfo.from_config(config).server_type == "quickstart"
+    assert GmsServerInfo.from_config(_config("v1.9.0")).server_type is None
+
+
 def test_from_empty_config() -> None:
     info = GmsServerInfo.from_config({})
 
