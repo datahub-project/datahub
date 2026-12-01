@@ -2749,6 +2749,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 # The schema-less cube must not be stamped, or it stays empty
                 # until the cube changes.
                 entry.cube_definition_retryable = True
+            elif definition_failed:
+                # A refusal repeats for every later reader, so stop retrying.
+                entry.cube_definition_retryable = False
             entry.referenced_by_report = True
             entry.reader_report_ids.add(reader_id)
 

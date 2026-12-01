@@ -7651,6 +7651,32 @@ def test_cube_schema_refused_for_good_is_not_read_again() -> None:
     assert client.definitions == ["cube-1"]
 
 
+def test_cube_retry_refused_for_good_stops_later_retries() -> None:
+    source = _per_report_source()
+    errors = [
+        MicroStrategyAPIError("timed out"),
+        MicroStrategyAPIError("forbidden", status_code=403),
+    ]
+
+    class _TimeoutThenRefusedClient(_CubeDefinitionClient):
+        def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+            self.definitions.append(cube_id)
+            if errors:
+                raise errors.pop(0)
+            return super().get_cube_definition(project_id, cube_id)
+
+    client = _TimeoutThenRefusedClient()
+    source.client = client  # type: ignore[assignment]
+
+    for _ in range(3):
+        _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.dataset.definition_unread
+    assert not entry.cube_definition_retryable
+    assert client.definitions == ["cube-1", "cube-1"]
+
+
 def test_report_sourced_from_another_report_registers_nothing() -> None:
     source = _per_report_source()
     source.client = _CubeDefinitionClient()  # type: ignore[assignment]
