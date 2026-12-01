@@ -51,8 +51,10 @@ public final class SearchTemplateSynonyms {
   /**
    * The synonym map the analyzers build from the files. {@code members} holds, for every input, the
    * other members of each equivalence line that lists it and the outputs of each explicit rule it
-   * starts, except an output that is one word of a multi-word term on that rule. It is keyed by the
-   * input's words, so {@code multi-factor authentication} is found as {@code multi factor
+   * starts, except an output that is one word of a multi-word term on that rule. That also leaves
+   * out a word that is a synonym in its own right, such as {@code authentication} for {@code auth}
+   * in {@code auth, user authentication => auth, authentication, user authentication}. It is keyed
+   * by the input's words, so {@code multi-factor authentication} is found as {@code multi factor
    * authentication}. {@code longest} is the most words in one input. Its terms are folded as the
    * scan folds the query, since the analyzers parse each rule through ASCII folding and lower case.
    */
