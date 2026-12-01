@@ -378,38 +378,91 @@ public class SearchTemplateRenderTest {
   }
 
   /**
-   * The one-word branch is rendered as each kind of one-word query renders it, with the flags its
-   * shape gives: orders2017 has multiWord and letterDigitParts but not longQuery, a1b2c3d4 has
-   * longQuery too, and a plain word has none of them. A malformed branch for any of them is
-   * rejected.
+   * The one-word queries reach every combination of the split flags, an exact name or not, once
+   * with the fewest other flags and once with the most: every other flag but the dots, which an
+   * exact name cannot hold.
    */
   @Test
-  public void testWriteChecksRenderTheOneWordBranchAsEachKindOfWord() {
-    SearchTemplateQueryShape shortSplit = SearchTemplateQueryShape.of("orders2017");
-    assertTrue(
-        shortSplit.multiWord && !shortSplit.longQuery && shortSplit.letterDigitQuery != null);
-    assertTrue(SearchTemplateQueryShape.of("a1b2c3d4").longQuery);
-    SearchTemplateQueryShape plain = SearchTemplateQueryShape.of("orders");
-    assertTrue(!plain.multiWord && plain.letterDigitQuery == null);
+  public void testOneWordQueriesReachEveryCombinationOfTheSplitFlags() {
+    Set<List<Boolean>> combinations =
+        Set.of(
+            List.of(false, false, false),
+            List.of(true, false, true),
+            List.of(true, false, false),
+            List.of(true, true, true),
+            List.of(true, true, false));
+    Set<List<Boolean>> fewest = new LinkedHashSet<>();
+    for (String word : SearchTemplateChecks.FEWEST_FLAGS) {
+      SearchTemplateQueryShape shape = SearchTemplateQueryShape.of(word);
+      assertTrue(shape.nameOnly, word);
+      assertEquals(shape.letterDigitQuery != null, shape.multiWord, word);
+      fewest.add(List.of(shape.multiWord, shape.longQuery, shape.exactNameLetterDigit()));
+      assertFalse(
+          shape.dotted
+              || shape.operatorEscaped
+              || shape.longExactName
+              || SearchTemplateQueryShape.stopOnEmptyLight(word),
+          word);
+    }
+    Set<List<Boolean>> most = new LinkedHashSet<>();
+    for (String word : SearchTemplateChecks.MOST_FLAGS) {
+      SearchTemplateQueryShape shape = SearchTemplateQueryShape.of(word);
+      assertTrue(shape.nameOnly, word);
+      most.add(List.of(shape.multiWord, shape.longQuery, shape.exactNameLetterDigit()));
+      assertTrue(
+          shape.operatorEscaped
+              && shape.longExactName
+              && SearchTemplateQueryShape.stopOnEmptyLight(word)
+              && shape.wholeIdentifier != null
+              && shape.wildcardTerm != null,
+          word);
+      assertEquals(
+          shape.deepPath && shape.spacelessDotted && shape.fqnQuery != null,
+          !shape.exactNameLetterDigit(),
+          word);
+    }
+    assertEquals(fewest, combinations);
+    assertEquals(most, combinations);
+  }
+
+  /**
+   * The one-word branch is rendered as real one-word queries render it: a malformed branch that
+   * some query reaches is rejected, such as one for a split word that is not an exact name, or for
+   * a word without a dot, and one that no query reaches, an exact name with a dot, is not.
+   */
+  @Test
+  public void testWriteChecksRenderTheOneWordBranchAsRealQueries() {
     for (List<String> branch :
         List.of(
             List.of("{{#multiWord}}{{^longQuery}}", "{{/longQuery}}{{/multiWord}}"),
             List.of("{{^letterDigitParts}}", "{{/letterDigitParts}}"),
-            List.of("{{#flags.exactNameLetterDigit}}", "{{/flags.exactNameLetterDigit}}"))) {
-      SearchTemplateProperties dangling =
-          template(
-              "NameOnlyShapeDangling",
-              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
-                  + " {{#nameOnly}}"
-                  + branch.get(0)
-                  + ", { \"term\": { \"id\": \"{{unquoted}}\" } },"
-                  + branch.get(1)
-                  + "{{/nameOnly}} ] } }");
+            List.of("{{#flags.exactNameLetterDigit}}", "{{/flags.exactNameLetterDigit}}"),
+            List.of(
+                "{{#multiWord}}{{^flags.exactNameLetterDigit}}",
+                "{{/flags.exactNameLetterDigit}}{{/multiWord}}"),
+            List.of("{{^dotted}}", "{{/dotted}}"))) {
       assertThrows(
           branch.get(0),
           SearchTemplateException.class,
-          () -> SearchTemplateChecks.check(dangling, 10));
+          () -> SearchTemplateChecks.check(danglingOneWordBranch(branch), 10));
     }
+    SearchTemplateChecks.check(
+        danglingOneWordBranch(
+            List.of(
+                "{{#flags.exactNameLetterDigit}}{{#dotted}}",
+                "{{/dotted}}{{/flags.exactNameLetterDigit}}")),
+        10);
+  }
+
+  private static SearchTemplateProperties danglingOneWordBranch(List<String> branch) {
+    return template(
+        "NameOnlyShapeDangling",
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+            + " {{#nameOnly}}"
+            + branch.get(0)
+            + ", { \"term\": { \"id\": \"{{unquoted}}\" } },"
+            + branch.get(1)
+            + "{{/nameOnly}} ] } }");
   }
 
   /**

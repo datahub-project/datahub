@@ -1,6 +1,7 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import com.datahub.context.OperationFingerprint;
+import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
@@ -30,9 +31,22 @@ public final class SearchTemplateChecks {
   private static final Pattern NAME_ONLY_SECTION =
       Pattern.compile("\\{\\{[#^]\\s*" + SearchTemplateContextVariables.NAME_ONLY + "\\s*}}");
 
-  // One query of each kind of one word: plain, split at a letter/digit boundary into fewer than
-  // four parts, and into four or more, which the shape counts as a long query
-  private static final List<String> ONE_WORD_QUERIES = List.of("orders", "orders2017", "a1b2c3d4");
+  /**
+   * For each kind of one-word query, a real query with the fewest flags that kind can have and one
+   * with the most; {@link #oneWordContexts} lists the flags and the kinds.
+   */
+  @VisibleForTesting
+  static final List<String> FEWEST_FLAGS = List.of("ab", "a1", "a1!", "a1b2", "a1b2!");
+
+  @VisibleForTesting
+  static final List<String> MOST_FLAGS =
+      List.of("a.b.c.d-e_f", "a1-b_c_d_e", "a1.b.c.d-e_f", "a1b2c3-d_e_f_g", "a1b2c3.d.e.f-g_h");
+
+  private static final List<String> SYNONYM_KEYS =
+      List.of(
+          SearchTemplateContextVariables.SYNONYM_QUERIES,
+          SearchTemplateContextVariables.SYNONYMS,
+          SearchTemplateContextVariables.EXACT_SYNONYMS);
 
   private SearchTemplateChecks() {}
 
@@ -494,7 +508,11 @@ public final class SearchTemplateChecks {
           merged || properties.hasRetrieval());
     }
     if (NAME_ONLY_SECTION.matcher(source).find()) {
-      for (Map<String, Object> oneWord : oneWordContexts(mustache)) {
+      int wildcardMinimumLength =
+          SearchTemplateNormalizationPolicy.resolve(
+                  properties.hasNormalization() ? properties.getNormalization() : null)
+              .wildcardMinimumLength();
+      for (Map<String, Object> oneWord : oneWordContexts(mustache, wildcardMinimumLength)) {
         checkRendered(
             renderSections(sections, fragments, oneWord),
             knnInherited,
@@ -539,37 +557,63 @@ public final class SearchTemplateChecks {
 
   /**
    * The sample renders nameOnly false, the multi-word branch, so a body that uses the section is
-   * also checked as each kind of one-word query renders it: a plain word, a word split at a
-   * letter/digit boundary into a few parts, and one split into four or more. The flags that follow
-   * from the split come from the shape of such a query, set as the search sets them; the other
-   * flags stay on, as in the sample, since a one-word query can have them either way.
+   * also checked as real one-word queries render it, each context set from the shape of one query
+   * by the code a search uses, so it holds no mix of flags that no query has.
+   *
+   * <p>The flags that differ between one-word queries: {@code multiWord}, {@code letterDigitParts}
+   * and {@code flags.alphanumericSplit}, which a word has when it splits at a letter/digit
+   * boundary; {@code longQuery} and {@code longPhrase}, when it splits into four parts or more;
+   * {@code flags.exactNameLetterDigit}, when a split word holds only letters, digits, underscores
+   * and hyphens and does not start with a hyphen; {@code dotted}, {@code fullyQualifiedName},
+   * {@code fqnParts}, {@code deepPath} and {@code spacelessDotted} by its dots; {@code
+   * longExactName}, {@code operatorEscaped}, {@code spacelessIdentifier} and {@code
+   * wholeIdentifier} by its delimiters, operators and digits; {@code wildcardTerm} by its length;
+   * and {@code synonyms} and {@code exactSynonyms}, which come from the synonym files, so any word
+   * can have them or not.
+   *
+   * <p>The split flags take five combinations: no split, a split into two or three parts or into
+   * four or more, each an exact name or not, as {@code ab}, {@code a1}, {@code a1!}, {@code a1b2}
+   * and {@code a1b2!}. Those words have the fewest other flags their kind can have, and no
+   * synonyms. {@code a.b.c.d-e_f}, {@code a1-b_c_d_e}, {@code a1.b.c.d-e_f}, {@code a1b2c3-d_e_f_g}
+   * and {@code a1b2c3.d.e.f-g_h} have the most, with synonyms: every other flag, except the dots an
+   * exact name cannot hold. Trailing letters, which change no other flag, lengthen them to the
+   * template's {@code wildcardMinimumLength}, so they have {@code wildcardTerm}. So every flag is
+   * checked both ways for each kind. A branch on two other flags one way each, such as {@code
+   * dotted} without {@code operatorEscaped}, is not checked, and the sample checks none either.
    */
   @Nonnull
-  private static List<Map<String, Object>> oneWordContexts(@Nonnull Map<String, Object> sample) {
+  private static List<Map<String, Object>> oneWordContexts(
+      @Nonnull Map<String, Object> sample, int wildcardMinimumLength) {
     List<Map<String, Object>> contexts = new ArrayList<>();
-    for (String word : ONE_WORD_QUERIES) {
-      SearchTemplateQueryShape shape = SearchTemplateQueryShape.of(word);
-      Map<String, Object> context = new LinkedHashMap<>(sample);
-      context.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
-      if (!shape.multiWord) {
-        context.remove(SearchTemplateContextVariables.MULTI_WORD);
-      }
-      if (!shape.longQuery) {
-        context.remove(SearchTemplateContextVariables.LONG_QUERY);
-        context.remove(SearchTemplateContextVariables.LONG_PHRASE);
-      }
-      if (shape.letterDigitQuery == null) {
-        context.remove(SearchTemplateContextVariables.LETTER_DIGIT_PARTS);
-        context.remove(SearchTemplateContextVariables.LETTER_DIGIT_QUERY);
-      }
-      Map<String, Object> flags = new LinkedHashMap<>();
-      flags.put(SearchTemplateContextVariables.ALPHANUMERIC_SPLIT, shape.alphanumericSplit);
-      flags.put(
-          SearchTemplateContextVariables.EXACT_NAME_LETTER_DIGIT, shape.exactNameLetterDigit());
-      context.put(SearchTemplateContextVariables.FLAGS, flags);
-      contexts.add(context);
+    for (String word : FEWEST_FLAGS) {
+      contexts.add(
+          oneWordContext(sample, SearchTemplateQueryShape.of(word, wildcardMinimumLength), false));
+    }
+    for (String word : MOST_FLAGS) {
+      String lengthened = word + "z".repeat(Math.max(0, wildcardMinimumLength - word.length()));
+      contexts.add(
+          oneWordContext(
+              sample, SearchTemplateQueryShape.of(lengthened, wildcardMinimumLength), true));
     }
     return contexts;
+  }
+
+  @Nonnull
+  private static Map<String, Object> oneWordContext(
+      @Nonnull Map<String, Object> sample,
+      @Nonnull SearchTemplateQueryShape shape,
+      boolean synonyms) {
+    Map<String, Object> context = new LinkedHashMap<>(sample);
+    shape.putContext(context, SearchTemplateNormalizationPolicy.MAX_SYNONYM_CAP);
+    for (String key : SYNONYM_KEYS) {
+      if (synonyms) {
+        context.put(key, sample.get(key));
+      } else {
+        context.remove(key);
+      }
+    }
+    context.put(SearchTemplateContextVariables.FLAGS, shape.flags());
+    return context;
   }
 
   /**
