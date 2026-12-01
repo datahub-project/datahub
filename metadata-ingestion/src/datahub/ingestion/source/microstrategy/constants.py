@@ -442,6 +442,8 @@ MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
     "teradata": 2,
 }
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
+# Browse folder that holds a project's semantic model logical datasets.
+MSTR_SEMANTIC_MODEL_BROWSE_FOLDER = "Semantic Model"
 # Platforms whose native names are always <database>.table, where that database
 # (an Athena/Glue database, a Teradata database) is what MicroStrategy calls the
 # table's schema or prefix. A configured database is never part of the name.
