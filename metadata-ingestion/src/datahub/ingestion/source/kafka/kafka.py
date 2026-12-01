@@ -124,6 +124,7 @@ from datahub.metadata.schema_classes import (
     DatasetProfileClass,
     KafkaSchemaClass,
     OwnerClass,
+    OwnershipClass,
     OwnershipSourceTypeClass,
     OwnershipTypeClass,
     SchemaMetadataClass,
@@ -1351,6 +1352,7 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
         description: Optional[str] = None
         external_url: Optional[str] = None
         all_tags: List[str] = []
+        meta_owners_aspect: Optional[OwnershipClass] = None
 
         # In Kafka both documentSchema and keySchema contain a "doc" field; the
         # dataset description maps to documentSchema's "doc".
@@ -1423,6 +1425,19 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
                     self.domain_registry.get_domain_urn(domain)
                 )
 
+        owners: Optional[List[OwnerClass]] = [
+            OwnerClass(owner=urn, type=OwnershipTypeClass.TECHNICAL_OWNER)
+            for urn in catalog.owners
+        ] or None
+        if owners and meta_owners_aspect:
+            # Dataset(owners=...) would replace the meta_mapping ownership aspect in
+            # extra_aspects, so add the catalog owners to that aspect instead.
+            known = {owner.owner for owner in meta_owners_aspect.owners}
+            meta_owners_aspect.owners.extend(
+                owner for owner in owners if owner.owner not in known
+            )
+            owners = None
+
         subtype = DatasetSubTypes.SCHEMA if is_subject else DatasetSubTypes.TOPIC
         tag_urns = (
             [make_tag_urn(tag) for tag in dict.fromkeys(all_tags)] if all_tags else None
@@ -1438,12 +1453,7 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             external_url=external_url,
             custom_properties=custom_props if custom_props else None,
             tags=tag_urns,
-            owners=[
-                OwnerClass(owner=owner_urn, type=OwnershipTypeClass.TECHNICAL_OWNER)
-                for owner_urn in catalog.owners
-            ]
-            if catalog.owners
-            else None,
+            owners=owners,
             created=catalog.created,
             last_modified=catalog.last_modified,
             domain=domain_urn,
@@ -1459,17 +1469,25 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
 
         config = self.source_config.confluent_catalog
         # Only a partial read that actually applies replacement metadata can drop a
-        # topic's tags/business metadata; stay quiet when neither is enabled.
+        # topic's catalog metadata; stay quiet when none of it is enabled. Owners are
+        # left out: a topic with no catalog owner emits no ownership aspect, so nothing
+        # already ingested is cleared.
         if (
-            (config.include_tags or config.include_business_metadata)
+            (
+                config.include_tags
+                or config.include_business_metadata
+                or config.include_descriptions
+                or config.include_timestamps
+            )
             and not self.topic_catalog.is_complete()
             and not self._warned_partial_catalog
         ):
             self._warned_partial_catalog = True
             self.report.warning(
                 message="The Confluent Stream Catalog was only partially read, so a topic that "
-                "dropped out of the partial result may have its catalog tags and business metadata "
-                "removed. Re-run once the catalog is fully readable to restore them.",
+                "dropped out of the partial result may have its catalog tags, business metadata, "
+                "description and timestamps removed. Re-run once the catalog is fully readable "
+                "to restore them.",
                 context="confluent_catalog",
             )
 

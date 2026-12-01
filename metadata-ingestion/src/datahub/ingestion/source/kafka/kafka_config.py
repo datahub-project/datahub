@@ -271,10 +271,12 @@ class KafkaConfluentCatalogConfig(ConfluentStreamCatalogConfig):
         "recipe's `env`, so both recipes must use the same `env`.",
     )
     include_owners: bool = Field(
-        default=True,
-        description="Emit the Stream Catalog topic owner as a DataHub owner. Requires the "
-        "topic's `ownerEmail` to be set in Confluent, since the owner display name alone "
-        "cannot identify a user. Honours `strip_user_ids_from_email`.",
+        default=False,
+        description="Emit the Stream Catalog topic owner as a DataHub technical owner. Requires "
+        "the topic's `ownerEmail` to be set in Confluent, since the owner display name alone "
+        "cannot identify a user. Honours `strip_user_ids_from_email`, and is merged with "
+        "`meta_mapping` owners. Off by default because the emitted ownership aspect replaces "
+        "owners added in the DataHub UI.",
     )
     include_descriptions: bool = Field(
         default=True,
@@ -354,7 +356,8 @@ class KafkaSourceConfig(
     )
     strip_user_ids_from_email: bool = Field(
         default=False,
-        description="Whether or not to strip email id while adding owners using meta mappings.",
+        description="Whether or not to strip email id while adding owners using meta mappings "
+        "or from the Confluent Stream Catalog (`confluent_catalog.include_owners`).",
     )
     tag_prefix: str = Field(
         default="", description="Prefix added to tags during ingestion."
