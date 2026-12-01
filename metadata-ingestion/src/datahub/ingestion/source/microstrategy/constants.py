@@ -367,6 +367,8 @@ MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
     "teradata": 2,
 }
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
+# Two-part platforms whose MicroStrategy table prefix names the database.
+MSTR_PREFIX_DATABASE_PLATFORMS = frozenset({"athena", "teradata"})
 # Fewest parts a warehouse table name needs to be able to join a native
 # dataset: Teradata and Athena name tables database.table, and the Oracle
 # source defaults to schema.table, so two parts are complete there.
