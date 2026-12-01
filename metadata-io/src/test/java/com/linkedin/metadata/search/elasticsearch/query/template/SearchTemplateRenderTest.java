@@ -287,20 +287,20 @@ public class SearchTemplateRenderTest {
             "NoShould",
             "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
     disMax.setClauses(clauses);
-    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(disMax, 1024));
+    assertThrows(SearchTemplateException.class, () -> checkWritten("noShould", disMax));
     SearchTemplateProperties shouldOnly =
         template(
             "ShouldToCount",
             "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
     shouldOnly.setClauses(clauses);
-    SearchTemplateChecks.check(shouldOnly, 1024);
+    checkWritten("shouldToCount", shouldOnly);
     SearchTemplateProperties percent =
         template(
             "PercentOfNone",
             "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
     percent.setClauses(
         clauses.replace("\"minimum_should_match\": 1", "\"minimum_should_match\": \"50%\""));
-    SearchTemplateChecks.check(percent, 1024);
+    checkWritten("percentOfNone", percent);
   }
 
   /**
@@ -349,17 +349,40 @@ public class SearchTemplateRenderTest {
     String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
     SearchTemplateProperties two = template("TwoOfOne", oneShould);
     two.setClauses(filter + "\"minimum_should_match\": 2 }");
-    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(two, 1024));
+    assertThrows(SearchTemplateException.class, () -> checkWritten("twoOfOne", two));
+    // A single aspect may inherit what it counts, so only the merged check judges the minimum.
+    SearchTemplateChecks.check(two, 1024);
     SearchTemplateProperties one = template("OneOfOne", oneShould);
     one.setClauses(filter + "\"minimum_should_match\": 1 }");
-    SearchTemplateChecks.check(one, 1024);
+    checkWritten("oneOfOne", one);
     SearchTemplateProperties conditional = template("ConditionalOfNone", disMax);
     conditional.setClauses(filter + "\"minimum_should_match\": \"-1<1\" }");
     assertThrows(
-        SearchTemplateException.class, () -> SearchTemplateChecks.check(conditional, 1024));
+        SearchTemplateException.class, () -> checkWritten("conditionalOfNone", conditional));
     SearchTemplateProperties zero = template("ZeroOfNone", disMax);
     zero.setClauses(filter + "\"minimum_should_match\": \"2<50%\" }");
-    SearchTemplateChecks.check(zero, 1024);
+    checkWritten("zeroOfNone", zero);
+  }
+
+  /**
+   * When structured-property clauses run, a clauses minimum replaces the wrapper's 1 and would
+   * count those clauses too, so only 1 is accepted there; a body sets its own minimum instead.
+   */
+  @Test
+  public void testAClausesMinimumBesidePropertyClausesMustBeOne() {
+    String twoShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+            + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] } }";
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties two = template("TwoBesideProperties", twoShould);
+    two.setClauses(filter + "\"minimum_should_match\": 2 }");
+    checkWritten("twoWithoutProperties", two);
+    exactValue(two);
+    assertThrows(SearchTemplateException.class, () -> checkWritten("twoBesideProperties", two));
+    SearchTemplateProperties one = template("OneBesideProperties", twoShould);
+    one.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(one);
+    checkWritten("oneBesideProperties", one);
   }
 
   /**
@@ -376,9 +399,10 @@ public class SearchTemplateRenderTest {
     properties.setClauses(
         "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
     properties.setParameters(new StringMap(Map.of("longQuery", "")));
-    SearchTemplateChecks.check(properties, 1024);
+    checkWritten("parameterKeepsShould", properties);
     properties.removeParameters();
-    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("noParameterKeepsShould", properties));
   }
 
   /**
@@ -1376,6 +1400,13 @@ public class SearchTemplateRenderTest {
                 query,
                 true);
     return rendered.toString();
+  }
+
+  /** Stores a template without its write checks, then runs the merged check a write runs. */
+  private void checkWritten(String name, SearchTemplateProperties properties) {
+    String urn = "urn:li:searchTemplate:" + name;
+    harness.store(urn, properties);
+    SearchTemplateChecks.checkMerged(harness.loader.load(harness.opContext, urn), 1024);
   }
 
   private void renderWith(OperationContext opContext, String urn) {

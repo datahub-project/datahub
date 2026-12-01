@@ -647,6 +647,107 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
             .isEmpty());
   }
 
+  /**
+   * A child that owns its query and clauses can take its should clause from a parent's fragment or
+   * parameter, so its own write is judged on what it inherits and is accepted.
+   */
+  @Test
+  public void testAChildsOwnWriteCountsTheShouldItInherits() {
+    String parent = "urn:li:searchTemplate:custom";
+    String clauses =
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }";
+    SearchTemplateProperties withFragment = body("Custom", null, null);
+    withFragment.setQueryFragments(
+        new StringMap(Map.of("extraShould", "{ \"term\": { \"urn\": \"{{unquoted}}\" } }")));
+    store(parent, withFragment);
+    SearchTemplateProperties fragmentChild =
+        body(
+            "FragmentChild",
+            "{ \"bool\": { \"must\": [ { \"match_all\": {} } ], \"should\": ["
+                + " {{#extraShould}}{{&extraShould}}{{/extraShould}} ] } }",
+            null);
+    fragmentChild.setParent(UrnUtils.getUrn(parent));
+    fragmentChild.setClauses(clauses);
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn("urn:li:searchTemplate:fragmentChild"),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    fragmentChild))
+            .isEmpty());
+
+    String parameterParent = "urn:li:searchTemplate:parameterParent";
+    SearchTemplateProperties withParameter = body("ParameterParent", null, null);
+    withParameter.setParameters(new StringMap(Map.of("longQuery", "")));
+    store(parameterParent, withParameter);
+    SearchTemplateProperties parameterChild =
+        body(
+            "ParameterChild",
+            "{ \"bool\": { \"should\": [ {{^longQuery}}{ \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + "{{/longQuery}} ] } }",
+            null);
+    parameterChild.setParent(UrnUtils.getUrn(parameterParent));
+    parameterChild.setClauses(clauses);
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn("urn:li:searchTemplate:parameterChild"),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    parameterChild))
+            .isEmpty());
+  }
+
+  /**
+   * A child that filters on a structured property is rechecked like any other: its reference
+   * resolves, so a parent write that leaves the child's minimum nothing to count is rejected.
+   */
+  @Test
+  public void testAParentWriteIsRecheckedForAChildFilteringOnAProperty() {
+    definitions.put(
+        UrnUtils.getUrn("urn:li:structuredProperty:certification"),
+        definition("certification", "string", null));
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    store(parent, body("Custom", shouldOnly, null));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"{{urn:li:structuredProperty:certification}}\": \"gold\" } } ],"
+            + " \"minimum_should_match\": 1 }");
+    store("urn:li:searchTemplate:child", child);
+
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", "{ \"match_all\": {} }", null)))
+            .isEmpty());
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", shouldOnly, null)))
+            .isEmpty());
+  }
+
   @Test
   public void testChildThatSetsQueryStopsTheHoleWalk() {
     String parent = "urn:li:searchTemplate:custom";

@@ -324,7 +324,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
         // parent can change through its query, its clauses or a query fragment. Only that rule is
         // rechecked, and only when this write causes it: a child already broken under its stored
         // parents, or for any other reason, does not block the parent.
-        if (SearchTemplateChecks.clausesMinimumUnmatchable(merged)
+        if (SearchTemplateChecks.clausesMinimumUnmatchable(
+                merged, operationContext, retrieverContext.getAspectRetriever())
             && !wasUnmatchableBefore(operationContext, child, retrieverContext)) {
           throw new SearchTemplateException(
               "its clauses set minimum_should_match above the should clauses of the query it would"
@@ -349,7 +350,9 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     try {
       return SearchTemplateChecks.clausesMinimumUnmatchable(
           loader.preview(
-              operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored));
+              operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored),
+          operationContext,
+          retrieverContext.getAspectRetriever());
     } catch (RuntimeException e) {
       return false;
     }

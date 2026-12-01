@@ -11,6 +11,7 @@ import com.linkedin.search.template.SearchTemplateDefaultRoute;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRetrieval;
+import com.linkedin.search.template.StructuredPropertyQuery;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -544,9 +545,11 @@ public final class SearchTemplateChecks {
       rejectUnknownClausesKeys(renderedClauses);
     }
     QueryBuilder composed = composedQuery(renderedQuery, renderedClauses);
-    // One aspect without its own query inherits the body, so only the merged check knows it.
-    if (renderedClauses != null && (merged || renderedQuery != null)) {
+    // One aspect can take its should clauses from the body, parameters or fragments it inherits,
+    // so only the merged check, which every write runs before commit, judges the minimum.
+    if (renderedClauses != null && merged) {
       rejectUnmatchableMinimum(composed, renderedClauses);
+      rejectPropertyWrapperMinimum(properties, renderedClauses);
     }
     int leaves = composedLeaves(composed, renderedFunctionScore);
     leaves += SearchTemplateJson.rescoreLeaves(renderedRescore);
@@ -582,24 +585,38 @@ public final class SearchTemplateChecks {
 
   /**
    * Whether a merged template's clauses set a minimum_should_match above its composed query's
-   * should clause count, rendered with the write-time sample. Property references are left
-   * unresolved, which keeps every clause's shape. A body or clauses that cannot be rendered or
-   * parsed counts as false: its own write check reports that, not a parent's.
+   * should clause count, rendered with the write-time sample. Property references resolve as the
+   * write check resolves them. A reference that does not resolve, or a body or clauses that cannot
+   * be rendered or parsed, counts as false: the child's own write check reports that, not a
+   * parent's.
    */
-  public static boolean clausesMinimumUnmatchable(@Nonnull MergedSearchTemplate merged) {
+  public static boolean clausesMinimumUnmatchable(
+      @Nonnull MergedSearchTemplate merged,
+      @Nullable OperationFingerprint context,
+      @Nullable AspectRetriever retriever) {
     String clauses = merged.getClauses();
     if (clauses == null
         || !SearchTemplateDialect.ELASTICSEARCH.name().equals(merged.getDialect())) {
       return false;
     }
     try {
-      String query = merged.getQuery();
-      Map<String, String> fragments = merged.getQueryFragments();
+      String query = rewrite(merged.getQuery(), context, retriever);
+      String resolvedClauses = rewrite(clauses, context, retriever);
+      Map<String, String> fragments = new LinkedHashMap<>();
+      merged
+          .getQueryFragments()
+          .forEach(
+              (name, value) -> {
+                if (value != null) {
+                  fragments.put(name, rewrite(value, context, retriever));
+                }
+              });
       String source =
-          String.join("\n", nullToEmpty(query), clauses, String.join("\n", fragments.values()));
+          String.join(
+              "\n", nullToEmpty(query), resolvedClauses, String.join("\n", fragments.values()));
       Map<String, Object> searched = spliced(sample(source, merged.getParameters()), fragments);
       String renderedQuery = render(query, searched);
-      String renderedClauses = render(clauses, searched);
+      String renderedClauses = render(resolvedClauses, searched);
       if (renderedClauses == null) {
         return false;
       }
@@ -633,6 +650,32 @@ public final class SearchTemplateChecks {
               + minimum
               + ", more should clauses than the composed query has, so it would match no document."
               + " Add should clauses or lower the minimum");
+    }
+  }
+
+  /**
+   * When structured-property clauses run, a search makes the body one should of a bool with a
+   * minimum of 1 beside those clauses, and a clauses minimum replaces that 1, so it would count the
+   * property clauses too, and only where such properties exist. Only 1 keeps the composed meaning;
+   * a body that needs more of its own should clauses sets its own minimum_should_match.
+   */
+  private static void rejectPropertyWrapperMinimum(
+      @Nonnull final SearchTemplateProperties properties, @Nonnull final String renderedClauses) {
+    StructuredPropertyQuery query =
+        properties.hasStructuredPropertyQuery() ? properties.getStructuredPropertyQuery() : null;
+    if (query == null
+        || !(StructuredPropertyClauses.runs(query.getAnalyzedValue())
+            || StructuredPropertyClauses.runs(query.getExactValue())
+            || StructuredPropertyClauses.runs(query.getNameAndValue()))) {
+      return;
+    }
+    String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
+    if (minimum != null && !"1".equals(minimum.trim())) {
+      throw new SearchTemplateException(
+          "Search template clauses set minimum_should_match "
+              + minimum
+              + " while its structured-property clauses run, so it would also count those"
+              + " clauses. Use 1, or set the minimum in the body's own bool");
     }
   }
 
