@@ -36,6 +36,12 @@ public class VersionSnapshotMarkersTest {
   private static final Urn TILDE_BUT_LIVE =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~x,PROD)");
   private static final Urn NOT_SNAPSHOTTABLE_TYPE = UrnUtils.getUrn("urn:li:corpuser:a~b");
+  private static final Urn COPY_OF_SNAPSHOT_COLUMN =
+      UrnUtils.getUrn(
+          "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD),col_a)");
+  private static final Urn LIVE_COLUMN =
+      UrnUtils.getUrn(
+          "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD),col~a)");
   private static final String KEY_ASPECT = "datasetKey";
 
   private OperationContext ctx;
@@ -120,5 +126,33 @@ public class VersionSnapshotMarkersTest {
     when(aspectRetriever.getLatestSystemAspects(any(), any())).thenReturn(Map.of());
 
     assertFalse(VersionSnapshotMarkers.isSnapshot(ctx, SNAPSHOT));
+  }
+
+  @Test
+  public void testSchemaFieldIsCandidateOnlyWhenItsParentIsASnapshotUrn() {
+    EntityRegistry registry = ctx.getEntityRegistry();
+
+    assertTrue(VersionSnapshotMarkers.mightBeSnapshot(registry, COPY_OF_SNAPSHOT_COLUMN));
+    // A "~" in the column name alone does not make a live column a candidate.
+    assertFalse(VersionSnapshotMarkers.mightBeSnapshot(registry, LIVE_COLUMN));
+    assertFalse(VersionSnapshotMarkers.mightBeSnapshot(registry, NOT_SNAPSHOTTABLE_TYPE));
+  }
+
+  @Test
+  public void testOneStorageReadPerEntityTypeAndDropSnapshots() {
+    Urn second = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.u~1,PROD)");
+    SystemAspect markedKey = mock(SystemAspect.class);
+    when(markedKey.getSystemMetadata())
+        .thenReturn(VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT));
+    SystemAspect liveKey = mock(SystemAspect.class);
+    when(liveKey.getSystemMetadata()).thenReturn(new SystemMetadata());
+    when(aspectRetriever.getLatestSystemAspects(any(), any()))
+        .thenReturn(
+            Map.of(SNAPSHOT, Map.of(KEY_ASPECT, markedKey), second, Map.of(KEY_ASPECT, liveKey)));
+
+    Set<Urn> kept = VersionSnapshotMarkers.dropSnapshots(ctx, Set.of(HEAD, SNAPSHOT, second));
+
+    assertEquals(kept, Set.of(HEAD, second));
+    verify(aspectRetriever, times(1)).getLatestSystemAspects(any(), any());
   }
 }
