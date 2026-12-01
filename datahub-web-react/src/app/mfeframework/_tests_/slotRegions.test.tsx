@@ -45,7 +45,11 @@ const entry = (id: string, slot: MFESlotId, extra: Record<string, unknown> = {})
     placement: { slot, contractVersion: '1.0.0', entityTypes: ['dataset'], ...extra },
 });
 
-function withPage(ui: React.ReactElement, microFrontends: MFEConfig[], { urn = DATASET_URN as string | null } = {}) {
+function withPage(
+    ui: React.ReactElement,
+    microFrontends: MFEConfig[],
+    { urn = DATASET_URN as string | null, entityData = { platform: {} } as unknown } = {},
+) {
     const schema: MFESchema = { topLevelMenuTitle: 'Apps', subNavigationMode: false, microFrontends };
     return (
         <MemoryRouter>
@@ -53,7 +57,7 @@ function withPage(ui: React.ReactElement, microFrontends: MFEConfig[], { urn = D
                 <UserContext.Provider value={{ urn: USER } as any}>
                     <MFEConfigContext.Provider value={{ provided: true, config: schema, loading: false }}>
                         <EntityContext.Provider
-                            value={{ urn, entityType: EntityType.Dataset, entityData: { platform: {} }, loading: false } as any}
+                            value={{ urn, entityType: EntityType.Dataset, entityData, loading: false } as any}
                         >
                             {ui}
                         </EntityContext.Provider>
@@ -145,6 +149,19 @@ describe('MFEFieldDrawerSections', () => {
         });
         expect(mountFn).not.toHaveBeenCalled();
     });
+
+    it('does not fetch a visibleWhen entry before the dataset has loaded', async () => {
+        await act(async () => {
+            render(
+                withPage(
+                    <MFEFieldDrawerSections fieldPath="account_id" />,
+                    [entry('drawer', 'schemaField.drawer.section', { visibleWhen: ['physicalDataset'] })],
+                    { entityData: null },
+                ),
+            );
+        });
+        expect(getRemoteMock).not.toHaveBeenCalled();
+    });
 });
 
 describe('EntitySidebarSections', () => {
@@ -171,6 +188,23 @@ describe('EntitySidebarSections', () => {
             document.querySelectorAll('[data-testid^="host-"], [data-testid="mfe-slot-container"]'),
         ).map((el) => el.getAttribute('data-testid'));
         expect(order).toEqual(['host-notes', 'mfe-slot-container', 'host-owners']);
+    });
+
+    it.each([
+        ['search-result preview', TabContextType.SEARCH_SIDEBAR],
+        ['lineage drawer', TabContextType.LINEAGE_SIDEBAR],
+    ])('keeps placed sections out of the %s, which shares this sidebar', async (_name, contextType) => {
+        mountResolves();
+        await act(async () => {
+            render(
+                withPage(<EntitySidebarSections sidebarSections={[hostSection('notes')]} contextType={contextType} />, [
+                    entry('custom', 'entity.sidebar.section'),
+                ]),
+            );
+        });
+        expect(screen.getByTestId('host-notes')).toBeInTheDocument();
+        expect(screen.queryByTestId('mfe-slot-container')).toBeNull();
+        expect(getRemoteMock).not.toHaveBeenCalled();
     });
 
     it('still renders placed sections when the entity defines no sidebar sections', async () => {

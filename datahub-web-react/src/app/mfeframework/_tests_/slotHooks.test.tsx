@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { UserContext } from '@app/context/userContext';
 import { EntityContext } from '@app/entityV2/shared/EntityContext';
-import { EntitySidebarSection, EntityTab } from '@app/entityV2/shared/types';
+import { EntitySidebarSection, EntityTab, TabContextType } from '@app/entityV2/shared/types';
 import { MFEConfigContext } from '@app/mfeframework/MFEConfigContext';
 import MFEConfigProvider from '@app/mfeframework/MFEConfigProvider';
 import { MFEBaseConfigurablePage, MFEMount } from '@app/mfeframework/MFEConfigurableContainer';
@@ -680,23 +680,25 @@ describe('Summary tab regions (entity.summary.top / entity.summary.bottom)', () 
         placement: { slot, contractVersion: '1.0.0', entityTypes: ['dataset'], ...extra },
     });
 
-    function renderRegion(
+    function regionPage(
         slot: 'entity.summary.top' | 'entity.summary.bottom',
         microFrontends: MFEConfig[],
         entityData: unknown = { platform: {} },
     ) {
         const schema: MFESchema = { ...SCHEMA, microFrontends };
-        return render(
-            withProviders(
-                <MFEConfigContext.Provider value={{ provided: true, config: schema, loading: false }}>
-                    <EntityContext.Provider
-                        value={{ urn: DATASET_URN, entityType: EntityType.Dataset, entityData, loading: false } as any}
-                    >
-                        <MFEEntityRegion slot={slot} />
-                    </EntityContext.Provider>
-                </MFEConfigContext.Provider>,
-            ),
+        return withProviders(
+            <MFEConfigContext.Provider value={{ provided: true, config: schema, loading: false }}>
+                <EntityContext.Provider
+                    value={{ urn: DATASET_URN, entityType: EntityType.Dataset, entityData, loading: false } as any}
+                >
+                    <MFEEntityRegion slot={slot} />
+                </EntityContext.Provider>
+            </MFEConfigContext.Provider>,
         );
+    }
+
+    function renderRegion(...args: Parameters<typeof regionPage>) {
+        return render(regionPage(...args));
     }
 
     it('mounts each entry placed in the region with the region slot in its context', async () => {
@@ -727,6 +729,29 @@ describe('Summary tab regions (entity.summary.top / entity.summary.bottom)', () 
         });
         expect(screen.queryByTestId('mfe-region-entity.summary.bottom')).toBeNull();
         expect(getRemoteMock).not.toHaveBeenCalled();
+    });
+
+    it('does not fetch a visibleWhen entry while the entity loads, nor once it turns out to be excluded', async () => {
+        const physicalOnly = [region('top-physical', 'entity.summary.top', { visibleWhen: ['physicalDataset'] })];
+        let view: ReturnType<typeof renderRegion> | undefined;
+        await act(async () => {
+            view = renderRegion('entity.summary.top', physicalOnly, null);
+        });
+        expect(screen.queryByTestId('mfe-region-entity.summary.top')).toBeNull();
+        await act(async () => {
+            view!.rerender(
+                regionPage('entity.summary.top', physicalOnly, { platform: { properties: { logical: true } } }),
+            );
+        });
+        expect(screen.queryByTestId('mfe-region-entity.summary.top')).toBeNull();
+        expect(getRemoteMock).not.toHaveBeenCalled();
+    });
+
+    it('renders an entry without visibleWhen before the entity has loaded', async () => {
+        await act(async () => {
+            renderRegion('entity.summary.top', [region('top-a', 'entity.summary.top')], null);
+        });
+        expect(screen.getByTestId('mfe-region-entity.summary.top')).toBeInTheDocument();
     });
 
     it('requires an entity type opt-in like any other entity-scoped slot', () => {
@@ -784,7 +809,25 @@ describe('sidebar sections (entity.sidebar.section)', () => {
 
     it('gates each section on visibleWhen against the entity on screen', () => {
         const [, , gated] = renderSections([sidebarEntry('custom', 'notes', ['logicalDataset'])]);
-        expect(gated.display?.visible({ platform: { properties: { logical: true } } } as any, null)).toBe(true);
-        expect(gated.display?.visible({ platform: {} } as any, null)).toBe(false);
+        const profile = TabContextType.PROFILE_SIDEBAR;
+        expect(gated.display?.visible({ platform: { properties: { logical: true } } } as any, null, profile)).toBe(
+            true,
+        );
+        expect(gated.display?.visible({ platform: {} } as any, null, profile)).toBe(false);
+    });
+
+    it('shows a section only in the entity profile sidebar, not in search previews or the lineage drawer', () => {
+        const [, , , , placed] = renderSections([sidebarEntry('custom')]);
+        const loaded = { platform: {} } as any;
+        expect(placed.display?.visible(loaded, null, TabContextType.PROFILE_SIDEBAR)).toBe(true);
+        expect(placed.display?.visible(loaded, null, TabContextType.SEARCH_SIDEBAR)).toBe(false);
+        expect(placed.display?.visible(loaded, null, TabContextType.LINEAGE_SIDEBAR)).toBe(false);
+        expect(placed.display?.visible(loaded, null, undefined)).toBe(false);
+    });
+
+    it('holds back a visibleWhen section until the entity has loaded', () => {
+        const [, , , , gated] = renderSections([sidebarEntry('custom', undefined, ['physicalDataset'])]);
+        expect(gated.display?.visible(null as any, null, TabContextType.PROFILE_SIDEBAR)).toBe(false);
+        expect(gated.display?.visible({ platform: {} } as any, null, TabContextType.PROFILE_SIDEBAR)).toBe(true);
     });
 });

@@ -197,9 +197,9 @@ existing deep link.
 
 ### Visibility — two layers, both host-side
 
-A slot tab's visibility is resolved by the host **before the MFE mounts**, so a hidden tab never costs a
-module-federation fetch. An MFE cannot remove its own tab, which is why this lives in config, not in the
-remote.
+A slot's visibility is resolved by the host **before the MFE mounts**, so a slot hidden on the loaded entity
+never costs a module-federation fetch. An MFE cannot remove its own tab, which is why this lives in config, not
+in the remote.
 
 | Layer                     | Driven by               | Sees              | Default when omitted                  |
 | ------------------------- | ----------------------- | ----------------- | ------------------------------------- |
@@ -224,7 +224,11 @@ the physical instances linked to it, use `visibleWhen: [logicalDataset]`.
 
 While the page's entity is still loading, `physicalDataset` matches (the tab may show for a moment and then
 hide) and `logicalDataset` does not (the tab appears once the platform is known), so neither predicate
-shows a tab on the wrong kind of dataset once the page has loaded.
+shows a tab on the wrong kind of dataset once the page has loaded. A tab's remote is only fetched when the
+tab is opened, so that moment costs nothing. The inline slots (Summary regions, sidebar sections and column
+drawer sections) mount their remote as soon as they render, so an inline entry that sets `visibleWhen` waits
+until the entity has loaded and is never fetched on an entity it excludes. An inline entry without
+`visibleWhen` renders straight away.
 
 ### Summary tab regions
 
@@ -258,6 +262,10 @@ goes last. Dataset sidebar keys: `header`, `datasetHeader`, `about`, `notes`, `l
 Physical Children), `lineage`, `owners`, `domain`, `application`, `dataProducts`, `tags`, `glossaryTerms`,
 `siblings`, `viewDefinition`, `queryOperations`, `structuredProperties`, `status`. So `after: notes` puts a
 section directly above the built-in Logical Parent / Physical Children section.
+
+Placed sections appear only in the sidebar of the entity's own page. The search-result preview and the lineage
+drawer reuse the same sidebar component, but placed sections are left out of both, so a remote is not fetched
+for every result or node a user previews.
 
 ### Tab position
 

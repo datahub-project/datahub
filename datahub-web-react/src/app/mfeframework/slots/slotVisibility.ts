@@ -8,8 +8,9 @@ import { EntityType } from '@types';
 /**
  * A named, host-registered visibility rule referenced from `placement.visibleWhen`.
  *
- * Predicates run on the HOST, before the MFE mounts, so a hidden slot never costs a module-federation
- * fetch. An MFE cannot remove its own tab, so any "should this even appear" rule has to live here.
+ * Predicates run on the HOST, before the MFE mounts, so a slot hidden on the loaded entity never costs a
+ * module-federation fetch (see `isSlotMountVisible` for the inline slots while the entity is still loading).
+ * An MFE cannot remove its own tab, so any "should this even appear" rule has to live here.
  */
 export type SlotVisibilityPredicate = (entityType: string, entityData: GenericEntityProperties | null) => boolean;
 
@@ -59,9 +60,10 @@ export const SLOT_VISIBILITY_PREDICATES: Record<string, SlotVisibilityPredicate>
  *   silently showing it somewhere it was meant to be excluded from
  *
  * Note: while the page is still loading, `entityData` is `null` and a predicate may report `true`
- * (e.g. `physicalDataset` cannot yet see the platform flag). The tab can therefore appear for a beat
- * and then hide once the data lands (`logicalDataset` reports `false` instead, so it appears late). This matches how DataHub's own `display.visible` gates behave
- * with in-flight `entityData`, and it self-corrects on the next render.
+ * (e.g. `physicalDataset` cannot yet see the platform flag). A tab can therefore appear for a beat and
+ * then hide once the data lands (`logicalDataset` reports `false` instead, so it appears late). That's
+ * harmless for a tab: antd only mounts a pane when it's opened, so nothing is fetched. Inline slots mount
+ * their remote as soon as they render, so they use `isSlotMountVisible` instead.
  */
 export function isSlotTabVisible(
     config: MFEConfig,
@@ -83,4 +85,23 @@ export function isSlotTabVisible(
         }
         return predicate(entityType, entityData);
     });
+}
+
+/**
+ * Visibility for slots that mount their remote as soon as they render (Summary regions, sidebar sections,
+ * column drawer sections). Same rules as `isSlotTabVisible`, except that an entry with `visibleWhen` stays
+ * hidden until `entityData` has loaded: its predicates cannot be answered yet, and showing it early would
+ * fetch the remote on an entity that may turn out to be excluded (a `physicalDataset` entry on a logical
+ * model). Entries without `visibleWhen` do not depend on the entity and render straight away.
+ */
+export function isSlotMountVisible(
+    config: MFEConfig,
+    entityType: string,
+    entityData: GenericEntityProperties | null,
+): boolean {
+    const rules = getPlacement(config).visibleWhen;
+    if (rules && rules.length > 0 && !entityData) {
+        return false;
+    }
+    return isSlotTabVisible(config, entityType, entityData);
 }

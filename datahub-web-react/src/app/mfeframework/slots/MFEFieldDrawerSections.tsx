@@ -4,7 +4,7 @@ import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { MFEMount, useSlotPrincipal } from '@app/mfeframework/MFEConfigurableContainer';
 import { MFEConfig } from '@app/mfeframework/mfeConfigLoader';
 import { buildSlotContext } from '@app/mfeframework/slots/slotContextBuilders';
-import { isSlotTabVisible } from '@app/mfeframework/slots/slotVisibility';
+import { isSlotMountVisible } from '@app/mfeframework/slots/slotVisibility';
 import { useResolveSlot } from '@app/mfeframework/slots/useResolveSlot';
 
 function FieldDrawerEntry({ config, fieldPath }: { config: MFEConfig; fieldPath: string }) {
@@ -25,7 +25,7 @@ function FieldDrawerEntry({ config, fieldPath }: { config: MFEConfig; fieldPath:
 export default function MFEFieldDrawerSections({ fieldPath }: { fieldPath: string }) {
     const { entityType, entityData } = useEntityData();
     const configs = useResolveSlot('schemaField.drawer.section', { entityType });
-    const visible = configs.filter((config) => isSlotTabVisible(config, entityType, entityData));
+    const visible = configs.filter((config) => isSlotMountVisible(config, entityType, entityData));
     if (!visible.length) return null;
     return (
         <>
