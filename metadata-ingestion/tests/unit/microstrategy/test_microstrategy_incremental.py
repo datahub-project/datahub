@@ -1,7 +1,7 @@
 import random
 from contextlib import AbstractContextManager, ExitStack
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, Type
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -2675,3 +2675,39 @@ def test_cube_whose_definition_read_timed_out_is_read_again(
 
     # Nothing changed since, so only a read left incomplete is read again.
     assert server.cube_definition_reads == ["ds-3"]
+
+
+@pytest.mark.parametrize("identity", ["per_dashboard", "per_report"])
+@pytest.mark.parametrize(
+    "first_run_records, kept",
+    [
+        # Read last run: its record keeps the metrics it used.
+        pytest.param(True, False, id="recorded"),
+        # Never recorded: the metrics only it uses are unknown, so the
+        # project's metrics from the last run are all kept.
+        pytest.param(False, True, id="unrecorded"),
+    ],
+)
+def test_unread_linked_report_without_a_record_keeps_metrics_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    identity: str,
+    first_run_records: bool,
+    kept: bool,
+) -> None:
+    config = {
+        **_SCOPED_METRICS,
+        "dataset_identity": identity,
+        "include_personal_folders": False,
+    }
+    first = _first_run(
+        mock_datahub_graph, **config, skip_unchanged_objects=first_run_records
+    )
+    first.server.bump("dash-1")
+
+    with (
+        patch.object(MicroStrategySource, "_linked_report_object", return_value=None),
+        patch.object(MicroStrategySource, "_keep_previous_metrics") as keep,
+    ):
+        _run(mock_datahub_graph, first.server, "run-2", **config)
+
+    assert (call(PROJECT_ID) in keep.call_args_list) == kept
