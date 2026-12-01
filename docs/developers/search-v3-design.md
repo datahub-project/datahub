@@ -835,7 +835,7 @@ Shape flags are computed by the service and referenced from the body:
 | Flag                      | True when                                                                                     |
 | ------------------------- | --------------------------------------------------------------------------------------------- |
 | `multiWord`               | Two or more words.                                                                            |
-| `nameOnly`                | One word as typed, before the letter/digit split.                                             |
+| `nameOnly`                | At most one word as typed, before the letter/digit split, so an empty query too.              |
 | `longPhrase`              | Four or more words.                                                                           |
 | `dotted`                  | `raw` contains a `.`.                                                                         |
 | `fullyQualifiedName`      | Two or more dots.                                                                             |
