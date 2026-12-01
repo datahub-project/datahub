@@ -156,10 +156,6 @@ class _ReportObjectUnavailable(Exception):
     pass
 
 
-def _searched_report_key(project_id: str, report_id: str) -> str:
-    return f"{object_cache_key(project_id, report_id)}:search"
-
-
 class _PredefinedFoldersUnavailable(Exception):
     """Predefined folders could not be resolved, so the project's dashboards
     and reports are skipped rather than filed under raw folder names."""
@@ -417,7 +413,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # The semantic model does not read these, so its per-metric work does not stack on them.
         if self._report_caches_released:
             return
-        self._report_caches_released = True
         self._report_sql_cache.reset()
         self._report_object_cache.reset()
         self._failed_dataset_object_keys.clear()
@@ -426,6 +421,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._report_v2_payload_cache.reset()
         self._report_datasets.clear()
         self.lineage.reset_project_caches()
+        # Set last, so a reset that raises is retried by the next call.
+        self._report_caches_released = True
 
     def _reset_project_caches(self) -> None:
         # Memory and temporary disk track the largest project, not the whole run.
@@ -1771,7 +1768,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             return
         for report_object in self.client.search_reports(project_id):
-            self._remember_searched_report(project_id, report_object)
             if not self.config.report_pattern.allowed(report_object.name):
                 self.report.filtered_reports.append(report_object.name)
                 continue
@@ -1788,15 +1784,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 report_object,
                 lineage_context,
             )
-
-    def _remember_searched_report(
-        self, project_id: str, report_object: MicroStrategyObject
-    ) -> None:
-        # A linked report needs only what a search result carries, so it can
-        # use one instead of a lookup, including a lookup that failed.
-        self._report_object_cache.put(
-            _searched_report_key(project_id, report_object.id), report_object
-        )
 
     def _process_linked_reports(
         self,
@@ -3000,11 +2987,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _linked_report_object(
         self, project_id: str, report_id: str
     ) -> Optional[MicroStrategyObject]:
-        searched = self._report_object_cache.get(
-            _searched_report_key(project_id, report_id)
-        )
-        if not isinstance(searched, Unset):
-            return searched
         return self._report_object(
             project_id,
             report_id,

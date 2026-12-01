@@ -633,8 +633,10 @@ class MicroStrategySemanticModelMapper:
                     project_id,
                 )
             try:
-                model = self._metric_model(project_id, metric_object.id)
-                consecutive_failures = 0
+                model, fetched_live = self._metric_model(project_id, metric_object.id)
+                # A cached model says nothing about whether Modeling is up now.
+                if fetched_live:
+                    consecutive_failures = 0
             except MicroStrategyAPIError as error:
                 failed += 1
                 consecutive_failures += 1
@@ -804,15 +806,18 @@ class MicroStrategySemanticModelMapper:
             else MSTR_REASON_PRESENCE_CHECK_FAILED
         )
 
-    def _metric_model(self, project_id: str, metric_id: str) -> Dict[str, object]:
+    def _metric_model(
+        self, project_id: str, metric_id: str
+    ) -> Tuple[Dict[str, object], bool]:
+        """The metric's model, and whether it was fetched live."""
         # Last pass to need a model, so a fetch here is not written back.
         if self.metric_model_cache is not None:
             cached = self.metric_model_cache.get(
                 object_cache_key(project_id, metric_id)
             )
             if not isinstance(cached, Unset) and cached is not None:
-                return cached
-        return self.client.get_metric_model(project_id, metric_id)
+                return cached, False
+        return self.client.get_metric_model(project_id, metric_id), True
 
     def _metric_presence(self, metric_urn: str) -> MetricPresence:
         if self.graph is None:
