@@ -35,6 +35,8 @@ base_requirements = {
     # vulnerability), but Airflow 2.x constraints pin jaraco.context to older versions (e.g., 5.3.0).
     # This constraint is NOT included here to maintain Airflow compatibility.
     # Security is enforced for Docker image builds via docker/snippets/ingestion/constraints.txt.
+    # sentry-sdk 3.0 rejects include_local_variables, which telemetry relies on to keep
+    # frame locals out of events. Find its replacement before raising the ceiling.
     "sentry-sdk>=1.33.1,<3.0.0",
     # For JSON logging support via DATAHUB_LOG_CONFIG_FILE
     "python-json-logger>=2.0.0,<5.0.0",
@@ -224,7 +226,7 @@ aws_common = {
 
 path_spec_common = {
     "parse>=1.19.0,<2.0.0",
-    "wcmatch>=10.1,<11.0.0",
+    "wcmatch>=10.1,<13.0.0",
 }
 
 looker_common = {
@@ -783,13 +785,13 @@ plugins: Dict[str, Set[str]] = {
     },
     # sqlglot_lib: view lineage reuses datahub.sql_parsing (sqlglot), which is not
     # in the base install; JPype1/jdk4py bridge to the JDBC driver (no SQLAlchemy).
-    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     "json-schema": {"requests<3.0.0"},
     # sqlglot_lib: Flink stream-processing lineage parses transform SQL for
     # best-effort column-level lineage via datahub.sql_parsing.
     "kafka": kafka_common | kafka_protobuf | sqlglot_lib,
     "kafka-connect": sql_common
-    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     # kafka_protobuf reused for Glue Schema Registry PROTOBUF support
     # (kinesis_schema_registry imports protobuf_util at module load).
     "kinesis": aws_common | kafka_protobuf,
@@ -1427,6 +1429,7 @@ entry_points = {
         "add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:AddDatasetDataProduct",
         "simple_add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:SimpleAddDatasetDataProduct",
         "pattern_add_dataset_dataproduct = datahub.ingestion.transformer.add_dataset_dataproduct:PatternAddDatasetDataProduct",
+        "dataproduct_mapping_based_on_tags = datahub.ingestion.transformer.dataset_dataproduct_based_on_tags:DatasetTagDataProductMapper",
         "replace_external_url = datahub.ingestion.transformer.replace_external_url:ReplaceExternalUrlDataset",
         "replace_external_url_container = datahub.ingestion.transformer.replace_external_url:ReplaceExternalUrlContainer",
         "pattern_cleanup_dataset_usage_user = datahub.ingestion.transformer.pattern_cleanup_dataset_usage_user:PatternCleanupDatasetUsageUser",
