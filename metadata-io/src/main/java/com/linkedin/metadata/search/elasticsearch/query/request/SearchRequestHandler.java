@@ -786,8 +786,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
 
   /**
    * Source paths for the resolved highlight set on a Search V3 keyword read. Empty when that set is
-   * empty, on V2, for a count, for a structured query, and for a query with no word that could
-   * match, such as only stop words.
+   * empty, on V2, for a count, for a structured query, and for a query with no word, such as {@code
+   * *}.
    */
   @Nonnull
   private List<String> getV3MatchedFieldSources(

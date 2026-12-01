@@ -1687,13 +1687,24 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
                 .includes());
     assertEquals(fetched, Set.of("urn"), fetched.toString());
 
-    // A query of only stop words can match no field, so nothing is fetched for it
-    OperationContext highlighting =
+    // A query with no word can match no field, so nothing is fetched for it. A query of only stop
+    // words can still match a keyword clause, which compares whole values, so it fetches as any
+    // query does
+    OperationContext names =
         operationContext.withSearchFlags(
-            flags -> flags.setFulltext(true).setSkipHighlighting(false));
+            flags ->
+                flags.setFulltext(true).setSkipHighlighting(false).setFieldConfiguration("names"));
     assertEquals(
         Set.of(
-            getDatasetSearchSource(highlighting, V3_READ_CONFIG, "the").fetchSource().includes()),
+            getDatasetSearchSource(names, V3_READ_CONFIG, highlightConfig, "the")
+                .fetchSource()
+                .includes()),
+        fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"));
+    assertEquals(
+        Set.of(
+            getDatasetSearchSource(names, V3_READ_CONFIG, highlightConfig, "--")
+                .fetchSource()
+                .includes()),
         Set.of("urn"));
   }
 

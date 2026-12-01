@@ -131,7 +131,11 @@ public final class MatchedFields {
     synonymStems.removeAll(queryStems);
     this.synonymStems = Set.copyOf(synonymStems);
     this.lastQueryForms = queryWords.isEmpty() ? List.of() : queryWords.get(queryWords.size() - 1);
-    this.keywordQuery = ESUtils.keywordNormalize(CustomizedQueryHandler.unquote(query).trim());
+    // A query with no word, such as *, matches no value, not even one that equals it
+    this.keywordQuery =
+        foldedWords.isEmpty()
+            ? ""
+            : ESUtils.keywordNormalize(CustomizedQueryHandler.unquote(query).trim());
     this.queryWordForms = List.copyOf(queryWords);
     this.queryTokens = List.copyOf(tokens);
   }
@@ -379,9 +383,13 @@ public final class MatchedFields {
     return current;
   }
 
-  /** Whether the query has a word, or a synonym of one, that a field could match. */
+  /**
+   * Whether a field could match the query: it has a word long enough for the analyzers, a synonym
+   * of one, or at least a word, which a keyword clause compares with a whole value. A query with no
+   * word, such as *, or a blank one has none.
+   */
   public boolean hasQueryWords() {
-    return !lastQueryForms.isEmpty() || !synonymStems.isEmpty();
+    return !lastQueryForms.isEmpty() || !synonymStems.isEmpty() || !keywordQuery.isEmpty();
   }
 
   /**

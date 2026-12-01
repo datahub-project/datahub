@@ -6,6 +6,7 @@ import static org.testng.Assert.assertTrue;
 
 import com.linkedin.metadata.search.MatchedField;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSynonyms;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -484,12 +485,35 @@ public class MatchedFieldsTest {
         List.of("name"));
   }
 
-  /** A query of only stop words or short words has no word a field could match. */
+  /**
+   * A query with no word, such as *, or a blank one has nothing a field could match. A query of
+   * only stop words or short words still matched a keyword clause, which compares whole values.
+   */
   @Test
   public void testQueryWithoutWordsHasNothingToMatch() {
-    assertFalse(new MatchedFields("the of", 0, List.of()).hasQueryWords());
-    assertFalse(new MatchedFields("id", 3, List.of()).hasQueryWords());
+    assertFalse(new MatchedFields("*", 3, List.of()).hasQueryWords());
+    assertFalse(new MatchedFields("  ", 3, List.of()).hasQueryWords());
+    assertFalse(new MatchedFields("\"\"", 3, List.of()).hasQueryWords());
+    assertTrue(new MatchedFields("the of", 0, List.of()).hasQueryWords());
+    assertTrue(new MatchedFields("id", 3, List.of()).hasQueryWords());
     assertTrue(new MatchedFields("orders", 3, List.of()).hasQueryWords());
+  }
+
+  /**
+   * A short query with no synonym line, such as id, matched a keyword clause, so a value that
+   * equals it is reported as an exact match, and a value that only holds it as a word is not.
+   */
+  @Test
+  public void testAShortQueryWithoutSynonymsReportsAnEqualValue() {
+    assertTrue(SearchTemplateSynonyms.matchExpansions("id").isEmpty());
+    MatchedFields id = new MatchedFields("id", 3, List.of());
+    Map<String, Object> source = new HashMap<>();
+    source.put("name", "ID");
+    source.put("description", "the id of the order");
+    List<String> fields = List.of("name", "description");
+    assertEquals(names(id.find(source, fields)), List.of("name"));
+    List<MatchEvidence> evidence = id.explain(source, fields, Map.of());
+    assertEquals(evidence.get(0).mode(), MatchEvidence.EXACT);
   }
 
   @Test
