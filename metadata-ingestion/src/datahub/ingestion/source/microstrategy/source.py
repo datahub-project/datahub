@@ -93,21 +93,21 @@ from datahub.ingestion.source.microstrategy.incremental import (
 )
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelLineageIndex,
+    ProjectWarehouseContexts,
     SqlViewLineage,
     TableContextResolver,
     WarehouseLineageContext,
     bind_visualizations_by_derived_objects,
     datasource_for_model_table,
-    distinct_warehouse_contexts,
-    matching_datasource_for_context,
+    matching_datasource,
     metric_fact_ids_from_model,
     metric_metric_ids_from_model,
+    project_warehouse_contexts,
     sql_statement_from_sql_view_entry,
     sql_view_dataset_key,
     sql_view_dataset_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
-    warehouse_context_from_datasources,
     warehouse_context_with_connection,
 )
 from datahub.ingestion.source.microstrategy.mapper import MicroStrategyMapper
@@ -192,10 +192,6 @@ _TRANSIENT_FAILURE_STATUSES = frozenset({429, 502, 503, 504})
 
 class _ReportObjectUnavailable(Exception):
     pass
-
-
-def _searched_report_key(project_id: str, report_id: str) -> str:
-    return f"{object_cache_key(project_id, report_id)}:search"
 
 
 class _PredefinedFoldersUnavailable(Exception):
@@ -331,8 +327,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._usage_targets: Dict[str, UsageTarget] = {}
         # Normalized connection id -> connection, or None once a fetch failed.
         # Connections are environment-level objects, so this spans projects.
-        self._datasource_connections: Dict[str, Optional[DatasourceConnection]] = {}
-        self._failed_connection_keys: Set[str] = set()
+        # Keyed by (project id, connection id): a failed lookup only affects
+        # the project it was made for.
+        self._datasource_connections: Dict[
+            Tuple[str, str], Optional[DatasourceConnection]
+        ] = {}
+        self._failed_connection_keys: Set[Tuple[str, str]] = set()
+        self._project_datasources: List[Datasource] = []
         # Owned here so entities of objects skipped as unchanged stay in state.
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
@@ -513,7 +514,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # The semantic model does not read these, so its per-metric work does not stack on them.
         if self._report_caches_released:
             return
-        self._report_caches_released = True
         self._report_sql_cache.reset()
         self._report_object_cache.reset()
         self._failed_dataset_object_keys.clear()
@@ -522,6 +522,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._report_v2_payload_cache.reset()
         self._report_datasets.clear()
         self.lineage.reset_project_caches()
+        # Set last, so a reset that raises is retried by the next call.
+        self._report_caches_released = True
 
     def _reset_project_caches(self) -> None:
         # Memory and temporary disk track the largest project, not the whole run.
@@ -898,6 +900,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._failed_dashboards = set()
         self._report_plan = None
         source_warehouses = self._get_project_source_warehouses(project.id)
+        self._project_datasources = source_warehouses
         # Warehouse/model-table lookups are deferred until an allowed dashboard/report
         # needs them, so fully-filtered projects don't pay for those API calls.
         lineage_context = _LazyProjectLineage(self, project.id, source_warehouses)
@@ -1067,20 +1070,25 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             or self.config.extract_report_sql_lineage
         )
 
-    def _project_has_several_warehouse_contexts(
-        self, source_warehouses: List[Datasource]
-    ) -> bool:
-        return (
-            self._warehouse_lineage_enabled()
-            and len(
-                distinct_warehouse_contexts(
-                    source_warehouses,
-                    self.config.env,
-                    self.config.datasource_platform_mapping,
-                )
-            )
-            > 1
+    def _project_warehouse_contexts(
+        self, project_id: str, source_warehouses: List[Datasource]
+    ) -> ProjectWarehouseContexts:
+        if not self._warehouse_lineage_enabled():
+            return project_warehouse_contexts([])
+        # Compared after each datasource's connection is applied: a datasource
+        # listing rarely carries its database, so two datasources on different
+        # databases only differ once their connections are read.
+        return project_warehouse_contexts(
+            self._datasource_warehouse_context(project_id, datasource)
+            for datasource in source_warehouses
         )
+
+    def _project_has_several_warehouse_contexts(
+        self, project_id: str, source_warehouses: List[Datasource]
+    ) -> bool:
+        return self._project_warehouse_contexts(
+            project_id, source_warehouses
+        ).has_several
 
     @staticmethod
     def _source_platform_summary(source_warehouses: List[Datasource]) -> str:
@@ -1096,7 +1104,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _warn_unresolved_project_warehouse(
-        self, project_id: str, source_warehouses: List[Datasource]
+        self,
+        project_id: str,
+        source_warehouses: List[Datasource],
+        contexts: ProjectWarehouseContexts,
     ) -> None:
         if not source_warehouses:
             if self.config.extract_model_lineage:
@@ -1111,7 +1122,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=f"project_id={project_id}",
                 )
             return
-        several = self._project_has_several_warehouse_contexts(source_warehouses)
+        several = contexts.has_several
         self.report.warning(
             title=(
                 "MicroStrategy Project Has Several Source Warehouses"
@@ -1144,23 +1155,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if not self._warehouse_lineage_enabled():
             return None
 
-        context = warehouse_context_from_datasources(
-            source_warehouses,
-            self.config.env,
-            self.config.datasource_platform_mapping,
-        )
-        if not context:
-            self._warn_unresolved_project_warehouse(project_id, source_warehouses)
-            return None
-
-        datasource = matching_datasource_for_context(
-            source_warehouses,
-            context,
-            self.config.datasource_platform_mapping,
-        )
-        if datasource:
-            context = self._context_with_connection(project_id, context, datasource)
-        return context
+        contexts = self._project_warehouse_contexts(project_id, source_warehouses)
+        if contexts.single is None:
+            self._warn_unresolved_project_warehouse(
+                project_id, source_warehouses, contexts
+            )
+        return contexts.single
 
     def _datasource_warehouse_context(
         self,
@@ -1188,12 +1188,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            return (
-                replace(context, connection_unavailable=True)
-                if normalize_object_id(datasource.connection_id)
-                in self._failed_connection_keys
-                else context
-            )
+            key = (project_id, normalize_object_id(datasource.connection_id))
+            if key in self._failed_connection_keys:
+                return replace(context, connection_unavailable=True)
+            return context
         return warehouse_context_with_connection(
             context,
             connection,
@@ -1203,7 +1201,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _datasource_connection(
         self, project_id: str, connection_id: str
     ) -> Optional[DatasourceConnection]:
-        key = normalize_object_id(connection_id)
+        key = (project_id, normalize_object_id(connection_id))
         if key in self._datasource_connections:
             return self._datasource_connections[key]
         connection: Optional[DatasourceConnection] = None
@@ -2410,7 +2408,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             return
         for report_object in self.client.search_reports(project_id):
-            self._remember_searched_report(project_id, report_object)
             if not self.config.report_pattern.allowed(report_object.name):
                 self.report.filtered_reports.append(report_object.name)
                 continue
@@ -2427,15 +2424,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 report_object,
                 lineage_context,
             )
-
-    def _remember_searched_report(
-        self, project_id: str, report_object: MicroStrategyObject
-    ) -> None:
-        # A linked report needs only what a search result carries, so it can
-        # use one instead of a lookup, including a lookup that failed.
-        self._report_object_cache.put(
-            _searched_report_key(project_id, report_object.id), report_object
-        )
 
     def _process_linked_reports(
         self,
@@ -3435,9 +3423,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         else the project-level context. A named warehouse that does not map
         to a platform gives None: the project's warehouse may be a different
         platform and database, and its URNs would not be this dataset's."""
-        if dataset.source_warehouse:
+        reference = dataset.source_warehouse
+        if reference:
+            # The project's entry carries the connection a dataset reference
+            # can omit; model tables resolve through it, so must SQL views.
+            datasource = matching_datasource(
+                reference.id, reference.name, self._project_datasources
+            )
             return self._datasource_warehouse_context(
-                project_id, dataset.source_warehouse
+                project_id, datasource or reference
             )
         return context
 
@@ -3777,11 +3771,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _linked_report_object(
         self, project_id: str, report_id: str
     ) -> Optional[MicroStrategyObject]:
-        searched = self._report_object_cache.get(
-            _searched_report_key(project_id, report_id)
-        )
-        if not isinstance(searched, Unset):
-            return searched
         return self._report_object(
             project_id,
             report_id,
@@ -4044,7 +4033,7 @@ class _LazyProjectLineage:
             if (
                 self.warehouse_context is None
                 and self._source._project_has_several_warehouse_contexts(
-                    self._source_warehouses
+                    self._project_id, self._source_warehouses
                 )
             ):
                 self._table_context_resolver = self._table_context

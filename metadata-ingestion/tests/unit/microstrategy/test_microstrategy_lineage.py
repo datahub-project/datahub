@@ -16,6 +16,7 @@ from datahub.ingestion.source.microstrategy.constants import (
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
     WarehouseLineageContext,
+    _physical_table_name,
     bind_visualization_column_sets,
     bind_visualizations_by_derived_objects,
     consolidation_attribute_ids,
@@ -28,10 +29,10 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_formula_references,
     metric_metric_ids_from_model,
     parse_attribute_relationships,
+    project_warehouse_contexts,
     qualify_table_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
-    warehouse_context_from_datasources,
 )
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
@@ -197,7 +198,7 @@ def test_datasource_platform_mapping_unmapped_uses_defaults() -> None:
     assert context.convert_urns_to_lowercase is True
 
 
-def test_warehouse_context_from_datasources_requires_unique_context() -> None:
+def test_project_warehouse_contexts_require_a_unique_context() -> None:
     datasources = [
         Datasource.model_validate(
             {
@@ -223,12 +224,15 @@ def test_warehouse_context_from_datasources_requires_unique_context() -> None:
         ),
     ]
 
-    assert warehouse_context_from_datasources(datasources, "PROD") is None
+    contexts = project_warehouse_contexts(
+        warehouse_context_from_datasource(datasource, "PROD")
+        for datasource in datasources
+    )
+    assert contexts.single is None
+    assert contexts.has_several
 
 
-def test_warehouse_context_from_datasources_rejects_an_unmapped_second_datasource() -> (
-    None
-):
+def test_project_warehouse_contexts_reject_an_unmapped_second_datasource() -> None:
     mapped = Datasource.model_validate(
         {"id": "source-1", "name": "Sales Warehouse", "database": {"type": "oracle"}}
     )
@@ -236,9 +240,15 @@ def test_warehouse_context_from_datasources_rejects_an_unmapped_second_datasourc
         {"id": "source-2", "name": "Legacy DB", "database": {"type": "unknown_db"}}
     )
 
-    assert warehouse_context_from_datasources([mapped], "PROD") is not None
-    assert warehouse_context_from_datasources([mapped, unmapped], "PROD") is None
-    assert warehouse_context_from_datasources([unmapped], "PROD") is None
+    def single(datasources: List[Datasource]) -> Optional[WarehouseLineageContext]:
+        return project_warehouse_contexts(
+            warehouse_context_from_datasource(datasource, "PROD")
+            for datasource in datasources
+        ).single
+
+    assert single([mapped]) is not None
+    assert single([mapped, unmapped]) is None
+    assert single([unmapped]) is None
 
 
 def test_qualify_table_name_uses_connection_database_and_schema() -> None:
@@ -2122,3 +2132,10 @@ def test_model_lineage_accepts_schema_qualified_oracle_tables() -> None:
     assert extractor.model_table_dataset_urn(context, "ITEM_MASTER") == (
         "urn:li:dataset:(urn:li:dataPlatform:oracle,rms.item_master,PROD)"
     )
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_two_part_platform_table_takes_its_database(platform: str) -> None:
+    context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")
+
+    assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"

@@ -1,10 +1,11 @@
 import contextlib
 import hashlib
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     Iterator,
     List,
@@ -99,6 +100,66 @@ class WarehouseLineageContext:
     convert_urns_to_lowercase: bool = True
     # The connection lookup failed, so database and schema may be missing.
     connection_unavailable: bool = False
+    convert_column_urns_to_lowercase: Optional[bool] = None
+
+    @property
+    def lowercase_columns(self) -> bool:
+        if self.convert_column_urns_to_lowercase is None:
+            return self.convert_urns_to_lowercase
+        return self.convert_column_urns_to_lowercase
+
+
+class ProjectWarehouseContexts(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    supported: FrozenSet[WarehouseLineageContext]
+    # A datasource with no platform makes the project mixed, so its tables must
+    # not inherit another datasource's platform.
+    has_unsupported: bool
+
+    @property
+    def single(self) -> Optional[WarehouseLineageContext]:
+        if self.has_unsupported or len(self.supported) != 1:
+            return None
+        return next(iter(self.supported))
+
+    @property
+    def has_several(self) -> bool:
+        return len(self.supported) + int(self.has_unsupported) > 1
+
+
+def project_warehouse_contexts(
+    datasource_contexts: Iterable[Optional[WarehouseLineageContext]],
+) -> ProjectWarehouseContexts:
+    contexts = list(datasource_contexts)
+    # A failed connection lookup must not make an otherwise identical warehouse
+    # count twice; the merged context stays flagged if any lookup failed. Unset
+    # column casing and the same explicit value are one warehouse.
+    first_by_warehouse: Dict[WarehouseLineageContext, WarehouseLineageContext] = {}
+    unavailable_by_warehouse: Dict[WarehouseLineageContext, bool] = {}
+    for context in contexts:
+        if context is None:
+            continue
+        warehouse = replace(
+            context,
+            connection_unavailable=False,
+            convert_column_urns_to_lowercase=context.lowercase_columns,
+        )
+        first_by_warehouse.setdefault(warehouse, context)
+        unavailable_by_warehouse[warehouse] = (
+            unavailable_by_warehouse.get(warehouse, False)
+            or context.connection_unavailable
+        )
+    return ProjectWarehouseContexts(
+        supported=frozenset(
+            replace(
+                first_by_warehouse[warehouse],
+                connection_unavailable=unavailable_by_warehouse[warehouse],
+            )
+            for warehouse in first_by_warehouse
+        ),
+        has_unsupported=any(context is None for context in contexts),
+    )
 
 
 @dataclass(frozen=True)
@@ -718,7 +779,7 @@ class MicroStrategyLineageExtractor:
                 field_urns = self._upstream_field_urns(
                     _model_expression_field_names(fact),
                     upstream_dataset_urn,
-                    table_context.convert_urns_to_lowercase,
+                    table_context.lowercase_columns,
                     graph,
                 )
                 if field_urns:
@@ -737,7 +798,7 @@ class MicroStrategyLineageExtractor:
                     field_urns = self._upstream_field_urns(
                         _model_expression_field_names(form),
                         upstream_dataset_urn,
-                        table_context.convert_urns_to_lowercase,
+                        table_context.lowercase_columns,
                         graph,
                     )
                     if not field_urns:
@@ -972,28 +1033,6 @@ def _detail_for_names(
     return None
 
 
-def warehouse_context_from_datasources(
-    datasources: List[Datasource],
-    env: str,
-    mapping: DatasourcePlatformMapping = None,
-) -> Optional[WarehouseLineageContext]:
-    contexts = distinct_warehouse_contexts(datasources, env, mapping)
-    return next(iter(contexts)) if len(contexts) == 1 else None
-
-
-def distinct_warehouse_contexts(
-    datasources: List[Datasource],
-    env: str,
-    mapping: DatasourcePlatformMapping = None,
-) -> Set[Optional[WarehouseLineageContext]]:
-    # None stays in: a datasource with no platform makes the project mixed,
-    # so its tables must not inherit the other datasource's platform.
-    return {
-        warehouse_context_from_datasource(datasource, env, mapping)
-        for datasource in datasources
-    }
-
-
 def datasource_for_model_table(
     table: Dict[str, object],
     datasources: List[Datasource],
@@ -1002,20 +1041,29 @@ def datasource_for_model_table(
     reference = table.get(MSTR_MODEL_TABLE_DATASOURCE_FIELD)
     if not isinstance(reference, dict):
         return None
-    reference_id = _object_id(reference)
-    if reference_id:
-        wanted = normalize_object_id(reference_id)
+    reference_name = reference.get("name")
+    return matching_datasource(
+        _object_id(reference),
+        reference_name if isinstance(reference_name, str) else None,
+        datasources,
+    )
+
+
+def matching_datasource(
+    datasource_id: Optional[str],
+    name: Optional[str],
+    datasources: List[Datasource],
+) -> Optional[Datasource]:
+    # Exact id first, else exact name; an ambiguous match resolves to nothing.
+    if datasource_id:
+        wanted = normalize_object_id(datasource_id)
         by_id = [d for d in datasources if normalize_object_id(d.id) == wanted]
         if by_id:
-            return _single_datasource(by_id)
-    reference_name = reference.get("name")
-    if isinstance(reference_name, str) and reference_name:
-        return _single_datasource([d for d in datasources if d.name == reference_name])
+            return by_id[0] if len(by_id) == 1 else None
+    if name:
+        by_name = [d for d in datasources if d.name == name]
+        return by_name[0] if len(by_name) == 1 else None
     return None
-
-
-def _single_datasource(datasources: List[Datasource]) -> Optional[Datasource]:
-    return datasources[0] if len(datasources) == 1 else None
 
 
 def warehouse_context_from_datasource(
@@ -1038,21 +1086,10 @@ def warehouse_context_from_datasource(
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase if detail else True
         ),
+        convert_column_urns_to_lowercase=(
+            detail.convert_column_urns_to_lowercase if detail else None
+        ),
     )
-
-
-def matching_datasource_for_context(
-    datasources: List[Datasource],
-    context: WarehouseLineageContext,
-    mapping: DatasourcePlatformMapping = None,
-) -> Optional[Datasource]:
-    for datasource in datasources:
-        if (
-            warehouse_context_from_datasource(datasource, context.env, mapping)
-            == context
-        ):
-            return datasource
-    return None
 
 
 def warehouse_context_with_connection(
@@ -1079,6 +1116,12 @@ def warehouse_context_with_connection(
             if detail
             else context.convert_urns_to_lowercase
         ),
+        convert_column_urns_to_lowercase=(
+            detail.convert_column_urns_to_lowercase
+            if detail
+            else context.convert_column_urns_to_lowercase
+        ),
+        connection_unavailable=context.connection_unavailable,
     )
 
 
@@ -1197,13 +1240,12 @@ def _physical_table_name(
             table_name = _clean_identifier_part(information.get("name"))
     if not table_name:
         return None
-    # The warehouse context carries the real database (from the JDBC
-    # connection); MicroStrategy's table "namespace" is a logical namespace
-    # (e.g. "SALES_DM_1" with a dedup suffix), so it is only a last resort.
+    # MicroStrategy's table "namespace" is a logical namespace (e.g.
+    # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
+    # the warehouse context supplies one.
     return qualify_table_name(
         table_name,
-        database=context.database
-        or _clean_identifier_part(physical_table.get("namespace")),
+        database=context.database,
         schema=_clean_identifier_part(physical_table.get("tablePrefix"))
         or context.schema,
         name_parts=_platform_name_parts(context.platform),
