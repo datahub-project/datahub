@@ -86,9 +86,9 @@ export default function getFineGrainedLineage(
 
         // Validate that both upstream and downstream schema fields actually exist in their datasets
         // This prevents phantom lineage connections when fine-grained lineage references non-existent fields
-        // An entity-level downstream stands for the entity itself, so there is no field to validate
+        // An entity-level side stands for the entity itself, so there is no field to validate
         if (
-            !schemaFieldExists(upstreamUrn, upstreamField, nodes) ||
+            (upstreamField !== ENTITY_LEVEL_FIELD && !schemaFieldExists(upstreamUrn, upstreamField, nodes)) ||
             (downstreamField !== ENTITY_LEVEL_FIELD && !schemaFieldExists(downstreamUrn, downstreamField, nodes))
         ) {
             return;
@@ -147,6 +147,9 @@ export default function getFineGrainedLineage(
                 node.urn,
                 ENTITY_LEVEL_FIELD,
             );
+        });
+        node.entity?.fieldMetricUpstreams?.forEach(({ fieldPath, metricUrn }) => {
+            processEdge(metricUrn, ENTITY_LEVEL_FIELD, node.urn, fieldPath);
         });
     });
 
