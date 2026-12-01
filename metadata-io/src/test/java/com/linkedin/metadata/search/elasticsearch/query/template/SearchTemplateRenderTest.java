@@ -221,6 +221,44 @@ public class SearchTemplateRenderTest {
         render("urn:li:searchTemplate:exactSynonymsCapped", "prod", true).contains("production"));
   }
 
+  /**
+   * A body that loops synonyms searches each word's own synonyms, so the render carries the list it
+   * rendered, after the cap, to matched fields. A body that reads only exactSynonyms, or no list,
+   * carries none.
+   */
+  @Test
+  public void testABodyThatLoopsSynonymsCarriesTheRenderedList() {
+    String loop =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+            + " {{#synonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/synonyms}} ] } }";
+    harness.store("urn:li:searchTemplate:loops", template("Loops", loop));
+    SearchTemplateProperties capped = template("LoopsCapped", loop);
+    SearchTemplateNormalization oneSynonym = new SearchTemplateNormalization();
+    oneSynonym.setSynonymCap(1);
+    capped.setNormalization(oneSynonym);
+    harness.store("urn:li:searchTemplate:loopsCapped", capped);
+    harness.store(
+        "urn:li:searchTemplate:exactOnly",
+        template(
+            "ExactOnly",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#exactSynonyms}}, { \"term\": { \"urn\": \"{{synonym}}\" } }{{/exactSynonyms}}"
+                + " ] } }"));
+    harness.store(
+        "urn:li:searchTemplate:noList",
+        template("NoList", "{ \"term\": { \"urn\": \"{{unquoted}}\" } }"));
+
+    // prod and dev each have a synonym line; the whole query has none
+    List<String> synonyms = SearchTemplateQueryShape.of("prod dev").synonyms;
+    assertTrue(synonyms.size() > 1, synonyms.toString());
+    assertEquals(rendered("urn:li:searchTemplate:loops", "prod dev").synonyms(), synonyms);
+    assertEquals(
+        rendered("urn:li:searchTemplate:loopsCapped", "prod dev").synonyms(),
+        synonyms.subList(0, 1));
+    assertEquals(rendered("urn:li:searchTemplate:exactOnly", "prod").synonyms(), List.of());
+    assertEquals(rendered("urn:li:searchTemplate:noList", "prod dev").synonyms(), List.of());
+  }
+
   @Test
   public void testNameOnlySectionFollowsTheTypedWords() {
     SearchTemplateProperties properties =
@@ -761,7 +799,7 @@ public class SearchTemplateRenderTest {
     assertTrue(unset.stream().anyMatch(field -> path.equals(field.getName())));
     assertTrue(SearchTemplateMatchReport.explain(again, Map.of(), "Gold", namedClauses).isEmpty());
 
-    MatchedFields ordinary = new MatchedFields("orders", 3);
+    MatchedFields ordinary = new MatchedFields("orders", 3, List.of());
     List<MatchEvidence> word =
         ordinary.explain(Map.of("name", "customer orders"), List.of("name"), Map.of());
     assertEquals(word.size(), 1);
@@ -771,12 +809,14 @@ public class SearchTemplateRenderTest {
     assertEquals(word.get(0).mode(), MatchEvidence.WORD);
     assertEquals(word.get(0).query(), "orders");
     List<MatchEvidence> exactName =
-        new MatchedFields("Gold", 3).explain(Map.of("name", "Gold"), List.of("name"), Map.of());
+        new MatchedFields("Gold", 3, List.of())
+            .explain(Map.of("name", "Gold"), List.of("name"), Map.of());
     assertEquals(exactName.get(0).mode(), MatchEvidence.EXACT);
     assertEquals(exactName.get(0).subfield(), "name");
     assertEquals(exactName.get(0).query(), "Gold");
     List<MatchEvidence> prefix =
-        new MatchedFields("Go", 2).explain(Map.of("name", "Gold"), List.of("name"), Map.of());
+        new MatchedFields("Go", 2, List.of())
+            .explain(Map.of("name", "Gold"), List.of("name"), Map.of());
     assertEquals(prefix.get(0).mode(), MatchEvidence.PREFIX);
     assertEquals(prefix.get(0).subfield(), "name");
     assertEquals(prefix.get(0).query(), "Go");
@@ -1112,6 +1152,14 @@ public class SearchTemplateRenderTest {
                 query,
                 true);
     return rendered.toString();
+  }
+
+  private RenderedSearchTemplate rendered(String urn, String query) {
+    OperationContext bound =
+        harness.opContext.withResolvedSearchTemplate(
+            new ResolvedSearchTemplate(urn, 1L, "fulltext", null));
+    return new SearchV3QueryBuilder(harness.loader, new SearchConfiguration(), null)
+        .render(bound, List.of(dataset), query, true, null, false);
   }
 
   private String render(String urn, String query, List<EntitySpec> specs) {

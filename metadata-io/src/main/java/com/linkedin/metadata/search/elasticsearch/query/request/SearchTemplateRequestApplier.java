@@ -199,7 +199,7 @@ public final class SearchTemplateRequestApplier {
       return hit -> SearchHitMatches.EMPTY;
     }
     String query = template.originalQuery() == null ? "" : template.originalQuery();
-    MatchedFields matcher = new MatchedFields(query, v3MinWordLength);
+    MatchedFields matcher = new MatchedFields(query, v3MinWordLength, template.synonyms());
     // A query with no words, such as *, matches no field value
     FieldSources queriedFields =
         matcher.hasQueryWords() && template.matchedFields()
@@ -409,7 +409,7 @@ public final class SearchTemplateRequestApplier {
     // Highlighting off still fetches queried paths when the query has words: that source is how a
     // part match is reported.
     String query = template.originalQuery() == null ? "" : template.originalQuery();
-    if (!new MatchedFields(query, v3MinWordLength).hasQueryWords()) {
+    if (!new MatchedFields(query, v3MinWordLength, template.synonyms()).hasQueryWords()) {
       return List.of();
     }
     LinkedHashSet<String> sources =

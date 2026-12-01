@@ -295,7 +295,8 @@ public class SearchV3QueryBuilder {
         sourceFields,
         matchTierFields,
         queriedFieldSources(opContext, queriedRoots),
-        template.getSearchType());
+        template.getSearchType(),
+        builtContext.synonyms());
   }
 
   /**
@@ -318,7 +319,13 @@ public class SearchV3QueryBuilder {
     return selected;
   }
 
-  private record TemplateContext(@Nonnull Map<String, Object> values, int estimatedClauses) {}
+  /**
+   * {@code synonyms} is the capped {@code synonyms} list when a section references it. Such a body
+   * searches each word's own synonyms, which the synonym graph skips for a word inside a longer
+   * phrase, so the matched-field scan takes the list as well.
+   */
+  private record TemplateContext(
+      @Nonnull Map<String, Object> values, int estimatedClauses, @Nonnull List<String> synonyms) {}
 
   /**
    * The write-time sample cannot see every score function on the request schema. Count the DSL that
@@ -615,7 +622,13 @@ public class SearchV3QueryBuilder {
     context.put(SearchTemplateContextVariables.FLAGS, queryFlags);
     SearchTemplateContextVariables.requireProduced(
         context.keySet(), template.getParameters().keySet());
-    return new TemplateContext(context, estimatedClauses);
+    boolean loopsSynonyms =
+        blob.contains(SearchTemplateContextVariables.SYNONYMS)
+            || blob.contains(SearchTemplateContextVariables.SYNONYM_QUERIES);
+    return new TemplateContext(
+        context,
+        estimatedClauses,
+        loopsSynonyms ? capped(shape.synonyms, normalization.synonymCap()) : List.of());
   }
 
   private static void putScoreFunctions(
@@ -807,20 +820,14 @@ public class SearchV3QueryBuilder {
       @Nonnull Map<String, Object> context,
       @Nonnull SearchTemplateQueryShape shape,
       int synonymCap) {
-    List<String> synonyms = shape.synonyms;
-    if (synonymCap < synonyms.size()) {
-      synonyms = synonymCap <= 0 ? List.of() : synonyms.subList(0, synonymCap);
-    }
+    List<String> synonyms = capped(shape.synonyms, synonymCap);
     if (!synonyms.isEmpty()) {
       context.put(SearchTemplateContextVariables.SYNONYM_QUERIES, synonyms);
       context.put(
           SearchTemplateContextVariables.SYNONYMS,
           SearchTemplateMustache.synonymElements(synonyms));
     }
-    List<String> exactSynonyms = shape.exactSynonyms;
-    if (synonymCap < exactSynonyms.size()) {
-      exactSynonyms = synonymCap <= 0 ? List.of() : exactSynonyms.subList(0, synonymCap);
-    }
+    List<String> exactSynonyms = capped(shape.exactSynonyms, synonymCap);
     if (!exactSynonyms.isEmpty()) {
       context.put(
           SearchTemplateContextVariables.EXACT_SYNONYMS,
@@ -867,6 +874,14 @@ public class SearchV3QueryBuilder {
       context.put(SearchTemplateContextVariables.FQN_QUERY, shape.fqnQuery);
     }
     putSpacelessDotted(context, shape);
+  }
+
+  @Nonnull
+  private static List<String> capped(@Nonnull List<String> synonyms, int synonymCap) {
+    if (synonymCap >= synonyms.size()) {
+      return synonyms;
+    }
+    return synonymCap <= 0 ? List.of() : synonyms.subList(0, synonymCap);
   }
 
   /**

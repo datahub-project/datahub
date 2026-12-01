@@ -47,9 +47,10 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * phrase of the query, from an equivalence line or an explicit rule of the synonym files, matches a
  * word with the same stem, but a field reports it only when no typed word matched that field. As in
  * the analyzers' synonym graph, the longest phrase at each word wins, such as {@code data
- * platform}, and its words get no synonyms of their own. This is best effort: multi-word synonyms
- * are not applied, words are split on what is not a letter, a digit or an underscore even when a
- * main tokenizer is configured, and as on V2 only the first matching value of a field is reported.
+ * platform}, and its words get no synonyms of their own, unless the query also searched them, as a
+ * template body that loops {@code synonyms} does. This is best effort: multi-word synonyms are not
+ * applied, words are split on what is not a letter, a digit or an underscore even when a main
+ * tokenizer is configured, and as on V2 only the first matching value of a field is reported.
  *
  * <p>One instance serves one query, for the hits of one response, from one thread.
  */
@@ -82,8 +83,14 @@ public final class MatchedFields {
   /**
    * @param minWordLength words shorter than this are dropped, as the analyzers' {@code min_length}
    *     filter drops them
+   * @param searchedSynonyms synonyms the query also searched besides those of the analyzers'
+   *     synonym graph, such as the {@code synonyms} list a template body loops over, which holds
+   *     each word's own synonyms; a multi-word one is left out, as from the graph
    */
-  public MatchedFields(@Nonnull final String query, final int minWordLength) {
+  public MatchedFields(
+      @Nonnull final String query,
+      final int minWordLength,
+      @Nonnull final List<String> searchedSynonyms) {
     this.query = query;
     this.minWordLength = minWordLength;
     final List<List<String>> queryWords = new ArrayList<>();
@@ -107,7 +114,9 @@ public final class MatchedFields {
     // same way. A multi-word synonym matches only as a phrase, which this word scan cannot check,
     // so it is left out rather than matching each of its words alone.
     final String foldedQuery = String.join(" ", foldedWords);
-    final List<String> synonyms = SearchTemplateSynonyms.matchExpansions(foldedQuery);
+    final List<String> synonyms =
+        new ArrayList<>(SearchTemplateSynonyms.matchExpansions(foldedQuery));
+    synonyms.addAll(searchedSynonyms);
     final Set<String> synonymStems = new HashSet<>();
     for (String synonym : synonyms) {
       final Matcher synonymWords = WORD.matcher(synonym);

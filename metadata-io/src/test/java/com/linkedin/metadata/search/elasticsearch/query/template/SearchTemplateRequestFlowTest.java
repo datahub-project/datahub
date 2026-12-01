@@ -58,6 +58,7 @@ import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
 import com.linkedin.metadata.search.ExplainMatch;
 import com.linkedin.metadata.search.MatchedField;
+import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.elasticsearch.query.ESSearchDAO;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
@@ -67,6 +68,8 @@ import com.linkedin.metadata.search.elasticsearch.query.request.SearchHitMatches
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchRequestHandler;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchTemplateRequestApplier;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.HighlightCarry;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.StageMatchedFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3SearchQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.v3.RenderedSearchTemplate;
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
@@ -1387,7 +1390,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             List.of(),
             List.of(),
             Map.of(),
-            null);
+            null,
+            List.of());
     SearchSourceBuilder source = new SearchSourceBuilder();
     SearchFlags flags = new SearchFlags().setSkipHighlighting(true).setSkipAggregates(true);
     applier.apply(opContext, source, flags, null, List.of(), template, false, 10, "orders");
@@ -1506,7 +1510,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 List.of(),
                 sources,
-                null),
+                null,
+                List.of()),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -1538,7 +1543,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 List.of(),
                 sources,
-                null),
+                null,
+                List.of()),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()), List.of("other"));
@@ -1570,7 +1576,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 List.of(),
                 sources,
-                null),
+                null,
+                List.of()),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -1604,7 +1611,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 List.of(),
                 sources,
-                null),
+                null,
+                List.of()),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -1637,11 +1645,51 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 List.of(),
                 sources,
-                null),
+                null,
+                List.of()),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()), List.of("name"));
     assertEquals(matched.get(0).getValue(), "Staging Orders");
+  }
+
+  /**
+   * A body that loops synonyms searched each word's own synonyms, which the synonym graph skips for
+   * a word inside a longer phrase: for multi-factor authentication, those of authentication too,
+   * such as authorization. The list the body rendered reaches the scan; a body that does not loop
+   * it carries none.
+   */
+  @Test
+  public void testTheSynonymsABodyLoopedOverReachTheScan() {
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"unrelated\",\"description\":\"authorization checks\"}");
+    List<String> looped = List.of("mfa", "2fa", "auth", "authorize", "authorization");
+    List<MatchedField> matched =
+        matched(synonymTemplate("multi-factor authentication", looped), hit);
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("description"));
+    assertEquals(matched.get(0).getValue(), "authorization checks");
+    List<MatchedField> unlooped =
+        matched(synonymTemplate("multi-factor authentication", List.of()), hit);
+    assertTrue(unlooped.isEmpty(), unlooped.toString());
+
+    // A ranking stage scans the same hit with the same list
+    HighlightCarry.begin();
+    try {
+      datasetApplier()
+          .matchedFieldsOf(opContext, synonymTemplate("multi-factor authentication", looped))
+          .apply(hit);
+      SearchEntity entity =
+          new SearchEntity()
+              .setEntity(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)"));
+      StageMatchedFields.fill(List.of(entity), List.of("description"));
+      assertEquals(entity.getMatchedFields().get(0).getValue(), "authorization checks");
+    } finally {
+      HighlightCarry.clear();
+    }
   }
 
   @Test
@@ -1670,7 +1718,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 List.of(),
                 sources,
-                null),
+                null,
+                List.of()),
             hit);
     assertEquals(
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
@@ -1702,7 +1751,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
                 List.of(),
                 List.of(),
                 sources,
-                null),
+                null,
+                List.of()),
             hit);
     assertTrue(matched.isEmpty(), matched.toString());
   }
@@ -1985,7 +2035,8 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         List.of(),
         List.of(),
         identitySources(queriedFields),
-        null);
+        null,
+        List.of());
   }
 
   private static RenderedSearchTemplate queriedNameTemplate(String query) {
@@ -2003,7 +2054,28 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         List.of(),
         List.of(),
         identitySources(List.of("name")),
-        null);
+        null,
+        List.of());
+  }
+
+  private static RenderedSearchTemplate synonymTemplate(String query, List<String> synonyms) {
+    List<String> fields = List.of("name", "description");
+    return new RenderedSearchTemplate(
+        QueryBuilders.matchAllQuery(),
+        null,
+        null,
+        null,
+        fields,
+        true,
+        fields,
+        query,
+        Map.of(),
+        1,
+        List.of(),
+        List.of(),
+        identitySources(fields),
+        null,
+        synonyms);
   }
 
   private static Map<String, List<String>> identitySources(List<String> fields) {

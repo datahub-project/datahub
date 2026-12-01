@@ -13,7 +13,9 @@ import org.opensearch.search.sort.SortBuilder;
 
 /**
  * Immutable output of rendering one Search V3 template. {@code searchType} is the resolved template
- * override. Null means the template request uses query-then-fetch.
+ * override. Null means the template request uses query-then-fetch. {@code synonyms} is the {@code
+ * synonyms} list the body rendered, after the synonym cap, when a section references it, and empty
+ * otherwise: the body searched each of them, so matched fields take them too.
  */
 public record RenderedSearchTemplate(
     @Nonnull QueryBuilder query,
@@ -29,7 +31,8 @@ public record RenderedSearchTemplate(
     @Nonnull List<String> sourceFields,
     @Nonnull List<String> matchTierFields,
     @Nonnull Map<String, List<String>> queriedFieldSources,
-    @Nullable SearchTemplateSearchType searchType) {
+    @Nullable SearchTemplateSearchType searchType,
+    @Nonnull List<String> synonyms) {
 
   public RenderedSearchTemplate {
     highlights = List.copyOf(highlights);
@@ -42,6 +45,7 @@ public record RenderedSearchTemplate(
     queriedFieldSources = Map.copyOf(sources);
     aggregations = aggregations == null ? null : List.copyOf(aggregations);
     sorts = sorts == null ? null : List.copyOf(sorts);
+    synonyms = List.copyOf(synonyms);
   }
 
   public record NamedClause(
