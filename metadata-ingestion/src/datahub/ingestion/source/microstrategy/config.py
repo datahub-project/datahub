@@ -422,16 +422,17 @@ class MicroStrategyConfig(
             "(HTTP 406) for unanswered prompts, so their details can be read. "
             "Each prompt gets its `dashboard_prompt_answers` entry, else its "
             "default, else (for a required element prompt) the first element "
-            "MicroStrategy lists; other prompts are left unanswered. Answering "
-            "runs the dashboard against the warehouse, as reading an unprompted "
-            "dashboard's visualizations already does."
+            "MicroStrategy lists; other prompts are left unanswered. The "
+            "visualizations are then read like an unprompted dashboard's, which "
+            "may run the dashboard against the warehouse."
         ),
     )
     dashboard_prompt_answers: Dict[str, List[str]] = Field(
         default_factory=dict,
         description=(
             "Element names to answer dashboard element prompts with, keyed by "
-            "prompt name or ID. Used when `answer_dashboard_prompts` is on."
+            "prompt name or ID. Applies to element prompts only; a name that is "
+            "not listed leaves the prompt unanswered."
         ),
     )
     dashboard_instance_resolve_only: bool = Field(
