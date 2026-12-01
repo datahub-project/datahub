@@ -3859,14 +3859,18 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             lineage_context=lineage_context,
         )
 
-    @staticmethod
     def _resolves_from_report_sql(
-        dataset: DatasetObject, lineage_context: "_LazyProjectLineage"
+        self, dataset: DatasetObject, lineage_context: "_LazyProjectLineage"
     ) -> bool:
         # In a project with several warehouses a report naming no datasource is
         # built on the project schema, so the model tables its SQL reads name
-        # the connection it runs on.
-        return dataset.source_warehouse is None and lineage_context.contexts.has_several
+        # the connection it runs on. Without model lineage they cannot, so the
+        # report is not executed for SQL that would stay unresolved.
+        return (
+            self.config.extract_model_lineage
+            and dataset.source_warehouse is None
+            and lineage_context.contexts.has_several
+        )
 
     def _get_dashboard_definition(
         self,

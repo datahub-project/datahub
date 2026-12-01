@@ -1,3 +1,4 @@
+import contextlib
 import itertools
 import json
 import logging
@@ -7583,21 +7584,16 @@ def _model_table(name: str, datasource_id: str) -> Dict[str, object]:
     }
 
 
-@pytest.mark.parametrize(
-    "dim_datasource, expected",
-    [("DS-A", "snowflake"), ("DS-B", None)],
-)
-def test_intelligent_cube_sql_runs_on_the_datasource_of_its_model_tables(
-    dim_datasource: str, expected: Optional[str]
-) -> None:
-    source = _source()
-    datasources = [
-        Datasource.model_validate({"id": "DS-A", "name": "DS-A"}),
-        Datasource.model_validate({"id": "DS-B", "name": "DS-B"}),
-    ]
-    lineage = _LazyProjectLineage(source, "project-1", datasources)
+@contextlib.contextmanager
+def _two_warehouse_project(
+    source: MicroStrategySource, dim_datasource: str, database: Optional[str] = None
+) -> Iterator[_LazyProjectLineage]:
+    # ORDERS_FACT is on Snowflake (DS-A), UNRELATED on Oracle (DS-B), and
+    # REGION_DIM on whichever datasource the test picks.
     contexts = {
-        "DS-A": WarehouseLineageContext(platform="snowflake", env="PROD"),
+        "DS-A": WarehouseLineageContext(
+            platform="snowflake", env="PROD", database=database
+        ),
         "DS-B": WarehouseLineageContext(platform="oracle", env="PROD"),
     }
     tables = [
@@ -7605,7 +7601,10 @@ def test_intelligent_cube_sql_runs_on_the_datasource_of_its_model_tables(
         _model_table("REGION_DIM", dim_datasource),
         _model_table("UNRELATED", "DS-B"),
     ]
-
+    datasources = [
+        Datasource.model_validate({"id": datasource_id, "name": datasource_id})
+        for datasource_id in contexts
+    ]
     with (
         mock.patch.object(
             _LazyProjectLineage,
@@ -7626,6 +7625,17 @@ def test_intelligent_cube_sql_runs_on_the_datasource_of_its_model_tables(
             autospec=False,
         ),
     ):
+        yield _LazyProjectLineage(source, _PROJECT.id, datasources)
+
+
+@pytest.mark.parametrize(
+    "dim_datasource, expected",
+    [("DS-A", "snowflake"), ("DS-B", None)],
+)
+def test_intelligent_cube_sql_runs_on_the_datasource_of_its_model_tables(
+    dim_datasource: str, expected: Optional[str]
+) -> None:
+    with _two_warehouse_project(_source(), dim_datasource) as lineage:
         context = lineage.context_for_sql_tables(_ENGINE_CUBE_SQL)
 
     # Tables from two datasources leave the connection unknown.
@@ -7850,47 +7860,12 @@ def test_report_sql_runs_on_its_model_tables_connection_end_to_end(
     source = _source({"extract_report_sql_lineage": True})
     client = _ReportSqlClient()
     source.client = client  # type: ignore[assignment]
-    datasources = [
-        Datasource.model_validate({"id": "DS-A", "name": "DS-A"}),
-        Datasource.model_validate({"id": "DS-B", "name": "DS-B"}),
-    ]
-    contexts = {
-        "DS-A": WarehouseLineageContext(
-            platform="snowflake", env="PROD", database="sales_db"
-        ),
-        "DS-B": WarehouseLineageContext(platform="oracle", env="PROD"),
-    }
-    tables = [
-        _model_table("ORDERS_FACT", "DS-A"),
-        _model_table("REGION_DIM", dim_datasource),
-        _model_table("UNRELATED", "DS-B"),
-    ]
     report_object = MicroStrategyObject.model_validate(
         {"id": "report-1", "name": "Sales Report", "type": "3"}
     )
     dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
-    lineage = _LazyProjectLineage(source, _PROJECT.id, datasources)
 
-    with (
-        mock.patch.object(
-            _LazyProjectLineage,
-            "contexts",
-            new_callable=mock.PropertyMock,
-            return_value=project_warehouse_contexts(contexts.values()),
-        ),
-        mock.patch.object(
-            _LazyProjectLineage,
-            "model_tables",
-            new_callable=mock.PropertyMock,
-            return_value=tables,
-        ),
-        mock.patch.object(
-            _LazyProjectLineage,
-            "_datasource_context",
-            side_effect=lambda datasource: contexts[datasource.id],
-            autospec=False,
-        ),
-    ):
+    with _two_warehouse_project(source, dim_datasource, "sales_db") as lineage:
         skipped = source._prefetch_report_dataset_enrichment(
             _PROJECT.id, report_object.id, dataset, lineage
         )
@@ -7903,6 +7878,28 @@ def test_report_sql_runs_on_its_model_tables_connection_end_to_end(
     assert client.instances_created == 1
     assert sorted(dataset.warehouse_upstream_urns) == expected_upstreams
     assert source.report.report_sql_connection_unresolved == int(not expected_upstreams)
+
+
+def test_report_sql_is_not_read_without_model_lineage() -> None:
+    source = _source(
+        {"extract_report_sql_lineage": True, "extract_model_lineage": False}
+    )
+    client = _ReportSqlClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+    dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
+
+    with _two_warehouse_project(source, "DS-A", "sales_db") as lineage:
+        complete = source._enrich_report_dataset_sql_lineage(
+            _PROJECT.id, report_object, dataset, lineage, None
+        )
+
+    # The connection could only come from model tables, so nothing is run.
+    assert complete
+    assert client.instances_created == 0
+    assert source.report.report_sql_connection_unresolved == 0
 
 
 def test_failed_report_definition_marks_a_dashboard_registered_dataset_unread() -> None:
