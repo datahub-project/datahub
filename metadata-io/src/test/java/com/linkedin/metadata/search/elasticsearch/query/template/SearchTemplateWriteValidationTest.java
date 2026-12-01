@@ -518,7 +518,8 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
     store(parent, body("Custom", shouldOnly, null));
     SearchTemplateProperties child = parentOf("Child", parent);
     child.setClauses(
-        "{ \"filter\": [ { \"term\": { \"{{urn:li:structuredProperty:missing}}\": \"x\" } } ] }");
+        "{ \"filter\": [ { \"term\": { \"{{urn:li:structuredProperty:missing}}\": \"x\" } } ],"
+            + " \"minimum_should_match\": 1 }");
     store("urn:li:searchTemplate:child", child);
 
     assertTrue(

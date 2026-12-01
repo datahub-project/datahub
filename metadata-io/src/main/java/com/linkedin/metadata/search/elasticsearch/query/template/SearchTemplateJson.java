@@ -215,6 +215,11 @@ public final class SearchTemplateJson {
     return bool;
   }
 
+  /** Whether rendered clauses set a {@code minimum_should_match} of their own. */
+  public static boolean setsMinimum(@Nonnull String clausesJson) {
+    return clausesMinimum(read(clausesJson)) != null;
+  }
+
   /**
    * The {@code minimum_should_match} a clauses object sets, or null when it sets none. The value is
    * an integer or a spec string the engine accepts (a percentage, a negative or a combination), so

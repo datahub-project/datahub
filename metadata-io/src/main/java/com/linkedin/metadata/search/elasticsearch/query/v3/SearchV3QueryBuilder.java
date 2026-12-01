@@ -208,6 +208,7 @@ public class SearchV3QueryBuilder {
     built =
         propertyClauses(
             built, queried, properties, query, template.getStructuredPropertyQuery(), bridge);
+    boolean clausesMinimum = false;
     if (template.getClauses() != null) {
       String renderedClauses =
           SearchTemplateFieldPruner.pruneRenderedClauses(
@@ -217,10 +218,12 @@ public class SearchV3QueryBuilder {
       SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
       if (renderedClauses != null && !renderedClauses.isBlank()) {
         built = SearchTemplateJson.mergeClauses(built, renderedClauses);
+        clausesMinimum = SearchTemplateJson.setsMinimum(renderedClauses);
       }
     }
     built = SearchTemplateFieldPruner.prune(built, removed);
-    if (template.getClauses() != null && SearchTemplateJson.minimumUnmatchable(built)) {
+    // Only a minimum the clauses set is counted: one the body sets was never a clauses rule.
+    if (clausesMinimum && SearchTemplateJson.minimumUnmatchable(built)) {
       unmatchableMinimum(opContext, template.getUrn(), built);
     }
     String functionScore =

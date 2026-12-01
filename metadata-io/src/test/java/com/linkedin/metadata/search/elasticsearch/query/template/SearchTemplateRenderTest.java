@@ -38,6 +38,7 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.StructuredPropertySearchCatalog;
 import com.linkedin.metadata.search.elasticsearch.query.v3.RenderedSearchTemplate;
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.search.template.HighlightFieldOverrides;
 import com.linkedin.search.template.SearchFieldBoost;
 import com.linkedin.search.template.SearchFieldBoostArray;
@@ -55,6 +56,8 @@ import com.linkedin.search.template.StructuredPropertyClause;
 import com.linkedin.search.template.StructuredPropertyQuery;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import io.datahubproject.metadata.context.SystemTelemetryContext;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -400,6 +403,73 @@ public class SearchTemplateRenderTest {
               SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
       assertTrue(rejected.getMessage().contains("script"), key + ": " + rejected.getMessage());
     }
+  }
+
+  /**
+   * A search puts the query fragments over the template's parameters for every section, so a
+   * parameter named after a fragment cannot hide a clauses section that every search renders.
+   */
+  @Test
+  public void testParametersCannotHideASectionAFragmentRenders() {
+    SearchTemplateProperties properties = template("FragmentSection", HOLE_QUERY);
+    properties.setQueryFragments(
+        new StringMap(Map.of("extraDisMaxQueries", "{ \"term\": { \"label\": \"x\" } }")));
+    properties.setClauses(
+        "{ \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } {{#extraDisMaxQueries}},"
+            + " { \"script\": { \"script\": { \"source\": \"1\" } } }{{/extraDisMaxQueries}} ] }");
+    properties.setParameters(new StringMap(Map.of("extraDisMaxQueries", "")));
+    SearchTemplateException rejected =
+        expectThrows(
+            SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+    assertTrue(rejected.getMessage().contains("script"), rejected.getMessage());
+  }
+
+  /** Clauses that are not one JSON object are rejected, since the merge would ignore them. */
+  @Test
+  public void testClausesThatAreNotAnObjectAreRejected() {
+    for (String clauses : List.of("[]", "\"x\"")) {
+      SearchTemplateProperties properties =
+          template(
+              "NotAnObject",
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+      properties.setClauses(clauses);
+      assertThrows(
+          clauses,
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(properties, 1024));
+    }
+  }
+
+  /**
+   * A search that composes a clauses minimum above its should count is counted, each time; one
+   * whose body sets that minimum is not, because its clauses set none.
+   */
+  @Test
+  public void testASearchCountsOnlyAnUnmatchableClausesMinimum() {
+    String oneShould = "\"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ]";
+    SearchTemplateProperties clausesMinimum =
+        template("ClausesMinimum", "{ \"bool\": { " + oneShould + " } }");
+    clausesMinimum.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2 }");
+    harness.store("urn:li:searchTemplate:clausesMinimum", clausesMinimum);
+    SearchTemplateProperties bodyMinimum =
+        template("BodyMinimum", "{ \"bool\": { " + oneShould + ", \"minimum_should_match\": 2 } }");
+    bodyMinimum.setClauses("{ \"filter\": [ { \"term\": { \"removed\": false } } ] }");
+    harness.store("urn:li:searchTemplate:bodyMinimum", bodyMinimum);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OperationContext metered =
+        harness.opContext.toBuilder()
+            .systemTelemetryContext(
+                SystemTelemetryContext.TEST.toBuilder()
+                    .metricUtils(MetricUtils.builder().registry(registry).build())
+                    .build())
+            .build(harness.opContext.getSessionActorContext(), false);
+
+    renderWith(metered, "urn:li:searchTemplate:bodyMinimum");
+    assertNull(registry.find(SearchTemplateMetrics.UNMATCHABLE_MINIMUM).counter());
+    renderWith(metered, "urn:li:searchTemplate:clausesMinimum");
+    renderWith(metered, "urn:li:searchTemplate:clausesMinimum");
+    assertEquals(registry.find(SearchTemplateMetrics.UNMATCHABLE_MINIMUM).counter().count(), 2.0);
   }
 
   /** A clauses key the merge does not read is rejected, so a misspelled minimum does not vanish. */
@@ -1306,6 +1376,16 @@ public class SearchTemplateRenderTest {
                 query,
                 true);
     return rendered.toString();
+  }
+
+  private void renderWith(OperationContext opContext, String urn) {
+    new SearchV3QueryBuilder(harness.loader, new SearchConfiguration(), null)
+        .render(
+            opContext.withResolvedSearchTemplate(
+                new ResolvedSearchTemplate(urn, 1L, "fulltext", null)),
+            List.of(dataset),
+            "orders",
+            true);
   }
 
   private String render(String urn, String query, List<EntitySpec> specs) {

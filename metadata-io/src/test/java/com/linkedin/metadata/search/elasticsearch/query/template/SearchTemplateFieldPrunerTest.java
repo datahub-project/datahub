@@ -250,6 +250,26 @@ public class SearchTemplateFieldPrunerTest {
   }
 
   @Test
+  public void testAClausesShouldWithNoFieldsKeepsItsPlaceUnderAMinimum() throws Exception {
+    // A field list the template renders can be empty, such as name fields the request does not
+    // query. Such a clause searches nothing, so under a minimum it stays in the count as
+    // match_none.
+    String clauses =
+        """
+        {"filter": [{"term": {"platform": "hive"}}],
+         "should": [{"multi_match": {"query": "orders", "fields": []}},
+                    {"term": {"platform": "hive"}}],
+         "minimum_should_match": 2}
+        """;
+
+    JsonNode pruned = read(SearchTemplateFieldPruner.pruneRenderedClauses(clauses, Set.of()));
+
+    assertEquals(pruned.path("should").size(), 2, pruned.toString());
+    assertTrue(pruned.path("should").get(0).has("match_none"), pruned.toString());
+    assertEquals(pruned.path("minimum_should_match").asInt(), 2, pruned.toString());
+  }
+
+  @Test
   public void testNullClausesMinimumPrunesAsWithoutOne() {
     String clauses =
         """

@@ -481,28 +481,19 @@ public final class SearchTemplateChecks {
             nullToEmpty(sort),
             String.join("\n", fragments.values()));
     rejectUnescaped(query, clauses, functionScore, rescore, knn, aggregations, sort, fragments);
-    Map<String, Object> mustache =
-        new LinkedHashMap<>(SearchTemplateMustache.validationContext(source));
-    // Sample values so a stored native mixed query renders to valid JSON at write time.
-    mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
-    mustache.put("embeddingField", "embeddings.vector");
-    if (properties.hasParameters()) {
-      putParameters(mustache, properties.getParameters());
-    }
-    Map<String, Object> spliced = new LinkedHashMap<>(mustache);
-    for (Map.Entry<String, String> entry : fragments.entrySet()) {
-      String rendered = render(entry.getValue(), mustache);
-      if (rendered != null) {
-        spliced.put(entry.getKey(), rendered);
-      }
-    }
-    String renderedQuery = render(query, spliced);
-    String renderedClauses = render(clauses, mustache);
-    String renderedFunctionScore = render(functionScore, mustache);
-    String renderedRescore = render(rescore, mustache);
-    String renderedKnn = render(knn, mustache);
-    String renderedAggregations = render(aggregations, mustache);
-    String renderedSort = render(sort, mustache);
+    Map<String, Object> searched =
+        spliced(
+            sample(source, properties.hasParameters() ? properties.getParameters() : Map.of()),
+            fragments);
+    String renderedQuery = render(query, searched);
+    String renderedClauses = render(clauses, searched);
+    String renderedFunctionScore = render(functionScore, searched);
+    String renderedRescore = render(rescore, searched);
+    // A search reads the knn settings and blend from knn rendered with the bare sample, so they
+    // are checked that way; its forbidden-clause check renders knn as the other sections.
+    String renderedKnn = render(knn, sample(source, Map.of()));
+    String renderedAggregations = render(aggregations, searched);
+    String renderedSort = render(sort, searched);
     if (properties.getDialect() != SearchTemplateDialect.ELASTICSEARCH) {
       return;
     }
@@ -510,7 +501,7 @@ public final class SearchTemplateChecks {
     rejectForbidden(renderedClauses, "clauses");
     rejectForbidden(renderedFunctionScore, "functionScore");
     rejectForbidden(renderedRescore, "rescore");
-    rejectForbidden(renderedKnn, "knn");
+    rejectForbidden(render(knn, searched), "knn");
     rejectForbidden(renderedAggregations, "aggregations");
     rejectForbidden(renderedSort, "sort");
     if (SearchTemplateJson.isTopLevelFunctionScore(renderedQuery)) {
@@ -606,20 +597,9 @@ public final class SearchTemplateChecks {
       Map<String, String> fragments = merged.getQueryFragments();
       String source =
           String.join("\n", nullToEmpty(query), clauses, String.join("\n", fragments.values()));
-      Map<String, Object> mustache =
-          new LinkedHashMap<>(SearchTemplateMustache.validationContext(source));
-      mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
-      mustache.put("embeddingField", "embeddings.vector");
-      putParameters(mustache, merged.getParameters());
-      Map<String, Object> spliced = new LinkedHashMap<>(mustache);
-      for (Map.Entry<String, String> entry : fragments.entrySet()) {
-        String rendered = render(entry.getValue(), mustache);
-        if (rendered != null) {
-          spliced.put(entry.getKey(), rendered);
-        }
-      }
-      String renderedQuery = render(query, spliced);
-      String renderedClauses = render(clauses, mustache);
+      Map<String, Object> searched = spliced(sample(source, merged.getParameters()), fragments);
+      String renderedQuery = render(query, searched);
+      String renderedClauses = render(clauses, searched);
       if (renderedClauses == null) {
         return false;
       }
@@ -656,9 +636,15 @@ public final class SearchTemplateChecks {
     }
   }
 
-  /** A clauses key the merge does not read, such as a misspelled minimum, would do nothing. */
+  /**
+   * Clauses are one JSON object, and a key the merge does not read, such as a misspelled minimum,
+   * would do nothing: the merge ignores clauses of any other shape.
+   */
   private static void rejectUnknownClausesKeys(@Nonnull String clauses) {
     JsonNode parsed = SearchTemplateJson.read(clauses);
+    if (!parsed.isObject()) {
+      throw new SearchTemplateException("Search template clauses must be a JSON object");
+    }
     List<String> unknown = new ArrayList<>();
     parsed
         .fieldNames()
@@ -719,6 +705,39 @@ public final class SearchTemplateChecks {
     SearchTemplateHoles.rejectUnescaped("sort", sort, holes);
     fragments.forEach(
         (name, value) -> SearchTemplateHoles.rejectUnescaped("queryFragments", value, holes));
+  }
+
+  /**
+   * The write-time values a template renders with. Both write paths read it, so a section a search
+   * renders is checked the same way in each.
+   */
+  @Nonnull
+  private static Map<String, Object> sample(
+      @Nonnull final String source, @Nonnull final Map<String, String> parameters) {
+    Map<String, Object> mustache =
+        new LinkedHashMap<>(SearchTemplateMustache.validationContext(source));
+    // Sample values so a stored native mixed query renders to valid JSON at write time.
+    mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
+    mustache.put("embeddingField", "embeddings.vector");
+    putParameters(mustache, parameters);
+    return mustache;
+  }
+
+  /**
+   * The sample plus each rendered query fragment, which a search puts over the template's
+   * parameters for every section it renders.
+   */
+  @Nonnull
+  private static Map<String, Object> spliced(
+      @Nonnull final Map<String, Object> mustache, @Nonnull final Map<String, String> fragments) {
+    Map<String, Object> spliced = new LinkedHashMap<>(mustache);
+    for (Map.Entry<String, String> entry : fragments.entrySet()) {
+      String rendered = render(entry.getValue(), mustache);
+      if (rendered != null) {
+        spliced.put(entry.getKey(), rendered);
+      }
+    }
+    return spliced;
   }
 
   /**
