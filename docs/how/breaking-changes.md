@@ -15,6 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Model plugins that declare a plugin class that cannot be loaded ([#21461](https://github.com/datahub-project/datahub/pull/21461))
+
+A model plugin whose `entity-registry.yaml` names a validator, mutation hook, side effect or
+observer class that cannot be loaded now fails to load, and the reason shows in the models section
+of `/config`. Previously the plugin loaded without that class, so a validator could silently stop
+being applied. Entities defined in a model plugin now also honour `searchGroup` and
+`viewUnrestricted` from its YAML; `viewUnrestricted` defaults to false, and a plugin cannot make an
+entity it only extends view-unrestricted.
+
 ### Search template `clauses` can set `minimum_should_match` ([PR #21665](https://github.com/datahub-project/datahub/pull/21665))
 
 **Affected config:** custom search templates whose `clauses` set `minimum_should_match`, or add a `must` or `filter` to a body whose bool has only `should` clauses. No shipped template has either shape.
@@ -140,6 +149,10 @@ If you read these children through the API, request them in pages and keep going
 ### dbt Cloud test results carry the time the test ran ([#21688](https://github.com/datahub-project/datahub/pull/21688))
 
 - **(Ingestion / dbt)** The dbt Cloud source now stamps each assertion result with the time the dbt test ran (the Discovery API's `executeStartedAt`, or `runGeneratedAt` when that is missing), as the dbt Core source already does. Before, it used the ingestion time, so every ingestion of the same dbt Cloud run added another result to each assertion's history. A test result for which the Discovery API returns neither time is no longer emitted; the ingestion report shows a warning naming the test and counts it under `num_test_results_missing_execution_time`. **Action:** none for most users. Results already ingested keep their ingestion-time stamps, including the duplicates.
+
+### Superset and Preset dataset URNs include `platform_instance` ([#19879](https://github.com/datahub-project/datahub/pull/19879))
+
+- **(Ingestion / Superset, Preset)** If a `superset` or `preset` recipe sets `platform_instance`, its dataset URNs now include the instance (`<instance>.<database>.<schema>.<table>`) and chart inputs point at the new URNs. Dashboards, charts and datasets also now carry a `dataPlatformInstance` aspect, with no instance when `platform_instance` is unset. **Action:** none if `platform_instance` is unset, since those URNs do not change. If it is set, run `datahub migrate dataplatform2instance --platform superset --instance <platform_instance> --entity-types dataset` (`--platform preset` for Preset) before the first ingestion on this version, with `--dry-run` first to preview it. It copies documentation, tags, owners and other aspects from the old dataset URNs to the instance-scoped ones, repoints references to them and soft-deletes the old URNs. Dashboard and chart URNs already carried the instance, so only datasets need it. If several deployments were ingested without `platform_instance`, they shared the same old dataset URNs, so the migration can move them into only one instance. With stateful ingestion enabled, the first run may still exceed `stateful_ingestion.fail_safe_threshold` (75% of entities by default) and report a failure; raise the threshold for that one run.
 
 ### Remote executor logs ingestion run output ([#21529](https://github.com/datahub-project/datahub/pull/21529))
 
