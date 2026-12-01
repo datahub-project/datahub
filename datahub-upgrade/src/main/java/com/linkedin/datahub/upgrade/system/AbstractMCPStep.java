@@ -1,11 +1,7 @@
 package com.linkedin.datahub.upgrade.system;
 
-import static com.linkedin.metadata.Constants.APP_SOURCE;
-import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
-
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
@@ -97,6 +93,16 @@ public abstract class AbstractMCPStep implements UpgradeStep {
     return false;
   }
 
+  /**
+   * Whether version snapshot rows are left out of this step. Content writers skip them (snapshots
+   * are immutable copies; a content rewrite would be rejected by the write validator and fail the
+   * whole step). Override to return {@code false} only for schema-shape migrations that must keep
+   * snapshots in line with HEAD.
+   */
+  protected boolean skipSnapshots() {
+    return true;
+  }
+
   @Override
   public Function<UpgradeContext, UpgradeStepResult> executable() {
     log.info("Starting {}", id());
@@ -147,28 +153,32 @@ public abstract class AbstractMCPStep implements UpgradeStep {
 
                       // Collect batch items first so we can track progress even on failure
                       List<ChangeItemImpl> batchItems =
-                          batch
-                              .<SystemAspect>flatMap(
-                                  ebeanAspectV2 ->
-                                      EntityUtils.toSystemAspectFromEbeanAspects(
-                                          opContext,
-                                          opContext.getRetrieverContext(),
-                                          Set.of(ebeanAspectV2))
-                                          .stream())
-                              .map(
-                                  systemAspect ->
-                                      ChangeItemImpl.builder()
-                                          .changeType(ChangeType.UPSERT)
-                                          .urn(systemAspect.getUrn())
-                                          .entitySpec(systemAspect.getEntitySpec())
-                                          .aspectName(systemAspect.getAspectName())
-                                          .aspectSpec(systemAspect.getAspectSpec())
-                                          .recordTemplate(systemAspect.getRecordTemplate())
-                                          .auditStamp(systemAspect.getAuditStamp())
-                                          .systemMetadata(
-                                              withAppSource(systemAspect.getSystemMetadata()))
-                                          .build(opContext.getAspectRetriever()))
-                              .collect(Collectors.toList());
+                          (skipSnapshots()
+                                  ? SnapshotRows.withoutSnapshots(
+                                      opContext, batch.collect(Collectors.toList()))
+                                  : batch.collect(Collectors.toList()))
+                              .stream()
+                                  .<SystemAspect>flatMap(
+                                      ebeanAspectV2 ->
+                                          EntityUtils.toSystemAspectFromEbeanAspects(
+                                              opContext,
+                                              opContext.getRetrieverContext(),
+                                              Set.of(ebeanAspectV2))
+                                              .stream())
+                                  .map(
+                                      systemAspect ->
+                                          ChangeItemImpl.builder()
+                                              .changeType(ChangeType.UPSERT)
+                                              .urn(systemAspect.getUrn())
+                                              .entitySpec(systemAspect.getEntitySpec())
+                                              .aspectName(systemAspect.getAspectName())
+                                              .aspectSpec(systemAspect.getAspectSpec())
+                                              .recordTemplate(systemAspect.getRecordTemplate())
+                                              .auditStamp(systemAspect.getAuditStamp())
+                                              .systemMetadata(
+                                                  withAppSource(systemAspect.getSystemMetadata()))
+                                              .build(opContext.getAspectRetriever()))
+                                  .collect(Collectors.toList());
 
                       // Track last URN for progress regardless of validation outcome
                       Urn lastUrn =
@@ -261,20 +271,6 @@ public abstract class AbstractMCPStep implements UpgradeStep {
   }
 
   private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    SystemMetadata withAppSourceSystemMetadata = null;
-    try {
-      withAppSourceSystemMetadata =
-          systemMetadata != null
-              ? new SystemMetadata(systemMetadata.copy().data())
-              : new SystemMetadata();
-    } catch (CloneNotSupportedException e) {
-      throw new RuntimeException(e);
-    }
-    StringMap properties = withAppSourceSystemMetadata.getProperties();
-    StringMap map = properties != null ? new StringMap(properties.data()) : new StringMap();
-    map.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
-
-    withAppSourceSystemMetadata.setProperties(map);
-    return withAppSourceSystemMetadata;
+    return SystemUpdateMetadata.fromStored(systemMetadata);
   }
 }
