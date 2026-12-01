@@ -1126,6 +1126,56 @@ def test_odbc_query_with_no_parsed_tables_warns(driver: str, sql: str) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "dataset_type_mapping, expect_warning",
+    [
+        pytest.param({"Amazon Athena": {}}, True, id="target-missing-from-mapping"),
+        pytest.param({"Amazon Athena": {}, "MySQL": {}}, False, id="target-in-mapping"),
+    ],
+)
+def test_athena_override_warns_when_target_not_in_dataset_type_mapping(
+    dataset_type_mapping: Dict[str, dict], expect_warning: bool
+) -> None:
+    """A matched override hands the upstream to its target platform, which the
+    dataset_type_mapping filter then judges. If the mapping lacks that platform
+    the upstream is dropped, so the user must be told which key is missing."""
+    table = powerbi_data_classes.Table(
+        columns=[],
+        measures=[],
+        expression=_ODBC_ATHENA_NAV_DOTTED_TABLE,
+        name="t",
+        full_name="t",
+    )
+    reporter = PowerBiDashboardSourceReport()
+    ctx, config, platform_instance_resolver = get_default_instances(
+        {
+            "dataset_type_mapping": dataset_type_mapping,
+            "athena_table_platform_override": [
+                {"database": "default", "table": "orders.v2", "platform": "mysql"}
+            ],
+        }
+    )
+
+    parser.get_upstream_tables(
+        table,
+        reporter,
+        ctx=ctx,
+        config=config,
+        platform_instance_resolver=platform_instance_resolver,
+    )
+
+    warnings = [
+        w
+        for w in reporter.warnings
+        if w.title == "Athena platform override target not in dataset_type_mapping"
+    ]
+    if expect_warning:
+        assert len(warnings) == 1
+        assert "missing-dataset-type-mapping-key=MySQL" in str(warnings[0].context)
+    else:
+        assert warnings == []
+
+
 def test_odbc_athena_query_catalog_strip_dedupes_upstreams() -> None:
     """A catalog-qualified and a catalog-less reference to one table become the
     same URN once the Athena catalog is stripped; the table and each column

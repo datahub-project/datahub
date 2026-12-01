@@ -1226,17 +1226,19 @@ class PowerBiDashboardSourceConfig(
         # contained both ``EDWPSFN`` and ``edwpsfn``, that fallback would pick
         # one silently by dict insertion order — a wrong-platform-instance
         # outcome. Reject the ambiguity at config-load time.
+        # The resolver's fallback also drops surrounding braces (ODBC DSN keys),
+        # so "{My DSN}" and "my dsn" collide the same way.
         seen: Dict[str, str] = {}
         for key in value:
-            lower = key.lower()
-            if lower in seen:
+            folded = normalize_dsn_key(key)
+            if folded in seen:
                 raise ValueError(
                     "server_to_platform_instance has case-insensitive duplicate keys: "
-                    f"{seen[lower]!r} and {key!r}. Recipe keys must differ in more "
-                    "than just case (the resolver falls back to a case-insensitive "
-                    "match for Oracle TNS aliases)."
+                    f"{seen[folded]!r} and {key!r}. Recipe keys must differ in more "
+                    "than case or surrounding braces (the resolver falls back to a "
+                    "case-insensitive match for Oracle TNS aliases and ODBC DSNs)."
                 )
-            seen[lower] = key
+            seen[folded] = key
         return value
 
     @field_validator("dataset_type_mapping", mode="after")

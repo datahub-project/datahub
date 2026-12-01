@@ -2769,6 +2769,31 @@ class OdbcLineage(AbstractLineage):
             target_platform = matched_override.platform
             target_platform_instance = matched_override.platform_instance
 
+            # The overridden upstream is filtered by its target platform's
+            # dataset_type_mapping key, not Athena's. With an explicit mapping
+            # that lacks that key the upstream is dropped later at debug level,
+            # and since the override counts as matched, no other warning fires.
+            target_pair = _data_platform_pair_for(target_platform)
+            if not self.config.is_upstream_platform_in_dataset_type_mapping(
+                target_pair
+            ):
+                self.reporter.warning(
+                    title="Athena platform override target not in dataset_type_mapping",
+                    message=(
+                        "An athena_table_platform_override entry matched, but its "
+                        "target platform has no dataset_type_mapping entry, so the "
+                        "upstream will be dropped. Add the target platform to "
+                        "dataset_type_mapping."
+                    ),
+                    context=(
+                        f"table-name={self.table.full_name}, dsn={dsn}, "
+                        f"override={matched_override.database}."
+                        f"{matched_override.table}, platform={target_platform}, "
+                        "missing-dataset-type-mapping-key="
+                        f"{target_pair.powerbi_data_platform_name}"
+                    ),
+                )
+
             # A platform change hands the entity to the source connector (e.g.
             # mysql), so Athena's platform_instance must never carry over — it
             # names an Athena deployment, not the source, and would point at a URN

@@ -683,6 +683,37 @@ def test_server_to_platform_instance_rejects_case_insensitive_duplicate_keys():
         )
 
 
+def test_server_to_platform_instance_matches_braced_dsn_key():
+    """For a DSN-only ODBC connect string the server is the DSN, which
+    extract_dsn returns unbraced. A recipe that keys it as ``{My DSN}`` (as it
+    had to when the DSN kept its braces) must still resolve its instance."""
+    config = _build_config(
+        server_to_platform_instance={
+            "{My DSN}": {"platform_instance": "teradata_prod"},
+        },
+    )
+    resolver = ResolvePlatformInstanceFromServerToPlatformInstance(config)
+    detail = PowerBIPlatformDetail(
+        data_platform_pair=DataPlatformPair(
+            powerbi_data_platform_name="Teradata", datahub_data_platform_name="teradata"
+        ),
+        data_platform_server="My DSN",
+    )
+    assert resolver.get_platform_instance(detail).platform_instance == "teradata_prod"
+
+
+def test_server_to_platform_instance_rejects_braced_duplicate_keys():
+    """``{My DSN}`` and ``my dsn`` fold to the same key in the resolver, so a
+    recipe with both must be rejected rather than resolved by insertion order."""
+    with pytest.raises(ValueError, match="case-insensitive duplicate keys"):
+        _build_config(
+            server_to_platform_instance={
+                "{My DSN}": {"platform_instance": "a"},
+                "my dsn": {"platform_instance": "b"},
+            },
+        )
+
+
 def test_server_to_platform_instance_lookup_returns_default_when_server_missing():
     """A server with no matching key (cased or lowercased) falls back to a
     plain ``PlatformDetail()`` — guards against ``data_platform_server=None``
@@ -1210,12 +1241,13 @@ def test_odbc_navigation_treats_empty_names_as_missing(
 
 
 @pytest.mark.parametrize(
-    "navigation, expected_title",
+    "navigation, expected_title, expected_context_key",
     [
         # Navigation stops before a Table/View leaf.
         (
             _nav_accessor(("Database", "DB"), ("Schema", "S")),
             "ODBC navigation has no table",
+            "navigation=",
         ),
         # Leaf addressed with Item= and no Kind: its level is unknown.
         (
@@ -1227,12 +1259,13 @@ def test_odbc_navigation_treats_empty_names_as_missing(
                 ),
             ),
             "ODBC navigation level not recognised",
+            "navigation-step=",
         ),
     ],
     ids=["no-leaf", "item-without-kind"],
 )
 def test_odbc_navigation_without_table_reports_its_own_warning(
-    navigation: IdentifierAccessor, expected_title: str
+    navigation: IdentifierAccessor, expected_title: str, expected_context_key: str
 ) -> None:
     """dsn_to_database_schema cannot supply a table, so a missing leaf must not
     point users at it; the warning carries the navigation items instead."""
@@ -1255,7 +1288,7 @@ def test_odbc_navigation_without_table_reports_its_own_warning(
     assert result.upstreams == []
     titles = [w.title for w in instance.reporter.warnings]
     assert titles == [expected_title]
-    assert "navigation" in str(instance.reporter.warnings[0].context)
+    assert expected_context_key in str(instance.reporter.warnings[0].context)
 
 
 @pytest.mark.parametrize(
