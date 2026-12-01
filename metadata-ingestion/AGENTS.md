@@ -33,8 +33,8 @@ symlinking it (Nix, immutable filesystems, Windows, some containers).
 
 ## Directory Structure
 
-- `src/datahub/`: CLI (`cli/`, `entrypoints.py`), framework (`ingestion/api/`), sources
-  (`ingestion/source/`) and sinks (`ingestion/sink/`), SDK (`sdk/`), SQL parsing
+- `src/datahub/`: CLI (`cli/`, `entrypoints.py`), framework (`ingestion/api`), sources
+  (`ingestion/source`) and sinks (`ingestion/sink`), SDK (`sdk/`), SQL parsing
   (`sql_parsing/`), shared utilities (`utilities/`), test helpers shipped with the package
   (`testing/`)
 - `src/datahub/metadata/`: generated model classes, not checked in

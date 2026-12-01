@@ -17,7 +17,7 @@ def _write(root: Path, rel: str, content: str) -> Path:
 
 
 def _tracked(root: Path) -> list[str]:
-    """Every file under ``root``, as git ls-files would list it."""
+    """Every file under ``root``: in these scratch trees, the files are the fixture."""
     return sorted(
         p.relative_to(root).as_posix()
         for p in root.rglob("*")
@@ -26,16 +26,11 @@ def _tracked(root: Path) -> list[str]:
 
 
 def _lint(path: Path, root: Path) -> list[linter.Finding]:
-    """Lint one file in a scratch tree; git check-ignore needs a repository there."""
-    if not (root / ".git").exists():
-        _git(root, "init", "-q")
-    return linter.lint_file(path, root, linter.TrackedIndex.build(root, _tracked(root)))
+    return linter.lint_file(path, root, linter.TrackedIndex(_tracked(root)))
 
 
-def _git(root: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=root, check=True, capture_output=True, text=True
-    ).stdout
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
 
 def _repo(tmp_path: Path, files: dict[str, str]) -> Path:
@@ -53,7 +48,9 @@ def _repo(tmp_path: Path, files: dict[str, str]) -> Path:
 # ------------------------------------------------------------------ references
 
 
-def test_existing_paths_resolve_from_file_parents_and_root(tmp_path: Path) -> None:
+def test_references_resolve_from_file_parents_root_and_link_forms(
+    tmp_path: Path,
+) -> None:
     _write(tmp_path, "mod/src/pkg/source/sql/config.py", "")
     _write(tmp_path, "docs/how/guide.md", "")
     _write(tmp_path, "docs/how/my file.md", "")
@@ -65,36 +62,25 @@ def test_existing_paths_resolve_from_file_parents_and_root(tmp_path: Path) -> No
         '- Root-anchored [g](/docs/how/guide.md?plain=1), [t](sql/config.py "title"),\n'
         "  encoded [s](../../../../docs/how/my%20file.md), [q](sql/config.py 'single'),\n"
         "  protocol-relative [cdn](//cdn.example.com/x.js).\n"
-        "- Not paths: `report.failures`, `exc=`, `/tmp/*.env`, `:mod:lint`, `@AGENTS.md`.\n"
+        "- Not paths: `report.failures`, `exc=`, `/tmp/*.env`, `:mod:lint`, `@AGENTS.md`,\n"
+        "  `try/finally`, `origin/master`, `tests/`, `docs/generated/...`.\n"
         "- URL: `https://example.com/x` and [site](https://example.com/y).\n"
+        "- A quoted link example in a code span: `[label](path/to/doc.md)`.\n"
         "\n[ref]: ../../../../docs/how/guide.md\n",
     )
 
     assert _lint(path, tmp_path) == []
 
 
-def test_dead_path_is_reported_and_agents_md_has_no_per_file_budget(
-    tmp_path: Path,
-) -> None:
-    body = "\n".join(f"- line {i}" for i in range(400))
+def test_dead_references_in_every_form(tmp_path: Path) -> None:
+    _write(tmp_path, "sub/real.md", "")
     path = _write(
         tmp_path,
         "AGENTS.md",
-        "- Dead: `src/does/not/exist.py`.\n" + body + "\n",
-    )
-
-    findings = _lint(path, tmp_path)
-
-    assert [(f.kind, f.key) for f in findings] == [("ref", "src/does/not/exist.py")]
-    assert "its parents" in findings[0].message  # backtick wording, even at the root
-
-
-def test_dead_link_forms_are_all_checked(tmp_path: Path) -> None:
-    path = _write(
-        tmp_path,
-        "AGENTS.md",
-        '- [t](missing/a.md "title") and [r][ref] and [root](/missing/c.md)\n'
-        "- climbs above the repo: [up](../../outside.md)\n"
+        "- Backtick: `src/does/not/exist.py:123` and again `src/does/not/exist.py`.\n"
+        "- Case: `Sub/real.md` (tracked as `sub/real.md`).\n"
+        '- Links: [t](missing/a.md "title"), [r][ref], [root](/missing/c.md),\n'
+        "  above the repo [up](../../outside.md).\n"
         "\n[ref]: missing/b.md\n",
     )
 
@@ -103,34 +89,36 @@ def test_dead_link_forms_are_all_checked(tmp_path: Path) -> None:
     assert sorted(f.key for f in findings) == [
         "../../outside.md",
         "/missing/c.md",
+        "Sub/real.md",
         "missing/a.md",
         "missing/b.md",
+        "src/does/not/exist.py",
     ]
-    assert all("file's directory" in f.message for f in findings)
+    by_key = {f.key: f.message for f in findings}
+    assert "its parents" in by_key["src/does/not/exist.py"]  # backtick wording
+    assert "file's directory" in by_key["missing/a.md"]  # link wording
 
 
-def test_dead_path_with_line_suffix_is_reported_once(tmp_path: Path) -> None:
+def test_generated_paths_are_valid_without_being_tracked(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
-        "AGENTS.md",
-        "- `src/does/not/exist.py:123` and again `src/does/not/exist.py:9`.\n",
+        "mod/AGENTS.md",
+        "- `docs/generated/x.md`, `docs/generated/`, `scripts/generated/flags.json`, `build/libs/x.jar`,\n"
+        "  `smoke-test/venv/bin/python`, `node_modules/pkg/index.js`.\n"
+        "- But `.claude/skills/gone/SKILL.md` and `docs/wip/x.md` are dead.\n",
     )
 
     findings = _lint(path, tmp_path)
 
-    assert [(f.kind, f.key) for f in findings] == [("ref", "src/does/not/exist.py")]
+    assert sorted(f.key for f in findings) == [
+        ".claude/skills/gone/SKILL.md",
+        "docs/wip/x.md",
+    ]
 
 
-def test_path_case_is_checked_against_tracked_files(tmp_path: Path) -> None:
-    _write(tmp_path, "sub/real.md", "")
-    path = _write(tmp_path, "AGENTS.md", "- `Sub/real.md` and `sub/real.md`\n")
-
-    findings = _lint(path, tmp_path)
-
-    assert [f.key for f in findings] == ["Sub/real.md"]
-
-
-def test_fenced_code_is_ignored_and_an_open_fence_is_a_finding(tmp_path: Path) -> None:
+def test_fences_hide_their_content_and_an_open_fence_is_a_finding(
+    tmp_path: Path,
+) -> None:
     closed = _write(
         tmp_path,
         "AGENTS.md",
@@ -150,173 +138,12 @@ def test_fenced_code_is_ignored_and_an_open_fence_is_a_finding(tmp_path: Path) -
     ]
 
 
-def test_bugbot_keeps_a_per_file_line_budget(tmp_path: Path) -> None:
-    path = _write(tmp_path, ".cursor/BUGBOT.md", "\n".join(["x"] * 121) + "\n")
+def test_agents_md_has_no_per_file_budget_but_bugbot_does(tmp_path: Path) -> None:
+    big_guide = _write(tmp_path, "AGENTS.md", "\n".join(["x"] * 400) + "\n")
+    bugbot = _write(tmp_path, ".cursor/BUGBOT.md", "\n".join(["x"] * 121) + "\n")
 
-    findings = _lint(path, tmp_path)
-
-    assert [(f.kind, f.key) for f in findings] == [("budget", "121")]
-
-
-def test_generic_tokens_are_not_findings(tmp_path: Path) -> None:
-    path = _write(
-        tmp_path,
-        "AGENTS.md",
-        "- Phrases: `try/finally`, `origin/master`, `tests/`, `docs/generated/...`.\n",
-    )
-
-    assert _lint(path, tmp_path) == []
-
-
-def test_backtick_tail_match_but_not_link_tail_match(tmp_path: Path) -> None:
-    _write(tmp_path, "mod/src/pkg/ingestion/source/sql/sql_config.py", "")
-    path = _write(
-        tmp_path,
-        "docs/AGENTS.md",
-        "- `source/sql/sql_config.py` is fine; [l](source/sql/sql_config.py) is not.\n",
-    )
-
-    findings = _lint(path, tmp_path)
-
-    assert [(f.kind, f.key) for f in findings] == [("ref", "source/sql/sql_config.py")]
-
-
-def test_tracked_tail_match_is_anchored_at_segment_boundaries(tmp_path: Path) -> None:
-    index = linter.TrackedIndex.build(
-        tmp_path,
-        [
-            "mod/src/pkg/ingestion/source/sql/sql_config.py",
-            "docs/some/page.mdx",
-            "src/a/b/mod.pyi",
-            "x/ingestion/api/base.py",
-        ],
-    )
-
-    assert index.tail_match("source/sql/sql_config.py")
-    assert index.tail_match("ingestion/api")  # directory tail
-    assert not index.tail_match("some/page.md")  # .md vs .mdx
-    assert not index.tail_match("a/b/mod.py")  # .py vs .pyi
-    assert index.exists("x/ingestion") and not index.exists("x/ingestion/api/base")
-
-
-def test_paths_under_a_tracked_symlink_are_checked_on_disk(tmp_path: Path) -> None:
-    _git(tmp_path, "init", "-q")
-    _write(tmp_path, "real/env/docker.env", "")
-    (tmp_path / "link").symlink_to("real", target_is_directory=True)
-    path = _write(
-        tmp_path,
-        "AGENTS.md",
-        "- `link/env/docker.env` exists; `link/env/nope.env` does not.\n",
-    )
-    tracked = ["AGENTS.md", "link", "real/env/docker.env"]  # git lists the link itself
-
-    findings = linter.lint_file(
-        path, tmp_path, linter.TrackedIndex.build(tmp_path, tracked)
-    )
-
-    assert [f.key for f in findings] == ["link/env/nope.env"]
-
-
-def test_untracked_symlink_on_disk_is_probed_as_itself(tmp_path: Path) -> None:
-    _git(tmp_path, "init", "-q")
-    _write(tmp_path, ".gitignore", "**/venv\n")
-    (tmp_path / "smoke-test").mkdir()
-    (tmp_path / "smoke-test" / "venv").symlink_to(tmp_path, target_is_directory=True)
-    (tmp_path / "smoke-test" / "other_link").symlink_to(
-        tmp_path, target_is_directory=True
-    )
-    path = _write(
-        tmp_path,
-        "AGENTS.md",
-        "- `smoke-test/venv/bin/python` and `smoke-test/venv/lib/` are tolerated;\n"
-        "- `smoke-test/other_link/x.py` is dead.\n",
-    )
-    tracked = ["AGENTS.md", ".gitignore"]  # both symlinks are untracked
-    for token in ("smoke-test/venv/bin/python", "smoke-test/venv/lib/"):
-        assert linter.is_path_candidate(token)
-
-    # No git error; the ignore rule on the link itself grants the tolerance, and a
-    # link that is not ignored still yields a dead-path finding, not a crash.
-    findings = linter.lint_file(
-        path, tmp_path, linter.TrackedIndex.build(tmp_path, tracked)
-    )
-
-    assert [f.key for f in findings] == ["smoke-test/other_link/x.py"]
-
-
-def test_a_quoted_link_example_in_a_code_span_is_not_a_link(tmp_path: Path) -> None:
-    path = _write(
-        tmp_path, "AGENTS.md", "- Write links as `[label](path/to/doc.md)`.\n"
-    )
-
-    assert _lint(path, tmp_path) == []
-
-
-def test_check_ignore_failure_is_raised_not_swallowed(tmp_path: Path) -> None:
-    with pytest.raises(RuntimeError):
-        linter.gitignored(["x"], tmp_path)  # not a git repo: exit 128
-
-
-def test_gitignore_tolerates_build_output_but_not_blanket_rules(tmp_path: Path) -> None:
-    _git(tmp_path, "init", "-q")
-    _write(
-        tmp_path,
-        ".gitignore",
-        "docs/generated/\n**/build\n.claude/*\n!.claude/agents/\n!.claude/skills/\n"
-        ".claude/skills/*\n!.claude/skills/kept\n",
-    )
-    _write(tmp_path, ".claude/skills/kept/SKILL.md", "")
-    generated = _write(
-        tmp_path,
-        "AGENTS.md",
-        "- Built: `docs/generated/` and `mod/build/libs/x.jar`.\n",
-    )
-    # A renamed skill: the old path is "ignored" by the blanket rule, yet dead.
-    renamed = _write(tmp_path, "mod/AGENTS.md", "- `.claude/skills/gone/SKILL.md`\n")
-    # A file under the blanket rule referencing a dead path elsewhere.
-    under_blanket = _write(
-        tmp_path, ".claude/agents/x.md", "- Dead: `.github/missing/tags.yaml`.\n"
-    )
-
-    assert _lint(generated, tmp_path) == []
-    assert [f.key for f in _lint(renamed, tmp_path)] == [".claude/skills/gone/SKILL.md"]
-    assert [f.key for f in _lint(under_blanket, tmp_path)] == [
-        ".github/missing/tags.yaml"
-    ]
-
-
-def test_subset_run_on_a_non_shim_claude_md_reports_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture
-) -> None:
-    repo = _repo(
-        tmp_path,
-        {
-            "AGENTS.md": "root",
-            "CLAUDE.md": "@AGENTS.md\n",
-            "mod/AGENTS.md": "m",
-            "mod/CLAUDE.md": "# not a shim\n\n@AGENTS.md\n",
-            ".github/scripts/check_agent_docs_baseline.txt": "",
-        },
-    )
-
-    assert linter.main(["mod/CLAUDE.md"], root=repo) == 1
-    assert "must contain exactly" in capsys.readouterr().err
-
-
-def test_which_ignore_matches_count_as_generated() -> None:
-    root_doc = Path("AGENTS.md")
-    assert not linter.ignore_match_is_generated(root_doc, ".gitignore", "!keep/")
-    assert not linter.ignore_match_is_generated(root_doc, ".gitignore", ".claude/*")
-    assert not linter.ignore_match_is_generated(root_doc, ".gitignore", "foo/**")
-    assert linter.ignore_match_is_generated(root_doc, ".gitignore", "**/build")
-    assert linter.ignore_match_is_generated(root_doc, ".gitignore", "docs/generated/")
-    assert linter.ignore_match_is_generated(
-        Path("x/AGENTS.md"), "x/.gitignore", "/genDocs"
-    )
-    # a rule over the linted file's own folder says nothing about the probe
-    assert not linter.ignore_match_is_generated(
-        Path("x/y/AGENTS.md"), ".gitignore", "x/"
-    )
+    assert _lint(big_guide, tmp_path) == []
+    assert [(f.kind, f.key) for f in _lint(bugbot, tmp_path)] == [("budget", "121")]
 
 
 def test_agent_file_discovery_skips_build_dirs_and_covers_rules() -> None:
@@ -372,11 +199,6 @@ def test_guide_chain_sums_root_and_nested_agents_md_only(
     assert [(f.path.as_posix(), f.kind, f.key) for f in findings] == [
         ("mod/deep/AGENTS.md", "stack", "1100")
     ]
-    assert findings[0].related == (
-        Path("AGENTS.md"),
-        Path("mod/AGENTS.md"),
-        Path("mod/deep/AGENTS.md"),
-    )
     assert linter.lint_shims(tmp_path, tracked) == []
 
 
@@ -424,38 +246,26 @@ def test_baseline_round_trips_through_the_file_including_shim_entries(
     assert unexpected == [] and stale == []
 
 
-def test_baseline_tolerates_known_findings_and_flags_stale_entries(
-    tmp_path: Path,
-) -> None:
-    path = _write(
-        tmp_path,
-        ".cursor/BUGBOT.md",
-        "- `gone/file.py`\n" + "\n".join(["x"] * 150) + "\n",
-    )
-    findings = _lint(path, tmp_path)
-    baseline = {
-        ".cursor/BUGBOT.md\tref\tgone/file.py",
-        ".cursor/BUGBOT.md\tbudget\t151",
-        ".cursor/BUGBOT.md\tref\tfixed/already.py",
-    }
-
-    unexpected, stale = linter.apply_baseline(findings, baseline)
-
-    assert unexpected == []
-    assert stale == [".cursor/BUGBOT.md\tref\tfixed/already.py"]
-
-
-def test_a_ceiling_only_moves_down() -> None:
+def test_baseline_entries_tolerate_stale_and_ceiling_semantics() -> None:
+    ref = linter.Finding(Path("x/AGENTS.md"), 1, "ref", "gone/file.py", "")
     stack = linter.Finding(Path("mod/AGENTS.md"), 1, "stack", "50000", "")
     budget = linter.Finding(Path(".cursor/BUGBOT.md"), 150, "budget", "150", "")
 
     unexpected, stale = linter.apply_baseline(
-        [stack, budget],
-        {"mod/AGENTS.md\tstack\t49000", ".cursor/BUGBOT.md\tbudget\t160"},
+        [ref, stack, budget],
+        {
+            "x/AGENTS.md\tref\tgone/file.py",
+            "x/AGENTS.md\tref\tfixed/already.py",  # no longer triggers
+            "mod/AGENTS.md\tstack\t49000",  # grew past its ceiling
+            ".cursor/BUGBOT.md\tbudget\t160",  # shrank: ceiling must drop
+        },
     )
 
-    assert unexpected == [stack]  # grew past its ceiling
-    assert stale == [".cursor/BUGBOT.md\tbudget\t160"]  # shrank: ceiling must drop
+    assert unexpected == [stack]
+    assert stale == [
+        ".cursor/BUGBOT.md\tbudget\t160",
+        "x/AGENTS.md\tref\tfixed/already.py",
+    ]
 
 
 def test_shrink_baseline_never_adds_or_raises() -> None:
@@ -480,14 +290,6 @@ def test_shrink_baseline_never_adds_or_raises() -> None:
 # --------------------------------------------------------------------------- main
 
 
-def test_update_baseline_refuses_explicit_paths(capsys: pytest.CaptureFixture) -> None:
-    with pytest.raises(SystemExit) as exc:
-        linter.main(["metadata-ingestion/AGENTS.md", "--update-baseline"])
-
-    assert exc.value.code == 2
-    assert "do not pass paths" in capsys.readouterr().err
-
-
 def test_main_end_to_end_on_a_small_repo(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
@@ -498,24 +300,22 @@ def test_main_end_to_end_on_a_small_repo(
             "CLAUDE.md": "@AGENTS.md\n",
             "mod/AGENTS.md": "- fine\n",
             "mod/CLAUDE.md": "@AGENTS.md\n",
-            ".github/scripts/check_agent_docs_baseline.txt": "",
+            ".github/scripts/check_agent_docs_baseline.txt": "# keep me\n",
         },
     )
-
-    # 1. A new finding fails, and the shrink-only update refuses to admit it
-    #    without touching the baseline file.
     baseline_file = repo / ".github/scripts/check_agent_docs_baseline.txt"
-    baseline_file.write_text("# keep me\n")
+
+    # 1. A new finding fails, and the shrink-only update refuses it without
+    #    touching the baseline file.
     assert linter.main([], root=repo) == 1
     assert "docs/gone.md" in capsys.readouterr().err
     assert linter.main(["--update-baseline"], root=repo) == 1
     assert "Not admitted" in capsys.readouterr().err
     assert baseline_file.read_text() == "# keep me\n"
 
-    # 2. Admitted explicitly, the run is clean; a subset run on another file too.
+    # 2. Admitted explicitly, the run is clean.
     assert linter.main(["--update-baseline", "--allow-growth"], root=repo) == 0
     assert linter.main([], root=repo) == 0
-    assert linter.main(["mod/AGENTS.md"], root=repo) == 0
 
     # 3. Fixing the reference makes the entry stale: exit 1 until the baseline shrinks.
     _write(repo, "docs/gone.md", "")
@@ -525,41 +325,7 @@ def test_main_end_to_end_on_a_small_repo(
     assert linter.main(["--update-baseline"], root=repo) == 0
     assert linter.main([], root=repo) == 0
 
-    # 4. An explicit path that does not exist is a usage error, not a silent pass.
+    # 4. --allow-growth alone is a usage error.
     with pytest.raises(SystemExit) as exc:
-        linter.main(["nope/AGENTS.md"], root=repo)
+        linter.main(["--allow-growth"], root=repo)
     assert exc.value.code == 2
-
-
-def test_subset_run_reports_a_chain_overflow_caused_by_the_root_guide(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
-) -> None:
-    monkeypatch.setattr(linter, "STACK_CHAR_BUDGET", 100)
-    repo = _repo(
-        tmp_path,
-        {
-            "AGENTS.md": "r" * 90,
-            "CLAUDE.md": "@AGENTS.md\n",
-            "mod/AGENTS.md": "m" * 20,
-            "mod/CLAUDE.md": "@AGENTS.md\n",
-            ".github/scripts/check_agent_docs_baseline.txt": "",
-        },
-    )
-
-    assert linter.main(["AGENTS.md"], root=repo) == 1
-    assert "guide chain for mod" in capsys.readouterr().err
-
-
-def test_markdown_links_resolve_only_against_the_file_directory(tmp_path: Path) -> None:
-    _write(tmp_path, "smoke-test/README.md", "")
-    path = _write(
-        tmp_path,
-        "scripts/dev/AGENTS.md",
-        "- Broken after a move: [run](smoke-test/README.md).\n"
-        "- Correct: [run](../../smoke-test/README.md); backticks may use the root form:"
-        " `smoke-test/README.md`.\n",
-    )
-
-    findings = _lint(path, tmp_path)
-
-    assert [(f.kind, f.key) for f in findings] == [("ref", "smoke-test/README.md")]

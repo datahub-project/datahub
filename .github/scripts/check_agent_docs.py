@@ -9,8 +9,9 @@ Formatters already cover these files. This checks what they cannot:
 - a per-file line budget for ``BUGBOT.md``, which a review bot loads separately;
 - that every ``AGENTS.md`` has a sibling ``CLAUDE.md`` that is exactly ``@AGENTS.md``,
   and no ``CLAUDE.md`` carries content of its own;
-- that every repo path written in backticks or as a relative Markdown link exists,
-  and that no code fence is left open (it would hide every reference after it).
+- that every repo path written in backticks or as a relative Markdown link is
+  tracked by git or is a known generated path, and that no code fence is left
+  open (it would hide every reference after it).
 
 Findings recorded in the baseline file are tolerated so existing files can be
 cleaned up incrementally. The baseline only shrinks: a ceiling that is no longer
@@ -26,7 +27,7 @@ import fnmatch
 import re
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -43,6 +44,19 @@ AGENT_PATH_GLOBS = (
     ".github/copilot-instructions.md",
 )
 SKIPPED_PARTS = {"node_modules", "venv", ".venv", "build", "dist"}
+
+# Paths that exist only after a build. A reference into one of these is valid
+# even though git does not track it. Extend this when a new generated tree
+# appears; a dead reference under it is then not detected, so keep it short.
+GENERATED_PREFIXES = (
+    "docs/generated/",
+    "docs-website/genDocs/",
+    "docs-website/graphql/combined.graphql",
+    "docs-website/static/schemas/",
+    "scripts/generated/",
+    "metadata-ingestion/src/datahub/metadata/",
+)
+GENERATED_SEGMENTS = {"build", "dist", "node_modules", "venv", ".venv"}
 
 # What a coding agent loads for one directory: the guide chain from the repo
 # root down to that directory. ~1,200 lines at this corpus's density.
@@ -64,7 +78,6 @@ REFERENCE_DEF_RE = re.compile(
 )
 PATH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
 LINE_SUFFIX_RE = re.compile(r":\d+(-\d+)?$")
-GLOB_CHARS = set("*?[")
 
 CEILING_KINDS = {"stack", "budget"}
 EXACT_KINDS = {"ref", "shim", "fence"}
@@ -77,8 +90,6 @@ class Finding:
     kind: str  # "stack", "budget", "shim", "fence" or "ref"
     key: str  # chars or lines for the size kinds, the dead token for ref, else ""
     message: str
-    # Other files that share responsibility (the guide chain, the shim beside a guide).
-    related: tuple[Path, ...] = field(default=(), compare=False)
 
     def __str__(self) -> str:
         return f"{self.path.as_posix()}:{self.line}: {self.message}"
@@ -87,77 +98,31 @@ class Finding:
         return f"{self.path.as_posix()}\t{self.kind}\t{self.key}"
 
 
-# --------------------------------------------------------------------------- git
-
-
-def git(
-    args: list[str], root: Path, stdin: str = ""
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args], cwd=root, input=stdin, capture_output=True, text=True
-    )
+# --------------------------------------------------------------- tracked files
 
 
 def tracked_files(root: Path) -> list[str]:
-    result = git(["ls-files", "-z"], root)
-    result.check_returncode()
+    result = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True, text=True
+    )
     return [p for p in result.stdout.split("\0") if p]
 
 
-@dataclass(frozen=True)
 class TrackedIndex:
-    """What ``git ls-files`` knows, indexed once so each lookup is cheap."""
+    """Tracked files and every directory above them, for case-sensitive lookups
+    that do not depend on the working tree."""
 
-    files: frozenset[str]
-    dirs: frozenset[str]  # every ancestor directory of a tracked file
-    by_segment: dict[
-        str, tuple[str, ...]
-    ]  # path segment -> tracked paths containing it
-    symlinks: frozenset[
-        str
-    ]  # tracked paths that are symlinks (their contents are not listed)
-
-    @classmethod
-    def build(cls, root: Path, tracked: list[str]) -> TrackedIndex:
+    def __init__(self, tracked: list[str]) -> None:
+        self.files = frozenset(tracked)
         dirs: set[str] = set()
-        by_segment: dict[str, list[str]] = {}
         for path in tracked:
             parts = path.split("/")
             for i in range(1, len(parts)):
                 dirs.add("/".join(parts[:i]))
-            for segment in set(parts):
-                by_segment.setdefault(segment, []).append(path)
-        symlinks = frozenset(p for p in tracked if (root / p).is_symlink())
-        return cls(
-            frozenset(tracked),
-            frozenset(dirs),
-            {k: tuple(v) for k, v in by_segment.items()},
-            symlinks,
-        )
+        self.dirs = frozenset(dirs)
 
     def exists(self, posix: str) -> bool:
         return posix in ("", ".") or posix in self.files or posix in self.dirs
-
-    def under_symlink(self, posix: str) -> bool:
-        """Whether some ancestor of ``posix`` is a tracked symlink, whose contents
-        git never lists and ``check-ignore`` refuses to resolve."""
-        parts = posix.split("/")
-        return any("/".join(parts[:i]) in self.symlinks for i in range(1, len(parts)))
-
-    def tail_match(self, token: str) -> bool:
-        """Whether some tracked path equals ``token`` or ends with it at a segment
-        boundary (docs often name files by their tail, e.g. ``source/sql/sql_config.py``)."""
-        last = token.rstrip("/").rsplit("/", 1)[-1]
-        needle = "/" + token
-        for path in self.by_segment.get(last, ()):
-            haystack = "/" + path
-            if (
-                haystack == needle
-                or haystack.endswith(needle)
-                or (needle + "/") in haystack
-            ):
-                return True
-        return False
 
 
 def tracked_agent_files(root: Path, tracked: list[str]) -> list[Path]:
@@ -173,53 +138,11 @@ def tracked_agent_files(root: Path, tracked: list[str]) -> list[Path]:
     return files
 
 
-def gitignored(paths: list[str], root: Path) -> dict[str, tuple[str, str]]:
-    """Map each ignored path in ``paths`` to ``(gitignore source, pattern)``.
-
-    One subprocess call, NUL-delimited so patterns and paths may contain ``:``
-    or non-ASCII characters. Negated patterns (``!foo``) are not matches. A
-    directory pattern such as ``foo/`` only matches a path with a trailing slash,
-    so callers pass both forms when they mean a directory. Paths under a tracked
-    symlink must not be probed: git refuses them.
-    """
-    if not paths:
-        return {}
-    result = git(
-        ["check-ignore", "-v", "-z", "--no-index", "--stdin"],
-        root,
-        "\0".join(paths) + "\0",
+def is_generated(posix: str) -> bool:
+    """Whether a repo-relative path lives in a tree that only a build produces."""
+    return f"{posix}/".startswith(GENERATED_PREFIXES) or bool(
+        GENERATED_SEGMENTS.intersection(posix.split("/"))
     )
-    # Exit code 1 means "nothing ignored"; anything else is a real failure.
-    if result.returncode not in (0, 1):
-        raise RuntimeError(f"git check-ignore failed: {result.stderr.strip()}")
-    fields = result.stdout.split("\0")
-    matches: dict[str, tuple[str, str]] = {}
-    for i in range(0, len(fields) - 3, 4):
-        source, _line, pattern, path = fields[i : i + 4]
-        if path and not pattern.startswith("!"):
-            matches[path] = (source, pattern)
-    return matches
-
-
-def ignore_match_is_generated(file_rel: Path, source: str, pattern: str) -> bool:
-    """Whether an ignore match says "this path is build output" rather than
-    "this folder is ignored wholesale and tracked files are re-included".
-
-    Rejected: negations, blanket rules (``.claude/*``, ``foo/**``), which exist to
-    pair with negations, and any rule whose directory contains the linted file.
-    """
-    if pattern.startswith("!"):
-        return False
-    bare = pattern.rstrip("/")
-    if bare.endswith(("/*", "/**")):
-        return False
-    base = Path(source).parent
-    stem = bare.lstrip("/")
-    if stem and not GLOB_CHARS.intersection(stem):
-        covered = base / stem
-        if covered == file_rel.parent or covered in file_rel.parent.parents:
-            return False
-    return True
 
 
 # ------------------------------------------------------------------- guides/shims
@@ -247,21 +170,19 @@ def lint_shims(root: Path, tracked: list[str]) -> list[Finding]:
         sibling = guide.with_name(
             "CLAUDE.md" if guide.name == "AGENTS.md" else "AGENTS.md"
         )
-        related: tuple[Path, ...] = ()
         if guide.name == "AGENTS.md":
             text = _read(root, sibling) if sibling in guides else None
             if sibling not in guides:
                 msg = f"no {sibling.name} beside it; add one containing exactly `{SHIM_CONTENT}`"
             elif text is None or not is_shim(text):
                 msg = f"{sibling.name} must contain exactly `{SHIM_CONTENT}`; move its content here"
-                related = (sibling,)
             else:
                 continue
         elif sibling not in guides:
             msg = "guides live in AGENTS.md; rename this file and leave a shim"
         else:
             continue
-        findings.append(Finding(guide, 1, "shim", "", msg, related=related))
+        findings.append(Finding(guide, 1, "shim", "", msg))
     return findings
 
 
@@ -300,7 +221,6 @@ def lint_stacks(root: Path, tracked: list[str]) -> list[Finding]:
                 str(total),
                 f"guide chain for {directory.as_posix() or '.'} is {total:,} chars, "
                 f"over the {STACK_CHAR_BUDGET:,} budget an agent loads here: {detail}",
-                related=tuple(chain),
             )
         )
     return findings
@@ -350,18 +270,7 @@ def collapse(posix: str) -> str | None:
     return "/".join(parts)
 
 
-def _symlink_ancestor(root: Path, posix: str) -> str | None:
-    """The first ancestor of ``posix`` (or ``posix`` itself) that is a symlink on
-    disk, tracked or not; None when the path crosses no symlink."""
-    parts = posix.split("/")
-    for i in range(1, len(parts) + 1):
-        prefix = "/".join(parts[:i])
-        if (root / prefix).is_symlink():
-            return prefix
-    return None
-
-
-def _candidates(token: str, file_rel: Path, is_link: bool) -> list[str]:
+def candidates(token: str, file_rel: Path, is_link: bool) -> list[str]:
     """Where a reference may point. A link resolves against the file's directory
     (or the repo root when it starts with ``/``); a backticked path may be written
     from the file's directory or any parent up to the repo root."""
@@ -447,51 +356,16 @@ def lint_file(path: Path, root: Path, index: TrackedIndex) -> list[Finding]:
             )
         )
 
-    # First pass: everything resolvable from the tracked index (a path under a
-    # tracked symlink is checked on disk, since git never lists it). Second pass:
-    # one batched git check-ignore for what is left, so generated (gitignored)
-    # paths count, unless the match is a blanket rule rather than build output.
-    unresolved: dict[str, tuple[int, str, bool, list[str]]] = {}
+    seen: set[str] = set()
     for line_no, token, is_link in tokens:
         normalized = normalize_token(token)
-        if not normalized or normalized in unresolved:
+        if not normalized or normalized in seen:
             continue
-        candidates = _candidates(normalized, rel, is_link)
-        if any(index.exists(c) for c in candidates):
-            continue
-        if any(index.under_symlink(c) and (root / c).exists() for c in candidates):
-            continue
-        if not is_link and index.tail_match(normalized):
-            continue
-        unresolved[normalized] = (
-            line_no,
-            token,
-            is_link,
-            [c for c in candidates if not index.under_symlink(c)],
-        )
-
-    # git refuses to look "beyond a symbolic link", tracked or not, and that
-    # includes `link/`, so a candidate that passes through one is probed as
-    # the bare symlink path only.
-    def probe_paths(candidate: str) -> list[str]:
-        link = _symlink_ancestor(root, candidate)
-        return [link] if link else [candidate, candidate + "/"]
-
-    probes = [
-        form
-        for _, _, _, candidates in unresolved.values()
-        for c in candidates
-        for form in probe_paths(c)
-    ]
-    ignored = gitignored(probes, root)
-
-    for normalized, (line_no, token, is_link, candidates) in unresolved.items():
-        generated = any(
-            form in ignored and ignore_match_is_generated(rel, *ignored[form])
-            for c in candidates
-            for form in probe_paths(c)
-        )
-        if generated:
+        seen.add(normalized)
+        if any(
+            index.exists(c) or is_generated(c)
+            for c in candidates(normalized, rel, is_link)
+        ):
             continue
         where = (
             "relative to this file (Markdown links resolve against the file's directory)"
@@ -593,62 +467,33 @@ def shrink_baseline(
 # ------------------------------------------------------------------------- main
 
 
-def build_parser() -> argparse.ArgumentParser:
+def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
-        "paths",
-        nargs="*",
-        help="Files to lint. Defaults to every tracked agent-instruction file. "
-        "With explicit paths, stale baseline entries are not reported; shim and "
-        "chain findings are reported when a given file is involved.",
-    )
     parser.add_argument(
         "--update-baseline",
         action="store_true",
-        help="Rewrite the baseline from a run over every tracked file: drop stale "
-        "entries and lower ceilings. New entries or raised ceilings are refused "
-        "unless --allow-growth is given. Cannot be combined with explicit paths.",
+        help="Rewrite the baseline: drop stale entries and lower ceilings. New "
+        "entries or raised ceilings are refused unless --allow-growth is given.",
     )
     parser.add_argument(
         "--allow-growth",
         action="store_true",
         help="With --update-baseline: also admit new findings and raised ceilings.",
     )
-    return parser
-
-
-def main(argv: list[str] | None = None, root: Path | None = None) -> int:
-    parser = build_parser()
     args = parser.parse_args(argv)
-    if args.update_baseline and args.paths:
-        parser.error("--update-baseline lints every tracked file; do not pass paths")
     if args.allow_growth and not args.update_baseline:
         parser.error("--allow-growth only applies with --update-baseline")
 
     root = (root or Path(__file__).resolve().parents[2]).resolve()
     baseline_path = root / BASELINE_FILE
     tracked = tracked_files(root)
-    index = TrackedIndex.build(root, tracked)
-    if args.paths:
-        paths = [Path(p) if Path(p).is_absolute() else root / p for p in args.paths]
-        missing = [p for p in paths if not p.exists()]
-        if missing:
-            parser.error("no such file: " + ", ".join(str(p) for p in missing))
-    else:
-        paths = tracked_agent_files(root, tracked)
+    index = TrackedIndex(tracked)
 
     findings: list[Finding] = []
-    try:
-        for path in sorted(set(paths)):
-            findings.extend(lint_file(path, root, index))
-    except RuntimeError as exc:
-        print(f"Agent-instruction docs lint failed: {exc}", file=sys.stderr)
-        return 1
-    wanted = {p.resolve().relative_to(root) for p in paths}
-    for finding in [*lint_shims(root, tracked), *lint_stacks(root, tracked)]:
-        involved = {finding.path, *finding.related}
-        if not args.paths or involved & wanted:
-            findings.append(finding)
+    for path in sorted(tracked_agent_files(root, tracked)):
+        findings.extend(lint_file(path, root, index))
+    findings.extend(lint_shims(root, tracked))
+    findings.extend(lint_stacks(root, tracked))
 
     baseline = load_baseline(baseline_path)
     if args.update_baseline:
@@ -677,8 +522,6 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
         return 0
 
     unexpected, stale = apply_baseline(findings, baseline)
-    if args.paths:
-        stale = []  # a subset run cannot tell whether other entries still apply
     if unexpected or stale:
         print("Agent-instruction docs lint failed:", file=sys.stderr)
         for finding in unexpected:

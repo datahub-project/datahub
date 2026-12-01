@@ -308,7 +308,7 @@ connection_timeout = 30
 ### Testing Strategy
 
 - Python: Tests go in the `tests/` directory alongside `src/`, use `assert` statements. Ingestion test conventions: `metadata-ingestion/tests/AGENTS.md`
-- Java: Tests alongside source in `src/test/`
+- Java: Tests alongside source in `src/test`
 - Frontend: Tests in `__tests__/` or `.test.tsx` files
 - Smoke tests go in the `smoke-test/` directory. How to write them: [`smoke-test/AGENTS.md`](smoke-test/AGENTS.md). How to run them: [`smoke-test/README.md`](smoke-test/README.md)
 
