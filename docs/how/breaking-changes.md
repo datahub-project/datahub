@@ -49,7 +49,8 @@ end of the run, holding only its own terms. That removed the terms the source ha
 terms added in the UI.
 
 **Now:** for such a dataset, the transformer adds its own terms and keeps all others, with either
-`semantics` setting. Datasets whose source writes the full term list are not affected.
+`semantics` setting. `replace_existing: true` has no effect on these datasets, so the source's terms
+stay. Datasets whose source writes the full term list are not affected.
 
 ### BigQuery: `dataset_pattern` entries listing several datasets with `|` ([#21430](https://github.com/datahub-project/datahub/pull/21430))
 

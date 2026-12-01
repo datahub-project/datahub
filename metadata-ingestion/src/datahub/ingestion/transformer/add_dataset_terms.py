@@ -11,7 +11,10 @@ from datahub.configuration.import_resolver import pydantic_resolve_key
 from datahub.emitter.mce_builder import Aspect
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.transformer.dataset_transformer import DatasetTermsTransformer
+from datahub.ingestion.transformer.dataset_transformer import (
+    AddsTermsByPatch,
+    DatasetTermsTransformer,
+)
 from datahub.metadata.schema_classes import (
     AuditStampClass,
     GlossaryTermAssociationClass,
@@ -26,7 +29,7 @@ class AddDatasetTermsConfig(TransformerSemanticsConfigModel):
     _resolve_term_fn = pydantic_resolve_key("get_terms_to_add")
 
 
-class AddDatasetTerms(DatasetTermsTransformer):
+class AddDatasetTerms(DatasetTermsTransformer, AddsTermsByPatch):
     """Transformer that adds glossary terms to datasets according to a callback function."""
 
     ctx: PipelineContext

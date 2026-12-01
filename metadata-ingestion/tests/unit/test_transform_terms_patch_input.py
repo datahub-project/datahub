@@ -5,24 +5,29 @@ full glossaryTerms aspect at the end of the run.
 """
 
 import json
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence, cast
 from unittest import mock
 
+from datahub.emitter.mce_builder import Aspect
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import EndOfStream, PipelineContext, RecordEnvelope
 from datahub.ingestion.api.transform import Transformer
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.transformer.add_dataset_terms import SimpleAddDatasetTerms
+from datahub.ingestion.transformer.dataset_transformer import DatasetTermsTransformer
 from datahub.ingestion.transformer.tags_to_terms import TagsToTermMapper
 from datahub.metadata.schema_classes import (
+    AuditStampClass,
     ChangeTypeClass,
     DatasetPropertiesClass,
     GlobalTagsClass,
+    GlossaryTermAssociationClass,
     GlossaryTermsClass,
     MetadataChangeProposalClass,
+    SystemMetadataClass,
     TagAssociationClass,
 )
-from datahub.specific.aspect_helpers.terms import make_source_scoped_terms_patch
+from datahub.specific.aspect_helpers.terms import HasTermsPatch
 
 DATASET = "urn:li:dataset:(urn:li:dataPlatform:dremio,space.tbl,PROD)"
 OTHER_DATASET = "urn:li:dataset:(urn:li:dataPlatform:dremio,space.other,PROD)"
@@ -48,8 +53,16 @@ def _properties(urn: str = DATASET) -> MetadataChangeProposalWrapper:
     )
 
 
-def _source_patch() -> MetadataChangeProposalClass:
-    return make_source_scoped_terms_patch(DATASET, [TERM_SOURCE], DREMIO)
+def _source_patch(
+    system_metadata: Optional[SystemMetadataClass] = None,
+) -> MetadataChangeProposalClass:
+    (mcp,) = (
+        HasTermsPatch(DATASET)
+        .set_terms_for_source([TERM_SOURCE], DREMIO, remove_unattributed=True)
+        .build()
+    )
+    mcp.systemMetadata = system_metadata
+    return mcp
 
 
 def _terms_writes(records: List[Any], urn: str = DATASET) -> List[Any]:
@@ -66,11 +79,13 @@ def _patch_ops(mcp: MetadataChangeProposalClass) -> List[Dict[str, Any]]:
 
 
 def _simple_add(
-    semantics: str = "OVERWRITE", graph: Optional[DataHubGraph] = None
+    semantics: str = "OVERWRITE",
+    graph: Optional[DataHubGraph] = None,
+    term_urns: Sequence[str] = (TERM_ADDED,),
 ) -> Transformer:
     ctx = PipelineContext(run_id="test", graph=graph)
     return SimpleAddDatasetTerms.create(
-        {"term_urns": [TERM_ADDED], "semantics": semantics}, ctx
+        {"term_urns": list(term_urns), "semantics": semantics}, ctx
     )
 
 
@@ -105,9 +120,8 @@ def test_patch_input_only_changes_the_patched_entity() -> None:
         _simple_add(), [_properties(), _source_patch(), _properties(OTHER_DATASET)]
     )
 
-    assert isinstance(
-        _terms_writes(records, OTHER_DATASET)[0], MetadataChangeProposalWrapper
-    )
+    (other_write,) = _terms_writes(records, OTHER_DATASET)
+    assert isinstance(other_write, MetadataChangeProposalWrapper)
 
 
 def test_add_terms_patch_semantics_does_not_read_server_terms() -> None:
@@ -120,6 +134,7 @@ def test_add_terms_patch_semantics_does_not_read_server_terms() -> None:
     # Re-adding terms read from the server could bring back a term the source
     # removed in this same run, if the read happens before the source's patch lands.
     graph.get_glossary_terms.assert_not_called()
+    assert len(writes) == 2
     assert [op["path"] for op in _patch_ops(writes[1])] == [f"/terms/{TERM_ADDED}/"]
 
 
@@ -141,3 +156,74 @@ def test_tags_to_term_adds_by_patch_when_source_patched_terms() -> None:
     graph.remove_tag.assert_called_once_with(
         tag_urn="urn:li:tag:pii", resource_urn=DATASET
     )
+
+
+def test_patch_only_entity_gets_terms_by_patch() -> None:
+    # A source may send nothing for an entity but its terms PATCH.
+    writes = _terms_writes(_run(_simple_add(), [_source_patch()]))
+
+    assert len(writes) == 2
+    assert [op["path"] for op in _patch_ops(writes[1])] == [f"/terms/{TERM_ADDED}/"]
+
+
+def test_keeps_the_runs_system_metadata() -> None:
+    # Without it, `datahub ingest rollback` would not remove the added terms.
+    run = SystemMetadataClass(runId="run-1", lastObserved=1)
+
+    writes = _terms_writes(_run(_simple_add(), [_source_patch(run)]))
+
+    assert writes[1].systemMetadata == run
+
+
+def test_skips_terms_the_source_already_sets() -> None:
+    writes = _terms_writes(
+        _run(
+            _simple_add(term_urns=[TERM_SOURCE, TERM_ADDED]),
+            [_properties(), _source_patch()],
+        )
+    )
+
+    # TERM_SOURCE is already set under the source's attribution; adding it
+    # unattributed too would show it twice.
+    assert [op["path"] for op in _patch_ops(writes[1])] == [f"/terms/{TERM_ADDED}/"]
+
+
+def test_nothing_to_add_emits_only_the_source_patch() -> None:
+    graph = mock.MagicMock(spec=DataHubGraph)
+    graph.get_tags.return_value = GlobalTagsClass(
+        tags=[TagAssociationClass(tag="urn:li:tag:other")]
+    )
+    transformer = TagsToTermMapper.create(
+        {"tags": ["pii"]}, PipelineContext(run_id="test", graph=graph)
+    )
+    source_patch = _source_patch()
+
+    writes = _terms_writes(_run(transformer, [_properties(), source_patch]))
+
+    # No full aspect falls through either: it would replace the source's terms.
+    assert writes == [source_patch]
+    graph.remove_tag.assert_not_called()
+
+
+def test_custom_subclass_of_the_base_keeps_working() -> None:
+    class CustomTerms(DatasetTermsTransformer):
+        @classmethod
+        def create(cls, config_dict: dict, ctx: PipelineContext) -> "CustomTerms":
+            return cls()
+
+        def transform_aspect(
+            self, entity_urn: str, aspect_name: str, aspect: Optional[Aspect]
+        ) -> Optional[Aspect]:
+            return cast(
+                Aspect,
+                GlossaryTermsClass(
+                    terms=[GlossaryTermAssociationClass(urn=TERM_ADDED)],
+                    auditStamp=AuditStampClass(time=0, actor="urn:li:corpuser:x"),
+                ),
+            )
+
+    writes = _terms_writes(_run(CustomTerms(), [_properties(), _source_patch()]))
+
+    # Unchanged behaviour: the source patch passes through, and the full aspect
+    # is written at the end of the run.
+    assert isinstance(writes[1], MetadataChangeProposalWrapper)

@@ -1,6 +1,7 @@
+import json
 import logging
 from abc import ABCMeta, abstractmethod
-from typing import List, Optional, cast
+from typing import List, Optional, Sequence, Set, cast
 
 from datahub.configuration.common import (
     TransformerSemantics,
@@ -14,6 +15,7 @@ from datahub.ingestion.transformer.base_transformer import (
     SourcePatchAwareTransformer,
 )
 from datahub.metadata.schema_classes import (
+    GenericAspectClass,
     GlobalTagsClass,
     GlossaryTermAssociationClass,
     MetadataChangeProposalClass,
@@ -24,19 +26,61 @@ from datahub.utilities.dedup_list import deduplicate_list
 log = logging.getLogger(__name__)
 
 
+def _term_urns_in_patches(patches: Sequence[MetadataChangeProposalClass]) -> Set[str]:
+    """Term URNs that glossaryTerms PATCHes add, as built by HasTermsPatch."""
+    urns: Set[str] = set()
+    for patch in patches:
+        if not isinstance(patch.aspect, GenericAspectClass):
+            continue
+        try:
+            payload = json.loads(patch.aspect.value)
+        except ValueError:
+            log.debug(f"Could not parse glossaryTerms PATCH for {patch.entityUrn}")
+            continue
+        ops = payload.get("patch", []) if isinstance(payload, dict) else payload
+        for op in ops:
+            value = op.get("value") if op.get("op") == "add" else None
+            if not isinstance(value, dict):
+                continue
+            # One term at /terms/<urn>/<source>, or a source's group of terms at
+            # /terms/<source>.
+            items = [value] if "urn" in value else list(value.values())
+            urns.update(
+                item["urn"]
+                for item in items
+                if isinstance(item, dict) and isinstance(item.get("urn"), str)
+            )
+    return urns
+
+
 class AddsTermsByPatch(SourcePatchAwareTransformer, metaclass=ABCMeta):
     """Adds a transformer's terms by PATCH to an entity whose source patched its
-    glossaryTerms, so the source's terms are kept."""
+    glossaryTerms, so the source's terms are kept.
+
+    Settings that remove existing terms, such as replace_existing, do not apply
+    to such an entity: there is no incoming term list to replace, and the
+    source's patch sets the source's own terms.
+    """
 
     @abstractmethod
     def terms_to_add(self, entity_urn: str) -> List[GlossaryTermAssociationClass]:
-        """The terms this transformer adds to the entity, without terms already
-        on it."""
+        """The terms this transformer adds to the entity. Existing terms are not
+        checked. Called once per entity, so implementations may change the server,
+        as tags_to_term does when it removes the tags it maps."""
 
     def patch_for_patched_entity(
-        self, entity_urn: str
+        self,
+        entity_urn: str,
+        source_patches: Sequence[MetadataChangeProposalClass],
     ) -> Optional[MetadataChangeProposalClass]:
-        terms = self.terms_to_add(entity_urn)
+        # A term the source also sets would otherwise be stored twice: once under
+        # the source's attribution and once unattributed.
+        set_by_source = _term_urns_in_patches(source_patches)
+        terms = [
+            term
+            for term in self.terms_to_add(entity_urn)
+            if term.urn not in set_by_source
+        ]
         if not terms:
             return None
         patch = HasTermsPatch(entity_urn)
@@ -161,7 +205,7 @@ class DatasetTagsTransformer(DatasetTransformer, metaclass=ABCMeta):
         return cast(Aspect, out_global_tags_aspect)
 
 
-class DatasetTermsTransformer(DatasetTransformer, AddsTermsByPatch, metaclass=ABCMeta):
+class DatasetTermsTransformer(DatasetTransformer, metaclass=ABCMeta):
     def aspect_name(self) -> str:
         return "glossaryTerms"
 
@@ -191,7 +235,7 @@ class DatasetUsageStatisticsTransformer(DatasetTransformer, metaclass=ABCMeta):
         return "datasetUsageStatistics"
 
 
-class TagsToTermTransformer(TagTransformer, AddsTermsByPatch, metaclass=ABCMeta):
+class TagsToTermTransformer(TagTransformer, metaclass=ABCMeta):
     def aspect_name(self) -> str:
         return "glossaryTerms"
 

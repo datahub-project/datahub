@@ -9,6 +9,7 @@ from datahub.emitter.mce_builder import Aspect, make_term_urn
 from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.transformer.dataset_transformer import (
+    AddsTermsByPatch,
     DatasetSchemaMetadataTransformer,
     TagsToTermTransformer,
 )
@@ -101,7 +102,7 @@ class _ColumnTagsToTerms(DatasetSchemaMetadataTransformer):
         return cast(Aspect, schema)
 
 
-class TagsToTermMapper(TagsToTermTransformer):
+class TagsToTermMapper(TagsToTermTransformer, AddsTermsByPatch):
     """Maps configured tags to glossary terms with the same name.
 
     A tag on the dataset or container becomes a term on the dataset or container,
