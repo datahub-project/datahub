@@ -1,8 +1,10 @@
 import itertools
 import json
 import logging
+from types import GeneratorType
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterable,
     Iterator,
@@ -24,12 +26,20 @@ from datahub.configuration.common import ConfigurationError
 from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.microstrategy import spill_cache
+from datahub.ingestion.source.microstrategy.checkpoint_state import CheckpointDraft
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
+    MicroStrategyClient,
 )
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
-from datahub.ingestion.source.microstrategy.constants import UsageTargetKind
+from datahub.ingestion.source.microstrategy.constants import (
+    ExecutionOutcome,
+    MicroStrategyReadOutcome,
+    ReportObjectLookupKind,
+    UsageTargetKind,
+)
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelFieldLineage,
     ModelLineageIndex,
@@ -39,17 +49,23 @@ from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     DatasetObject,
     Datasource,
+    MetricEnrichment,
     MicroStrategyObject,
     ModelTablesResponse,
     PredefinedFolder,
     PredefinedFolderResolution,
     Project,
     ReportDefinition,
+    ReportPrompt,
     SqlView,
+    object_cache_key,
 )
+from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import (
     MicroStrategySource,
     _LazyProjectLineage,
+    _ReportObjectLookup,
+    _ReportSqlOutcome,
 )
 from datahub.ingestion.source.microstrategy.usage import UsageBucket
 from datahub.metadata.schema_classes import (
@@ -69,6 +85,15 @@ from datahub.metadata.schema_classes import (
     _Aspect,
 )
 from datahub.sql_parsing.sqlglot_lineage import create_lineage_from_sql_statements
+from datahub.utilities.file_backed_collections import FileBackedDict
+from datahub.utilities.sentinels import unset
+from tests.unit.microstrategy.conftest import (
+    ConnectionModelTablesClient,
+    ModelTablesClient,
+    ReportSqlModelTablesClient,
+    install_client,
+    model_table,
+)
 
 
 def _source(extra_config: dict | None = None) -> MicroStrategySource:
@@ -128,9 +153,13 @@ def test_unmapped_dataset_warehouse_does_not_borrow_project_context() -> None:
     ).datasets[0]
     project_context = WarehouseLineageContext(platform="snowflake", env="PROD")
 
-    assert source._dataset_warehouse_context(dataset, project_context) is None
     assert (
-        source._dataset_warehouse_context(_dashboard().datasets[0], project_context)
+        source._dataset_warehouse_context("project-1", dataset, project_context) is None
+    )
+    assert (
+        source._dataset_warehouse_context(
+            "project-1", _dashboard().datasets[0], project_context
+        )
         == project_context
     )
 
@@ -159,6 +188,7 @@ def test_attach_dataset_warehouse_upstreams_uses_dataset_source_warehouse() -> N
         dashboard,
         context=None,
         entries={},
+        project_id="project-1",
     )
 
     assert dashboard.datasets[0].warehouse_upstream_urns == [
@@ -180,6 +210,7 @@ def test_attach_dataset_warehouse_upstreams_skips_without_context() -> None:
         dashboard,
         context=None,
         entries={},
+        project_id="project-1",
     )
 
     assert dashboard.datasets[0].warehouse_upstream_urns == []
@@ -239,6 +270,30 @@ def test_dashboard_report_chart_edges_are_filtered_by_report_pattern() -> None:
     assert source._dashboard_report_chart_urns(_PROJECT, dashboard) == [
         source.mapper.report_urn("project-1", "report-1")
     ]
+
+
+@pytest.mark.parametrize(
+    "status_code, complete", [(403, True), (404, True), (500, False), (503, False)]
+)
+def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
+    status_code: int, complete: bool
+) -> None:
+    source = _source({"extract_reports": True, "include_personal_folders": False})
+    source.client = mock.MagicMock()
+    source.client.get_report_object.side_effect = MicroStrategyAPIError(
+        "refused", status_code=status_code
+    )
+    dashboard = _dashboard()
+    dashboard.dependencies = [
+        MicroStrategyObject.model_validate(
+            {"id": "report-1", "name": "Sales Report", "type": "3"}
+        )
+    ]
+    checkpoint = CheckpointDraft()
+
+    # A 4xx repeats every run; a 5xx may pass next run.
+    assert source._dashboard_report_chart_urns(_PROJECT, dashboard, checkpoint) == []
+    assert (checkpoint.outcome == MicroStrategyReadOutcome.COMPLETE) is complete
 
 
 def test_dashboard_drops_chart_edges_for_reports_the_report_pass_skips() -> None:
@@ -488,7 +543,9 @@ def test_metric_model_fact_ids_terminates_on_metric_cycles() -> None:
     }
 
     class FakeClient:
-        def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, Any]:
+        def get_metric_model(
+            self, project_id: str, metric_id: str, stop: object = None
+        ) -> Dict[str, Any]:
             return models[metric_id.upper()]
 
     source.client = FakeClient()  # type: ignore[assignment]
@@ -506,7 +563,9 @@ def test_get_metric_model_failure_warns_and_degrades() -> None:
     source = _source()
 
     class FakeClient:
-        def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, Any]:
+        def get_metric_model(
+            self, project_id: str, metric_id: str, stop: object = None
+        ) -> Dict[str, Any]:
             raise MicroStrategyAPIError("404 Not Found")
 
     source.client = FakeClient()  # type: ignore[assignment]
@@ -627,7 +686,7 @@ class _ReportSearchClient:
 def test_reports_scoped_to_dashboard_linked_by_default() -> None:
     source = _report_scope_source()
     client = _ReportSearchClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_reports(
@@ -658,7 +717,7 @@ def test_linked_report_fetch_failure_skips_that_report() -> None:
             return super().get_report_object(project_id, report_id)
 
     client = FailingClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_reports(
@@ -704,7 +763,7 @@ def test_report_enumeration_skipped_when_no_dashboard_links() -> None:
 def test_reports_not_scoped_when_independent_reports_enabled() -> None:
     source = _report_scope_source({"extract_independent_reports": True})
     client = _ReportSearchClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_reports(
@@ -1226,7 +1285,7 @@ def test_fetch_project_model_tables_requests_logical_table_information() -> None
     fake_client = FakeClient()
     source.client = fake_client  # type: ignore[assignment]
 
-    source._fetch_project_model_tables("project-1")
+    source.fetch_project_model_tables("project-1")
 
     assert fake_client.fields_requested
     assert all("information" in fields for fields in fake_client.fields_requested)
@@ -1245,7 +1304,7 @@ def test_fetch_project_model_tables_unrecognized_payload_is_a_failed_fetch() -> 
     # Duck-typed stand-in for MicroStrategyClient.
     source.client = FakeClient()  # type: ignore[assignment]
 
-    assert source._fetch_project_model_tables("project-1") is None
+    assert source.fetch_project_model_tables("project-1") is None
     assert [f.title for f in source.report.failures] == [
         "Unrecognized model tables response shape"
     ]
@@ -1267,7 +1326,7 @@ def test_fetch_project_model_tables_without_a_total_stops_at_a_short_page() -> N
 
     source.client = FakeClient()  # type: ignore[assignment]
 
-    tables = source._fetch_project_model_tables("project-1")
+    tables = source.fetch_project_model_tables("project-1")
 
     assert tables is not None and len(tables) == 3
     assert offsets == [0, 2]
@@ -1287,7 +1346,7 @@ def test_fetch_project_model_tables_unrecognized_page_mid_pagination_fails() -> 
 
     source.client = FakeClient()  # type: ignore[assignment]
 
-    assert source._fetch_project_model_tables("project-1") is None
+    assert source.fetch_project_model_tables("project-1") is None
     assert len(source.report.failures) == 1
     assert source.report.model_tables_scanned == 0
 
@@ -1308,7 +1367,7 @@ def test_fetch_project_model_tables_empty_page_before_total_is_a_failure() -> No
 
     source.client = FakeClient()  # type: ignore[assignment]
 
-    assert source._fetch_project_model_tables("project-1") is None
+    assert source.fetch_project_model_tables("project-1") is None
     assert [f.title for f in source.report.failures] == [
         "MicroStrategy Model Tables Truncated"
     ]
@@ -1361,8 +1420,6 @@ def test_project_lineage_apis_skipped_when_all_dashboards_filtered() -> None:
     assert list(source.report.filtered_dashboards) == ["Filtered Out"]
     # Model-table and connection APIs must not be touched when every
     # dashboard was pattern-filtered.
-    assert not lineage_context._index_resolved
-    assert not lineage_context._context_resolved
     assert fake_client.model_table_calls == 0
     assert fake_client.connection_calls == 0
 
@@ -1423,7 +1480,7 @@ def test_semantic_model_retries_a_failed_model_tables_fetch() -> None:
     source = _source({"emit_semantic_model_entities": True})
     client = _FlakyModelTablesClient()
     # Duck-typed stand-in for MicroStrategyClient.
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     lineage_context = _LazyProjectLineage(source, "project-1", [])
 
     assert lineage_context.model_tables is None
@@ -1477,12 +1534,36 @@ def test_unrecognized_model_tables_payload_is_not_retried() -> None:
     assert len(source.report.failures) == 1
 
 
+_REPORT_KEY = object_cache_key("project-1", "report")
+_METRIC_KEY = object_cache_key("project-1", "metric")
+
+
+class _FixedTablesLineage(_LazyProjectLineage):
+    def __init__(
+        self, source: MicroStrategySource, tables: List[Dict[str, object]]
+    ) -> None:
+        super().__init__(source, "project-1", [])
+        self._tables = tables
+
+    def model_tables_retrying_failure(self) -> Optional[List[Dict[str, object]]]:
+        return self._tables
+
+
 def _fill_project_caches(source: MicroStrategySource) -> None:
-    source._report_sql_cache.put("report", "select 1")
-    source._dataset_object_cache[("project-1", "dataset")] = None
-    source._report_derived_metric_cache[("project-1", "report")] = None
-    source._metric_model_cache[("project-1", "metric")] = {}
-    source._report_objects[("project-1", "report")] = None
+    source._report_sql_statements.put(_REPORT_KEY, _ReportSqlOutcome(sql=None))
+    source._type3_objects.put(
+        _REPORT_KEY,
+        _ReportObjectLookup.from_fetch(ReportObjectLookupKind.DATASET, None),
+    )
+    source._fingerprint_objects.put(
+        _REPORT_KEY,
+        _ReportObjectLookup.from_fetch(ReportObjectLookupKind.DATASET, None),
+    )
+    source._report_derived_metrics.put(_REPORT_KEY, None)
+    source._report_v2_payloads.put(_REPORT_KEY, {})
+    source._metric_models.put(_METRIC_KEY, None)
+    source._model_document_slot.key = object_cache_key("project-1", "doc")
+    source._model_document_slot.value = {}
     source.lineage.warehouse_lineage_from_sql(
         "select a from t",
         WarehouseLineageContext(platform="snowflake", env="PROD"),
@@ -1490,12 +1571,23 @@ def _fill_project_caches(source: MicroStrategySource) -> None:
     )
 
 
+def _project_cache_values(source: MicroStrategySource) -> List[object]:
+    return [
+        source._report_sql_statements.get(_REPORT_KEY),
+        source._type3_objects.get(_REPORT_KEY),
+        source._fingerprint_objects.get(_REPORT_KEY),
+        source._report_derived_metrics.get(_REPORT_KEY),
+        source._report_v2_payloads.get(_REPORT_KEY),
+        source._metric_models.get(_METRIC_KEY),
+        source._model_document_slot.value,
+    ]
+
+
+_EMPTY_PROJECT_CACHES: List[object] = [unset, unset, unset, unset, unset, unset, None]
+
+
 def _assert_project_caches_empty(source: MicroStrategySource) -> None:
-    assert "report" not in source._report_sql_cache
-    assert not source._dataset_object_cache
-    assert not source._report_derived_metric_cache
-    assert not source._metric_model_cache
-    assert not source._report_objects
+    assert _project_cache_values(source) == _EMPTY_PROJECT_CACHES
     executed = source.report.sql_parses_executed
     source.lineage.warehouse_lineage_from_sql(
         "select a from t",
@@ -1512,9 +1604,71 @@ def test_project_reset_empties_every_per_project_cache() -> None:
     source._reset_project_caches()
 
     _assert_project_caches_empty(source)
+    assert source.report.cache_project_resets == 1
 
 
-def test_project_caches_are_reset_when_project_content_raises() -> None:
+def test_a_failing_cache_reset_does_not_skip_the_others() -> None:
+    source = _source()
+    _fill_project_caches(source)
+
+    with (
+        mock.patch.object(
+            source._type3_objects, "reset", side_effect=OSError("disk error")
+        ),
+        pytest.raises(OSError),
+    ):
+        source._reset_project_caches()
+
+    # Closing the project's spill file also empties the cache whose reset failed.
+    _assert_project_caches_empty(source)
+    assert source.report.cache_project_resets == 1
+
+
+def test_failed_cache_release_does_not_stop_later_projects() -> None:
+    source = _source(
+        {"extract_source_warehouses": False, "emit_semantic_model_entities": False}
+    )
+    second = Project.model_validate({"id": "project-2", "name": "Project Two"})
+    processed: List[str] = []
+
+    class FakeClient:
+        def list_projects(self) -> List[Project]:
+            return [_PROJECT, second]
+
+    def content(
+        project: Project, lineage_context: _LazyProjectLineage
+    ) -> Iterator[MetadataWorkUnit]:
+        processed.append(project.id)
+        yield from ()
+
+    source.client = FakeClient()  # type: ignore[assignment]
+    source._process_project_content = content  # type: ignore[method-assign]
+    lineage_resets: List[int] = []
+    with (
+        mock.patch.object(
+            source._spill_connection,
+            "close",
+            side_effect=[OSError("temp dir busy"), None],
+        ),
+        mock.patch.object(
+            source.lineage,
+            "reset_project_caches",
+            side_effect=lambda: lineage_resets.append(len(processed)),
+        ),
+    ):
+        list(source._process_projects())
+
+    assert processed == [_PROJECT.id, "project-2"]
+    # The other releases still ran for the project whose close failed, as
+    # often as for the project whose close succeeded.
+    assert lineage_resets.count(1) == lineage_resets.count(2) >= 1
+    assert any(
+        warning.title == "Failed to Release MicroStrategy Project Caches"
+        for warning in source.report.warnings
+    )
+
+
+def test_report_caches_are_released_when_project_content_raises() -> None:
     source = _source(
         {"extract_source_warehouses": False, "emit_semantic_model_entities": False}
     )
@@ -1526,38 +1680,85 @@ def test_project_caches_are_reset_when_project_content_raises() -> None:
         raise RuntimeError("project failed")
         yield
 
-    source._process_project_content = failing_content  # type: ignore[method-assign]
-
-    with pytest.raises(RuntimeError):
+    with (
+        mock.patch.object(
+            source, "_process_project_content", side_effect=failing_content
+        ),
+        pytest.raises(RuntimeError),
+    ):
         list(source._process_project(_PROJECT))
 
-    assert source.report.cache_project_resets == 1
-    _assert_project_caches_empty(source)
+    # Metric models stay for the semantic model until the project is done.
+    assert _project_cache_values(source) == [
+        unset,
+        unset,
+        unset,
+        unset,
+        unset,
+        None,
+        None,
+    ]
 
 
-def test_semantic_model_runs_after_the_project_caches_are_released() -> None:
-    source = _source(
-        {
-            "emit_semantic_model_entities": True,
-            "extract_dashboards": False,
-            "extract_reports": False,
-            "extract_source_warehouses": False,
-        }
-    )
-    resets_at_semantic_model: List[int] = []
+def test_each_project_starts_with_empty_caches_and_the_run_closes_them() -> None:
+    source = _source()
+    projects = [
+        _PROJECT,
+        Project.model_validate({"id": "project-2", "name": "Second Project"}),
+    ]
+    values_at_start: List[List[object]] = []
 
-    def fake_process_project_semantic_model(
-        project: Project, lineage_context: _LazyProjectLineage
-    ) -> Iterator[MetadataWorkUnit]:
-        resets_at_semantic_model.append(source.report.cache_project_resets)
+    def process_project(project: Project) -> Iterator[MetadataWorkUnit]:
+        values_at_start.append(_project_cache_values(source))
+        _fill_project_caches(source)
         return iter([])
 
-    source._process_project_semantic_model = (  # type: ignore[method-assign]
-        fake_process_project_semantic_model
-    )
-    list(source._process_project(_PROJECT))
+    with (
+        mock.patch.object(source.client, "login"),
+        mock.patch.object(source.client, "close"),
+        mock.patch.object(source.client, "list_projects", return_value=projects),
+        mock.patch.object(source, "_process_project", side_effect=process_project),
+    ):
+        assert list(source.get_workunits_internal()) == []
 
-    assert resets_at_semantic_model == [1]
+    assert values_at_start == [_EMPTY_PROJECT_CACHES, _EMPTY_PROJECT_CACHES]
+    assert source.report.cache_project_resets == 2
+    with pytest.raises(RuntimeError):
+        source._metric_models.get(_METRIC_KEY)
+
+
+def test_semantic_model_keeps_metric_models_but_not_report_caches() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    metric_key = object_cache_key("project-1", "METRIC-1")
+    report_key = object_cache_key("project-1", "REPORT-1")
+    source._metric_models.put(metric_key, {"id": "metric-1"})
+    source._report_sql_statements.put(report_key, _ReportSqlOutcome(sql="select 1"))
+    caches_at_emit: List[Tuple[bool, bool]] = []
+
+    def fake_emit(**kwargs: object) -> Iterator[MetadataWorkUnit]:
+        caches_at_emit.append(
+            (
+                source._metric_models.get(metric_key) is not unset,
+                source._report_sql_statements.get(report_key) is not unset,
+            )
+        )
+        return iter([])
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.source."
+        "MicroStrategySemanticModelMapper.emit",
+        side_effect=fake_emit,
+    ):
+        list(
+            source._process_project_semantic_model(
+                _PROJECT,
+                _FixedTablesLineage(source, [{"physicalTable": {"tableName": "T1"}}]),
+            )
+        )
+    source._reset_project_caches()
+
+    assert caches_at_emit == [(True, False)]
+    assert source._metric_models.get(metric_key) is unset
     assert source.report.cache_project_resets == 1
 
 
@@ -1747,7 +1948,7 @@ def _dataset_container_parents(workunits: List[Any]) -> Dict[str, str]:
 def test_dataset_object_info_is_fetched_once_per_dataset_across_dossiers() -> None:
     source = _dataset_lookup_source()
     client = _DatasetLookupClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -1769,7 +1970,7 @@ def test_dataset_object_info_is_fetched_once_per_dataset_across_dossiers() -> No
 def test_dataset_object_lookup_failure_falls_back_to_dossier_folder() -> None:
     source = _dataset_lookup_source()
     client = _DatasetLookupClient(fail=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -1973,7 +2174,7 @@ def _derived_field(workunits: List[Any], name: str) -> Any:
 def test_report_derived_metrics_come_from_model_report_definition() -> None:
     source = _dataset_lookup_source()
     client = _ReportDerivedClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -1994,7 +2195,7 @@ def test_report_derived_metrics_come_from_model_report_definition() -> None:
 def test_report_derived_metrics_fall_back_to_v2_definition_names() -> None:
     source = _dataset_lookup_source()
     client = _ReportDerivedClient(model_fails=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -2059,7 +2260,7 @@ class _TwoReportClient(_ReportDerivedClient):
 def test_model_definition_failure_is_counted_per_report_and_warned_once() -> None:
     source = _dataset_lookup_source()
     client = _TwoReportClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     list(
         source._process_project_dashboards(
@@ -2067,11 +2268,11 @@ def test_model_definition_failure_is_counted_per_report_and_warned_once() -> Non
         )
     )
 
-    assert client.model_calls == ["ds-dash-1", "ds-dash-2"]
-    assert client.v2_calls == ["ds-dash-1", "ds-dash-2"]
+    assert sorted(client.model_calls) == ["ds-dash-1", "ds-dash-2"]
+    assert sorted(client.v2_calls) == ["ds-dash-1", "ds-dash-2"]
     assert source.report.report_model_definition_failures == 2
     samples = list(source.report.report_model_definition_failure_samples)
-    assert [s.split(":")[0] for s in samples] == ["ds-dash-1", "ds-dash-2"]
+    assert sorted(s.split(":")[0] for s in samples) == ["ds-dash-1", "ds-dash-2"]
     # The HTTP status the client recorded is what tells 403 (privilege) from
     # 404 (server without the Modeling service) apart in the report.
     assert all("HTTP 403" in s for s in samples)
@@ -2079,7 +2280,10 @@ def test_model_definition_failure_is_counted_per_report_and_warned_once() -> Non
         w for w in source.report.warnings if w.title == _MODEL_UNAVAILABLE_TITLE
     ]
     assert len(warnings) == 1
-    assert "first_report_id=ds-dash-1" in (warnings[0].context or [""])[0]
+    assert any(
+        f"first_report_id={report_id}" in (warnings[0].context or [""])[0]
+        for report_id in ["ds-dash-1", "ds-dash-2"]
+    )
 
 
 class _ModelWithoutExpressionClient(_ReportDerivedClient):
@@ -2119,7 +2323,7 @@ class _ModelWithoutExpressionClient(_ReportDerivedClient):
 def test_model_definition_without_expressions_is_counted() -> None:
     source = _dataset_lookup_source()
     client = _ModelWithoutExpressionClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -2171,7 +2375,7 @@ class _ModelEmptyClient(_ReportDerivedClient):
 def test_model_definition_empty_is_counted() -> None:
     source = _dataset_lookup_source()
     client = _ModelEmptyClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -2270,7 +2474,9 @@ class _ModelEmbeddedClient(_ReportDerivedClient):
             },
         }
 
-    def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, Any]:
+    def get_metric_model(
+        self, project_id: str, metric_id: str, stop: object = None
+    ) -> Dict[str, Any]:
         self.metric_model_calls.append(metric_id)
         if self.metric_model_fails:
             raise MicroStrategyAPIError("404 Not Found", status_code=404, url="x")
@@ -2308,7 +2514,7 @@ def _embedded_metric_source() -> MicroStrategySource:
 def test_embedded_report_metric_formula_comes_from_metric_model() -> None:
     source = _embedded_metric_source()
     client = _ModelEmbeddedClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -2339,7 +2545,7 @@ def test_embedded_report_metric_formula_comes_from_metric_model() -> None:
 def test_embedded_report_metric_without_model_keeps_name_and_counts_failure() -> None:
     source = _embedded_metric_source()
     client = _ModelEmbeddedClient(metric_model_fails=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -2364,7 +2570,7 @@ def test_embedded_report_metric_without_model_keeps_name_and_counts_failure() ->
 def test_report_derived_metrics_keep_grid_provenance_when_definitions_fail() -> None:
     source = _dataset_lookup_source()
     client = _ReportDerivedClient(model_fails=True, v2_fails=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -2382,7 +2588,7 @@ def test_report_derived_metrics_keep_grid_provenance_when_definitions_fail() -> 
 def test_report_derived_metrics_skip_cube_datasets() -> None:
     source = _dataset_lookup_source()
     client = _ReportDerivedClient(subtype="776")
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     list(
         source._process_project_dashboards(
@@ -2417,7 +2623,7 @@ def test_configuration_error_escapes_the_dashboard_boundary(
     def boom(*args: Any, **kwargs: Any) -> Any:
         raise ConfigurationError("parser missing")
 
-    monkeypatch.setattr(source, "_process_dashboard_object", boom)
+    monkeypatch.setattr(source, "_consume_prefetched_dashboard", boom)
     source.client = _DatasetLookupClient()  # type: ignore[assignment]
 
     with pytest.raises(ConfigurationError):
@@ -2454,6 +2660,7 @@ def test_every_sql_view_failing_raises_one_loud_warning(
         _warehouse_dashboard(),
         None,
         entries={},
+        project_id="project-1",
     )
     assert source.report.sql_views_parsed == 2
     assert source.report.sql_parse_failure_count == 2
@@ -2482,6 +2689,7 @@ def test_all_failed_warning_counts_reused_failed_sql_views(
             _warehouse_dashboard(),
             None,
             entries={},
+            project_id="project-1",
         )
     assert source.report.sql_views_parsed == 2
     assert source.report.sql_parse_failure_count == 1
@@ -2508,6 +2716,7 @@ def test_all_failed_warning_is_silent_when_any_sql_view_parses(
         _warehouse_dashboard(),
         None,
         entries={},
+        project_id="project-1",
     )
     assert source.report.sql_views_parsed == 2
     assert source.report.sql_parse_failure_count == 1
@@ -2664,7 +2873,7 @@ def _run_dashboards(source: MicroStrategySource) -> List[Any]:
 def test_personal_folder_objects_skipped_by_resolved_profiles_root_id() -> None:
     source = _personal_folder_source()
     client = _PersonalFolderClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
@@ -2700,7 +2909,7 @@ def test_personal_folder_objects_skipped_by_resolved_profiles_root_id() -> None:
 def test_personal_folder_objects_skipped_by_name_when_root_unresolved() -> None:
     source = _personal_folder_source()
     client = _PersonalFolderClient(resolve_by_id=False)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
@@ -2715,7 +2924,7 @@ def test_personal_folder_objects_skipped_by_name_when_root_unresolved() -> None:
 def test_personal_folder_resolution_failure_falls_back_to_names_once() -> None:
     source = _personal_folder_source()
     client = _PersonalFolderClient(personal_call_fails=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     _run_dashboards(source)
 
@@ -2728,12 +2937,12 @@ def test_personal_folder_resolution_failure_falls_back_to_names_once() -> None:
 def test_include_personal_folders_keeps_everything_and_skips_resolution() -> None:
     source = _personal_folder_source({"include_personal_folders": True})
     client = _PersonalFolderClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
     assert [19, 20] not in client.predefined_calls
-    assert client.definition_calls == ["dash-personal", "dash-shared"]
+    assert sorted(client.definition_calls) == ["dash-personal", "dash-shared"]
     assert source.report.personal_folder_objects_skipped == 0
     urns = {workunit.get_urn() for workunit in workunits}
     assert source.mapper.dashboard_urn("project-1", "dash-personal") in urns
@@ -2779,7 +2988,7 @@ def test_personal_folder_reports_skipped_before_definition_fetch() -> None:
         {"extract_independent_reports": True, "extract_report_definitions": True}
     )
     client = _PersonalReportClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_reports(
@@ -2918,7 +3127,7 @@ def test_folder_path_pattern_allows_only_the_matching_nested_path() -> None:
         {"folder_path_pattern": {"allow": [_CLOSE_PATTERN]}}
     )
     client = _FolderPathClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_adhoc_dashboards(source)
 
@@ -2956,7 +3165,7 @@ def test_folder_path_pattern_deny_wins_over_allow() -> None:
         }
     )
     client = _FolderPathClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     _run_adhoc_dashboards(source)
 
@@ -2967,13 +3176,17 @@ def test_folder_path_pattern_deny_wins_over_allow() -> None:
 def test_folder_path_pattern_default_ingests_everything() -> None:
     source = _personal_folder_source()
     client = _FolderPathClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     _run_adhoc_dashboards(source)
 
     # Default allow-all: no behaviour change, and the unfiled dossier is let
     # through rather than silently dropped, with the gap recorded.
-    assert client.definition_calls == ["dash-company", "dash-other", "dash-unknown"]
+    assert sorted(client.definition_calls) == [
+        "dash-company",
+        "dash-other",
+        "dash-unknown",
+    ]
     assert source.report.dashboards_filtered_by_folder_path == 0
     assert source.report.folder_paths_unresolved == 1
     assert [w.title for w in source.report.warnings] == [_UNRESOLVED_TITLE]
@@ -2984,13 +3197,13 @@ def test_folder_path_unresolved_is_skipped_once_a_pattern_is_set() -> None:
         {"folder_path_pattern": {"allow": ["^Sales_Project/"]}}
     )
     client = _FolderPathClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     _run_adhoc_dashboards(source)
 
     # Both filed dossiers match; the unfiled one cannot be shown to, so it
     # is skipped and counted rather than widening the scope.
-    assert client.definition_calls == ["dash-company", "dash-other"]
+    assert sorted(client.definition_calls) == ["dash-company", "dash-other"]
     assert source.report.folder_paths_unresolved == 1
     assert source.report.dashboards_filtered_by_folder_path == 1
     assert list(source.report.folder_path_filtered_samples) == ["Unfiled (unresolved)"]
@@ -3044,7 +3257,7 @@ def test_folder_path_pattern_scopes_reports_before_definition_fetch() -> None:
         }
     )
     client = _FolderPathReportClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_reports(
@@ -3070,7 +3283,7 @@ def test_folder_path_pattern_applies_to_dashboard_linked_reports() -> None:
         {"folder_path_pattern": {"deny": ["^Sales Analytics/Shared Reports"]}}
     )
     client = _ReportSearchClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_reports(
@@ -3165,7 +3378,7 @@ def test_report_metrics_read_statically_unless_instance_option_is_on() -> None:
     # read without an instance header.
     source = _embedded_metric_source()
     client = _InstanceModelClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     list(
         source._process_project_dashboards(
@@ -3193,7 +3406,7 @@ def test_report_instance_is_released_when_auth_is_lost() -> None:
             raise MicroStrategyAuthError("session invalidated")
 
     client = AuthLostClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     with pytest.raises(MicroStrategyAuthError):
         source._report_derived_metric_definitions("project-1", "ds-shared")
@@ -3206,7 +3419,7 @@ def test_instance_option_executes_report_and_releases_the_instance() -> None:
     source = _embedded_metric_source()
     source.config.resolve_report_metrics_via_instance = True
     client = _InstanceModelClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     list(
         source._process_project_dashboards(
@@ -3228,7 +3441,7 @@ def test_instance_failure_falls_back_to_the_static_definition() -> None:
     source = _embedded_metric_source()
     source.config.resolve_report_metrics_via_instance = True
     client = _InstanceModelClient(instance_fails=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     list(
         source._process_project_dashboards(
@@ -3277,7 +3490,7 @@ def _forecast_model_document() -> Dict[str, Any]:
 def test_document_derived_metrics_are_not_read_unless_instance_option_is_on() -> None:
     source = _embedded_metric_source()
     client = _InstanceModelClient(model_document=_forecast_model_document())
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -3295,7 +3508,7 @@ def test_document_derived_metric_formula_read_from_static_model_document() -> No
     source = _embedded_metric_source()
     source.config.resolve_report_metrics_via_instance = True
     client = _InstanceModelClient(model_document=_forecast_model_document())
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -3325,7 +3538,7 @@ def test_model_document_failure_is_counted_and_skipped() -> None:
     source = _embedded_metric_source()
     source.config.resolve_report_metrics_via_instance = True
     client = _InstanceModelClient(model_document_fails=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(
         source._process_project_dashboards(
@@ -3384,7 +3597,7 @@ def test_dashboard_instance_is_shared_and_released_once() -> None:
     # and SQL-view lineage share one rather than executing it twice.
     source = _source()
     client = _ExecutionClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     dossier = _dossier_object("dash-1")
 
     first = source._dashboard_instance("project-1", dossier)
@@ -3404,7 +3617,7 @@ def test_dashboard_instance_is_shared_and_released_once() -> None:
 def test_timed_out_dashboard_is_not_executed_twice() -> None:
     source = _source()
     client = _ExecutionClient(["timeout"])
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     dossier = _dossier_object("dash-1")
 
     with pytest.raises(MicroStrategyAPIError):
@@ -3422,7 +3635,7 @@ def test_timed_out_dashboard_is_not_executed_twice() -> None:
 def test_consecutive_timeouts_stop_executions_in_the_project() -> None:
     source = _source({"max_consecutive_execution_timeouts": 2})
     client = _ExecutionClient(["timeout", "timeout"])
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     for dossier_id in ("dash-1", "dash-2", "dash-3"):
         dossier = _dossier_object(dossier_id)
@@ -3447,7 +3660,7 @@ def test_fast_failures_and_successes_do_not_trip_the_timeout_limit() -> None:
     # a success resets the run of timeouts.
     source = _source({"max_consecutive_execution_timeouts": 2})
     client = _ExecutionClient(["timeout", "error", "ok", "timeout", "error"])
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     for index in range(5):
         dossier = _dossier_object(f"dash-{index}")
@@ -3463,7 +3676,7 @@ def test_fast_failures_and_successes_do_not_trip_the_timeout_limit() -> None:
 def test_timeout_limit_zero_disables_it() -> None:
     source = _source({"max_consecutive_execution_timeouts": 0})
     client = _ExecutionClient(["timeout"] * 4)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     for index in range(4):
         dossier = _dossier_object(f"dash-{index}")
@@ -3498,10 +3711,12 @@ class _DocumentClient:
         documents: Optional[Dict[str, List[str]]] = None,
         failing_report_ids: Optional[Set[str]] = None,
         timing_out_report_ids: Optional[Set[str]] = None,
+        prompted_report_ids: Optional[Set[str]] = None,
     ) -> None:
         # Document id -> the ids of its datasets.
         self.documents = documents or {"doc-1": ["rep-1", "rep-2", "cube-1"]}
         self.failing_report_ids = failing_report_ids or set()
+        self.prompted_report_ids = prompted_report_ids or set()
         self.timing_out_report_ids = timing_out_report_ids or set()
         self.report_instances_created: List[str] = []
         self.report_sql_view_instances: List[str] = []
@@ -3594,6 +3809,8 @@ class _DocumentClient:
         self, project_id: str, report_id: str, instance_id: str
     ) -> SqlView:
         self.report_sql_view_instances.append(instance_id)
+        if report_id in self.prompted_report_ids:
+            raise MicroStrategyAPIError("406 Not Acceptable", status_code=406)
         table = report_id.replace("-", "_")
         return SqlView(sql_statement=f"select * from fact_{table}")
 
@@ -3644,7 +3861,7 @@ def _dataset_upstreams(workunits: List[Any]) -> Dict[str, List[str]]:
 def test_document_datasets_get_sql_lineage_through_report_instances() -> None:
     source = _document_source({"extract_document_dataset_sql_lineage": True})
     client = _DocumentClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
@@ -3671,7 +3888,7 @@ def test_document_datasets_get_sql_lineage_through_report_instances() -> None:
 def test_document_datasets_are_left_alone_unless_enabled() -> None:
     source = _document_source()
     client = _DocumentClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
@@ -3698,7 +3915,7 @@ def test_document_datasets_are_left_alone_unless_enabled() -> None:
 def test_document_dataset_failure_is_counted_and_the_rest_still_emitted() -> None:
     source = _document_source({"extract_document_dataset_sql_lineage": True})
     client = _DocumentClient(failing_report_ids={"rep-1"})
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
@@ -3717,6 +3934,16 @@ def test_document_dataset_failure_is_counted_and_the_rest_still_emitted() -> Non
     )
 
 
+def test_prompted_document_dataset_skipped_by_design_is_no_failure() -> None:
+    source = _document_source({"extract_document_dataset_sql_lineage": True})
+    install_client(source, _DocumentClient(prompted_report_ids={"rep-1"}))
+
+    _run_dashboards(source)
+
+    assert source.report.prompted_report_sql_views == 1
+    assert source.report.document_dataset_sql_view_failures == 0
+
+
 def test_document_dataset_timeouts_count_towards_the_execution_limit() -> None:
     source = _document_source(
         {
@@ -3725,7 +3952,7 @@ def test_document_dataset_timeouts_count_towards_the_execution_limit() -> None:
         }
     )
     client = _DocumentClient(timing_out_report_ids={"rep-1"})
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     _run_dashboards(source)
 
@@ -3741,7 +3968,7 @@ def test_document_dataset_timeouts_count_towards_the_execution_limit() -> None:
 def test_grid_report_shared_by_documents_is_executed_once() -> None:
     source = _document_source({"extract_document_dataset_sql_lineage": True})
     client = _DocumentClient(documents={"doc-1": ["rep-1"], "doc-2": ["rep-1"]})
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
@@ -3770,7 +3997,7 @@ def test_shared_report_sql_is_parsed_once_and_progress_is_logged(
 ) -> None:
     source = _document_source({"extract_document_dataset_sql_lineage": True})
     client = _DocumentClient(documents={"doc-1": ["rep-1"], "doc-2": ["rep-1"]})
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     with (
         caplog.at_level(logging.INFO),
@@ -3798,14 +4025,17 @@ def test_shared_report_sql_is_parsed_once_and_progress_is_logged(
 def test_project_caches_are_dropped_at_the_project_boundary() -> None:
     source = _document_source({"extract_document_dataset_sql_lineage": True})
     client = _DocumentClient(documents={"doc-1": ["rep-1"]})
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     _run_dashboards(source)
+    metric_key = object_cache_key("project-1", "METRIC-1")
+    source._metric_models.put(metric_key, {})
 
     source._reset_project_caches()
     _run_dashboards(source)
 
     assert client.report_instances_created == ["rep-1", "rep-1"]
     assert source.report.sql_parses_executed == 2
+    assert source._metric_models.get(metric_key) is unset
     assert source.report.cache_project_resets == 1
 
 
@@ -3815,7 +4045,7 @@ def test_failed_shared_report_is_not_retried_for_the_next_document() -> None:
         documents={"doc-1": ["rep-1"], "doc-2": ["rep-1"]},
         failing_report_ids={"rep-1"},
     )
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
@@ -3839,7 +4069,7 @@ def test_malformed_report_sql_view_drops_only_the_lineage() -> None:
             return SqlView.model_validate({"sqlStatement": ["not", "a", "string"]})
 
     client = MalformedSqlViewClient(documents={"doc-1": ["rep-1"], "doc-2": ["rep-1"]})
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = _run_dashboards(source)
 
@@ -3861,7 +4091,7 @@ def test_report_sql_lineage_reuses_sql_read_for_a_document_dataset() -> None:
         }
     )
     client = _DocumentClient(documents={"doc-1": ["rep-1"]})
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     _run_dashboards(source)
     dataset = DatasetObject.model_validate({"id": "source", "name": "Daily Sales"})
 
@@ -4316,6 +4546,24 @@ class _SharedReportClient:
         ]
 
 
+_SHARING_DASHBOARD = MicroStrategyObject.model_validate(
+    {"id": "dash-sharing", "name": "Sharing Dashboard"}
+)
+
+
+def _read_report_as_dataset(
+    source: MicroStrategySource,
+    report_object: MicroStrategyObject,
+    lineage_context: _LazyProjectLineage,
+) -> None:
+    source._process_report_as_dataset(
+        _PROJECT.id,
+        report_object,
+        lineage_context,
+        source._prefetch_report(_PROJECT, report_object, lineage_context),
+    )
+
+
 def _per_report_source(
     extra_config: Optional[Mapping[str, object]] = None,
 ) -> MicroStrategySource:
@@ -4460,6 +4708,20 @@ def test_per_report_failed_dashboard_is_not_recorded_on_the_shared_dataset() -> 
     assert len(source.report.warnings) == 1
 
 
+def test_report_definition_is_fetched_once_for_both_of_its_readers() -> None:
+    source = _per_report_source({"extract_report_definitions": True})
+    client = _SharedReportClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "rep-1", "name": "Sales Report", "type": "3"}
+    )
+
+    assert source._fetch_report_definition(_PROJECT.id, report_object) is not None
+    source._report_v2_payload(_PROJECT.id, "rep-1")
+
+    assert client.report_definitions == ["rep-1"]
+
+
 def test_per_report_each_project_gets_its_own_dataset() -> None:
     source = _per_report_source()
     source.client = _SharedReportClient()  # type: ignore[assignment]
@@ -4524,7 +4786,7 @@ def test_per_report_report_pass_upgrades_schema_and_emits_no_chart() -> None:
         {"extract_reports": True, "extract_independent_reports": True}
     )
     client = _SharedReportClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(source._process_project(_PROJECT))
 
@@ -4560,7 +4822,7 @@ def test_per_report_report_pass_upgrades_schema_and_emits_no_chart() -> None:
     assert source.mapper.report_urn("project-1", "report-solo") not in {
         workunit.get_urn() for workunit in workunits
     }
-    assert client.report_definitions == ["ds-shared", "report-solo"]
+    assert sorted(client.report_definitions) == ["ds-shared", "report-solo"]
     assert source.report.reports_scanned == 2
     assert source.report.charts_scanned == 1
     assert source.report.report_datasets_emitted == 2
@@ -4594,7 +4856,7 @@ def test_per_report_without_cubes_or_reports_is_rejected() -> None:
 def test_per_report_parses_a_shared_report_sql_view_once() -> None:
     source = _per_report_source({"extract_warehouse_lineage": True})
     client = _SharedReportClient(second="dossier", with_sql=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     with mock.patch.object(
         source.lineage,
@@ -4604,7 +4866,7 @@ def test_per_report_parses_a_shared_report_sql_view_once() -> None:
         workunits = list(source._process_project(_PROJECT))
 
     # The shared report's SQL is parsed for the first dossier only.
-    assert client.sql_view_reads == ["dash-1", "dash-2"]
+    assert sorted(client.sql_view_reads) == ["dash-1", "dash-2"]
     assert parse.call_count == 1
     lineage = _aspects_by_urn(workunits, UpstreamLineageClass)
     assert [upstream.dataset for upstream in lineage[_SHARED_URN].upstreams] == [
@@ -4625,7 +4887,7 @@ def test_per_report_report_pass_does_not_execute_a_report_a_dossier_settled() ->
         }
     )
     client = _SharedReportClient(with_sql=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     with mock.patch.object(
         source.lineage,
@@ -4705,7 +4967,7 @@ def test_per_report_later_dashboard_warehouse_settles_lineage_the_first_skipped(
 ) -> None:
     source = _per_report_source({"extract_warehouse_lineage": True})
     client = _DivergingReportClient(second_dataset_id)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(source._process_project(_PROJECT))
 
@@ -4774,7 +5036,7 @@ def test_per_report_report_pass_does_not_borrow_project_warehouse_for_unmapped()
         }
     )
     client = _UnmappedWarehouseClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(source._process_project(_PROJECT))
 
@@ -4800,7 +5062,7 @@ def test_per_report_report_pass_without_a_schema_keeps_dossier_lineage() -> None
         }
     )
     client = _EmptyReportDefinitionClient(with_sql=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(source._process_project(_PROJECT))
 
@@ -4818,7 +5080,9 @@ class _MetricModelRecordingClient(_SharedReportClient):
         super().__init__()
         self.metric_models: List[str] = []
 
-    def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, Any]:
+    def get_metric_model(
+        self, project_id: str, metric_id: str, stop: object = None
+    ) -> Dict[str, Any]:
         self.metric_models.append(metric_id)
         return {}
 
@@ -4826,11 +5090,11 @@ class _MetricModelRecordingClient(_SharedReportClient):
 def test_per_report_report_pass_enriches_the_report_metrics() -> None:
     source = _per_report_source({"extract_metric_expressions": True})
     client = _MetricModelRecordingClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     report_object = client.get_object_info("project-1", "ds-shared", 3)
 
-    source._process_report_as_dataset(
-        "project-1", report_object, _LazyProjectLineage(source, "project-1", [])
+    _read_report_as_dataset(
+        source, report_object, _LazyProjectLineage(source, "project-1", [])
     )
 
     assert client.metric_models == ["M-NET", "M-GROSS"]
@@ -4848,13 +5112,15 @@ class _AttributeReportClient(_SharedReportClient):
 def test_per_report_report_pass_attaches_model_lineage() -> None:
     source = _per_report_source({"extract_reports": True})
     client = _AttributeReportClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     warehouse_table = (
         "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.sales.dim_region,PROD)"
     )
     region_column = f"urn:li:schemaField:({warehouse_table},region_name)"
     seeded = source._shared_report_dataset(
-        "project-1", DatasetObject.model_validate({"id": "ds-shared", "name": "R"})
+        "project-1",
+        _SHARING_DASHBOARD,
+        DatasetObject.model_validate({"id": "ds-shared", "name": "R"}),
     )
     seeded.warehouse_upstream_urns = [warehouse_table]
     index = ModelLineageIndex(
@@ -4871,8 +5137,8 @@ def test_per_report_report_pass_attaches_model_lineage() -> None:
         new_callable=mock.PropertyMock,
         return_value=index,
     ):
-        source._process_report_as_dataset(
-            "project-1",
+        _read_report_as_dataset(
+            source,
             client.get_object_info("project-1", "ds-shared", 3),
             _LazyProjectLineage(source, "project-1", []),
         )
@@ -4893,7 +5159,7 @@ def test_per_report_document_reuses_lineage_a_dossier_settled() -> None:
         }
     )
     client = _SharedReportClient(with_sql=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(source._process_project(_PROJECT))
 
@@ -4930,7 +5196,7 @@ def test_per_report_dashboard_pass_auth_failure_still_emits_registered_datasets(
 ):
     source = _per_report_source()
     client = _SharedReportClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     first_dossier = client.get_dossier_definition
 
     def fail_second_dashboard(project_id: str, dossier_id: str) -> Dict[str, Any]:
@@ -4961,7 +5227,7 @@ def test_per_report_dashboard_pass_auth_failure_still_emits_registered_datasets(
 def test_per_report_auth_failure_during_emission_fails_the_run() -> None:
     source = _per_report_source()
     client = _SharedReportClient()
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     def lose_session(
         project_id: str, object_id: str, object_type: int
@@ -5018,7 +5284,7 @@ def test_per_report_report_pass_drops_stale_field_lineage_and_reads_the_sql_agai
         }
     )
     client = _SharedReportClient(with_sql=True)
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
     lineage_context = _LazyProjectLineage(source, "project-1", [])
     list(source._process_project_dashboards(_PROJECT, lineage_context))
     entry = source._report_dataset_entry("project-1", "ds-shared")
@@ -5026,8 +5292,8 @@ def test_per_report_report_pass_drops_stale_field_lineage_and_reads_the_sql_agai
     entry.dataset.field_warehouse_upstreams["Ghost Field"] = []
     assert client.report_instances == []
 
-    source._process_report_as_dataset(
-        "project-1",
+    _read_report_as_dataset(
+        source,
         client.get_object_info("project-1", "ds-shared", 3),
         lineage_context,
     )
@@ -5172,7 +5438,7 @@ def test_per_report_dataset_omits_prompt_and_filter_without_a_report_definition(
         raise MicroStrategyAPIError("403")
 
     client.get_report_definition = definition_unavailable  # type: ignore[method-assign]
-    source.client = client  # type: ignore[assignment]
+    install_client(source, client)
 
     workunits = list(source._process_project(_PROJECT))
 
@@ -5405,3 +5671,1381 @@ def test_run_installs_the_sqlglot_filter_only_while_running() -> None:
 
     assert seen_during_run == [len(filters_before) + 1]
     assert sqlglot_logger.filters == filters_before
+
+
+# One metric's model endpoint always fails.
+class _MetricModelClient:
+    def __init__(self) -> None:
+        self.metric_model_calls: List[str] = []
+
+    def get_metric_model(
+        self, project_id: str, metric_id: str, stop: object = None
+    ) -> Dict[str, object]:
+        self.metric_model_calls.append(metric_id)
+        if metric_id.upper() == "M-BROKEN":
+            raise MicroStrategyAPIError("404 Not Found", status_code=404)
+        return {"expression": {"text": f"Sum({metric_id})"}}
+
+    def search_metrics(self, project_id: str) -> Iterator[MicroStrategyObject]:
+        return iter(
+            MicroStrategyObject.model_validate({"id": metric_id, "name": metric_id})
+            for metric_id in ("m-net", "M-BROKEN", "M-CATALOG")
+        )
+
+
+def test_semantic_model_reuses_metric_models_from_dashboard_enrichment() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    client = _MetricModelClient()
+    install_client(source, client)
+    dataset = DatasetObject.model_validate(
+        {
+            "id": "ds-1",
+            "name": "Sales Cube",
+            "availableObjects": {
+                "metrics": [
+                    {"id": "M-NET", "name": "Net Sales"},
+                    {"id": "M-BROKEN", "name": "Broken"},
+                ]
+            },
+        }
+    )
+
+    source._enrich_dataset_metric_expressions("project-1", dataset)
+    source._enrich_dataset_metric_expressions("project-1", dataset)
+    workunits = list(
+        source._process_project_semantic_model(
+            _PROJECT,
+            _FixedTablesLineage(
+                source,
+                [
+                    {
+                        "physicalTable": {"tableName": "T1"},
+                        "facts": [
+                            {"information": {"objectId": "F1", "name": "Revenue"}}
+                        ],
+                    }
+                ],
+            ),
+        )
+    )
+
+    # M-NET is fetched once for both passes; the failed M-BROKEN is retried by
+    # the semantic model and, with no graph to confirm it exists, skipped, and
+    # only the metric the dashboards never saw is new.
+    assert client.metric_model_calls == ["M-NET", "M-BROKEN", "M-BROKEN", "M-CATALOG"]
+    assert not source.report.failures
+    assert "MicroStrategy Metric Model Unavailable" in {
+        warning.title for warning in source.report.warnings
+    }
+    assert source.report.semantic_model_metrics_emitted == 2
+    metric_urns = {
+        workunit.get_urn()
+        for workunit in workunits
+        if workunit.get_urn().startswith("urn:li:metric:")
+    }
+    assert metric_urns == {
+        "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-NET)",
+        "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-CATALOG)",
+    }
+
+
+class _ObjectInfoClient(_ReportSearchClient):
+    def get_object_info(
+        self, project_id: str, object_id: str, object_type: int
+    ) -> MicroStrategyObject:
+        self.object_info_calls.append(object_id)
+        return MicroStrategyObject.model_validate(
+            {"id": object_id, "name": object_id, "type": "3", "subtype": "768"}
+        )
+
+    def get_report_object(self, project_id: str, report_id: str) -> MicroStrategyObject:
+        return self.get_object_info(project_id, report_id, 3)
+
+
+def test_report_object_lookups_are_shared_between_a_dataset_and_its_link() -> None:
+    source = _report_scope_source({"extract_independent_reports": True})
+    client = _ObjectInfoClient()
+    install_client(source, client)
+
+    dataset_object = source._dataset_object_info("project-1", "report-9")
+    linked_object = source._linked_report_object("project-1", "REPORT-9")
+
+    assert client.object_info_calls == ["report-9"]
+    assert linked_object == dataset_object
+    assert source.report.dataset_object_lookups == 1
+
+
+class _FailsFirstObjectInfoClient(_ObjectInfoClient):
+    def __init__(self, failures: int) -> None:
+        super().__init__()
+        self.failures_left = failures
+
+    def get_object_info(
+        self, project_id: str, object_id: str, object_type: int
+    ) -> MicroStrategyObject:
+        if self.failures_left > 0:
+            self.failures_left -= 1
+            self.object_info_calls.append(object_id)
+            raise RuntimeError("lookup failed")
+        return super().get_object_info(project_id, object_id, object_type)
+
+
+def test_failed_dataset_lookup_does_not_hide_a_linked_report() -> None:
+    source = _report_scope_source({"extract_independent_reports": True})
+    client = _FailsFirstObjectInfoClient(failures=1)
+    install_client(source, client)
+
+    assert source._dataset_object_info("project-1", "report-9") is None
+    linked_object = source._linked_report_object("project-1", "REPORT-9")
+
+    assert client.object_info_calls == ["report-9", "REPORT-9"]
+    assert linked_object is not None and linked_object.id == "REPORT-9"
+    assert source.report.dataset_object_lookup_failures == 1
+
+
+def test_failed_linked_report_lookup_does_not_hide_a_dataset() -> None:
+    source = _report_scope_source({"extract_independent_reports": True})
+    client = _FailsFirstObjectInfoClient(failures=1)
+    install_client(source, client)
+
+    assert source._linked_report_object("project-1", "report-9") is None
+    dataset_object = source._dataset_object_info("project-1", "REPORT-9")
+
+    assert client.object_info_calls == ["report-9", "REPORT-9"]
+    assert dataset_object is not None and dataset_object.id == "REPORT-9"
+    assert "Failed to Fetch Linked Report" in {
+        warning.title for warning in source.report.warnings
+    }
+
+
+def test_linked_report_lookup_warns_after_a_failed_dataset_lookup() -> None:
+    source = _report_scope_source({"extract_independent_reports": True})
+    client = _FailsFirstObjectInfoClient(failures=2)
+    install_client(source, client)
+
+    assert source._dataset_object_info("project-1", "report-9") is None
+    assert source._linked_report_object("project-1", "report-9") is None
+    assert source._linked_report_object("project-1", "report-9") is None
+
+    assert client.object_info_calls == ["report-9", "report-9"]
+    assert [warning.title for warning in source.report.warnings].count(
+        "Failed to Fetch Linked Report"
+    ) == 1
+
+
+def test_report_v2_definition_is_fetched_once_for_derived_metrics_and_reports() -> None:
+    source = _source(
+        {
+            "extract_warehouse_lineage": False,
+            "extract_visualization_details": False,
+            "extract_dashboard_dependencies": False,
+            "extract_metric_expressions": False,
+            "extract_model_lineage": False,
+            "extract_reports": True,
+        }
+    )
+    client = _ModelEmptyClient()
+    install_client(source, client)
+
+    _run_dashboards(source)
+    shared = source._fetch_report_definition(
+        "project-1",
+        MicroStrategyObject.model_validate(
+            {"id": "DS-SHARED", "name": "Retail Sales Yesterday"}
+        ),
+    )
+    other = source._fetch_report_definition(
+        "project-1",
+        MicroStrategyObject.model_validate({"id": "rep-2", "name": "Other"}),
+    )
+
+    # The derived-metric fallback's v2 payload serves the report pass too.
+    assert client.v2_calls == ["ds-shared", "rep-2"]
+    assert shared is not None and shared.available_objects
+    assert other is not None
+    assert source.report.report_definition_api_failures == 0
+
+
+def _record_spill_stores(
+    created: List[FileBackedDict[object]],
+) -> Callable[..., FileBackedDict[object]]:
+    real_factory: Callable[..., FileBackedDict[object]] = spill_cache.FileBackedDict
+
+    def recording_factory(**kwargs: object) -> FileBackedDict[object]:
+        store = real_factory(**kwargs)
+        created.append(store)
+        return store
+
+    return recording_factory
+
+
+def _fill_every_spill_cache(source: MicroStrategySource) -> None:
+    report_key = object_cache_key("project-1", "R-1")
+    source._metric_models.put(object_cache_key("project-1", "M-1"), {})
+    source._type3_objects.put(
+        report_key,
+        _ReportObjectLookup(
+            report_object=MicroStrategyObject.model_validate({"id": "R-1", "name": "R"})
+        ),
+    )
+    source._report_sql_statements.put(report_key, _ReportSqlOutcome(sql="select 1"))
+    source._report_v2_payloads.put(report_key, {})
+    source._report_derived_metrics.put(report_key, [])
+    source.lineage.warehouse_lineage_from_sql(
+        "select * from fact_sales",
+        WarehouseLineageContext(platform="snowflake", env="PROD"),
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    "error, expected_failures",
+    [
+        (RuntimeError("project blew up"), ["Failed to Process Project"]),
+        (
+            MicroStrategyAuthError("session lost"),
+            ["MicroStrategy Authentication Lost"],
+        ),
+        (ConfigurationError("parser missing"), []),
+    ],
+)
+def test_project_failure_still_closes_every_spill_cache(
+    error: Exception, expected_failures: List[str]
+) -> None:
+    source = _source()
+    created: List[FileBackedDict[object]] = []
+
+    def failing_project(project: Project) -> Iterator[MetadataWorkUnit]:
+        _fill_every_spill_cache(source)
+        raise error
+        yield
+
+    with (
+        mock.patch.object(
+            spill_cache, "FileBackedDict", side_effect=_record_spill_stores(created)
+        ),
+        mock.patch.object(source.client, "login"),
+        mock.patch.object(source.client, "close"),
+        mock.patch.object(source.client, "list_projects", return_value=[_PROJECT]),
+        mock.patch.object(source, "_process_project", side_effect=failing_project),
+    ):
+        if isinstance(error, ConfigurationError):
+            with pytest.raises(ConfigurationError):
+                list(source.get_workunits_internal())
+        else:
+            assert list(source.get_workunits_internal()) == []
+
+    assert len(created) == 6
+    assert all(store.closed for store in created)
+    assert [failure.title for failure in source.report.failures] == expected_failures
+    assert source.report.cache_project_resets == 1
+
+
+def test_closing_the_run_early_still_closes_every_spill_cache() -> None:
+    source = _source()
+    created: List[FileBackedDict[object]] = []
+
+    def project_with_workunits(project: Project) -> Iterator[MetadataWorkUnit]:
+        _fill_every_spill_cache(source)
+        yield from source.mapper.gen_project_container(project, source_warehouses=[])
+
+    with (
+        mock.patch.object(
+            spill_cache, "FileBackedDict", side_effect=_record_spill_stores(created)
+        ),
+        mock.patch.object(source.client, "login"),
+        mock.patch.object(source.client, "close") as client_close,
+        mock.patch.object(source.client, "list_projects", return_value=[_PROJECT]),
+        mock.patch.object(
+            source, "_process_project", side_effect=project_with_workunits
+        ),
+    ):
+        run = source.get_workunits_internal()
+        assert isinstance(run, GeneratorType)
+        next(run)
+        run.close()
+
+    assert len(created) == 6
+    assert all(store.closed for store in created)
+    assert source.report.cache_project_resets == 1
+    client_close.assert_called_once()
+
+
+def test_a_failing_cache_close_does_not_skip_the_rest_of_cleanup() -> None:
+    source = _source()
+    created: List[FileBackedDict[object]] = []
+
+    def project(project: Project) -> Iterator[MetadataWorkUnit]:
+        _fill_every_spill_cache(source)
+        return iter([])
+
+    with (
+        mock.patch.object(
+            spill_cache, "FileBackedDict", side_effect=_record_spill_stores(created)
+        ),
+        mock.patch.object(source.client, "login"),
+        mock.patch.object(source.client, "close") as client_close,
+        mock.patch.object(source.client, "list_projects", return_value=[_PROJECT]),
+        mock.patch.object(source, "_process_project", side_effect=project),
+        mock.patch.object(
+            source._type3_objects, "close", side_effect=OSError("disk error")
+        ),
+        pytest.raises(OSError),
+    ):
+        list(source.get_workunits_internal())
+
+    with pytest.raises(RuntimeError):
+        source._metric_models.get(object_cache_key("project-1", "M-1"))
+    client_close.assert_called_once()
+
+
+def test_cached_only_dataset_emission_uses_a_stored_report_object() -> None:
+    source = _per_report_source()
+    source._shared_report_dataset(
+        "project-1",
+        _SHARING_DASHBOARD,
+        DatasetObject.model_validate({"id": "ds-shared", "name": "Shared Report"}),
+    )
+    with mock.patch.object(
+        source.client,
+        "get_object_info",
+        return_value=MicroStrategyObject.model_validate(
+            {
+                "id": "DS-SHARED",
+                "name": "Shared Report",
+                "type": "3",
+                "ancestors": [{"id": "f-1", "name": "Shared Reports"}],
+            }
+        ),
+    ):
+        source._dataset_object_info("project-1", "DS-SHARED")
+
+    with mock.patch.object(
+        source.client,
+        "get_object_info",
+        side_effect=AssertionError("no lookup after the session is lost"),
+    ):
+        workunits = list(
+            source._gen_report_dataset_workunits("project-1", cached_only=True)
+        )
+
+    folder_names = {
+        properties.name
+        for properties in _aspects_by_urn(workunits, ContainerPropertiesClass).values()
+    }
+    assert "Shared Reports" in folder_names
+    assert source.report.report_datasets_emitted == 1
+
+
+def test_cached_only_dataset_emission_with_workers_makes_no_lookups() -> None:
+    source = _per_report_source({"max_workers": 4})
+    for dataset_id in ("ds-a", "ds-b"):
+        source._shared_report_dataset(
+            "project-1",
+            _SHARING_DASHBOARD,
+            DatasetObject.model_validate({"id": dataset_id, "name": dataset_id}),
+        )
+    lookups: List[str] = []
+
+    def record_lookup(
+        project_id: str, object_id: str, object_type: int
+    ) -> Optional[MicroStrategyObject]:
+        lookups.append(object_id)
+        return None
+
+    with mock.patch.object(source.client, "get_object_info", side_effect=record_lookup):
+        list(source._gen_report_dataset_workunits("project-1", cached_only=True))
+
+    assert lookups == []
+    assert source.report.report_datasets_emitted == 2
+
+
+class _SecondDossierWithoutWarehouseClient(_SharedReportClient):
+    def __init__(self) -> None:
+        super().__init__(second="dossier", with_sql=True)
+
+    def list_project_datasources(self, project_id: str) -> List[Datasource]:
+        return []
+
+    def get_dossier_definition(
+        self, project_id: str, dossier_id: str
+    ) -> Dict[str, Any]:
+        response = super().get_dossier_definition(project_id, dossier_id)
+        if dossier_id == "dash-2":
+            for dataset in response["result"]["definition"]["datasets"]:
+                dataset.pop("sourceWarehouse")
+        return response
+
+
+def test_per_report_dossier_reads_its_sql_view_when_a_shared_dataset_brings_a_warehouse() -> (
+    None
+):
+    source = _per_report_source({"extract_warehouse_lineage": True, "max_workers": 4})
+    client = _SecondDossierWithoutWarehouseClient()
+    install_client(source, client)
+
+    list(source._process_project(_PROJECT))
+
+    assert sorted(client.sql_view_reads) == ["dash-1", "dash-2"]
+
+
+def test_a_failed_report_v2_payload_is_not_cached() -> None:
+    source = _source()
+    calls: List[str] = []
+
+    def definition(project_id: str, report_id: str) -> Dict[str, object]:
+        calls.append(report_id)
+        if len(calls) == 1:
+            raise MicroStrategyAPIError("busy", status_code=503)
+        return {"id": report_id}
+
+    with mock.patch.object(
+        source.client, "get_report_definition", side_effect=definition
+    ):
+        with pytest.raises(MicroStrategyAPIError):
+            source._report_v2_payload("project-1", "rep-1")
+        assert source._report_v2_payload("project-1", "rep-1") == {"id": "rep-1"}
+        assert source._report_v2_payload("project-1", "REP-1") == {"id": "rep-1"}
+
+    assert calls == ["rep-1", "rep-1"]
+
+
+def test_an_empty_metric_model_is_cached_and_not_fetched_again() -> None:
+    source = _source()
+
+    with mock.patch.object(
+        source.client, "get_metric_model", return_value={}
+    ) as get_metric_model:
+        assert source._get_metric_model("project-1", "M-1") == {}
+        assert source._get_metric_model("project-1", "m-1") == {}
+
+    get_metric_model.assert_called_once()
+    assert source._cached_metric_model("project-1", "M-1") == {}
+
+
+def test_mixed_warehouse_project_resolves_model_lineage_per_table(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = ModelTablesClient(
+        [
+            model_table("ora_orders", "fact-1", "aaa111"),
+            model_table("snow_orders", "fact-2", "BBB222"),
+            model_table("unlinked_orders", "fact-3", None),
+            model_table("unknown_orders", "fact-4", "ZZZ999"),
+        ]
+    )
+    install_client(source, client)
+    lineage_context = _LazyProjectLineage(source, "project-1", mixed_datasources)
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert lineage_context.warehouse_context is None
+    assert "primaryDataSource" in client.fields_requested[0]
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:oracle,"
+        "ora_db.ora.ora_orders,PROD),amount)"
+    ]
+    assert index.fact_field_urns(["fact-2"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "snow_db.snow.snow_orders,PROD),amount)"
+    ]
+    assert index.fact_field_urns(["fact-3", "fact-4"]) == []
+    assert source.report.model_tables_resolved_by_datasource == 2
+    assert source.report.model_tables_without_warehouse_context == 2
+
+
+def test_each_mixed_warehouse_project_warns_about_its_unresolved_tables(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    install_client(
+        source, ModelTablesClient([model_table("unlinked_orders", "fact-1", None)])
+    )
+    for project_id in ("project-1", "project-2"):
+        assert (
+            _LazyProjectLineage(
+                source, project_id, mixed_datasources
+            ).model_lineage_index
+            is not None
+        )
+
+    warned = [
+        str(w.context)
+        for w in source.report.warnings
+        if "Logical Tables Without Source Warehouse" in str(w.title)
+    ]
+    assert any("project-1" in context for context in warned)
+    assert any("project-2" in context for context in warned)
+
+
+def test_mixed_warehouse_project_warning_names_platforms_and_mapping(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    install_client(source, ModelTablesClient([]))
+    lineage_context = _LazyProjectLineage(source, "project-1", mixed_datasources)
+
+    assert lineage_context.warehouse_context is None
+
+    warning = next(
+        w for w in source.report.warnings if "Several Source Warehouses" in str(w.title)
+    )
+    context = str(warning.context)
+    assert "project_id=project-1" in context
+    assert "oracle:1" in context
+    assert "snow_flake:1" in context
+    assert "datasource_platform_mapping" in context
+
+
+@pytest.mark.parametrize(
+    "datasources, expected_title",
+    [
+        (
+            [{"id": "CCC333", "name": "legacy_ds", "database": {"type": "unknown_db"}}],
+            "MicroStrategy Project Has No Supported Source Warehouse",
+        ),
+        ([], "MicroStrategy Model Lineage Unavailable"),
+    ],
+)
+def test_project_without_warehouse_context_warns_once(
+    datasources: List[Dict[str, object]], expected_title: str
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    install_client(source, ModelTablesClient([]))
+    lineage_context = _LazyProjectLineage(
+        source,
+        "project-1",
+        [Datasource.model_validate(datasource) for datasource in datasources],
+    )
+
+    assert lineage_context.model_lineage_index is None
+    assert [str(w.title) for w in source.report.warnings] == [expected_title]
+
+
+def test_unmapped_second_datasource_resolves_model_lineage_per_table(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = ModelTablesClient(
+        [
+            model_table("ora_orders", "fact-1", "AAA111"),
+            model_table("legacy_orders", "fact-2", "CCC333"),
+            model_table("unlinked_orders", "fact-3", None),
+        ]
+    )
+    install_client(source, client)
+    unmapped = Datasource.model_validate(
+        {"id": "CCC333", "name": "legacy_ds", "database": {"type": "unknown_db"}}
+    )
+    lineage_context = _LazyProjectLineage(
+        source, "project-1", [mixed_datasources[0], unmapped]
+    )
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert lineage_context.warehouse_context is None
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:oracle,"
+        "ora_db.ora.ora_orders,PROD),amount)"
+    ]
+    assert index.fact_field_urns(["fact-2", "fact-3"]) == []
+    assert source.report.model_tables_resolved_by_datasource == 1
+    assert source.report.model_tables_without_warehouse_context == 2
+
+
+def test_single_warehouse_project_keeps_project_level_context(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = ModelTablesClient([model_table("orders", "fact-1", None)])
+    install_client(source, client)
+    lineage_context = _LazyProjectLineage(source, "project-1", mixed_datasources[:1])
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert "primaryDataSource" not in client.fields_requested[0]
+    assert index.fact_field_urns(["fact-1"]) == [
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:oracle,"
+        "ora_db.ora.orders,PROD),amount)"
+    ]
+    assert source.report.model_tables_without_warehouse_context == 0
+
+
+def _connected_oracle_warehouse(schema: Optional[str] = None) -> Dict[str, object]:
+    database: Dict[str, object] = {"type": "oracle", "name": "ORA_DB"}
+    if schema:
+        database["schema"] = schema
+    return {
+        "id": "AAA111",
+        "name": "oracle_ds",
+        "database": database,
+        "connection": {"id": "conn-ora", "name": "oracle_connection"},
+    }
+
+
+def _connected_oracle_datasources(
+    mixed_datasources: List[Datasource], schema: Optional[str] = None
+) -> List[Datasource]:
+    return [
+        Datasource.model_validate(_connected_oracle_warehouse(schema)),
+        *mixed_datasources[1:],
+    ]
+
+
+def _dashboard_with_fact_metric(schema: Optional[str] = None) -> DashboardDefinition:
+    dashboard = _dashboard(_connected_oracle_warehouse(schema))
+    dashboard.datasets[0].metric_enrichments["METRIC-1"] = MetricEnrichment(
+        fact_ids=["fact-1"]
+    )
+    return dashboard
+
+
+def test_dataset_sql_view_lineage_uses_connection_enriched_model_urns(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = ConnectionModelTablesClient([model_table("orders", "fact-1", "AAA111")])
+    install_client(source, client)
+    lineage_context = _LazyProjectLineage(
+        source, "project-1", _connected_oracle_datasources(mixed_datasources)
+    )
+    index = lineage_context.model_lineage_index
+    assert index is not None
+    model_table_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,ora_db.conn_schema.orders,PROD)"
+    )
+    assert index.fact_field_urns(["fact-1"]) == [
+        f"urn:li:schemaField:({model_table_urn},amount)"
+    ]
+    dashboard = _dashboard_with_fact_metric()
+
+    source._attach_dataset_warehouse_upstreams(
+        [{"id": "ds-1", "sqlStatement": "select amount from orders"}],
+        dashboard,
+        lineage_context.warehouse_context,
+        project_id="project-1",
+        entries={},
+    )
+    dataset = dashboard.datasets[0]
+    source.mapper.attach_dataset_model_lineage(dataset, index)
+
+    assert dataset.warehouse_upstream_urns == [model_table_urn]
+    assert f"urn:li:schemaField:({model_table_urn},amount)" in [
+        urn for urns in dataset.field_warehouse_upstreams.values() for urn in urns
+    ]
+    assert client.connection_requests == ["conn-ora"]
+
+
+def test_dataset_warehouse_reference_resolves_through_the_project_datasource(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = ConnectionModelTablesClient([model_table("orders", "fact-1", "AAA111")])
+    install_client(source, client)
+    datasources = _connected_oracle_datasources(mixed_datasources)
+    source._project_datasources = datasources
+    lineage_context = _LazyProjectLineage(source, "project-1", datasources)
+    warehouse = _connected_oracle_warehouse()
+    del warehouse["connection"]
+    dashboard = _dashboard(warehouse)
+
+    source._attach_dataset_warehouse_upstreams(
+        [{"id": "ds-1", "sqlStatement": "select amount from orders"}],
+        dashboard,
+        lineage_context.warehouse_context,
+        project_id="project-1",
+        entries={},
+    )
+
+    assert dashboard.datasets[0].warehouse_upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,ora_db.conn_schema.orders,PROD)"
+    ]
+
+
+def test_report_dataset_in_mixed_project_uses_its_own_warehouse_context(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _per_report_source(
+        {
+            "extract_lineage": True,
+            "extract_report_sql_lineage": True,
+            "extract_model_lineage": True,
+            "extract_report_definitions": False,
+        }
+    )
+    install_client(
+        source, ReportSqlModelTablesClient([model_table("orders", "fact-1", "AAA111")])
+    )
+    lineage_context = _LazyProjectLineage(
+        source, "project-1", _connected_oracle_datasources(mixed_datasources)
+    )
+    dataset = source._shared_report_dataset(
+        "project-1",
+        _SHARING_DASHBOARD,
+        _dashboard_with_fact_metric().datasets[0],
+    )
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "ds-1", "name": "Sales Cube", "type": "3"}
+    )
+
+    _read_report_as_dataset(source, report_object, lineage_context)
+
+    assert lineage_context.warehouse_context is None
+    table_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,ora_db.conn_schema.orders,PROD)"
+    )
+    assert dataset.warehouse_upstream_urns == [table_urn]
+    assert f"urn:li:schemaField:({table_urn},amount)" in [
+        urn for urns in dataset.field_warehouse_upstreams.values() for urn in urns
+    ]
+
+
+def test_failed_connection_lookup_keeps_unenriched_context_and_is_cached(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    client = ConnectionModelTablesClient(
+        [model_table("orders", "fact-1", "AAA111")], fail_connection=True
+    )
+    install_client(source, client)
+    lineage_context = _LazyProjectLineage(
+        source, "project-1", _connected_oracle_datasources(mixed_datasources, "ORA")
+    )
+    index = lineage_context.model_lineage_index
+    assert index is not None
+    dashboard = _dashboard_with_fact_metric(schema="ORA")
+
+    source._attach_dataset_warehouse_upstreams(
+        [{"id": "ds-1", "sqlStatement": "select amount from orders"}],
+        dashboard,
+        lineage_context.warehouse_context,
+        project_id="project-1",
+        entries={},
+    )
+    dataset = dashboard.datasets[0]
+    source.mapper.attach_dataset_model_lineage(dataset, index)
+
+    table_urn = "urn:li:dataset:(urn:li:dataPlatform:oracle,ora_db.ora.orders,PROD)"
+    field_urn = f"urn:li:schemaField:({table_urn},amount)"
+    assert dataset.warehouse_upstream_urns == [table_urn]
+    assert index.fact_field_urns(["fact-1"]) == [field_urn]
+    assert field_urn in [
+        urn for urns in dataset.field_warehouse_upstreams.values() for urn in urns
+    ]
+    assert client.connection_requests == ["conn-ora"]
+    assert source.report.warehouse_lineage_api_failures == 1
+    assert lineage_context.lineage_degraded
+    assert [
+        w
+        for w in source.report.warnings
+        if w.title == "Failed to Fetch Datasource Connection"
+    ]
+
+
+def _warehouse(
+    datasource_id: str,
+    name: str,
+    db_type: str,
+    database: Optional[str] = None,
+    schema: Optional[str] = None,
+    connection_id: Optional[str] = None,
+) -> Datasource:
+    database_ref: Dict[str, object] = {"type": db_type}
+    if database:
+        database_ref["name"] = database
+    if schema:
+        database_ref["schema"] = schema
+    datasource: Dict[str, object] = {
+        "id": datasource_id,
+        "name": name,
+        "database": database_ref,
+    }
+    if connection_id:
+        datasource["connection"] = {"id": connection_id, "name": connection_id}
+    return Datasource.model_validate(datasource)
+
+
+def _field_urn(table_urn: str) -> str:
+    return f"urn:li:schemaField:({table_urn},amount)"
+
+
+def test_same_platform_datasources_resolve_to_their_own_connection_database() -> None:
+    source = _source({"extract_model_lineage": True})
+    client = ConnectionModelTablesClient(
+        [
+            model_table("orders", "fact-1", "AAA111"),
+            model_table("orders", "fact-2", "BBB222"),
+        ],
+        connections={
+            "conn-a": {
+                "database": {"type": "snow_flake"},
+                "connectionString": "DATABASE=DB_ONE;SCHEMA=SC_ONE",
+            },
+            "conn-b": {
+                "database": {"type": "snow_flake"},
+                "connectionString": "DATABASE=DB_TWO;SCHEMA=SC_TWO",
+            },
+        },
+    )
+    install_client(source, client)
+    lineage_context = _LazyProjectLineage(
+        source,
+        "project-1",
+        [
+            _warehouse("AAA111", "wh_a", "snow_flake", connection_id="conn-a"),
+            _warehouse("BBB222", "wh_b", "snow_flake", connection_id="conn-b"),
+        ],
+    )
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert lineage_context.warehouse_context is None
+    assert index.fact_field_urns(["fact-1"]) == [
+        _field_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,db_one.sc_one.orders,PROD)"
+        )
+    ]
+    assert index.fact_field_urns(["fact-2"]) == [
+        _field_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,db_two.sc_two.orders,PROD)"
+        )
+    ]
+    assert source.report.model_tables_resolved_by_datasource == 2
+
+
+def test_datasources_with_one_connection_enriched_context_count_as_one_warehouse() -> (
+    None
+):
+    source = _source({"extract_model_lineage": True})
+    client = ConnectionModelTablesClient(
+        [model_table("orders", "fact-1", None)],
+        connections={
+            "conn-a": {"connectionString": "DATABASE=DB_SAME;SCHEMA=SC_SAME"},
+            "conn-b": {"connectionString": "DATABASE=DB_SAME;SCHEMA=SC_SAME"},
+        },
+    )
+    install_client(source, client)
+    lineage_context = _LazyProjectLineage(
+        source,
+        "project-1",
+        [
+            _warehouse("AAA111", "wh_a", "oracle", "DB_A", connection_id="conn-a"),
+            _warehouse("BBB222", "wh_b", "oracle", "DB_B", connection_id="conn-b"),
+        ],
+    )
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert lineage_context.warehouse_context is not None
+    assert "primaryDataSource" not in client.fields_requested[0]
+    assert index.fact_field_urns(["fact-1"]) == [
+        _field_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:oracle,db_same.sc_same.orders,PROD)"
+        )
+    ]
+
+
+def test_datasources_split_only_by_platform_instance_or_env_resolve_per_table() -> None:
+    source = _source(
+        {
+            "extract_model_lineage": True,
+            "datasource_platform_mapping": {
+                "wh_a": {"platform_instance": "inst_a"},
+                "wh_b": {"env": "DEV"},
+            },
+        }
+    )
+    install_client(
+        source,
+        ModelTablesClient(
+            [
+                model_table("orders", "fact-1", "AAA111"),
+                model_table("orders", "fact-2", "BBB222"),
+            ]
+        ),
+    )
+    lineage_context = _LazyProjectLineage(
+        source,
+        "project-1",
+        [
+            _warehouse("AAA111", "wh_a", "oracle", "DB", "SC"),
+            _warehouse("BBB222", "wh_b", "oracle", "DB", "SC"),
+        ],
+    )
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert lineage_context.warehouse_context is None
+    assert index.fact_field_urns(["fact-1"]) == [
+        _field_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:oracle,inst_a.db.sc.orders,PROD)"
+        )
+    ]
+    assert index.fact_field_urns(["fact-2"]) == [
+        _field_urn("urn:li:dataset:(urn:li:dataPlatform:oracle,db.sc.orders,DEV)")
+    ]
+
+
+def test_platform_mapping_resolves_an_unrecognized_datasource_per_table(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source(
+        {
+            "extract_model_lineage": True,
+            "datasource_platform_mapping": {"legacy_ds": {"platform": "databricks"}},
+        }
+    )
+    install_client(
+        source,
+        ModelTablesClient(
+            [
+                model_table("orders", "fact-1", "CCC333"),
+                model_table("ora", "fact-2", "AAA111"),
+            ]
+        ),
+    )
+    lineage_context = _LazyProjectLineage(
+        source,
+        "project-1",
+        [
+            mixed_datasources[0],
+            _warehouse("CCC333", "legacy_ds", "unknown_db", "CAT", "SCH"),
+        ],
+    )
+
+    index = lineage_context.model_lineage_index
+
+    assert index is not None
+    assert index.fact_field_urns(["fact-1"]) == [
+        _field_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:databricks,cat.sch.orders,PROD)"
+        )
+    ]
+    assert len(index.fact_field_urns(["fact-2"])) == 1
+    assert source.report.model_tables_without_warehouse_context == 0
+
+
+def test_unresolved_table_warning_is_raised_once_per_project(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    install_client(
+        source,
+        ModelTablesClient(
+            [model_table("a", "fact-1", None), model_table("b", "fact-2", "ZZZ999")]
+        ),
+    )
+
+    for project_id in ("project-1", "project-2"):
+        assert (
+            _LazyProjectLineage(source, project_id, mixed_datasources).model_tables
+            is not None
+        )
+
+    warnings = [
+        w
+        for w in source.report.warnings
+        if "Logical Tables Without Source Warehouse" in str(w.title)
+    ]
+    contexts = [c for w in warnings for c in w.context]
+    assert len(contexts) == 2
+    assert "project_id=project-1" in contexts[0]
+    assert "project_id=project-2" in contexts[1]
+    assert source.report.model_tables_without_warehouse_context == 4
+
+
+def test_index_and_semantic_model_reads_count_each_table_once(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    install_client(
+        source,
+        ModelTablesClient(
+            [model_table("a", "fact-1", "AAA111"), model_table("b", "fact-2", None)]
+        ),
+    )
+    lineage_context = _LazyProjectLineage(source, "project-1", mixed_datasources)
+
+    assert lineage_context.model_lineage_index is not None
+    lineage_context.model_tables_retrying_failure()
+    lineage_context.model_tables_retrying_failure()
+
+    assert source.report.model_tables_resolved_by_datasource == 1
+    assert source.report.model_tables_without_warehouse_context == 1
+
+
+def test_model_tables_are_paged_until_the_reported_total() -> None:
+    source = _source({"page_size": 2})
+    client = ModelTablesClient(
+        [model_table(f"t{i}", f"fact-{i}", None) for i in range(5)]
+    )
+    install_client(source, client)
+
+    tables = source.fetch_project_model_tables("project-1")
+
+    assert tables is not None
+    assert len(tables) == 5
+    assert client.offsets_requested == [0, 2, 4]
+
+
+def test_connection_lookup_failure_is_cached_per_project_and_warned_again_for_the_next() -> (
+    None
+):
+    source = _source({"extract_model_lineage": True})
+    client = ConnectionModelTablesClient([], fail_connection=True)
+    install_client(source, client)
+    datasource = _warehouse("AAA111", "wh", "oracle", "DB", connection_id="conn-1")
+
+    for project_id in ("project-1", "project-1", "project-2"):
+        context = source.datasource_warehouse_context(project_id, datasource)
+        assert context is not None
+        assert context.database == "DB"
+
+    assert client.connection_requests == ["conn-1", "conn-1"]
+    assert source.report.warehouse_lineage_api_failures == 2
+
+
+def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> None:
+    source = _source({"extract_model_lineage": True})
+    install_client(source, ConnectionModelTablesClient([], fail_connection=True))
+    datasource = _warehouse("AAA111", "wh", "snow_flake", connection_id="conn-1")
+
+    # Each table on the datasource looks it up again; it is counted once.
+    for _ in range(3):
+        assert source.datasource_warehouse_context("project-1", datasource) is None
+    assert source.report.datasources_skipped_without_database == 1
+
+
+class _PromptedReportClient:
+    """A report whose SQL view is refused with 406 until its prompts are
+    answered."""
+
+    def __init__(
+        self,
+        prompts: List[ReportPrompt],
+        answer_error: Optional[MicroStrategyAPIError] = None,
+        list_error: Optional[MicroStrategyAPIError] = None,
+        answered_sql_error: Optional[MicroStrategyAPIError] = None,
+    ) -> None:
+        self.prompts = prompts
+        self.answer_error = answer_error
+        self.list_error = list_error
+        self.answered_sql_error = answered_sql_error
+        self.answered: List[List[ReportPrompt]] = []
+        self.deleted: List[str] = []
+
+    def create_report_instance(self, project_id: str, report_id: str) -> str:
+        return "instance-1"
+
+    def get_report_sql_view(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> SqlView:
+        if not self.answered:
+            raise MicroStrategyAPIError("406 Not Acceptable", status_code=406)
+        if self.answered_sql_error is not None:
+            raise self.answered_sql_error
+        return SqlView.model_validate({"sqlStatement": "select a from t"})
+
+    def get_report_instance_prompts(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> List[ReportPrompt]:
+        if self.list_error is not None:
+            raise self.list_error
+        return self.prompts
+
+    def answer_report_prompts_with_defaults(
+        self,
+        project_id: str,
+        report_id: str,
+        instance_id: str,
+        prompts: List[ReportPrompt],
+    ) -> None:
+        if self.answer_error is not None:
+            raise self.answer_error
+        self.answered.append(prompts)
+
+    def delete_report_instance(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> bool:
+        self.deleted.append(instance_id)
+        return True
+
+
+_DEFAULTED_PROMPT = ReportPrompt.model_validate(
+    {
+        "key": "P1",
+        "id": "prompt-1",
+        "type": "ELEMENTS",
+        "required": True,
+        "defaultAnswer": [{"id": "h1;elem", "name": "Elem"}],
+    }
+)
+
+
+def test_prompted_report_is_skipped_without_the_flag() -> None:
+    source = _source()
+    client = _PromptedReportClient([_DEFAULTED_PROMPT])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    # Skipped by design, so the read is complete and stamped.
+    assert outcome.skipped_by_design
+    assert outcome.execution is None
+    assert client.answered == []
+    assert client.deleted == ["instance-1"]
+    assert source.report.prompted_report_sql_views == 1
+    assert source.report.prompted_reports_answered == 0
+
+
+def test_prompted_report_is_read_after_answering_its_defaults() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql == "select a from t"
+    assert client.answered == [[_DEFAULTED_PROMPT]]
+    assert client.deleted == ["instance-1"]
+    assert source.report.prompted_reports_answered == 1
+
+
+def test_prompted_report_with_a_required_prompt_without_default_is_skipped() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient(
+        [
+            ReportPrompt.model_validate(
+                {"key": "P1", "type": "VALUE", "required": True, "name": "Region"}
+            )
+        ]
+    )
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+    assert outcome.sql is None
+    assert outcome.skipped_by_design
+    assert client.answered == []
+    assert client.deleted == ["instance-1"]
+    assert source.report.prompted_reports_without_defaults == 1
+
+
+def test_optional_prompt_without_default_is_left_unanswered() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    optional = ReportPrompt.model_validate(
+        {"key": "P2", "type": "VALUE", "required": False, "name": "Store"}
+    )
+    client = _PromptedReportClient([_DEFAULTED_PROMPT, optional])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql == "select a from t"
+    assert client.answered == [[_DEFAULTED_PROMPT]]
+
+
+def _timed_out() -> MicroStrategyAPIError:
+    error = MicroStrategyAPIError("read timed out")
+    error.__cause__ = requests.Timeout()
+    return error
+
+
+@pytest.mark.parametrize(
+    "answer_error, execution",
+    [
+        (_timed_out(), ExecutionOutcome.TIMED_OUT),
+        (MicroStrategyAPIError("bad answer", status_code=400), None),
+        # A 406 on the answer itself is a failed answer, not "still prompted".
+        (MicroStrategyAPIError("not acceptable", status_code=406), None),
+    ],
+)
+def test_failed_prompt_answer_is_not_a_successful_read(
+    answer_error: MicroStrategyAPIError,
+    execution: Optional[ExecutionOutcome],
+) -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], answer_error=answer_error)
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert outcome.execution == execution
+    assert client.answered == []
+    assert client.deleted == ["instance-1"]
+    assert source.report.report_sql_view_api_failures == 1
+    assert source.report.prompted_reports_answered == 0
+    assert source.report.prompted_reports_still_prompted == 0
+
+
+@pytest.mark.parametrize(
+    "sql_error",
+    [_timed_out(), MicroStrategyAPIError("server error", status_code=500)],
+)
+def test_failed_sql_view_after_answering_counts_as_an_execution(
+    sql_error: MicroStrategyAPIError,
+) -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], answered_sql_error=sql_error)
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    # The answer ran the report, so a slow or failed SQL view afterwards must
+    # not count toward max_consecutive_execution_timeouts.
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert outcome.execution == ExecutionOutcome.SUCCEEDED
+    assert source.report.prompted_reports_answered == 1
+    assert source.report.report_sql_view_api_failures == 1
+    assert client.deleted == ["instance-1"]
+
+
+def test_report_still_prompted_after_answering_is_skipped_by_design() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient(
+        [_DEFAULTED_PROMPT],
+        answered_sql_error=MicroStrategyAPIError("still prompted", status_code=406),
+    )
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert outcome.skipped_by_design
+    assert outcome.execution == ExecutionOutcome.SUCCEEDED
+    assert source.report.prompted_reports_still_prompted == 1
+    assert source.report.prompted_reports_without_defaults == 0
+
+
+def test_report_whose_prompts_have_no_defaults_is_skipped_by_design() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    optional = ReportPrompt.model_validate(
+        {"key": "P2", "type": "VALUE", "required": False, "name": "Store"}
+    )
+    client = _PromptedReportClient([optional])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.skipped_by_design
+    assert client.answered == []
+    assert source.report.prompted_reports_without_defaults == 1
+
+
+def test_empty_prompt_listing_is_read_again() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert client.answered == []
+    assert source.report.report_sql_view_api_failures == 1
+    assert source.report.prompted_reports_without_defaults == 0
+
+
+def test_failed_prompt_listing_records_no_execution() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], list_error=_timed_out())
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert outcome.execution is None
+    assert client.deleted == ["instance-1"]
+    assert source.report.report_sql_view_api_failures == 1
+
+
+def test_answering_defaults_sends_use_default_per_prompt() -> None:
+    client = MicroStrategyClient(
+        MicroStrategyConfig.model_validate(
+            {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
+        ),
+        MicroStrategyReport(),
+    )
+    with mock.patch.object(client, "_request") as request:
+        client.answer_report_prompts_with_defaults(
+            "project-1", "report-1", "instance-1", [_DEFAULTED_PROMPT]
+        )
+    method, path = request.call_args.args[:2]
+    assert (method, path) == (
+        "PUT",
+        "/api/reports/report-1/instances/instance-1/prompts/answers",
+    )
+    assert request.call_args.kwargs["json"] == {
+        "prompts": [
+            {"useDefault": True, "key": "P1", "id": "prompt-1", "type": "ELEMENTS"}
+        ]
+    }
+
+
+def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:
+    source = _source({"extract_derived_metrics": True})
+    client = mock.MagicMock()
+    client.create_model_report_instance.return_value = None
+    client.get_model_report.side_effect = MicroStrategyAPIError(
+        "unavailable", status_code=503
+    )
+    client.get_report_definition.return_value = {
+        "definition": {
+            "availableObjects": {
+                "metrics": [
+                    {"id": "D-1", "name": "Plan", "type": "metric", "derived": True}
+                ]
+            }
+        }
+    }
+    install_client(source, client)
+
+    definitions = source._report_derived_metric_definitions("project-1", "report-1")
+
+    client.get_report_definition.assert_called_once_with("project-1", "report-1")
+    assert [definition.id for definition in definitions or []] == ["D-1"]
+    assert source._failed_transiently("project-1", ["report-1"])
+
+
+def test_semantic_model_reuses_the_change_detection_metric_search() -> None:
+    source = _source()
+    source.client = mock.MagicMock()
+    metric = MicroStrategyObject.model_validate(
+        {"id": "metric-1", "name": "Revenue", "type": "4"}
+    )
+    source.client.search_metrics.return_value = [metric]
+
+    source._project_metrics("project-1")
+    shared = source._semantic_model_metrics("project-1")
+
+    assert shared == [metric]
+    assert source.client.search_metrics.call_count == 1
+
+
+def test_semantic_model_searches_again_after_a_failed_change_detection_search() -> None:
+    source = _source()
+    source.client = mock.MagicMock()
+    metric = MicroStrategyObject.model_validate(
+        {"id": "metric-1", "name": "Revenue", "type": "4"}
+    )
+    source.client.search_metrics.side_effect = [
+        MicroStrategyAPIError("search unavailable"),
+        [metric],
+    ]
+
+    source._project_metrics("project-1")
+
+    assert source._semantic_model_metrics("project-1") == [metric]
+    # Objects read during the failed search stay unstamped.
+    assert not source._metric_dependencies_known("project-1")

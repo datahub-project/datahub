@@ -1,4 +1,6 @@
 import logging
+import threading
+import time
 from typing import Any, Dict, Iterator, List, Optional, Set
 from unittest import mock
 
@@ -7,21 +9,29 @@ import pytest
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
-from datahub.ingestion.source.microstrategy.client import MicroStrategyAPIError
+from datahub.ingestion.source.microstrategy.client import (
+    MicroStrategyAPIError,
+    MicroStrategyAuthError,
+)
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
     MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT,
 )
-from datahub.ingestion.source.microstrategy.lineage import MicroStrategyLineageExtractor
+from datahub.ingestion.source.microstrategy.lineage import (
+    MicroStrategyLineageExtractor,
+    WarehouseLineageContext,
+)
 from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
     MicroStrategySemanticModelMapper,
 )
 from datahub.ingestion.source.microstrategy.models import MicroStrategyObject
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.spill_cache import SpillConnection
 from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     ContainerClass,
     DataPlatformInstanceClass,
+    DerivedMetricInputClass,
     ERModelRelationshipCardinalityClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -31,6 +41,7 @@ from datahub.metadata.schema_classes import (
     SemanticFieldTypeClass,
     SemanticModelInfoClass,
     SemanticModelPropertiesClass,
+    UpstreamLineageClass,
 )
 from datahub.metadata.urns import SchemaFieldUrn
 
@@ -65,7 +76,9 @@ class FakeSemanticModelClient:
             raise MicroStrategyAPIError("metric search unavailable")
         return iter(self._metrics)
 
-    def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, Any]:
+    def get_metric_model(
+        self, project_id: str, metric_id: str, stop: object = None
+    ) -> Dict[str, Any]:
         self.metric_model_calls.append(metric_id)
         if self._metric_models_fail:
             raise MicroStrategyAPIError("metric model unavailable")
@@ -106,7 +119,7 @@ def _mapper(
         config=config,
         report=report,
         client=client,  # type: ignore[arg-type]
-        lineage=MicroStrategyLineageExtractor(config, report),
+        lineage=MicroStrategyLineageExtractor(config, report, SpillConnection()),
     )
 
 
@@ -194,7 +207,7 @@ def test_table_becomes_semantic_model_dataset_with_dimension_and_measure_fields(
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=_project_container_key(),
             )
         )
@@ -255,7 +268,7 @@ def test_semantic_model_gets_browse_path_under_project_and_no_container_aspect()
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=project_key,
             )
         )
@@ -294,7 +307,7 @@ def test_semantic_model_browse_path_leads_with_platform_instance_when_configured
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=project_key,
             )
         )
@@ -329,7 +342,7 @@ def test_table_with_no_usable_fields_is_skipped_with_warning() -> None:
             project_id="project-1",
             project_name="Project One",
             model_tables=model_tables,
-            warehouse_context=None,
+            table_context_resolver=lambda _: None,
             project_container_key=_project_container_key(),
         )
     )
@@ -370,7 +383,7 @@ def test_role_playing_logical_tables_get_distinct_dataset_identities() -> None:
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=_project_container_key(),
             )
         )
@@ -434,7 +447,7 @@ def test_relationship_emitted_for_attribute_shared_across_two_tables() -> None:
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=_project_container_key(),
             )
         )
@@ -469,7 +482,7 @@ def test_attribute_on_single_table_never_triggers_relationship_fetch() -> None:
             project_id="project-1",
             project_name="Project One",
             model_tables=model_tables,
-            warehouse_context=None,
+            table_context_resolver=lambda _: None,
             project_container_key=_project_container_key(),
         )
     )
@@ -490,7 +503,7 @@ def test_relationship_fetch_failure_warns_and_is_skipped() -> None:
             project_id="project-1",
             project_name="Project One",
             model_tables=model_tables,
-            warehouse_context=None,
+            table_context_resolver=lambda _: None,
             project_container_key=_project_container_key(),
         )
     )
@@ -533,7 +546,7 @@ def test_unrecognized_relationship_type_warns_but_still_emits_relationship() -> 
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=_project_container_key(),
             )
         )
@@ -574,7 +587,7 @@ def test_base_metric_gets_upstream_datasets_and_no_derived_from() -> None:
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=_project_container_key(),
             )
         )
@@ -625,7 +638,7 @@ def test_derived_metric_gets_derived_from_referenced_metric() -> None:
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=_project_container_key(),
             )
         )
@@ -689,7 +702,7 @@ def test_consolidated_metric_resolves_upstream_through_consolidation_attributes(
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=_project_container_key(),
             )
         )
@@ -717,7 +730,7 @@ def _emit_metrics(mapper: MicroStrategySemanticModelMapper) -> List[MetadataWork
             model_tables=[
                 _table("SALES", attributes=[], facts=[_fact("FACT1", "Revenue")])
             ],
-            warehouse_context=None,
+            table_context_resolver=lambda _: None,
             project_container_key=_project_container_key(),
         )
     )
@@ -841,7 +854,8 @@ def test_consecutive_metric_model_failures_stop_the_loop_and_fail_the_run() -> N
         ],
         metric_models_fail=True,
     )
-    mapper = _mapper(client)
+    # Serial, so the call count is exact; parallel workers read a few models ahead.
+    mapper = _mapper(client, max_workers=1)
 
     _emit_metrics(mapper)
 
@@ -851,12 +865,41 @@ def test_consecutive_metric_model_failures_stop_the_loop_and_fail_the_run() -> N
     ]
 
 
+def test_lost_auth_wakes_a_metric_read_waiting_to_retry() -> None:
+    waiting = threading.Event()
+
+    class LostAuthClient(FakeSemanticModelClient):
+        def get_metric_model(
+            self, project_id: str, metric_id: str, stop: object = None
+        ) -> Dict[str, Any]:
+            if metric_id == "M0":
+                waiting.wait(5)
+                raise MicroStrategyAuthError("re-login failed")
+            assert isinstance(stop, threading.Event)
+            waiting.set()
+            # Stands in for the client's wait before a retry.
+            stop.wait(30)
+            return {}
+
+    client = LostAuthClient(
+        metrics=[_metric_object("M0", "Metric 0"), _metric_object("M1", "Metric 1")]
+    )
+    started = time.monotonic()
+
+    with pytest.raises(MicroStrategyAuthError):
+        _emit_metrics(_mapper(client, max_workers=2))
+
+    assert time.monotonic() - started < 10
+
+
 class _FlakyMetricClient(FakeSemanticModelClient):
     def __init__(self, *, failing_ids: Set[str], **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._failing_ids = failing_ids
 
-    def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, Any]:
+    def get_metric_model(
+        self, project_id: str, metric_id: str, stop: object = None
+    ) -> Dict[str, Any]:
         if metric_id in self._failing_ids:
             self.metric_model_calls.append(metric_id)
             raise MicroStrategyAPIError("metric model unavailable")
@@ -877,6 +920,39 @@ def test_a_successful_metric_model_resets_the_consecutive_failure_count() -> Non
 
     assert len(client.metric_model_calls) == len(ids)
     assert not mapper.report.failures
+
+
+@pytest.mark.parametrize("max_workers", [1, 4])
+def test_cached_models_between_live_failures_do_not_reset_the_failure_count(
+    max_workers: int,
+) -> None:
+    limit = MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT
+    ids = [f"M{index}" for index in range(4 * limit)]
+    cached_ids = {metric_id for index, metric_id in enumerate(ids) if index % 2}
+    client = FakeSemanticModelClient(
+        metrics=[_metric_object(metric_id, metric_id) for metric_id in ids],
+        metric_models_fail=True,
+    )
+    config = _config(max_workers=max_workers)
+    report = MicroStrategyReport()
+    mapper = MicroStrategySemanticModelMapper(
+        config=config,
+        report=report,
+        client=client,  # type: ignore[arg-type]
+        lineage=MicroStrategyLineageExtractor(config, report, SpillConnection()),
+        cached_metric_model=lambda _project, metric_id: (
+            {} if metric_id in cached_ids else None
+        ),
+        graph=_graph_with_exists(True),
+    )
+
+    _emit_metrics(mapper)
+
+    # Parallel workers read a few models past the point the breaker trips.
+    assert limit <= len(client.metric_model_calls) <= limit + max_workers
+    assert [failure.title for failure in report.failures] == [
+        "MicroStrategy Metric Models Unavailable"
+    ]
 
 
 @pytest.mark.parametrize("exists", [True, False])
@@ -917,7 +993,7 @@ def test_metric_search_failure_preserves_model_and_dataset_entities() -> None:
                 project_id="project-1",
                 project_name="Project One",
                 model_tables=model_tables,
-                warehouse_context=None,
+                table_context_resolver=lambda _: None,
                 project_container_key=_project_container_key(),
             )
         )
@@ -944,14 +1020,18 @@ def test_metrics_are_emitted_as_they_are_fetched(
     fetched: List[str] = []
 
     class RecordingClient(FakeSemanticModelClient):
-        def get_metric_model(self, project_id: str, metric_id: str) -> Dict[str, Any]:
+        def get_metric_model(
+            self, project_id: str, metric_id: str, stop: object = None
+        ) -> Dict[str, Any]:
             fetched.append(metric_id)
             return {"expression": {"text": f"Sum({metric_id})", "tokens": []}}
 
     client = RecordingClient(
         metrics=[_metric_object("METRIC1", "One"), _metric_object("METRIC2", "Two")]
     )
-    mapper = _mapper(client)
+    # One worker, so the fetch order and the count before the first emission
+    # are deterministic.
+    mapper = _mapper(client, max_workers=1)
     model_tables = [_table("SALES", attributes=[], facts=[_fact("FACT1", "Revenue")])]
 
     fetched_at_first_metric: Optional[int] = None
@@ -967,7 +1047,7 @@ def test_metrics_are_emitted_as_they_are_fetched(
             project_id="project-1",
             project_name="Project One",
             model_tables=model_tables,
-            warehouse_context=None,
+            table_context_resolver=lambda _: None,
             project_container_key=_project_container_key(),
         ):
             if fetched_at_first_metric is None and wu.get_urn().startswith(
@@ -979,3 +1059,449 @@ def test_metrics_are_emitted_as_they_are_fetched(
     assert fetched == ["METRIC1", "METRIC2"]
     assert mapper.report.semantic_model_metrics_emitted == 2
     assert "Semantic model metrics: 1/2 read, 0 failed" in caplog.text
+
+
+def test_table_context_resolver_sets_each_dataset_upstream_from_its_own_warehouse() -> (
+    None
+):
+    mapper = _mapper(FakeSemanticModelClient())
+    contexts = {
+        "ORA_SALES": WarehouseLineageContext(
+            platform="oracle", env="PROD", database="ora_db", schema="ora"
+        ),
+        "SNOW_SALES": WarehouseLineageContext(
+            platform="snowflake", env="PROD", database="snow_db", schema="snow"
+        ),
+    }
+
+    def resolver(table: Dict[str, Any]) -> Optional[WarehouseLineageContext]:
+        return contexts.get(table["physicalTable"]["tableName"])
+
+    model_tables = [
+        _table("ORA_SALES", [_attribute("ATTR1", "Region")], []),
+        _table("SNOW_SALES", [_attribute("ATTR2", "Country")], []),
+        _table("UNLINKED_SALES", [_attribute("ATTR3", "City")], []),
+    ]
+
+    aspects = _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=model_tables,
+                project_container_key=_project_container_key(),
+                table_context_resolver=resolver,
+            )
+        )
+    )
+
+    def upstreams(table_name: str) -> List[str]:
+        dataset_urn = (
+            f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,"
+            f"project-1.{table_name},PROD)"
+        )
+        lineage = aspects[dataset_urn].get("UpstreamLineageClass")
+        assert lineage is None or isinstance(lineage, UpstreamLineageClass)
+        return [u.dataset for u in lineage.upstreams] if lineage else []
+
+    assert upstreams("ORA_SALES") == [
+        "urn:li:dataset:(urn:li:dataPlatform:oracle,ora_db.ora.ora_sales,PROD)"
+    ]
+    assert upstreams("SNOW_SALES") == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,snow_db.snow.snow_sales,PROD)"
+    ]
+    assert upstreams("UNLINKED_SALES") == []
+
+
+@pytest.mark.parametrize(
+    "database, expected_upstreams",
+    [
+        (
+            "sales_db",
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+                "sales_db.public.orders,PROD)"
+            ],
+        ),
+        (None, []),
+    ],
+)
+def test_warehouse_upstream_only_when_the_table_name_resolves_to_a_database(
+    database: Optional[str], expected_upstreams: List[str]
+) -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    context = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database=database, schema="public"
+    )
+
+    aspects = _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[_table("ORDERS", [_attribute("ATTR1", "Region")], [])],
+                project_container_key=_project_container_key(),
+                table_context_resolver=lambda table: context,
+            )
+        )
+    )
+
+    dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.ORDERS,PROD)"
+    )
+    lineage = aspects[dataset_urn].get("UpstreamLineageClass")
+    assert lineage is None or isinstance(lineage, UpstreamLineageClass)
+    assert ([u.dataset for u in lineage.upstreams] if lineage else []) == (
+        expected_upstreams
+    )
+
+
+_ORDERS_JOIN_CUSTOMERS = (
+    "select o.region, c.name from sales.orders o join customers c "
+    "on o.customer_id = c.id"
+)
+
+
+@pytest.mark.parametrize(
+    "sql, context, expected_upstreams, unqualified",
+    [
+        (
+            _ORDERS_JOIN_CUSTOMERS,
+            WarehouseLineageContext(
+                platform="snowflake", env="PROD", database="sales_db", schema="public"
+            ),
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+                "sales_db.public.customers,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+                "sales_db.sales.orders,PROD)",
+            ],
+            0,
+        ),
+        (
+            _ORDERS_JOIN_CUSTOMERS,
+            WarehouseLineageContext(
+                platform="snowflake", env="PROD", database="sales_db"
+            ),
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+                "sales_db.sales.orders,PROD)"
+            ],
+            1,
+        ),
+        (
+            _ORDERS_JOIN_CUSTOMERS,
+            WarehouseLineageContext(
+                platform="snowflake",
+                env="PROD",
+                database="sales_db",
+                platform_instance="prod_account",
+            ),
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+                "prod_account.sales_db.sales.orders,PROD)"
+            ],
+            1,
+        ),
+        (
+            _ORDERS_JOIN_CUSTOMERS,
+            WarehouseLineageContext(
+                platform="snowflake",
+                env="PROD",
+                database="sales_db",
+                platform_instance="Prod_Account",
+            ),
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+                "prod_account.sales_db.sales.orders,PROD)"
+            ],
+            1,
+        ),
+        (
+            _ORDERS_JOIN_CUSTOMERS,
+            WarehouseLineageContext(platform="oracle", env="PROD"),
+            ["urn:li:dataset:(urn:li:dataPlatform:oracle,sales.orders,PROD)"],
+            1,
+        ),
+        (
+            "select 'Open' as status from dual",
+            WarehouseLineageContext(platform="oracle", env="PROD", schema="sales"),
+            [],
+            0,
+        ),
+        (
+            None,
+            WarehouseLineageContext(
+                platform="snowflake", env="PROD", database="sales_db", schema="public"
+            ),
+            [],
+            0,
+        ),
+    ],
+)
+def test_logical_view_upstreams_come_from_its_sql_not_its_name(
+    sql: Optional[str],
+    context: WarehouseLineageContext,
+    expected_upstreams: List[str],
+    unqualified: int,
+) -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    view = _table("Regional Orders", [_attribute("ATTR1", "Region")], [])
+    view["physicalTable"] = {
+        "type": "sql",
+        "sqlStatement": sql,
+        "information": {"objectId": "TBL-VIEW", "name": "Regional Orders"},
+    }
+
+    aspects = _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[view],
+                project_container_key=_project_container_key(),
+                table_context_resolver=lambda table: context,
+            )
+        )
+    )
+
+    dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:microstrategy,"
+        "project-1.Regional Orders,PROD)"
+    )
+    lineage = aspects[dataset_urn].get("UpstreamLineageClass")
+    assert lineage is None or isinstance(lineage, UpstreamLineageClass)
+    assert (sorted(u.dataset for u in lineage.upstreams) if lineage else []) == (
+        expected_upstreams
+    )
+    assert mapper.report.sql_upstreams_skipped_unqualified == unqualified
+
+
+def test_table_without_a_schema_gets_no_bare_warehouse_upstream() -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    context = WarehouseLineageContext(
+        platform="mssql", env="PROD", database="sales_db", schema=None
+    )
+
+    aspects = _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[_table("ORDERS", [_attribute("ATTR1", "Region")], [])],
+                project_container_key=_project_container_key(),
+                table_context_resolver=lambda table: context,
+            )
+        )
+    )
+
+    dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.ORDERS,PROD)"
+    )
+    assert aspects[dataset_urn].get("UpstreamLineageClass") is None
+    assert mapper.report.semantic_model_tables_without_warehouse_name == 1
+
+
+def _emit_scoped(
+    mapper: MicroStrategySemanticModelMapper,
+    referenced_object_ids: Optional[Set[str]],
+) -> Dict[str, Dict[str, object]]:
+    return _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[
+                    _table("SALES", attributes=[], facts=[_fact("FACT1", "Revenue")])
+                ],
+                table_context_resolver=lambda _: None,
+                project_container_key=_project_container_key(),
+                referenced_object_ids=referenced_object_ids,
+            )
+        )
+    )
+
+
+def _metric_ids(aspects: Dict[str, Dict[str, object]]) -> Set[str]:
+    prefix = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,"
+    return {urn[len(prefix) : -1] for urn in aspects if urn.startswith(prefix)}
+
+
+def _built_from(metric_id: str) -> Dict[str, Any]:
+    return {"expression": {"tokens": [{"objectId": metric_id, "subType": "metric"}]}}
+
+
+def test_referenced_scope_emits_used_metrics_and_what_they_are_built_from() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[
+            _metric_object("UNUSED1", "Unused"),
+            _metric_object("USED1", "Used"),
+            _metric_object("BASE1", "Base"),
+            _metric_object("BASE2", "Base of base"),
+        ],
+        metric_models={
+            "USED1": _built_from("BASE1"),
+            "BASE1": _built_from("BASE2"),
+            "BASE2": {
+                "expression": {"tokens": [{"objectId": "FACT1", "subType": "fact"}]}
+            },
+        },
+    )
+    mapper = _mapper(client, max_workers=2)
+
+    aspects = _emit_scoped(mapper, {"USED1", "ATTRIBUTE1"})
+
+    assert client.metric_model_calls == ["USED1", "BASE1", "BASE2"]
+    assert _metric_ids(aspects) == {"USED1", "BASE1", "BASE2"}
+    assert mapper.report.semantic_model_metrics_emitted == 3
+    assert mapper.report.semantic_model_metrics_out_of_scope == 1
+
+
+def test_without_a_reference_scope_every_catalog_metric_is_emitted() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[_metric_object("UNUSED1", "Unused"), _metric_object("USED1", "Used")]
+    )
+    mapper = _mapper(client)
+
+    aspects = _emit_scoped(mapper, None)
+
+    assert _metric_ids(aspects) == {"UNUSED1", "USED1"}
+    assert mapper.report.semantic_model_metrics_out_of_scope == 0
+
+
+_BASE1_URN = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,BASE1)"
+_COLUMN_URN = (
+    "urn:li:schemaField:(urn:li:dataset:"
+    "(urn:li:dataPlatform:snowflake,my_db.my_schema.events,PROD),col_a)"
+)
+
+
+@pytest.mark.parametrize(
+    ("previous", "emitted", "failures"),
+    [
+        pytest.param(
+            MetricRelationshipsClass(
+                derivedFrom=[
+                    DerivedMetricInputClass(destinationUrn=_BASE1_URN),
+                    DerivedMetricInputClass(destinationUrn=_COLUMN_URN),
+                ]
+            ),
+            {"USED1", "BASE1"},
+            [],
+            id="kept",
+        ),
+        pytest.param(
+            RuntimeError("graph down"),
+            {"USED1"},
+            ["Failed to check MicroStrategy metrics in DataHub"],
+            id="lookup-fails",
+        ),
+    ],
+)
+def test_referenced_scope_keeps_what_an_unreadable_kept_metric_was_built_from(
+    previous: object, emitted: Set[str], failures: List[str]
+) -> None:
+    client = _FlakyMetricClient(
+        failing_ids={"USED1"},
+        metrics=[_metric_object("USED1", "Used"), _metric_object("BASE1", "Base")],
+    )
+    mapper = _mapper(client)
+    graph = _graph_with_exists(True)
+    if isinstance(previous, Exception):
+        graph.get_aspect.side_effect = previous
+    else:
+        graph.get_aspect.return_value = previous
+    mapper.graph = graph
+
+    aspects = _emit_scoped(mapper, {"USED1"})
+
+    assert _metric_ids(aspects) == emitted
+    assert list(aspects[_BROKEN_METRIC_URN.replace("BROKEN", "USED1")]) == [
+        "StatusClass"
+    ]
+    assert [failure.title for failure in mapper.report.failures] == failures
+
+
+def test_referenced_scope_reads_a_shared_base_once_whatever_its_id_case() -> None:
+    client = FakeSemanticModelClient(
+        metrics=[
+            _metric_object("used1", "Used"),
+            _metric_object("LEFT1", "Left"),
+            _metric_object("RIGHT1", "Right"),
+            _metric_object("BASE1", "Base"),
+        ],
+        metric_models={
+            "used1": {
+                "expression": {
+                    "tokens": [
+                        {"objectId": "left1", "subType": "metric"},
+                        {"objectId": "right1", "subType": "metric"},
+                    ]
+                }
+            },
+            "LEFT1": _built_from("base1"),
+            "RIGHT1": _built_from("BASE1"),
+        },
+    )
+    mapper = _mapper(client, max_workers=1)
+
+    _emit_scoped(mapper, {"USED1"})
+
+    assert client.metric_model_calls == ["used1", "LEFT1", "RIGHT1", "BASE1"]
+
+
+def test_metric_failures_trip_the_breaker_across_waves() -> None:
+    limit = MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT
+    failing = [f"F{index}" for index in range(limit - 1)]
+    bases = [f"B{index}" for index in range(3)]
+    client = _FlakyMetricClient(
+        failing_ids={*failing, *bases},
+        metrics=[
+            _metric_object(metric_id, metric_id)
+            for metric_id in ["USED1", *failing, *bases]
+        ],
+        metric_models={
+            "USED1": {
+                "expression": {
+                    "tokens": [
+                        {"objectId": base, "subType": "metric"} for base in bases
+                    ]
+                }
+            }
+        },
+    )
+    mapper = _mapper(client, max_workers=1)
+
+    _emit_scoped(mapper, {"USED1", *failing})
+
+    assert client.metric_model_calls == ["USED1", *failing, "B0"]
+    assert "MicroStrategy Metric Models Unavailable" in {
+        failure.title for failure in mapper.report.failures
+    }
+
+
+@pytest.mark.parametrize("sql", [None, "", "   \n"])
+def test_logical_view_without_sql_counts_as_without_warehouse_name(
+    sql: Optional[str],
+) -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    view = _table("Regional Orders", [_attribute("ATTR1", "Region")], [])
+    view["physicalTable"] = {
+        "type": "sql",
+        "sqlStatement": sql,
+        "information": {"objectId": "TBL-VIEW", "name": "Regional Orders"},
+    }
+
+    list(
+        mapper.emit(
+            project_id="project-1",
+            project_name="Project One",
+            model_tables=[view],
+            project_container_key=_project_container_key(),
+            table_context_resolver=lambda table: WarehouseLineageContext(
+                platform="snowflake", env="PROD", database="sales_db", schema="public"
+            ),
+        )
+    )
+
+    assert mapper.report.semantic_model_tables_without_warehouse_name == 1
