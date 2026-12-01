@@ -1093,18 +1093,26 @@ def test_per_report_scope_keeps_metrics_only_a_later_dashboard_uses(
 
 
 @pytest.mark.parametrize(
-    ("previous_ids", "kept_ids", "scope", "fails"),
+    ("previous_ids", "references_unknown", "kept_ids", "scope", "fails"),
     [
         pytest.param(
-            ["METRIC-1"], ["METRIC-2", "METRIC-1"], {"METRIC-1"}, False, id="tracked"
+            ["METRIC-1"],
+            False,
+            ["METRIC-2", "METRIC-1"],
+            {"METRIC-1"},
+            False,
+            id="tracked",
         ),
-        # Written before the scope was referenced: unknown, so nothing may be soft-deleted.
-        pytest.param(None, None, set(), True, id="untracked"),
+        # Only lineage was missed: this read's own list replaces the untracked one.
+        pytest.param(None, False, ["METRIC-2"], set(), False, id="untracked"),
+        # Neither read knows the references, so nothing may be soft-deleted.
+        pytest.param(None, True, None, set(), True, id="untracked-and-unknown"),
     ],
 )
 def test_partial_read_keeps_the_metric_references_of_its_last_read(
     mock_datahub_graph: MagicMock,  # noqa: F811
     previous_ids: Optional[List[str]],
+    references_unknown: bool,
     kept_ids: Optional[List[str]],
     scope: Set[str],
     fails: bool,
@@ -1112,7 +1120,9 @@ def test_partial_read_keeps_the_metric_references_of_its_last_read(
     source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
     source._referenced_object_ids = set()
     source._metric_references_unknown = False
-    draft = CheckpointDraft(referenced_object_ids=["METRIC-2"])
+    draft = CheckpointDraft(
+        referenced_object_ids=["METRIC-2"], references_unknown=references_unknown
+    )
 
     source._keep_previous_urns(
         draft, ObjectCheckpoint(referenced_object_ids=previous_ids)
@@ -1121,6 +1131,36 @@ def test_partial_read_keeps_the_metric_references_of_its_last_read(
     assert draft.referenced_object_ids == kept_ids
     assert source._referenced_object_ids == scope
     assert source._metric_references_unknown == fails
+
+
+def test_lineage_incomplete_object_stops_keeping_all_metrics_after_one_run(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    source = _first_run(mock_datahub_graph, **_SCOPED_METRICS).source
+    recorded: List[CheckpointDraft] = []
+
+    def read(previous: ObjectCheckpoint) -> None:
+        source._referenced_object_ids = set()
+        source._metric_references_unknown = False
+        source._finish_read(
+            CheckpointDraft(
+                outcome=MicroStrategyReadOutcome.INCOMPLETE,
+                referenced_object_ids=["METRIC-2"],
+            ),
+            previous,
+            lambda _previous: None,
+            recorded.append,
+        )
+
+    # The last record predates reference tracking.
+    read(ObjectCheckpoint(referenced_object_ids=None))
+    assert not source._metric_references_unknown
+    assert recorded[-1].referenced_object_ids == ["METRIC-2"]
+
+    # The next run, still missing lineage, trusts the list the first one recorded.
+    read(recorded[-1].to_object_checkpoint())
+    assert not source._metric_references_unknown
+    assert source._referenced_object_ids == {"METRIC-2"}
 
 
 @pytest.mark.parametrize(
