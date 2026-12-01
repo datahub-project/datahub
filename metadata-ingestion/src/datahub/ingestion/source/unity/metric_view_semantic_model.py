@@ -176,6 +176,20 @@ class UnityMetricViewSemanticModelMapper:
         # what lineage pointing at it should point at instead.
         self._redirects: Dict[str, _ViewRedirect] = {}
 
+    def register_logical_datasets(
+        self, view_ref: TableReference, spec: MetricViewSpec
+    ) -> None:
+        """Point lineage to this view at its logical datasets, before it is mapped.
+
+        Field-level redirects are only known once the view is mapped, so until
+        then column lineage from the view is dropped rather than misplaced.
+        """
+        aliases = [SOURCE_ALIAS] + [join.name for join in spec.joins]
+        self._redirects[self._dataset_urn(view_ref)] = _ViewRedirect(
+            dataset_urns=[self._logical_dataset_urn(view_ref, a) for a in aliases],
+            field_urns={},
+        )
+
     def logical_dataset_urns(self, view_ref: TableReference) -> Optional[List[str]]:
         redirect = self._redirects.get(self._dataset_urn(view_ref))
         return redirect.dataset_urns if redirect else None
@@ -371,8 +385,9 @@ class UnityMetricViewSemanticModelMapper:
     def view_urn_matcher(self, view_ref: TableReference) -> Callable[[str], bool]:
         """True for the URNs this mapper emits for one metric view.
 
-        Covers its semanticModel, its metrics and its logical datasets, but not
-        the view's own dataset, which belongs to the `Metric View` path.
+        Covers its semanticModel, its metrics, its logical datasets and their
+        fields, but not the view's own dataset, which belongs to the `Metric
+        View` path.
         """
         model_path = self._model_path(view_ref)
         model_urn = str(
@@ -384,6 +399,14 @@ class UnityMetricViewSemanticModelMapper:
         probe = DatasetUrn.from_string(self._logical_dataset_urn(view_ref, "_"))
         dataset_prefix = probe.name.rsplit(".", 1)[0]
 
+        def is_logical_dataset(urn: str) -> bool:
+            dataset = DatasetUrn.from_string(urn)
+            return (
+                dataset.platform == probe.platform
+                and dataset.env == probe.env
+                and dataset.name.rsplit(".", 1)[0] == dataset_prefix
+            )
+
         def matches(urn: str) -> bool:
             entity_type = guess_entity_type(urn)
             try:
@@ -392,12 +415,11 @@ class UnityMetricViewSemanticModelMapper:
                 if entity_type == MetricUrn.ENTITY_TYPE:
                     return MetricUrn.from_string(urn).path == metric_path
                 if entity_type == DatasetUrn.ENTITY_TYPE:
-                    dataset = DatasetUrn.from_string(urn)
-                    return (
-                        dataset.platform == probe.platform
-                        and dataset.env == probe.env
-                        and dataset.name.rsplit(".", 1)[0] == dataset_prefix
-                    )
+                    return is_logical_dataset(urn)
+                # Fields carry the semantic annotations and AI context, and are
+                # checkpointed like any other entity.
+                if entity_type == SchemaFieldUrn.ENTITY_TYPE:
+                    return is_logical_dataset(SchemaFieldUrn.from_string(urn).parent)
             except InvalidUrnError:
                 return False
             return False

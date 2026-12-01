@@ -1,5 +1,5 @@
 import json
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import ContextManager, Dict, Iterable, List, Optional, Tuple
 from unittest.mock import Mock, patch
 
 import pytest
@@ -767,6 +767,34 @@ def _entity_urns(workunits: List[MetadataWorkUnit]) -> List[str]:
     ]
 
 
+class _MappingFailure(Exception):
+    pass
+
+
+def _fail_mapping_for(view: str) -> ContextManager[object]:
+    """Patch the mapper so that mapping `view` raises part-way through."""
+    original = UnityMetricViewSemanticModelMapper._metrics
+
+    def fail_for_view(
+        self: UnityMetricViewSemanticModelMapper, *args: object, **kwargs: object
+    ) -> object:
+        table = kwargs["table"]
+        assert isinstance(table, Table)
+        if table.ref.table == view:
+            raise _MappingFailure("mapping failed")
+        return original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    return patch.object(UnityMetricViewSemanticModelMapper, "_metrics", fail_for_view)
+
+
+def _mapped_view_urns(view_table: Table, schema: Schema) -> List[str]:
+    """Every entity URN a successful run emits for the view, so checkpoints it."""
+    for instance in _source(emit_semantic_model_entities=True):
+        instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[view_table]))
+        return sorted(set(_entity_urns(list(instance.process_tables(schema)))))
+    raise AssertionError("no source")
+
+
 def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None:
     from databricks.sdk.service.catalog import TableType
 
@@ -774,16 +802,10 @@ def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None
     healthy, _ = _table(
         "revenue_extra", TableType.METRIC_VIEW, STAR_SCHEMA, ("order_date",)
     )
-    proxy = Mock()
-    proxy.tables.return_value = [failing, healthy]
-    source.unity_catalog_api_proxy = proxy
+    failing_urns = _mapped_view_urns(failing, schema)
+    assert failing_urns
+    source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[failing, healthy]))
 
-    failing_urns = [
-        "urn:li:semanticModel:(urn:li:dataPlatform:databricks,c.s,revenue)",
-        _metric("revenue"),
-        _dataset("source"),
-        _dataset("customer"),
-    ]
     unrelated_urns = [
         # The view's own dataset belongs to the `Metric View` path, and a view
         # whose name only starts with this one's is a different view.
@@ -794,21 +816,8 @@ def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None
     current = Mock(state=GenericCheckpointState())
     last = Mock(state=GenericCheckpointState(urns=failing_urns + unrelated_urns))
 
-    original = UnityMetricViewSemanticModelMapper._metrics
-
-    def fail_for_first_view(
-        self: UnityMetricViewSemanticModelMapper, *args: object, **kwargs: object
-    ) -> object:
-        table = kwargs["table"]
-        assert isinstance(table, Table)
-        if table.ref.table == "revenue":
-            raise ValueError("boom")
-        return original(self, *args, **kwargs)  # type: ignore[arg-type]
-
     with (
-        patch.object(
-            UnityMetricViewSemanticModelMapper, "_metrics", fail_for_first_view
-        ),
+        _fail_mapping_for("revenue"),
         patch.object(
             source.state_provider, "get_current_checkpoint", return_value=current
         ),
@@ -829,8 +838,127 @@ def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None
         if w.title == "Metric view could not be mapped to a semantic model"
     ]
     assert len(failures) == 1
-    assert any("boom" in context for context in failures[0].context)
-    assert sorted(current.state.urns) == sorted(failing_urns)
+    assert any(_MappingFailure.__name__ in context for context in failures[0].context)
+    assert sorted(current.state.urns) == failing_urns
+
+
+def test_failed_view_is_not_counted_as_processed(source: UnityCatalogSource) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    failing, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+    healthy, _ = _table(
+        "revenue_extra", TableType.METRIC_VIEW, STAR_SCHEMA, ("order_date",)
+    )
+    source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[failing, healthy]))
+
+    with _fail_mapping_for("revenue"):
+        list(source.process_tables(schema))
+
+    for entity_report in (source.report.tables, source.report.metric_views):
+        assert failing.id not in entity_report.processed_entities
+        assert failing.id in entity_report.dropped_entities
+        assert healthy.id in entity_report.processed_entities
+
+
+def test_failed_view_keeps_notebook_upstreams_on_logical_datasets() -> None:
+    def notebook_upstreams(fail: bool) -> List[str]:
+        for instance in _source(
+            emit_semantic_model_entities=True, include_notebooks=True
+        ):
+            notebook = Notebook(
+                id=7, path="/a/nb", language=None, created_at=None, modified_at=None
+            )
+            instance.notebooks[str(notebook.id)] = notebook
+            table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+            table.downstream_notebooks = {
+                notebook.id: NotebookReference(id=notebook.id, last_updated=None)
+            }
+            instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
+            if fail:
+                with _fail_mapping_for("revenue"):
+                    list(instance.process_tables(schema))
+            else:
+                list(instance.process_tables(schema))
+            wu = instance._gen_notebook_lineage(instance.notebooks[str(notebook.id)])
+            assert wu is not None
+            assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+            lineage = wu.metadata.aspect
+            assert isinstance(lineage, UpstreamLineageClass)
+            return sorted(u.dataset for u in lineage.upstreams)
+        raise AssertionError("no source")
+
+    succeeded = notebook_upstreams(fail=False)
+    assert succeeded == sorted(
+        [_dataset("source"), _dataset("customer"), _dataset("nation")]
+    )
+    assert notebook_upstreams(fail=True) == succeeded
+
+
+def test_failed_view_without_stale_removal_does_not_read_checkpoints(
+    source: UnityCatalogSource,
+) -> None:
+    table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+    source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
+
+    with (
+        _fail_mapping_for("revenue"),
+        patch.object(
+            source.state_provider, "get_current_checkpoint", return_value=None
+        ),
+        patch.object(source.state_provider, "get_last_checkpoint") as last,
+    ):
+        assert not list(source.process_tables(schema))
+
+    last.assert_not_called()
+    assert source.report.num_metric_views_semantic_model_failed == 1
+
+
+def test_failed_view_on_a_first_run_carries_nothing_forward(
+    source: UnityCatalogSource,
+) -> None:
+    table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+    source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
+    current = Mock(state=GenericCheckpointState())
+
+    with (
+        _fail_mapping_for("revenue"),
+        patch.object(
+            source.state_provider, "get_current_checkpoint", return_value=current
+        ),
+        patch.object(source.state_provider, "get_last_checkpoint", return_value=None),
+    ):
+        assert not list(source.process_tables(schema))
+
+    assert current.state.urns == []
+    assert source.report.num_metric_views_semantic_model_failed == 1
+
+
+def test_view_urn_matcher_respects_platform_instance_and_env() -> None:
+    table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+    for instance in _source(
+        emit_semantic_model_entities=True, platform_instance="inst", env="DEV"
+    ):
+        instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
+        emitted = set(_entity_urns(list(instance.process_tables(schema))))
+        for prefix in ("urn:li:dataset:", "urn:li:metric:", "urn:li:schemaField:"):
+            assert any(urn.startswith(prefix) for urn in emitted)
+        mapper = instance._metric_view_semantic_model_mapper
+        assert mapper is not None
+        matches = mapper.view_urn_matcher(table.ref)
+        assert all(matches(urn) for urn in emitted)
+        assert not matches(
+            "urn:li:dataset:(urn:li:dataPlatform:databricks,inst.c.s.revenue.source,PROD)"
+        )
+        assert not matches(
+            "urn:li:dataset:(urn:li:dataPlatform:databricks,c.s.revenue.source,DEV)"
+        )
+        assert not matches(
+            "urn:li:dataset:(urn:li:dataPlatform:databricks,inst.c.s.revenue,DEV)"
+        )
+        assert not matches(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:databricks,"
+            "inst.c.s.revenue,DEV),region)"
+        )
 
 
 def test_semantic_model_setting_without_metric_views_warns() -> None:

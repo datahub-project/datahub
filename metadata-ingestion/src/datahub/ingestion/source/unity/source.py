@@ -9,6 +9,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Generator,
     Iterable,
     List,
     Optional,
@@ -979,14 +980,25 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     # Not added to table_refs or the profiler's tables: usage and
                     # profiling would write aspects to the metric view's dataset
                     # URN, which this mode does not emit.
-                    yield from self._process_metric_view_as_semantic_model(
+                    mapped = yield from self._process_metric_view_as_semantic_model(
                         table, schema, metric_view_spec
                     )
+                    # Kept for a view that failed to map too: its logical
+                    # datasets are registered before mapping and kept from the
+                    # previous run, so the notebook edge does not change.
                     self._add_notebook_upstreams(table)
-                    self.report.tables.processed(
-                        table.id, f"table ({table.table_type})"
-                    )
-                    self.report.metric_views.processed(table.id)
+                    if mapped:
+                        self.report.tables.processed(
+                            table.id, f"table ({table.table_type})"
+                        )
+                        self.report.metric_views.processed(table.id)
+                    else:
+                        self.report.tables.dropped(
+                            table.id, "metric view (could not be mapped)"
+                        )
+                        self.report.metric_views.dropped(
+                            table.id, "metric view (could not be mapped)"
+                        )
                     continue
                 if self._metric_view_semantic_model_mapper is not None:
                     self.report.num_metric_views_semantic_model_fallback += 1
@@ -2389,7 +2401,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
     def _process_metric_view_as_semantic_model(
         self, table: Table, schema: Schema, spec: MetricViewSpec
-    ) -> Iterable[MetadataWorkUnit]:
+    ) -> Generator[MetadataWorkUnit, None, bool]:
+        """Emit the view's semantic model; return whether it could be mapped."""
         assert self._metric_view_semantic_model_mapper is not None
         tags, table_tags = self._create_table_tags_aspect(table)
         yield from self.gen_platform_resources(table_tags)
@@ -2405,6 +2418,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         # and finds the notebooks that query the view.
         table_lineage_upstreams = self._fetch_table_lineage(table)
         mapper = self._metric_view_semantic_model_mapper
+        # Registered before mapping, so lineage that reads this view (notebooks,
+        # Genie, other tables) points at its logical datasets even when mapping
+        # fails and the previous run's datasets are kept.
+        mapper.register_logical_datasets(table.ref, spec)
         try:
             # Built in full before yielding, so a failure part-way through a view
             # emits none of its entities.
@@ -2428,8 +2445,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 exc=e,
             )
             self._carry_forward_checkpoint_urns(mapper.view_urn_matcher(table.ref))
-            return
+            return False
         yield from workunits
+        return True
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
         entries: List[BrowsePathEntryClass] = []
