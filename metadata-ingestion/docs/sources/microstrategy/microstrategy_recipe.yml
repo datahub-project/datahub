@@ -61,7 +61,8 @@ source:
     #     platform_instance: my_snowflake_instance
     #     env: PROD
     #     convert_urns_to_lowercase: true
-    #   "Oracle Sales":
+    #   "Snowflake Sales":
+    #     platform: snowflake
     #     # Used only where the datasource and connection name no database or schema.
     #     default_database: SALES_DB
     #     default_schema: SALES
