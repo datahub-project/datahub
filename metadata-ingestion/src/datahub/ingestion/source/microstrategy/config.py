@@ -7,7 +7,13 @@ from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
-from datahub.ingestion.source.microstrategy.constants import MICROSTRATEGY_PLATFORM
+from datahub.ingestion.source.microstrategy.constants import (
+    MICROSTRATEGY_PLATFORM,
+    MSTR_MAX_WORKERS_LIMIT,
+    MSTR_MODEL_API_MIN_TIMEOUT_SECONDS,
+    MicroStrategyDatasetIdentity,
+    SemanticModelMetricScope,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
 )
@@ -61,6 +67,12 @@ class ConnectionPlatformConfig(ConfigModel):
         description="Lowercase the upstream warehouse dataset and column URNs. Set to "
         "false when this warehouse was ingested with case preserved so lineage URNs match.",
     )
+    convert_column_urns_to_lowercase: Optional[bool] = Field(
+        default=None,
+        description="Lowercase the upstream column URNs of model fields when DataHub has "
+        "no schema for the warehouse table; when it has one, its column casing is used. "
+        "Defaults to `convert_urns_to_lowercase`.",
+    )
 
 
 class MicroStrategyConfig(
@@ -90,7 +102,10 @@ class MicroStrategyConfig(
     timeout_seconds: int = Field(
         default=30,
         gt=0,
-        description="HTTP request timeout in seconds.",
+        description=(
+            "HTTP request timeout in seconds. Model and metric search calls use "
+            f"the larger of this and {MSTR_MODEL_API_MIN_TIMEOUT_SECONDS} seconds."
+        ),
     )
     max_retries: int = Field(
         default=3,
@@ -101,6 +116,16 @@ class MicroStrategyConfig(
         default=100,
         gt=0,
         description="Number of objects requested per paginated metadata search call.",
+    )
+    max_workers: int = Field(
+        default=4,
+        ge=1,
+        le=MSTR_MAX_WORKERS_LIMIT,
+        description=(
+            "How many requests the connector sends to the Intelligence Server "
+            "at once while reading dashboards, reports and metrics. Output is "
+            "the same for any value. Set to 1 to send one request at a time."
+        ),
     )
 
     project_pattern: AllowDenyPattern = Field(
@@ -365,6 +390,19 @@ class MicroStrategyConfig(
             "resolve a dashboard instance."
         ),
     )
+    answer_report_prompts_with_defaults: bool = Field(
+        default=False,
+        description=(
+            "Whether to answer a prompted report's prompts with their default "
+            "answers when its SQL view is refused (HTTP 406) because prompts "
+            "are unanswered, then read the SQL view again. Without it a "
+            "prompted report's dataset gets no warehouse lineage. A report "
+            "with a required prompt that has no default is still skipped. Off "
+            "by default: Strategy does not document whether answering the last "
+            "prompt of a report instance starts the report's execution against "
+            "the warehouse."
+        ),
+    )
     dashboard_instance_resolve_only: bool = Field(
         default=False,
         description=(
@@ -492,6 +530,14 @@ class MicroStrategyConfig(
             "MicroStrategy modeling APIs."
         ),
     )
+    semantic_model_metric_scope: SemanticModelMetricScope = Field(
+        default=SemanticModelMetricScope.ALL,
+        description=(
+            "`all` emits every catalog metric in the semantic model. "
+            "`referenced` emits only the metrics the ingested dashboards and "
+            "reports use, plus the metrics those are built from."
+        ),
+    )
     tag_measures_and_dimensions: bool = Field(
         default=True,
         description=(
@@ -514,6 +560,15 @@ class MicroStrategyConfig(
             "single run, the behaviour of earlier releases. Either way the "
             "DataHub schema tab re-sorts the fields alphabetically when the "
             "column header is clicked."
+        ),
+    )
+    dataset_identity: MicroStrategyDatasetIdentity = Field(
+        default=MicroStrategyDatasetIdentity.PER_DASHBOARD,
+        description=(
+            "What one dataset entity represents. `per_dashboard` keys each dataset by the "
+            "dossier or document that embeds it. `per_report` keys one dataset per report "
+            "per project. Switching changes every dataset URN, so with stateful ingestion "
+            "the previous entities are soft-deleted on the next run."
         ),
     )
     datasource_platform_mapping: Dict[str, ConnectionPlatformConfig] = Field(
@@ -549,6 +604,41 @@ class MicroStrategyConfig(
         default=None,
         description="Stateful ingestion config with stale entity removal support.",
     )
+    skip_unchanged_objects: bool = Field(
+        default=False,
+        description=(
+            "Skip re-reading dashboards (dossiers and documents) and standalone "
+            "reports that have not changed since the last successful run. An "
+            "object is skipped only when its version, last-modified time, "
+            "name, owner, description, certification and folder path, the "
+            "same properties of every report, cube and metric it uses, the "
+            "project's warehouse datasources and their connections' database "
+            "and schema (and its logical tables when `extract_model_lineage` "
+            "is on), the recipe and the connector version all match the "
+            "previous run, and every entity it emitted "
+            "is still present in DataHub with the same change fingerprint. "
+            "The fingerprint is written to the `microstrategyFingerprint` "
+            "custom property of each dashboard, report chart and report "
+            "dataset, only while this option is on. "
+            "Under `dataset_identity: per_report`, a shared report dataset is "
+            "re-emitted together with every dashboard that uses it whenever "
+            "any of them changes. Skipped entities are kept during stale "
+            "entity removal and keep receiving usage statistics. Requires "
+            "stateful ingestion and a DataHub graph connection; otherwise a "
+            "warning is reported and everything is read. Changes that leave "
+            "these properties untouched are not detected: for example a "
+            "warehouse table's columns changing in DataHub, an attribute or "
+            "fact edit, a metric nested inside a used metric, a logical table "
+            "change while `extract_model_lineage` is off, a transformer added "
+            "to the recipe (it only applies to re-read objects), or new "
+            "connector code in a development build, which always reports the "
+            "same version. A write the sink rejects is not retried while the "
+            "object stays unchanged, unless that entity's status or stamp is "
+            "missing from DataHub. To force a full "
+            "re-read, run once with `stateful_ingestion.ignore_old_state: "
+            "true` or with this option off."
+        ),
+    )
 
     @model_validator(mode="after")
     def _formula_lineage_requires_metric_expressions(self) -> "MicroStrategyConfig":
@@ -580,6 +670,61 @@ class MicroStrategyConfig(
                 "emitted through the dashboard warehouse lineage path."
             )
         return self
+
+    @model_validator(mode="after")
+    def _per_report_requires_a_dataset_source(self) -> "MicroStrategyConfig":
+        has_dataset_source = (
+            self.extract_dashboards and self.extract_cubes
+        ) or self.extract_reports
+        if self.per_report and not has_dataset_source:
+            raise ValueError(
+                "dataset_identity: per_report requires extract_reports, or both "
+                "extract_dashboards and extract_cubes: without them no dataset "
+                "is emitted."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _referenced_metric_scope_requires_semantic_model(
+        self,
+    ) -> "MicroStrategyConfig":
+        if (
+            self.semantic_model_metric_scope == SemanticModelMetricScope.REFERENCED
+            and not self.emit_semantic_model_entities
+        ):
+            raise ValueError(
+                "semantic_model_metric_scope: referenced requires "
+                "emit_semantic_model_entities: without the semantic model no "
+                "metric is emitted, so the scope has nothing to limit."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _referenced_metric_scope_requires_a_source(self) -> "MicroStrategyConfig":
+        if self.scopes_semantic_model_metrics and not (
+            self.extract_dashboards or self.extract_reports
+        ):
+            raise ValueError(
+                "semantic_model_metric_scope: referenced requires extract_dashboards "
+                "or extract_reports: without them no metric is in scope."
+            )
+        return self
+
+    @property
+    def per_report(self) -> bool:
+        return self.dataset_identity == MicroStrategyDatasetIdentity.PER_REPORT
+
+    @property
+    def scopes_semantic_model_metrics(self) -> bool:
+        return (
+            self.emit_semantic_model_entities
+            and self.semantic_model_metric_scope == SemanticModelMetricScope.REFERENCED
+        )
+
+    def resolve_model_api_timeout_seconds(self) -> int:
+        # Metric search and /api/model/tables are slow on large projects, so a
+        # short timeout_seconds must not apply to them.
+        return max(self.timeout_seconds, MSTR_MODEL_API_MIN_TIMEOUT_SECONDS)
 
     @field_validator("base_url", mode="after")
     @classmethod
