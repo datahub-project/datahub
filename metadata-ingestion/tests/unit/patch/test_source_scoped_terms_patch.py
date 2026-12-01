@@ -19,7 +19,7 @@ TERM_B = "urn:li:glossaryTerm:b"
 
 def _build(
     entity_urn: Union[str, Urn],
-    term_urns: Iterable[Union[str, Urn]],
+    term_urns: Iterable[Union[str, GlossaryTermUrn]],
     source: Union[str, Urn],
     **kwargs: Any,
 ) -> MetadataChangeProposalClass:
