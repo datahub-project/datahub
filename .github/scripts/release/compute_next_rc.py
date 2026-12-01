@@ -30,9 +30,17 @@ from version_util import fetch_release_tags, git_tag_exists
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Compute the next RC tag for a release version.")
-    parser.add_argument("--version", required=True, help="Release version without 'v' prefix (e.g. 1.0.0)")
-    parser.add_argument("--output-file", required=True, help="File to write the computed tag to")
+    parser = argparse.ArgumentParser(
+        description="Compute the next RC tag for a release version."
+    )
+    parser.add_argument(
+        "--version",
+        required=True,
+        help="Release version without 'v' prefix (e.g. 1.0.0)",
+    )
+    parser.add_argument(
+        "--output-file", required=True, help="File to write the computed tag to"
+    )
     args = parser.parse_args()
 
     repo = os.environ["GITHUB_REPOSITORY"]

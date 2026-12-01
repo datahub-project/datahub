@@ -193,9 +193,9 @@ def decide(
     for path in changed:
         if seed := SEED_DATA.match(path):
             feature = seed.group(1)
-            seeded = {
-                spec for spec in specs if spec.startswith(f"{feature}/")
-            } | (set(SEED_BORROWERS.get(feature, ())) & specs)
+            seeded = {spec for spec in specs if spec.startswith(f"{feature}/")} | (
+                set(SEED_BORROWERS.get(feature, ())) & specs
+            )
             if not seeded:
                 return Selection("full", f"{path} seeds no spec Playwright lists")
             for spec in seeded:
@@ -473,7 +473,15 @@ def playwright_list(repo_root: Path, *args: str) -> dict[str, Any]:
     command = " ".join(["--list", *args])
     # --no-install: never fetch a different Playwright when node_modules is missing.
     result = subprocess.run(
-        ["npx", "--no-install", "playwright", "test", "--list", "--reporter=json", *args],
+        [
+            "npx",
+            "--no-install",
+            "playwright",
+            "test",
+            "--list",
+            "--reporter=json",
+            *args,
+        ],
         cwd=repo_root / PLAYWRIGHT_DIR,
         capture_output=True,
         text=True,
@@ -488,7 +496,9 @@ def playwright_list(repo_root: Path, *args: str) -> dict[str, Any]:
         ) from exc
     if errors := listing.get("errors"):
         first = (errors[0].get("message") or "").splitlines()[0]
-        raise RuntimeError(f"playwright {command}: {len(errors)} load error(s): {first}")
+        raise RuntimeError(
+            f"playwright {command}: {len(errors)} load error(s): {first}"
+        )
     if result.returncode != 0:
         raise RuntimeError(
             f"playwright {command} exited {result.returncode}: {result.stderr[-2000:]}"
@@ -537,7 +547,9 @@ def main(argv: list[str] | None = None) -> int:
         except (ValueError, OSError, ImportError) as exc:
             reason = f"cannot read the smart testing tags: {exc}".splitlines()[0]
             print(f"plan_playwright_tier: {reason}", file=sys.stderr)
-            print(f"::warning title=Playwright smart testing::{reason}; using the P0 tier")
+            print(
+                f"::warning title=Playwright smart testing::{reason}; using the P0 tier"
+            )
             pr_features = frozenset()
     shadow: Selection | None = None
 

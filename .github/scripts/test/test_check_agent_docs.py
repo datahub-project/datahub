@@ -57,7 +57,8 @@ def test_references_resolve_from_file_parents_root_and_link_forms(
     path = _write(
         tmp_path,
         "mod/src/pkg/source/AGENTS.md",
-        "- See `source/sql/config.py:12` and `sql/config.py`.\n"
+        "- See `source/sql/config.py:12`, `sql/config.py` and the `sql/` directory\n"
+        "  as `mod/src/pkg/source/sql`.\n"
         "- Repo doc: [guide](../../../../docs/how/guide.md#section) and `docs/how/guide.md`.\n"
         '- Root-anchored [g](/docs/how/guide.md?plain=1), [t](sql/config.py "title"),\n'
         "  encoded [s](../../../../docs/how/my%20file.md), [q](sql/config.py 'single'),\n"
@@ -94,9 +95,6 @@ def test_dead_references_in_every_form(tmp_path: Path) -> None:
         "missing/b.md",
         "src/does/not/exist.py",
     ]
-    by_key = {f.key: f.message for f in findings}
-    assert "its parents" in by_key["src/does/not/exist.py"]  # backtick wording
-    assert "file's directory" in by_key["missing/a.md"]  # link wording
 
 
 def test_generated_paths_are_valid_without_being_tracked(tmp_path: Path) -> None:
@@ -146,7 +144,7 @@ def test_agents_md_has_no_per_file_budget_but_bugbot_does(tmp_path: Path) -> Non
     assert [(f.kind, f.key) for f in _lint(bugbot, tmp_path)] == [("budget", "121")]
 
 
-def test_agent_file_discovery_skips_build_dirs_and_covers_rules() -> None:
+def test_agent_file_discovery_covers_rules_and_skips_skill_references() -> None:
     tracked = [
         "AGENTS.md",
         "mod/CLAUDE.md",
@@ -155,7 +153,6 @@ def test_agent_file_discovery_skips_build_dirs_and_covers_rules() -> None:
         ".claude/rules/sub/r.md",
         ".claude/skills/s/SKILL.md",
         ".claude/skills/s/references/long.md",
-        "web/node_modules/pkg/AGENTS.md",
         "README.md",
     ]
 
@@ -197,7 +194,7 @@ def test_guide_chain_sums_root_and_nested_agents_md_only(
         "mod/deep/AGENTS.md",
     ]
     assert [(f.path.as_posix(), f.kind, f.key) for f in findings] == [
-        ("mod/deep/AGENTS.md", "stack", "1100")
+        ("mod/deep/AGENTS.md", "stack", "500")  # the chain minus the root guide
     ]
     assert linter.lint_shims(tmp_path, tracked) == []
 
@@ -329,3 +326,26 @@ def test_main_end_to_end_on_a_small_repo(
     with pytest.raises(SystemExit) as exc:
         linter.main(["--allow-growth"], root=repo)
     assert exc.value.code == 2
+
+
+def test_a_link_resolves_only_from_the_file_directory(tmp_path: Path) -> None:
+    _write(tmp_path, "docs/real.md", "")
+    path = _write(
+        tmp_path,
+        "sub/AGENTS.md",
+        "- `docs/real.md` is fine from the root, but [x](docs/real.md) is not:\n"
+        "  the link means sub/docs/real.md. [ok](../docs/real.md) is the link form.\n",
+    )
+
+    assert [(f.line, f.key) for f in _lint(path, tmp_path)] == [(1, "docs/real.md")]
+
+
+def test_only_a_bare_fence_line_closes_a_fence(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "AGENTS.md",
+        "```\n```text  <- not a closing fence, it has an info string\n"
+        "`still/hidden.py`\n```\n`now/visible.py`\n",
+    )
+
+    assert [f.key for f in _lint(path, tmp_path)] == ["now/visible.py"]

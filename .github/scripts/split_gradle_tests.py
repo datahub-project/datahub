@@ -62,12 +62,14 @@ def path_to_module_class(path: str, repo_root: str) -> tuple[str, str] | None:
         if idx == -1:
             continue
         project = _project_from_module_dir(normalized[:idx])
-        fqcn = os.path.splitext(normalized[idx + len(marker):])[0].replace("/", ".")
+        fqcn = os.path.splitext(normalized[idx + len(marker) :])[0].replace("/", ".")
         return project, fqcn
     return None
 
 
-def discover_modules(globs: list[str], exclude_globs: list[str], repo_root: str) -> dict[str, list[str]]:
+def discover_modules(
+    globs: list[str], exclude_globs: list[str], repo_root: str
+) -> dict[str, list[str]]:
     """gradle-project -> list of test FQCNs found in it (for weighting).
 
     A module is included if it has ANY matched test source, so inclusion does not depend on
@@ -111,7 +113,9 @@ def load_weights(weights_path: str | None) -> dict[str, float]:
     return weights
 
 
-def module_weights(modules: dict[str, list[str]], weights: dict[str, float]) -> dict[str, float]:
+def module_weights(
+    modules: dict[str, list[str]], weights: dict[str, float]
+) -> dict[str, float]:
     all_classes = [c for classes in modules.values() for c in classes]
     known = [weights[c] for c in all_classes if c in weights]
     fallback = statistics.median(known) if known else 1.0
@@ -149,14 +153,20 @@ def gradle_args(plan: dict) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Assign whole Gradle test modules to one shard.")
+    parser = argparse.ArgumentParser(
+        description="Assign whole Gradle test modules to one shard."
+    )
     parser.add_argument("--split-index", "-i", type=int, required=True)
     parser.add_argument("--split-total", "-t", type=int, required=True)
     parser.add_argument("--glob", "-g", action="append", required=True)
     parser.add_argument("--exclude-glob", "-e", action="append", default=[])
-    parser.add_argument("--weights", help="Path to committed backend_test_weights.json.")
+    parser.add_argument(
+        "--weights", help="Path to committed backend_test_weights.json."
+    )
     parser.add_argument("--repo-root", default=".")
-    parser.add_argument("--output-args", help="Write gradle args one-per-line to this file.")
+    parser.add_argument(
+        "--output-args", help="Write gradle args one-per-line to this file."
+    )
     args = parser.parse_args()
 
     if args.split_total < 1:

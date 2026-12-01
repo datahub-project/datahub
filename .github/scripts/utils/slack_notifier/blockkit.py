@@ -17,7 +17,10 @@ _STATUS_COLORS: dict[Status, str] = {
 
 
 def header(text: str) -> dict[str, Any]:
-    return {"type": "header", "text": {"type": "plain_text", "text": text, "emoji": True}}
+    return {
+        "type": "header",
+        "text": {"type": "plain_text", "text": text, "emoji": True},
+    }
 
 
 def section(text: str) -> dict[str, Any]:
@@ -29,7 +32,8 @@ def fields_section(fields: dict[str, str]) -> dict[str, Any]:
     return {
         "type": "section",
         "fields": [
-            {"type": "mrkdwn", "text": f"*{label}*\n{value}"} for label, value in fields.items()
+            {"type": "mrkdwn", "text": f"*{label}*\n{value}"}
+            for label, value in fields.items()
         ],
     }
 

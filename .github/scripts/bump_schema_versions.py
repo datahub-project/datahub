@@ -90,7 +90,7 @@ def is_release_branch(name: str) -> bool:
     """
     for prefix in _REMOTE_REF_PREFIXES:
         if name.startswith(prefix):
-            name = name[len(prefix):]
+            name = name[len(prefix) :]
             break
     return name.startswith(RELEASE_BRANCH_PREFIX)
 
@@ -913,7 +913,12 @@ def parse_record_fields(
         type_norm = normalize_pdl_for_compare(_strip_field_default(type_text))
         if name in fields:
             return None
-        fields[name] = (type_norm, _type_is_optional(type_text), pending_annotations, pending_deprecated)
+        fields[name] = (
+            type_norm,
+            _type_is_optional(type_text),
+            pending_annotations,
+            pending_deprecated,
+        )
         pending_annotations = {}
         pending_deprecated = False
         i = _skip_ws(body, end)
@@ -1069,7 +1074,9 @@ def _without_query_by_default(annotation: str) -> str:
     The flag selects whether an unqualified query reads the field. Changing it does
     not change rows stored for the aspect.
     """
-    text = re.sub(r'"queryByDefault"\s*:\s*(?:true|false|"true"|"false")', "", annotation)
+    text = re.sub(
+        r'"queryByDefault"\s*:\s*(?:true|false|"true"|"false")', "", annotation
+    )
     text = re.sub(r",\s*,", ", ", text)
     text = re.sub(r"\{\s*,", "{ ", text)
     text = re.sub(r",\s*\}", " }", text)
@@ -1482,7 +1489,9 @@ def main() -> int:
         return 1
 
     if args.verbose:
-        print(f"Comparing against branch: {base_branch} (merge-base: {merge_base[:12]})")
+        print(
+            f"Comparing against branch: {base_branch} (merge-base: {merge_base[:12]})"
+        )
         print(f"Found {len(directly_changed)} directly changed PDL file(s):")
         for f in directly_changed:
             print(f"  {f}")

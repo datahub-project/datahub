@@ -23,6 +23,7 @@ from dataclasses import dataclass
 @dataclass
 class FailedTest:
     """Represents a failed test with its details."""
+
     name: str
     test_type: str
     error_message: Optional[str] = None
@@ -32,6 +33,7 @@ class FailedTest:
 @dataclass
 class PostHogConfig:
     """Configuration for PostHog API."""
+
     api_key: str
     host: str
     timeout: int = 10
@@ -62,13 +64,13 @@ def _detect_junit_subtype(xml_file: Path) -> str:
     try:
         tree = ET.parse(xml_file)
         root = tree.getroot()
-        for ts in root.iter('testsuite'):
-            name = ts.get('name', '')
-            if '.spec.ts' in name or '.spec.js' in name or '.spec.tsx' in name:
-                return 'playwright'
-        return 'pytest'
+        for ts in root.iter("testsuite"):
+            name = ts.get("name", "")
+            if ".spec.ts" in name or ".spec.js" in name or ".spec.tsx" in name:
+                return "playwright"
+        return "pytest"
     except Exception:
-        return 'pytest'
+        return "pytest"
 
 
 def detect_xml_type(xml_file: Path) -> str:
@@ -80,14 +82,14 @@ def detect_xml_type(xml_file: Path) -> str:
     filename = xml_file.name
 
     # Check filename patterns
-    if filename.startswith('TEST-') and filename.endswith('.xml'):
-        return 'java'
-    elif filename.startswith('junit') and filename.endswith('.xml'):
+    if filename.startswith("TEST-") and filename.endswith(".xml"):
+        return "java"
+    elif filename.startswith("junit") and filename.endswith(".xml"):
         # Both Playwright (junit.xml) and Pytest (junit.*.xml) match this pattern.
         # Peek at content to tell them apart.
         return _detect_junit_subtype(xml_file)
 
-    return 'unknown'
+    return "unknown"
 
 
 def parse_playwright_failures(xml_file: Path) -> List[FailedTest]:
@@ -104,34 +106,36 @@ def parse_playwright_failures(xml_file: Path) -> List[FailedTest]:
         tree = ET.parse(xml_file)
         root = tree.getroot()
 
-        for testsuite in root.iter('testsuite'):
-            spec_file = testsuite.get('name', '')
+        for testsuite in root.iter("testsuite"):
+            spec_file = testsuite.get("name", "")
 
-            for testcase in testsuite.findall('testcase'):
-                failure = testcase.find('failure')
-                error = testcase.find('error')
+            for testcase in testsuite.findall("testcase"):
+                failure = testcase.find("failure")
+                error = testcase.find("error")
 
                 if failure is None and error is None:
                     continue
 
-                classname = testcase.get('classname', '')
-                test_name = testcase.get('name', '')
+                classname = testcase.get("classname", "")
+                test_name = testcase.get("name", "")
 
                 parts = [p for p in [spec_file, classname, test_name] if p]
-                test_identifier = (' > '.join(parts) if parts else spec_file)[:200]
+                test_identifier = (" > ".join(parts) if parts else spec_file)[:200]
 
                 error_msg = None
                 if failure is not None:
-                    error_msg = failure.get('message', failure.text or '')
+                    error_msg = failure.get("message", failure.text or "")
                 elif error is not None:
-                    error_msg = error.get('message', error.text or '')
+                    error_msg = error.get("message", error.text or "")
 
-                failed_tests.append(FailedTest(
-                    name=test_identifier,
-                    test_type='playwright',
-                    error_message=error_msg[:200] if error_msg else None,
-                    custom_properties=_testcase_custom_properties(testcase),
-                ))
+                failed_tests.append(
+                    FailedTest(
+                        name=test_identifier,
+                        test_type="playwright",
+                        error_message=error_msg[:200] if error_msg else None,
+                        custom_properties=_testcase_custom_properties(testcase),
+                    )
+                )
 
     except ET.ParseError as e:
         print(f"⚠️ Failed to parse {xml_file}: {e}", file=sys.stderr)
@@ -153,13 +157,13 @@ def parse_pytest_failures(xml_file: Path) -> List[FailedTest]:
         tree = ET.parse(xml_file)
         root = tree.getroot()
 
-        for testcase in root.findall('.//testcase'):
-            failure = testcase.find('failure')
-            error = testcase.find('error')
+        for testcase in root.findall(".//testcase"):
+            failure = testcase.find("failure")
+            error = testcase.find("error")
 
             if failure is not None or error is not None:
-                classname = testcase.get('classname', '')
-                testname = testcase.get('name', '')
+                classname = testcase.get("classname", "")
+                testname = testcase.get("name", "")
 
                 if not classname:
                     continue
@@ -167,24 +171,28 @@ def parse_pytest_failures(xml_file: Path) -> List[FailedTest]:
                 # Convert classname from dotted format to file path
                 # Example: tests.e2e.structured_properties.test_structured_properties
                 #       -> tests/structured_properties/test_structured_properties.py
-                module_path = classname.replace('.', '/') + '.py'
+                module_path = classname.replace(".", "/") + ".py"
 
                 # Format as pytest convention: module::test_name
-                test_identifier = f"{module_path}::{testname}" if testname else module_path
+                test_identifier = (
+                    f"{module_path}::{testname}" if testname else module_path
+                )
 
                 # Get error message
                 error_msg = None
                 if failure is not None:
-                    error_msg = failure.get('message', failure.text or '')
+                    error_msg = failure.get("message", failure.text or "")
                 elif error is not None:
-                    error_msg = error.get('message', error.text or '')
+                    error_msg = error.get("message", error.text or "")
 
-                failed_tests.append(FailedTest(
-                    name=test_identifier,
-                    test_type='pytest',
-                    error_message=error_msg[:200] if error_msg else None,
-                    custom_properties=_testcase_custom_properties(testcase),
-                ))
+                failed_tests.append(
+                    FailedTest(
+                        name=test_identifier,
+                        test_type="pytest",
+                        error_message=error_msg[:200] if error_msg else None,
+                        custom_properties=_testcase_custom_properties(testcase),
+                    )
+                )
 
     except ET.ParseError as e:
         print(f"⚠️ Failed to parse {xml_file}: {e}", file=sys.stderr)
@@ -206,13 +214,13 @@ def parse_java_failures(xml_file: Path) -> List[FailedTest]:
         tree = ET.parse(xml_file)
         root = tree.getroot()
 
-        for testcase in root.findall('.//testcase'):
-            failure = testcase.find('failure')
-            error = testcase.find('error')
+        for testcase in root.findall(".//testcase"):
+            failure = testcase.find("failure")
+            error = testcase.find("error")
 
             if failure is not None or error is not None:
-                classname = testcase.get('classname', '')
-                testname = testcase.get('name', '')
+                classname = testcase.get("classname", "")
+                testname = testcase.get("name", "")
 
                 if not classname:
                     continue
@@ -223,16 +231,18 @@ def parse_java_failures(xml_file: Path) -> List[FailedTest]:
                 # Get error message
                 error_msg = None
                 if failure is not None:
-                    error_msg = failure.get('message', failure.text or '')
+                    error_msg = failure.get("message", failure.text or "")
                 elif error is not None:
-                    error_msg = error.get('message', error.text or '')
+                    error_msg = error.get("message", error.text or "")
 
-                failed_tests.append(FailedTest(
-                    name=test_identifier,
-                    test_type='java',
-                    error_message=error_msg[:200] if error_msg else None,
-                    custom_properties=_testcase_custom_properties(testcase),
-                ))
+                failed_tests.append(
+                    FailedTest(
+                        name=test_identifier,
+                        test_type="java",
+                        error_message=error_msg[:200] if error_msg else None,
+                        custom_properties=_testcase_custom_properties(testcase),
+                    )
+                )
 
     except ET.ParseError as e:
         print(f"⚠️ Failed to parse {xml_file}: {e}", file=sys.stderr)
@@ -253,7 +263,7 @@ def parse_all_failures(input_dir: Path) -> List[FailedTest]:
         List of FailedTest objects
     """
     all_failures = []
-    xml_files = list(input_dir.rglob('*.xml'))
+    xml_files = list(input_dir.rglob("*.xml"))
 
     if not xml_files:
         print("ℹ️ No XML files found in directory")
@@ -264,18 +274,15 @@ def parse_all_failures(input_dir: Path) -> List[FailedTest]:
     for xml_file in xml_files:
         xml_type = detect_xml_type(xml_file)
 
-        if xml_type == 'playwright':
+        if xml_type == "playwright":
             failures = parse_playwright_failures(xml_file)
-        elif xml_type == 'pytest':
+        elif xml_type == "pytest":
             failures = parse_pytest_failures(xml_file)
-        elif xml_type == 'java':
+        elif xml_type == "java":
             failures = parse_java_failures(xml_file)
         else:
             # Try all parsers for unknown types
-            failures = (
-                parse_pytest_failures(xml_file) or
-                parse_java_failures(xml_file)
-            )
+            failures = parse_pytest_failures(xml_file) or parse_java_failures(xml_file)
 
         all_failures.extend(failures)
 
@@ -303,8 +310,8 @@ def capture_event(
         }
         request = urllib.request.Request(
             f"{config.host.rstrip('/')}/capture/",
-            data=json.dumps(payload).encode('utf-8'),
-            headers={'Content-Type': 'application/json'}
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(request, timeout=config.timeout) as response:
             status_code = response.getcode()
@@ -325,9 +332,7 @@ def capture_event(
 
 
 def send_posthog_event(
-    config: PostHogConfig,
-    test: FailedTest,
-    metadata: Dict[str, Any]
+    config: PostHogConfig, test: FailedTest, metadata: Dict[str, Any]
 ) -> bool:
     """
     Send a single test failure event to PostHog.
@@ -340,11 +345,7 @@ def send_posthog_event(
     Returns:
         True if event sent successfully, False otherwise
     """
-    properties = {
-        "test_name": test.name,
-        "test_type": test.test_type,
-        **metadata
-    }
+    properties = {"test_name": test.name, "test_type": test.test_type, **metadata}
     if test.custom_properties:
         properties["custom_properties"] = test.custom_properties
 
@@ -362,9 +363,7 @@ def send_posthog_event(
 
 
 def process_and_send_failures(
-    input_dir: Path,
-    config: PostHogConfig,
-    workflow_metadata: Dict[str, Any]
+    input_dir: Path, config: PostHogConfig, workflow_metadata: Dict[str, Any]
 ) -> None:
     """
     Parse XML files and send events for each failure.
@@ -461,7 +460,7 @@ def build_workflow_metadata(args: argparse.Namespace) -> Dict[str, Any]:
 def main() -> None:
     """Main entry point for the script."""
     parser = argparse.ArgumentParser(
-        description='Send failed test results to PostHog for CI metrics',
+        description="Send failed test results to PostHog for CI metrics",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Exit codes:
@@ -488,89 +487,57 @@ Examples:
     --batch 0 \\
     --batch-count 8 \\
     --test-strategy pytests
-        """
+        """,
     )
 
     # Required arguments
     parser.add_argument(
-        '--input-dir',
+        "--input-dir",
         required=True,
         type=Path,
-        help='Directory containing test result XML files (searched recursively)'
+        help="Directory containing test result XML files (searched recursively)",
     )
+    parser.add_argument("--posthog-api-key", required=True, help="PostHog API key")
     parser.add_argument(
-        '--posthog-api-key',
-        required=True,
-        help='PostHog API key'
+        "--repository", required=True, help="GitHub repository (org/repo)"
     )
-    parser.add_argument(
-        '--repository',
-        required=True,
-        help='GitHub repository (org/repo)'
-    )
-    parser.add_argument(
-        '--workflow-name',
-        required=True,
-        help='GitHub workflow name'
-    )
-    parser.add_argument(
-        '--branch',
-        required=True,
-        help='Git branch name'
-    )
-    parser.add_argument(
-        '--run-id',
-        required=True,
-        help='GitHub workflow run ID'
-    )
+    parser.add_argument("--workflow-name", required=True, help="GitHub workflow name")
+    parser.add_argument("--branch", required=True, help="Git branch name")
+    parser.add_argument("--run-id", required=True, help="GitHub workflow run ID")
 
     # Optional arguments
     parser.add_argument(
-        '--posthog-host',
-        default='https://app.posthog.com',
-        help='PostHog host URL (default: https://app.posthog.com)'
+        "--posthog-host",
+        default="https://app.posthog.com",
+        help="PostHog host URL (default: https://app.posthog.com)",
+    )
+    parser.add_argument("--run-attempt", help="GitHub workflow run attempt number")
+    parser.add_argument(
+        "--batch", type=int, help="Batch number (for docker-unified matrix)"
     )
     parser.add_argument(
-        '--run-attempt',
-        help='GitHub workflow run attempt number'
+        "--batch-label",
+        help="Human-readable batch identifier (e.g. profile-architecture)",
     )
     parser.add_argument(
-        '--batch',
-        type=int,
-        help='Batch number (for docker-unified matrix)'
+        "--batch-count", type=int, help="Total batch count (for docker-unified matrix)"
     )
     parser.add_argument(
-        '--batch-label',
-        help='Human-readable batch identifier (e.g. profile-architecture)'
+        "--test-strategy", help="Test strategy: pytests (for docker-unified matrix)"
+    )
+    parser.add_argument("--command", help="Build command (for build-and-test matrix)")
+    parser.add_argument("--timezone", help="Timezone (for build-and-test matrix)")
+    parser.add_argument(
+        "--smart-mode",
+        help="Smart test selection mode: off, shadow or active (docker-unified pytest)",
     )
     parser.add_argument(
-        '--batch-count',
-        type=int,
-        help='Total batch count (for docker-unified matrix)'
+        "--smart-selection",
+        help="Smart selection the run planned: smart, plumbing, canary or p0 (docker-unified pytest)",
     )
     parser.add_argument(
-        '--test-strategy',
-        help='Test strategy: pytests (for docker-unified matrix)'
-    )
-    parser.add_argument(
-        '--command',
-        help='Build command (for build-and-test matrix)'
-    )
-    parser.add_argument(
-        '--timezone',
-        help='Timezone (for build-and-test matrix)'
-    )
-    parser.add_argument(
-        '--smart-mode',
-        help='Smart test selection mode: off, shadow or active (docker-unified pytest)'
-    )
-    parser.add_argument(
-        '--smart-selection',
-        help='Smart selection the run planned: smart, plumbing, canary or p0 (docker-unified pytest)'
-    )
-    parser.add_argument(
-        '--smart-confidence',
-        help='Smart-testing classifier confidence (docker-unified pytest)'
+        "--smart-confidence",
+        help="Smart-testing classifier confidence (docker-unified pytest)",
     )
 
     args = parser.parse_args()
@@ -587,10 +554,7 @@ Examples:
             sys.exit(0)  # Exit 0 to not block workflow
 
         # Build PostHog configuration
-        config = PostHogConfig(
-            api_key=args.posthog_api_key,
-            host=args.posthog_host
-        )
+        config = PostHogConfig(api_key=args.posthog_api_key, host=args.posthog_host)
 
         # Build workflow metadata
         metadata = build_workflow_metadata(args)
@@ -619,10 +583,11 @@ Examples:
     except Exception as e:
         print(f"⚠️ Error: {e}", file=sys.stderr)
         import traceback
+
         traceback.print_exc(file=sys.stderr)
         # Exit 0 to not block workflow
         sys.exit(0)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

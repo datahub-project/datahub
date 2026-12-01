@@ -67,7 +67,9 @@ def _call(method: str, payload: dict[str, Any], token: str) -> dict[str, Any]:
     }
 
     for attempt in range(_MAX_RETRIES_ON_RATE_LIMIT + 1):
-        resp = requests.post(url, json=payload, headers=headers, timeout=_DEFAULT_TIMEOUT_SECONDS)
+        resp = requests.post(
+            url, json=payload, headers=headers, timeout=_DEFAULT_TIMEOUT_SECONDS
+        )
 
         # Slack returns 429 with Retry-After on rate limits; everything else
         # (including auth errors) comes back as 200 with ok=false.
@@ -77,11 +79,17 @@ def _call(method: str, payload: dict[str, Any], token: str) -> dict[str, Any]:
             continue
 
         if not resp.ok:
-            raise SlackApiError(f"Slack API {method} returned HTTP {resp.status_code}: {resp.text}")
+            raise SlackApiError(
+                f"Slack API {method} returned HTTP {resp.status_code}: {resp.text}"
+            )
 
         body: dict[str, Any] = resp.json()
         if not body.get("ok"):
-            raise SlackApiError(f"Slack API {method} failed: {body.get('error', 'unknown_error')}")
+            raise SlackApiError(
+                f"Slack API {method} failed: {body.get('error', 'unknown_error')}"
+            )
         return body
 
-    raise SlackApiError(f"Slack API {method} rate-limited after {_MAX_RETRIES_ON_RATE_LIMIT} retries")
+    raise SlackApiError(
+        f"Slack API {method} rate-limited after {_MAX_RETRIES_ON_RATE_LIMIT} retries"
+    )

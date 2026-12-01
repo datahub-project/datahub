@@ -33,7 +33,10 @@ def main() -> int:
         )
     except Exception as exc:
         # stdout is captured by the workflow, so warn on stderr.
-        print(f"::warning::Routing LLM call failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(
+            f"::warning::Routing LLM call failed: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
         return 0
 
     text = next((block.text for block in response.content if block.type == "text"), "")

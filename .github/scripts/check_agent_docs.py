@@ -16,7 +16,9 @@ Formatters already cover these files. This checks what they cannot:
 Findings recorded in the baseline file are tolerated so existing files can be
 cleaned up incrementally. The baseline only shrinks: a ceiling that is no longer
 reached is reported until lowered, and ``--update-baseline`` refuses to add
-entries or raise a ceiling unless ``--allow-growth`` is given. A hand edit to the
+entries or raise a ceiling unless ``--allow-growth`` is given. A chain ceiling
+records the characters the nested guides contribute, not the chain total, so an
+edit to the root guide does not invalidate every entry. A hand edit to the
 baseline shows in the PR diff; review catches it.
 """
 
@@ -43,11 +45,10 @@ AGENT_PATH_GLOBS = (
     ".cursor/rules/*.mdc",
     ".github/copilot-instructions.md",
 )
-SKIPPED_PARTS = {"node_modules", "venv", ".venv", "build", "dist"}
-
-# Paths that exist only after a build. A reference into one of these is valid
-# even though git does not track it. Extend this when a new generated tree
-# appears; a dead reference under it is then not detected, so keep it short.
+# Paths that exist only after a build, so git never tracks them and a reference
+# into one cannot be verified: it is accepted as is. The segments mirror the
+# gitignore rules for build output (`**/build`, `venv/`, module `dist` and
+# `node_modules`). Extend the prefixes when a new generated tree appears.
 GENERATED_PREFIXES = (
     "docs/generated/",
     "docs-website/genDocs/",
@@ -64,6 +65,7 @@ STACK_CHAR_BUDGET = 48_000
 # A review bot loads BUGBOT.md on its own, next to the diff.
 LINE_BUDGETS = {"BUGBOT.md": 120}
 SHIM_CONTENT = "@AGENTS.md"
+ROOT_GUIDE = Path("AGENTS.md")
 
 BASELINE_FILE = Path(".github/scripts/check_agent_docs_baseline.txt")
 
@@ -88,7 +90,9 @@ class Finding:
     path: Path
     line: int
     kind: str  # "stack", "budget", "shim", "fence" or "ref"
-    key: str  # chars or lines for the size kinds, the dead token for ref, else ""
+    key: (
+        str  # nested chars for stack, lines for budget, the dead token for ref, else ""
+    )
     message: str
 
     def __str__(self) -> str:
@@ -129,8 +133,6 @@ def tracked_agent_files(root: Path, tracked: list[str]) -> list[Path]:
     files: list[Path] = []
     for posix in tracked:
         rel = Path(posix)
-        if SKIPPED_PARTS.intersection(rel.parts):
-            continue
         if rel.name in AGENT_FILE_NAMES or any(
             fnmatch.fnmatchcase(posix, glob) for glob in AGENT_PATH_GLOBS
         ):
@@ -164,7 +166,6 @@ def lint_shims(root: Path, tracked: list[str]) -> list[Finding]:
     """Every AGENTS.md has a sibling CLAUDE.md that is exactly the shim, and no
     CLAUDE.md exists on its own or carries content of its own."""
     guides = {Path(p) for p in tracked if Path(p).name in GUIDE_FILE_NAMES}
-    guides = {g for g in guides if not SKIPPED_PARTS.intersection(g.parts)}
     findings: list[Finding] = []
     for guide in sorted(guides):
         sibling = guide.with_name(
@@ -192,7 +193,7 @@ def guide_chains(tracked: list[str]) -> dict[Path, list[Path]]:
     guides_by_dir: dict[Path, list[Path]] = {}
     for posix in tracked:
         rel = Path(posix)
-        if rel.name != "AGENTS.md" or SKIPPED_PARTS.intersection(rel.parts):
+        if rel.name != "AGENTS.md":
             continue
         guides_by_dir.setdefault(rel.parent, []).append(rel)
 
@@ -206,19 +207,26 @@ def guide_chains(tracked: list[str]) -> dict[Path, list[Path]]:
 
 
 def lint_stacks(root: Path, tracked: list[str]) -> list[Finding]:
+    """The guide chain for every directory with a guide stays within the budget.
+
+    The finding's key is the characters the nested guides add on top of the root
+    guide: the baseline ceiling then survives a root edit that leaves the chain
+    over budget, and a root cut that brings it under reports the entry as stale.
+    """
     findings: list[Finding] = []
     for directory, chain in sorted(guide_chains(tracked).items()):
         sizes = {g: len(_read(root, g) or "") for g in chain}
         total = sum(sizes.values())
         if total <= STACK_CHAR_BUDGET:
             continue
+        nested = total - sizes.get(ROOT_GUIDE, 0)
         detail = " + ".join(f"{g.as_posix()} ({n:,})" for g, n in sizes.items())
         findings.append(
             Finding(
                 chain[-1],
                 1,
                 "stack",
-                str(total),
+                str(nested),
                 f"guide chain for {directory.as_posix() or '.'} is {total:,} chars, "
                 f"over the {STACK_CHAR_BUDGET:,} budget an agent loads here: {detail}",
             )
@@ -327,7 +335,11 @@ def lint_file(path: Path, root: Path, index: TrackedIndex) -> list[Finding]:
     rel = path.relative_to(root)
     text = _read(root, rel)
     if text is None:
-        return [Finding(rel, 1, "ref", "", "Unable to read file as UTF-8")]
+        return [
+            Finding(
+                rel, 1, "ref", "", "file is missing from the worktree or is not UTF-8"
+            )
+        ]
     lines = text.splitlines()
 
     findings: list[Finding] = []
@@ -356,12 +368,12 @@ def lint_file(path: Path, root: Path, index: TrackedIndex) -> list[Finding]:
             )
         )
 
-    seen: set[str] = set()
+    seen: set[tuple[str, bool]] = set()
     for line_no, token, is_link in tokens:
         normalized = normalize_token(token)
-        if not normalized or normalized in seen:
+        if not normalized or (normalized, is_link) in seen:
             continue
-        seen.add(normalized)
+        seen.add((normalized, is_link))
         if any(
             index.exists(c) or is_generated(c)
             for c in candidates(normalized, rel, is_link)

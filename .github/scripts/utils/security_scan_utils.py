@@ -172,7 +172,14 @@ def iter_trivy_findings(
             rclass = result.get("Class") or ""
             rtype = result.get("Type") or ""
             for vuln in result.get("Vulnerabilities") or []:
-                rows.append((artifact, detail_target, f"{rclass}/{rtype}".strip("/"), dict(vuln)))
+                rows.append(
+                    (
+                        artifact,
+                        detail_target,
+                        f"{rclass}/{rtype}".strip("/"),
+                        dict(vuln),
+                    )
+                )
     return rows
 
 
@@ -288,7 +295,9 @@ def grype_match_to_trivy_vuln(match: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def iter_grype_findings(doc: dict[str, Any]) -> list[tuple[str, str, str, dict[str, Any]]]:
+def iter_grype_findings(
+    doc: dict[str, Any],
+) -> list[tuple[str, str, str, dict[str, Any]]]:
     rows: list[tuple[str, str, str, dict[str, Any]]] = []
     allowed = _scan_severity_allowlist_from_env()
     art_ref = grype_image_ref(doc)
@@ -310,7 +319,9 @@ def merge_trivy_grype_rows_for_same_image_cve(
     """One row per (scanned image ref, CVE) with _datahub_scanners; prefer Trivy when both exist."""
     from collections import defaultdict
 
-    buckets: dict[tuple[str, str], list[tuple[str, str, str, dict[str, Any]]]] = defaultdict(list)
+    buckets: dict[tuple[str, str], list[tuple[str, str, str, dict[str, Any]]]] = (
+        defaultdict(list)
+    )
     for row in rows:
         artifact, _target, _rclass, vuln = row
         vid = trivy_vulnerability_id(vuln)
@@ -571,7 +582,9 @@ def serialize_trivy_vulnerability_record(vuln: dict[str, Any]) -> tuple[str, str
 
 
 def raw_finding_table(vuln: dict[str, Any]) -> str:
-    rows = [(k, v) for k, v in sorted(vuln.items(), key=lambda kv: kv[0]) if k != "Title"]
+    rows = [
+        (k, v) for k, v in sorted(vuln.items(), key=lambda kv: kv[0]) if k != "Title"
+    ]
     return layout_field_rows_ordered(rows)
 
 
@@ -664,7 +677,16 @@ def build_description(
     repo_scope: str,
 ) -> str:
     lines = [f"### {heading}\n\n", "#### Identity & severity\n\n"]
-    lines.append(markdown_table(("Field", "Value"), [("Vulnerability ID", vid), ("Image scope", repo_scope), ("Scanner", scanner_cell_from_occurrences(scanner, occurrences))]))
+    lines.append(
+        markdown_table(
+            ("Field", "Value"),
+            [
+                ("Vulnerability ID", vid),
+                ("Image scope", repo_scope),
+                ("Scanner", scanner_cell_from_occurrences(scanner, occurrences)),
+            ],
+        )
+    )
     lines.append("\n")
     lines.append("#### Scan context\n\n")
     scan_rows = [
@@ -720,11 +742,14 @@ def format_ref_line(
 ) -> str:
     kind_h = "Branch" if scan_ref_kind == "branch" else "Tag"
     run_part = f" ([run]({run_url}))" if run_url else ""
-    return f"- **{kind_h}**: `{scan_ref_name}` @ `{short_sha}`{run_part} _(UTC {utc_ts})_"
+    return (
+        f"- **{kind_h}**: `{scan_ref_name}` @ `{short_sha}`{run_part} _(UTC {utc_ts})_"
+    )
 
 
 def format_refs_comment_body(keys: dict[str, str]) -> str:
     """Plain Markdown ref history (no HTML block comments; Linear displays those as visible text)."""
+
     def _sort_key(item: str) -> tuple[str, str]:
         kind, name = item.split(":", 1)
         return (kind, name.lower())
@@ -743,7 +768,9 @@ def merge_refs_comment(
     run_url: str,
 ) -> str:
     utc_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    new_line = format_ref_line(scan_ref_kind, scan_ref_name, short_sha, run_url, utc_now)
+    new_line = format_ref_line(
+        scan_ref_kind, scan_ref_name, short_sha, run_url, utc_now
+    )
     keys: dict[str, str] = {}
     if previous_body:
         keys = parse_existing_ref_keys(previous_body)

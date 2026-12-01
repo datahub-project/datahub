@@ -26,7 +26,7 @@ IGNORED_WORKFLOWS = {
     "PR & Issue Routing (Linear Shadow Mode)",
     "PR Comment",
     "PR Docs Impact Check",
-    "Pull Request Labeler"
+    "Pull Request Labeler",
 }
 
 # Workflows that are intentionally listed in post-workflow-actions.yml but only have
@@ -64,17 +64,25 @@ SUMMARY_FILE = pathlib.Path("post-workflow-validation-summary.md")
 def _plain_output(missing: set[str], extra: set[str], listed: set[str]) -> str:
     lines: list[str] = []
     if not missing and not extra:
-        lines.append(f"OK: post-workflow-actions.yml is in sync ({len(listed)} workflows listed).")
+        lines.append(
+            f"OK: post-workflow-actions.yml is in sync ({len(listed)} workflows listed)."
+        )
     else:
         if missing:
-            lines.append("ERROR: The following workflows have push/PR triggers but are NOT listed in post-workflow-actions.yml:")
+            lines.append(
+                "ERROR: The following workflows have push/PR triggers but are NOT listed in post-workflow-actions.yml:"
+            )
             for name in sorted(missing):
                 lines.append(f"  - {name}")
         if extra:
-            lines.append("ERROR: The following names are listed but have no push/PR trigger (stale or renamed?):")
+            lines.append(
+                "ERROR: The following names are listed but have no push/PR trigger (stale or renamed?):"
+            )
             for name in sorted(extra):
                 lines.append(f"  - {name}")
-        lines.append("To fix: update the 'workflows:' list in .github/workflows/post-workflow-actions.yml.")
+        lines.append(
+            "To fix: update the 'workflows:' list in .github/workflows/post-workflow-actions.yml."
+        )
     return "\n".join(lines)
 
 
@@ -84,16 +92,22 @@ def _markdown_output(missing: set[str], extra: set[str], listed: set[str]) -> st
         lines.append(f":white_check_mark: In sync — {len(listed)} workflows listed.\n")
     else:
         if missing:
-            lines.append(":x: **Missing** — have push/PR triggers but are NOT listed:\n")
+            lines.append(
+                ":x: **Missing** — have push/PR triggers but are NOT listed:\n"
+            )
             for name in sorted(missing):
                 lines.append(f"- `{name}`")
             lines.append("")
         if extra:
-            lines.append(":x: **Extra** — listed but have no push/PR trigger (stale or renamed?):\n")
+            lines.append(
+                ":x: **Extra** — listed but have no push/PR trigger (stale or renamed?):\n"
+            )
             for name in sorted(extra):
                 lines.append(f"- `{name}`")
             lines.append("")
-        lines.append("> To fix: update the `workflows:` list in `post-workflow-actions.yml`.")
+        lines.append(
+            "> To fix: update the `workflows:` list in `post-workflow-actions.yml`."
+        )
     return "\n".join(lines)
 
 
@@ -129,7 +143,9 @@ def main() -> int:
                 else:
                     print(f"INFO: {workflow_file.name} is ignored")
             else:
-                print(f"WARNING: {workflow_file.name} has a push/PR trigger but no 'name' field")
+                print(
+                    f"WARNING: {workflow_file.name} has a push/PR trigger but no 'name' field"
+                )
 
     missing = expected - listed
     extra = (listed - expected) - ALLOWED_NON_PR_WORKFLOWS

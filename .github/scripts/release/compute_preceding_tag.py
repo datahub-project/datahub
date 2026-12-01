@@ -98,7 +98,9 @@ def main() -> None:
     if preceding:
         print(f"Preceding tag for release notes: {preceding}")
     else:
-        print(f"No preceding tag found for {args.tag}; --notes-from-tag will be omitted.")
+        print(
+            f"No preceding tag found for {args.tag}; --notes-from-tag will be omitted."
+        )
         preceding = ""
 
     with open(args.output_file, "w") as f:

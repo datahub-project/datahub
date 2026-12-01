@@ -55,8 +55,8 @@ def test_resolve_base_falls_back_to_rc_when_no_stable_cloud():
     # First call: same list, but rc filter excludes everything → empty result.
     # Second call: no filter, returns the latest rc-cloud tag.
     with patch(
-            "subprocess.check_output",
-            side_effect=[rc_only_list, rc_only_list],
+        "subprocess.check_output",
+        side_effect=[rc_only_list, rc_only_list],
     ) as m:
         assert rac.resolve_base(mode="acryl") == "v1.1.0rc3-cloud"
     # First lookup exhausted (all rc), second lookup succeeded without filter.
@@ -189,8 +189,8 @@ def test_resolve_base_oss_falls_back_to_rc_when_no_stable():
     """
     rc_only_list = "v1.6.0rc2\nv1.6.0rc1\n"
     with patch(
-            "subprocess.check_output",
-            side_effect=[rc_only_list, rc_only_list],
+        "subprocess.check_output",
+        side_effect=[rc_only_list, rc_only_list],
     ) as m:
         assert rac.resolve_base(mode="oss") == "v1.6.0rc2"
     assert m.call_count == 2
@@ -385,12 +385,7 @@ def test_fields_captures_multiline_annotation_value():
 
 
 def test_fields_ignores_non_whitelisted_annotation():
-    src = (
-        "record Foo {\n"
-        '  @deprecated = "use bar instead"\n'
-        "  name: optional string\n"
-        "}"
-    )
+    src = 'record Foo {\n  @deprecated = "use bar instead"\n  name: optional string\n}'
     fs = rac.fields(src)
     assert fs["name"]["annotations"] == {}
 
@@ -438,9 +433,7 @@ def test_analyze_optional_add_with_bump_is_spurious(monkeypatch):
     assert any("added optional field: y" in line for line in f.additive)
     assert f.has_structural is False
     assert f.bump_status == rac.BUMP_SPURIOUS
-    assert any(
-        "bumped with NO structural change" in line for line in f.noisy
-    )
+    assert any("bumped with NO structural change" in line for line in f.noisy)
 
 
 def test_analyze_removed_field_is_breaking(monkeypatch):
@@ -639,7 +632,7 @@ def test_analyze_structural_change_without_schema_version_bump_is_breaking(monke
 
 
 def test_find_transitive_aspects_resolves_via_bump_schema_helpers(
-        monkeypatch, tmp_path
+    monkeypatch, tmp_path
 ):
     # Simulate: changed non-aspect file NonAspect.pdl is depended on by
     # one aspect AspectA.pdl. find_transitive_aspects must return AspectA.
@@ -675,14 +668,14 @@ def test_find_transitive_aspects_resolves_via_bump_schema_helpers(
 
 
 def _finding(
-        path: str,
-        breaking=None,
-        additive=None,
-        noisy=None,
-        is_aspect=True,
-        aspect_name="a",
-        head_commit="abc1234 msg",
-        affected_via=None,
+    path: str,
+    breaking=None,
+    additive=None,
+    noisy=None,
+    is_aspect=True,
+    aspect_name="a",
+    head_commit="abc1234 msg",
+    affected_via=None,
 ):
     return rac.FileFinding(
         path=path,
@@ -705,7 +698,7 @@ def test_render_empty_diff_emits_no_changes_message():
 
 
 def test_upstream_attribution_for_transitive_aggregates_across_non_aspects(
-        monkeypatch,
+    monkeypatch,
 ):
     """For purely-transitive aspects (the file itself has no commits in the
     window), the helper should pull PRs/owner/date from the changed non-aspect
@@ -771,42 +764,42 @@ def test_aggregate_per_pr_verdict_priority_order():
     informational. A coexisting spurious slice must never mask the blocker.
     """
     assert (
-            rac._aggregate_per_pr_verdict(
-                [
-                    {"bump_status": rac.BUMP_DONE},
-                    {"bump_status": rac.BUMP_SPURIOUS},
-                    {"bump_status": rac.BUMP_NEEDED},
-                ]
-            )
-            == rac.BUMP_NEEDED
+        rac._aggregate_per_pr_verdict(
+            [
+                {"bump_status": rac.BUMP_DONE},
+                {"bump_status": rac.BUMP_SPURIOUS},
+                {"bump_status": rac.BUMP_NEEDED},
+            ]
+        )
+        == rac.BUMP_NEEDED
     )
     assert (
-            rac._aggregate_per_pr_verdict(
-                [
-                    {"bump_status": rac.BUMP_DONE},
-                    {"bump_status": rac.BUMP_NEEDED},
-                ]
-            )
-            == rac.BUMP_NEEDED
+        rac._aggregate_per_pr_verdict(
+            [
+                {"bump_status": rac.BUMP_DONE},
+                {"bump_status": rac.BUMP_NEEDED},
+            ]
+        )
+        == rac.BUMP_NEEDED
     )
     assert (
-            rac._aggregate_per_pr_verdict(
-                [
-                    {"bump_status": rac.BUMP_DONE},
-                    {"bump_status": rac.BUMP_DONE},
-                ]
-            )
-            == rac.BUMP_DONE
+        rac._aggregate_per_pr_verdict(
+            [
+                {"bump_status": rac.BUMP_DONE},
+                {"bump_status": rac.BUMP_DONE},
+            ]
+        )
+        == rac.BUMP_DONE
     )
     # bump_not_needed (formerly not_sure / n/a) is the lowest-priority fallback
     assert (
-            rac._aggregate_per_pr_verdict(
-                [
-                    {"bump_status": rac.BUMP_DONE},
-                    {"bump_status": rac.BUMP_NOT_NEEDED},
-                ]
-            )
-            == rac.BUMP_DONE
+        rac._aggregate_per_pr_verdict(
+            [
+                {"bump_status": rac.BUMP_DONE},
+                {"bump_status": rac.BUMP_NOT_NEEDED},
+            ]
+        )
+        == rac.BUMP_DONE
     )
     assert rac._aggregate_per_pr_verdict([]) == rac.BUMP_NOT_NEEDED
 
@@ -895,9 +888,21 @@ def test_aggregator_direct_change_needed_not_masked_by_earlier_spurious_bump():
     hazard the report exists to flag.
     """
     entries = [
-        {"pr": None, "date": "2026-05-21", "bump_status": rac.BUMP_NEEDED},  # transitive via BoundsValueSpace
-        {"pr": "9658", "date": "2026-05-21", "bump_status": rac.BUMP_SPURIOUS},  # 4→5, no change in slice
-        {"pr": "9696", "date": "2026-05-28", "bump_status": rac.BUMP_NEEDED},  # added executedQuery, no bump
+        {
+            "pr": None,
+            "date": "2026-05-21",
+            "bump_status": rac.BUMP_NEEDED,
+        },  # transitive via BoundsValueSpace
+        {
+            "pr": "9658",
+            "date": "2026-05-21",
+            "bump_status": rac.BUMP_SPURIOUS,
+        },  # 4→5, no change in slice
+        {
+            "pr": "9696",
+            "date": "2026-05-28",
+            "bump_status": rac.BUMP_NEEDED,
+        },  # added executedQuery, no bump
     ]
     rac._apply_catchup_reclassification(entries)
     assert rac._aggregate_per_pr_verdict(entries) == rac.BUMP_NEEDED
@@ -923,7 +928,9 @@ def test_main_cumulative_bucket_follows_per_pr_spurious_slice(monkeypatch, tmp_p
     monkeypatch.setattr(rac, "pr_numbers_for_file", lambda *a: ["1234"])
     monkeypatch.setattr(rac, "last_author_for_file", lambda *a: "Alice")
     monkeypatch.setattr(rac, "find_transitive_aspects", lambda non_aspect: set())
-    monkeypatch.setattr(rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {})
+    monkeypatch.setattr(
+        rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {}
+    )
     monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
     monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
     # Per-PR audit shows one real-change PR (#9555 = bump_done) and one
@@ -985,7 +992,9 @@ def test_main_cumulative_bucket_clean_when_all_slices_are_done(monkeypatch, tmp_
     monkeypatch.setattr(rac, "pr_numbers_for_file", lambda *a: ["1234"])
     monkeypatch.setattr(rac, "last_author_for_file", lambda *a: "Alice")
     monkeypatch.setattr(rac, "find_transitive_aspects", lambda non_aspect: set())
-    monkeypatch.setattr(rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {})
+    monkeypatch.setattr(
+        rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {}
+    )
     monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
     monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
     monkeypatch.setattr(
@@ -1015,7 +1024,7 @@ def test_main_cumulative_bucket_clean_when_all_slices_are_done(monkeypatch, tmp_
 
 
 def test_main_cumulative_mode_still_overrides_when_promoting_to_needed_or_spurious(
-        monkeypatch, tmp_path
+    monkeypatch, tmp_path
 ):
     """The fix only protects cumulative bump_done from being downgraded by
     per-PR spurious slices. Other cumulative→per-PR transitions still flow
@@ -1034,7 +1043,9 @@ def test_main_cumulative_mode_still_overrides_when_promoting_to_needed_or_spurio
     monkeypatch.setattr(rac, "pr_numbers_for_file", lambda *a: ["1234"])
     monkeypatch.setattr(rac, "last_author_for_file", lambda *a: "Alice")
     monkeypatch.setattr(rac, "find_transitive_aspects", lambda non_aspect: set())
-    monkeypatch.setattr(rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {})
+    monkeypatch.setattr(
+        rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {}
+    )
     monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
     monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
     # Per-PR audit: only spurious slices. Cumulative bump_not_needed should
@@ -1120,21 +1131,21 @@ def test_render_all_pdls_section_lists_every_finding():
     assert nested_idx < aspect_idx < transitive_idx
     # NestedX row uses the bump_reason from the classifier (non-aspect record)
     assert (
-            "| NestedX.pdl | nested | #9579 | Bob | 2026-05-15 | "
-            "non-aspect record (no schemaVersion concept applies) |" in out
+        "| NestedX.pdl | nested | #9579 | Bob | 2026-05-15 | "
+        "non-aspect record (no schemaVersion concept applies) |" in out
     )
     # AspectA's Why reflects bump_needed (direct schema change, no bump)
     assert (
-            "| AspectA.pdl | ASPECT | #9555 | Alice | 2026-05-05 | "
-            "direct schema change in this file — schemaVersion was NOT bumped |" in out
+        "| AspectA.pdl | ASPECT | #9555 | Alice | 2026-05-05 | "
+        "direct schema change in this file — schemaVersion was NOT bumped |" in out
     )
     # TransitiveZ row marks the transitive-via reason via bump_needed Why
     assert (
-            "| TransitiveZ.pdl | ASPECT (transitive) | (no-PR) "
-            "| _(no owner — file wasn't directly touched)_ "
-            "| _(unknown)_ | "
-            "transitively affected via `ChangedRecord` (file's own schema unchanged) "
-            "— schemaVersion was NOT bumped |" in out
+        "| TransitiveZ.pdl | ASPECT (transitive) | (no-PR) "
+        "| _(no owner — file wasn't directly touched)_ "
+        "| _(unknown)_ | "
+        "transitively affected via `ChangedRecord` (file's own schema unchanged) "
+        "— schemaVersion was NOT bumped |" in out
     )
 
 
@@ -1214,8 +1225,8 @@ def test_render_summary_counts_are_correct():
     out = rac.render_report(fs, base="B", head="H", head_sha="sha")
     # Summary line shows file count + bump-bucket roll-up
     assert (
-            "**Summary:** 4 PDL files changed · "
-            "1 bump_done · 1 bump_needed · 1 bump_spurious · 1 bump_not_needed" in out
+        "**Summary:** 4 PDL files changed · "
+        "1 bump_done · 1 bump_needed · 1 bump_spurious · 1 bump_not_needed" in out
     )
 
 
@@ -1285,8 +1296,8 @@ def test_classify_bump_missing_schema_version_treated_as_one():
     old_no_version = '@Aspect = {"name": "a"}\nrecord A { x: string }'
     new_v2 = '@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: string }'
     assert (
-            rac._classify_bump(True, old_no_version, new_v2, has_structural=False)
-            == rac.BUMP_SPURIOUS
+        rac._classify_bump(True, old_no_version, new_v2, has_structural=False)
+        == rac.BUMP_SPURIOUS
     )
 
 
@@ -1382,7 +1393,7 @@ def test_bump_breakdown_handles_findings_without_pr_reference():
 
 
 def test_main_routes_two_hop_transitive_aspect_to_transitive_section(
-        monkeypatch, tmp_path
+    monkeypatch, tmp_path
 ):
     """A directly-edited aspect that depends on a changed non-aspect via a
     multi-hop chain (so the proximate dep is NOT named in the aspect's content)
@@ -1489,10 +1500,13 @@ def _seed_window(monkeypatch, changed, contents, reached):
     monkeypatch.setattr(rac, "latest_commit_date_for_file", lambda *a: None)
     monkeypatch.setattr(rac, "find_transitive_aspects_per_source", spy_per_source)
     monkeypatch.setattr(
-        rac, "upstream_attribution_for_transitive", lambda sources, head, base: ([], None, None)
+        rac,
+        "upstream_attribution_for_transitive",
+        lambda sources, head, base: ([], None, None),
     )
     findings = rac._classify_window("BASE", "HEAD")
     import os
+
     return {os.path.basename(f.path): f for f in findings}, captured.get("sources", [])
 
 
@@ -1523,8 +1537,14 @@ def test_comment_only_nonaspect_does_not_seed_transitive_bump(monkeypatch):
                 "record RealChange {\n  y: string\n}",
                 "record RealChange {\n  y: int\n}",
             ),
-            aspect_c: ('@Aspect = {"name": "c", "schemaVersion": 3}\nrecord A { a: string }',) * 2,
-            aspect_r: ('@Aspect = {"name": "r", "schemaVersion": 3}\nrecord B { b: string }',) * 2,
+            aspect_c: (
+                '@Aspect = {"name": "c", "schemaVersion": 3}\nrecord A { a: string }',
+            )
+            * 2,
+            aspect_r: (
+                '@Aspect = {"name": "r", "schemaVersion": 3}\nrecord B { b: string }',
+            )
+            * 2,
         },
         reached={comment: {aspect_c}, real: {aspect_r}},
     )
@@ -1570,7 +1590,9 @@ def test_additive_enum_add_on_nonaspect_does_not_seed_transitive_bump(monkeypatc
     assert by["ModuleProperties.pdl"].bump_status == rac.BUMP_SPURIOUS
 
 
-def test_additive_optional_field_on_nonaspect_does_not_seed_transitive_bump(monkeypatch):
+def test_additive_optional_field_on_nonaspect_does_not_seed_transitive_bump(
+    monkeypatch,
+):
     """Companion to the enum case: adding an OPTIONAL field to a non-aspect record
     is backward-compatible, so it must not cascade a bump downstream either.
 
@@ -1592,8 +1614,14 @@ def test_additive_optional_field_on_nonaspect_does_not_seed_transitive_bump(monk
                 "record BreakingField {\n  y: string\n}",
                 "record BreakingField {\n  y: string\n  z: string\n}",
             ),
-            aspect_a: ('@Aspect = {"name": "a", "schemaVersion": 3}\nrecord A { a: string }',) * 2,
-            aspect_b: ('@Aspect = {"name": "b", "schemaVersion": 3}\nrecord B { b: string }',) * 2,
+            aspect_a: (
+                '@Aspect = {"name": "a", "schemaVersion": 3}\nrecord A { a: string }',
+            )
+            * 2,
+            aspect_b: (
+                '@Aspect = {"name": "b", "schemaVersion": 3}\nrecord B { b: string }',
+            )
+            * 2,
         },
         reached={additive: {aspect_a}, breaking: {aspect_b}},
     )
@@ -1621,7 +1649,10 @@ def test_default_only_change_on_nonaspect_does_not_seed_transitive_bump(monkeypa
                 'record DefaultChange {\n  mode: string = "ENABLED"\n}',
                 'record DefaultChange {\n  mode: string = "DISABLED"\n}',
             ),
-            aspect: ('@Aspect = {"name": "d", "schemaVersion": 5}\nrecord D { d: string }',) * 2,
+            aspect: (
+                '@Aspect = {"name": "d", "schemaVersion": 5}\nrecord D { d: string }',
+            )
+            * 2,
         },
         reached={default: {aspect}},
     )
@@ -1645,7 +1676,10 @@ def test_includes_change_on_nonaspect_seeds_transitive_bump(monkeypatch):
                 "record IncludesChange includes Base { x: string }",
                 "record IncludesChange includes Base, Extra { x: string }",
             ),
-            aspect: ('@Aspect = {"name": "i", "schemaVersion": 5}\nrecord I { i: string }',) * 2,
+            aspect: (
+                '@Aspect = {"name": "i", "schemaVersion": 5}\nrecord I { i: string }',
+            )
+            * 2,
         },
         reached={inc: {aspect}},
     )
@@ -1738,7 +1772,10 @@ def test_new_file_includes_is_not_reported_as_change(monkeypatch):
         monkeypatch,
         changed=[path],
         contents={
-            path: ("", '@Aspect = {"name": "n"}\nrecord N includes Base { n: optional string }'),
+            path: (
+                "",
+                '@Aspect = {"name": "n"}\nrecord N includes Base { n: optional string }',
+            ),
         },
         reached={},
     )
@@ -1750,7 +1787,9 @@ def test_transitive_graph_is_read_at_ref_not_checkout(tmp_path, monkeypatch):
     # commit, as it did when the bumper ran there.
     root = tmp_path / "metadata-models/src/main/pegasus/com/linkedin/x"
     root.mkdir(parents=True)
-    (root / "Part.pdl").write_text("namespace com.linkedin.x\nrecord Part { p: string }\n")
+    (root / "Part.pdl").write_text(
+        "namespace com.linkedin.x\nrecord Part { p: string }\n"
+    )
     (root / "Holder.pdl").write_text(
         'namespace com.linkedin.x\n@Aspect = {"name": "holder"}\n'
         "record Holder { part: Part }\n"
@@ -1815,7 +1854,10 @@ def test_deleted_nonaspect_seeds_transitive_bump(monkeypatch):
         changed=[deleted],
         contents={
             deleted: ("record Deleted {\n  z: string\n}", ""),  # gone at head
-            aspect: ('@Aspect = {"name": "dl", "schemaVersion": 4}\nrecord E { e: string }',) * 2,
+            aspect: (
+                '@Aspect = {"name": "dl", "schemaVersion": 4}\nrecord E { e: string }',
+            )
+            * 2,
         },
         reached={deleted: {aspect}},
     )
@@ -1839,8 +1881,8 @@ def test_pr_numbers_for_file_returns_all_prs_in_window(monkeypatch):
 def test_last_author_for_file_returns_most_recent_author(monkeypatch):
     monkeypatch.setattr(rac, "_git", lambda *args: "Alice Example\n")
     assert (
-            rac.last_author_for_file("acryl-main", "path.pdl", "v1.0.0rc1-cloud")
-            == "Alice Example"
+        rac.last_author_for_file("acryl-main", "path.pdl", "v1.0.0rc1-cloud")
+        == "Alice Example"
     )
 
 
@@ -1904,16 +1946,16 @@ def test_bump_breakdown_table_renders_rows_with_owner_and_pr():
     assert rows[1] == "| --- | --- | --- | --- | --- |"
     # Sorted by date DESC — B (2026-05-10) before A (2026-05-01)
     assert (
-            rows[2]
-            == "| B.pdl | #9272 | Chris Collins | 2026-05-10 | "
-            + rac._BUMP_WHY[rac.BUMP_NEEDED]
-            + " |"
+        rows[2]
+        == "| B.pdl | #9272 | Chris Collins | 2026-05-10 | "
+        + rac._BUMP_WHY[rac.BUMP_NEEDED]
+        + " |"
     )
     assert (
-            rows[3]
-            == "| A.pdl | #9242 | John Joyce | 2026-05-01 | "
-            + rac._BUMP_WHY[rac.BUMP_NEEDED]
-            + " |"
+        rows[3]
+        == "| A.pdl | #9242 | John Joyce | 2026-05-01 | "
+        + rac._BUMP_WHY[rac.BUMP_NEEDED]
+        + " |"
     )
 
 
@@ -1923,8 +1965,8 @@ def test_bump_breakdown_table_uses_no_pr_and_no_owner_placeholders():
     # pr_numbers stays empty, last_author stays None — transitively-affected case
     rows = rac._bump_breakdown_table([f], rac.BUMP_NEEDED)
     assert rows[2] == (
-            "| X.pdl | (no-PR) | _(no owner — file wasn't directly touched)_ "
-            "| _(unknown)_ | " + rac._BUMP_WHY[rac.BUMP_NEEDED] + " |"
+        "| X.pdl | (no-PR) | _(no owner — file wasn't directly touched)_ "
+        "| _(unknown)_ | " + rac._BUMP_WHY[rac.BUMP_NEEDED] + " |"
     )
 
 
@@ -2065,9 +2107,19 @@ def test_catchup_reconciles_no_pr_debt_by_sha():
     """
     entries = [
         # no-PR transitive change, no bump → unbumped debt
-        {"sha": "aaaa111", "pr": None, "date": "2026-05-21", "bump_status": rac.BUMP_NEEDED},
+        {
+            "sha": "aaaa111",
+            "pr": None,
+            "date": "2026-05-21",
+            "bump_status": rac.BUMP_NEEDED,
+        },
         # later bump with no change of its own → catch-up for the no-PR debt
-        {"sha": "bbbb222", "pr": "9658", "date": "2026-05-21", "bump_status": rac.BUMP_SPURIOUS},
+        {
+            "sha": "bbbb222",
+            "pr": "9658",
+            "date": "2026-05-21",
+            "bump_status": rac.BUMP_SPURIOUS,
+        },
     ]
     rac._apply_catchup_reclassification(entries)
     by_sha = {e["sha"]: e for e in entries}
@@ -2087,7 +2139,12 @@ def test_aggregator_unreconciled_no_pr_needed_still_surfaces():
     later bump must still surface as bump_needed (we didn't just silence no-PR
     debt)."""
     entries = [
-        {"sha": "cccc333", "pr": None, "date": "2026-05-21", "bump_status": rac.BUMP_NEEDED},
+        {
+            "sha": "cccc333",
+            "pr": None,
+            "date": "2026-05-21",
+            "bump_status": rac.BUMP_NEEDED,
+        },
     ]
     assert rac._aggregate_per_pr_verdict(entries) == rac.BUMP_NEEDED
 
@@ -2176,14 +2233,14 @@ def test_release_test_pdl_file_returns_empty_when_no_relevant_findings():
     """Empty input or all-bump_not_needed → return empty string so the caller
     skips writing the sidecar file."""
     assert (
-            rac._render_release_test_pdl_file([], [], base="B", head="H", head_sha="sha")
-            == ""
+        rac._render_release_test_pdl_file([], [], base="B", head="H", head_sha="sha")
+        == ""
     )
     f = _finding("path/X.pdl")
     f.bump_status = rac.BUMP_NOT_NEEDED
     assert (
-            rac._render_release_test_pdl_file([f], [], base="B", head="H", head_sha="sha")
-            == ""
+        rac._render_release_test_pdl_file([f], [], base="B", head="H", head_sha="sha")
+        == ""
     )
 
 
@@ -2418,14 +2475,14 @@ def test_bump_breakdown_table_renders_multiple_prs_per_aspect():
     f.last_commit_date = "2026-05-15"
     rows = rac._bump_breakdown_table([f], rac.BUMP_DONE)
     assert rows[2] == (
-            "| Shared.pdl | #9000, #9579 | Some Author | 2026-05-15 | "
-            + rac._BUMP_WHY[rac.BUMP_DONE]
-            + " |"
+        "| Shared.pdl | #9000, #9579 | Some Author | 2026-05-15 | "
+        + rac._BUMP_WHY[rac.BUMP_DONE]
+        + " |"
     )
 
 
 def test_main_reclassifies_aspect_bump_as_done_when_transitively_affected(
-        monkeypatch, tmp_path
+    monkeypatch, tmp_path
 ):
     """An aspect that was bumped AND has a changed non-aspect dependency in the
     same diff should be bump_done, not bump_spurious."""
@@ -2492,10 +2549,10 @@ def test_main_reclassifies_aspect_bump_as_done_when_transitively_affected(
 def test_classify_bump_transitive_affected_with_no_version_change_is_bump_needed():
     same = '@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string }'
     assert (
-            rac._classify_bump(
-                True, same, same, has_structural=False, transitively_affected=True
-            )
-            == rac.BUMP_NEEDED
+        rac._classify_bump(
+            True, same, same, has_structural=False, transitively_affected=True
+        )
+        == rac.BUMP_NEEDED
     )
 
 
@@ -2610,8 +2667,8 @@ def test_render_per_pr_report_buckets_aspects_correctly():
     assert "### `AssertionInfo.pdl`" in out
     # The spurious row appears
     assert (
-            "| #9579 | `def4567890` | `bump_spurious` | Bob | feat: telemetry (#9579) |"
-            in out
+        "| #9579 | `def4567890` | `bump_spurious` | Bob | feat: telemetry (#9579) |"
+        in out
     )
     # DataHubTaskInfo lands in needed bucket
     assert "### `DataHubTaskInfo.pdl`" in out
@@ -2756,12 +2813,12 @@ def test_render_mutator_section_emits_table_with_date_sorted_rows():
     beta_idx = text.index("BetaMutator")
     assert alpha_idx < beta_idx
     assert (
-            "| #9555 | `aaaaaaaaaa` | `AlphaMutator` | `AspectMigrationMutator` "
-            "| Alice | 2026-05-20 | feat (#9555) |" in text
+        "| #9555 | `aaaaaaaaaa` | `AlphaMutator` | `AspectMigrationMutator` "
+        "| Alice | 2026-05-20 | feat (#9555) |" in text
     )
     assert (
-            "| #9579 | `bbbbbbbbbb` | `BetaMutator` | `BaseMutator` | Bob "
-            "| 2026-05-15 | feat (#9579) |" in text
+        "| #9579 | `bbbbbbbbbb` | `BetaMutator` | `BaseMutator` | Bob "
+        "| 2026-05-15 | feat (#9579) |" in text
     )
 
 
@@ -2780,8 +2837,8 @@ def test_render_mutator_section_uses_no_pr_placeholder():
     ]
     text = "\n".join(rac._render_mutator_section(mutators))
     assert (
-            "| (no-PR) | `abc1234567` | `XMutator` | `AspectMigrationMutator` "
-            "| Eve | 2026-05-12 | noref |" in text
+        "| (no-PR) | `abc1234567` | `XMutator` | `AspectMigrationMutator` "
+        "| Eve | 2026-05-12 | noref |" in text
     )
 
 

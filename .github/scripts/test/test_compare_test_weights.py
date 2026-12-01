@@ -14,7 +14,9 @@ import compare_test_weights as ctw  # noqa: E402
 
 
 def _weights(entries: dict[str, float], key: str = "testId") -> list[dict[str, str]]:
-    return [{key: name, "duration": f"{seconds:.3f}s"} for name, seconds in entries.items()]
+    return [
+        {key: name, "duration": f"{seconds:.3f}s"} for name, seconds in entries.items()
+    ]
 
 
 def _write_weights(path: Path, entries: dict[str, float], key: str = "testId") -> None:

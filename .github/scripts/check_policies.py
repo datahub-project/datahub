@@ -75,15 +75,27 @@ diff_policies = set(platform_privileges).difference(
 assert len(diff_policies) == 0, f"Missing privileges for root user are {diff_policies}"
 
 # admin role and root user have same platform privileges
-diff_root_missing_from_admin = set(root_user_platform_policy_privileges).difference(set(admin_role_platform_privileges))
-diff_admin_missing_from_root = set(admin_role_platform_privileges).difference(set(root_user_platform_policy_privileges))
+diff_root_missing_from_admin = set(root_user_platform_policy_privileges).difference(
+    set(admin_role_platform_privileges)
+)
+diff_admin_missing_from_root = set(admin_role_platform_privileges).difference(
+    set(root_user_platform_policy_privileges)
+)
 
-assert len(diff_root_missing_from_admin) == 0, f"Admin role missing: {diff_root_missing_from_admin}"
-assert len(diff_admin_missing_from_root) == 0, f"Root user missing: {diff_admin_missing_from_root}"
+assert len(diff_root_missing_from_admin) == 0, (
+    f"Admin role missing: {diff_root_missing_from_admin}"
+)
+assert len(diff_admin_missing_from_root) == 0, (
+    f"Root user missing: {diff_admin_missing_from_root}"
+)
 
 # admin role and root user have same privileges
-diff_root_missing_from_admin_all = set(root_user_all_privileges).difference(set(admin_role_all_privileges))
-diff_admin_missing_from_root_all = set(admin_role_all_privileges).difference(set(root_user_all_privileges))
+diff_root_missing_from_admin_all = set(root_user_all_privileges).difference(
+    set(admin_role_all_privileges)
+)
+diff_admin_missing_from_root_all = set(admin_role_all_privileges).difference(
+    set(root_user_all_privileges)
+)
 ## Admin user has EDIT_ENTITY privilege which is super privilege for editing entities
 diff_admin_missing_from_root_all_new = set()
 for privilege in diff_admin_missing_from_root_all:
@@ -92,16 +104,28 @@ for privilege in diff_admin_missing_from_root_all:
     diff_admin_missing_from_root_all_new.add(privilege)
 diff_admin_missing_from_root_all = diff_admin_missing_from_root_all_new
 
-assert len(diff_root_missing_from_admin_all) == 0, f"Admin role missing: {diff_root_missing_from_admin_all}"
-assert len(diff_admin_missing_from_root_all) == 0, f"Root user missing: {diff_admin_missing_from_root_all}"
+assert len(diff_root_missing_from_admin_all) == 0, (
+    f"Admin role missing: {diff_root_missing_from_admin_all}"
+)
+assert len(diff_admin_missing_from_root_all) == 0, (
+    f"Root user missing: {diff_admin_missing_from_root_all}"
+)
 
 # Editor role has all privielges of Reader
-diff_reader_missing_from_editor = set(reader_role_all_privileges).difference(set(editor_role_all_privileges))
-assert len(diff_reader_missing_from_editor) == 0, f"Editor role missing: {diff_reader_missing_from_editor}"
+diff_reader_missing_from_editor = set(reader_role_all_privileges).difference(
+    set(editor_role_all_privileges)
+)
+assert len(diff_reader_missing_from_editor) == 0, (
+    f"Editor role missing: {diff_reader_missing_from_editor}"
+)
 
 # Admin role has all privileges of editor
-diff_editor_missing_from_admin = set(editor_role_all_privileges).difference(set(admin_role_all_privileges))
-assert len(diff_editor_missing_from_admin) == 0, f"Admin role missing: {diff_editor_missing_from_admin}"
+diff_editor_missing_from_admin = set(editor_role_all_privileges).difference(
+    set(admin_role_all_privileges)
+)
+assert len(diff_editor_missing_from_admin) == 0, (
+    f"Admin role missing: {diff_editor_missing_from_admin}"
+)
 
 # All users privileges checks
 assert "MANAGE_POLICIES" not in all_user_platform_policy_privileges

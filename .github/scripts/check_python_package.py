@@ -23,9 +23,9 @@ for folder in folders:
             print(f"Contents of {pkg_path}:")
             print(os.listdir(pkg_path))
 
-    assert (
-        len(in_packages_not_namespace) == 0
-    ), f"Found packages in {folder} that are not in namespace packages: {in_packages_not_namespace}"
-    assert (
-        len(in_namespace_not_packages) == 0
-    ), f"Found namespace packages in {folder} that are not in packages: {in_namespace_not_packages}"
+    assert len(in_packages_not_namespace) == 0, (
+        f"Found packages in {folder} that are not in namespace packages: {in_packages_not_namespace}"
+    )
+    assert len(in_namespace_not_packages) == 0, (
+        f"Found namespace packages in {folder} that are not in packages: {in_namespace_not_packages}"
+    )

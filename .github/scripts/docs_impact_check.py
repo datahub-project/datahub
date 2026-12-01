@@ -349,7 +349,9 @@ def new_undocumented_env_vars(files: List[FileChange], docs: DocsContext) -> Lis
     return sorted(v for v in new if v not in docs.tokens and v not in pr_doc_tokens)
 
 
-def prefilter(pr: PrInfo, files: List[FileChange], docs: DocsContext) -> Tuple[Optional[CheckResult], bool]:
+def prefilter(
+    pr: PrInfo, files: List[FileChange], docs: DocsContext
+) -> Tuple[Optional[CheckResult], bool]:
     """Cheap checks.
 
     Returns (result, only_upgrade_note). A non-None result means the PR is
@@ -362,7 +364,9 @@ def prefilter(pr: PrInfo, files: List[FileChange], docs: DocsContext) -> Tuple[O
     if LABEL_SKIP in pr.labels:
         return CheckResult(pr.number, "skipped", f"labelled {LABEL_SKIP}"), False
     if title_type(pr.title) in SKIP_TITLE_TYPES:
-        return CheckResult(pr.number, "skipped", f"title type '{title_type(pr.title)}'"), False
+        return CheckResult(
+            pr.number, "skipped", f"title type '{title_type(pr.title)}'"
+        ), False
 
     env = new_undocumented_env_vars(files, docs)
     if env:
@@ -372,7 +376,9 @@ def prefilter(pr: PrInfo, files: List[FileChange], docs: DocsContext) -> Tuple[O
 
     kinds = [classify_path(f.path) for f in files]
     if "doc" in kinds:
-        return CheckResult(pr.number, "docs_included", "PR already changes a docs page"), False
+        return CheckResult(
+            pr.number, "docs_included", "PR already changes a docs page"
+        ), False
     if "user_facing" not in kinds:
         return CheckResult(pr.number, "skipped", "no user-facing files changed"), False
     return None, "upgrade_note" in kinds
@@ -399,7 +405,9 @@ def build_diff(files: List[FileChange], max_chars: int = MAX_DIFF_CHARS) -> str:
         parts.append(chunk)
         used += len(chunk)
     if omitted:
-        parts.append("Files not shown (size limit):\n" + "\n".join(f"- {p}" for p in omitted))
+        parts.append(
+            "Files not shown (size limit):\n" + "\n".join(f"- {p}" for p in omitted)
+        )
     return "\n".join(parts)
 
 
@@ -416,7 +424,9 @@ def load_docs(repo_root: Path) -> DocsContext:
                 continue
             paths.append(rel)
             try:
-                tokens.update(re.findall(r"[A-Z][A-Z0-9_]{3,}", p.read_text(errors="ignore")))
+                tokens.update(
+                    re.findall(r"[A-Z][A-Z0-9_]{3,}", p.read_text(errors="ignore"))
+                )
             except OSError:
                 continue
     return DocsContext(paths=paths, tokens=tokens)
@@ -427,13 +437,17 @@ def load_docs(repo_root: Path) -> DocsContext:
 # ---------------------------------------------------------------------------
 
 
-def ask_model(pr: PrInfo, files: List[FileChange], doc_paths: List[str], only_upgrade_note: bool) -> Verdict:
+def ask_model(
+    pr: PrInfo, files: List[FileChange], doc_paths: List[str], only_upgrade_note: bool
+) -> Verdict:
     import anthropic  # imported lazily so unit tests don't need the SDK
 
     file_list = "\n".join(f"- {f.path} ({f.status})" for f in files[:300])
     user_content = (
         f"{DOC_MAP}\n"
-        "Existing doc files:\n" + "\n".join(doc_paths) + "\n\n"
+        "Existing doc files:\n"
+        + "\n".join(doc_paths)
+        + "\n\n"
         + (UPGRADE_NOTE_HINT if only_upgrade_note else "")
         + "<pull_request>\n"
         f"Title: {pr.title}\n\n"
@@ -467,7 +481,9 @@ def ask_model(pr: PrInfo, files: List[FileChange], doc_paths: List[str], only_up
     )
 
 
-def valid_doc_paths(paths: List[str], doc_index: List[str], limit: int = 3) -> List[str]:
+def valid_doc_paths(
+    paths: List[str], doc_index: List[str], limit: int = 3
+) -> List[str]:
     known = set(doc_index)
     out: List[str] = []
     for p in paths:
@@ -491,7 +507,12 @@ def render_included_comment(pr: PrInfo) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _http(url: str, method: str = "GET", body: Optional[dict] = None, headers: Optional[Dict[str, str]] = None) -> object:
+def _http(
+    url: str,
+    method: str = "GET",
+    body: Optional[dict] = None,
+    headers: Optional[Dict[str, str]] = None,
+) -> object:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
     if data is not None:
@@ -507,7 +528,11 @@ def team_members() -> Dict[str, str]:
     if not raw:
         return {}
     try:
-        return {str(m["github"]).lower(): str(m.get("linear") or "") for m in json.loads(raw) if m.get("github")}
+        return {
+            str(m["github"]).lower(): str(m.get("linear") or "")
+            for m in json.loads(raw)
+            if m.get("github")
+        }
     except (ValueError, TypeError, KeyError):
         return {}
 
@@ -521,7 +546,9 @@ class GitHub:
             "X-GitHub-Api-Version": "2022-11-28",
         }
 
-    def api(self, path: str, method: str = "GET", body: Optional[dict] = None) -> object:
+    def api(
+        self, path: str, method: str = "GET", body: Optional[dict] = None
+    ) -> object:
         return _http(f"https://api.github.com{path}", method, body, self.headers)
 
     def pr(self, number: int, members: Dict[str, str]) -> PrInfo:
@@ -548,9 +575,13 @@ class GitHub:
         out: List[FileChange] = []
         page = 1
         while True:
-            batch = self.api(f"/repos/{self.repo}/pulls/{number}/files?per_page=100&page={page}")
+            batch = self.api(
+                f"/repos/{self.repo}/pulls/{number}/files?per_page=100&page={page}"
+            )
             assert isinstance(batch, list)
-            out.extend(FileChange(f["filename"], f["status"], f.get("patch")) for f in batch)
+            out.extend(
+                FileChange(f["filename"], f["status"], f.get("patch")) for f in batch
+            )
             if len(batch) < 100 or page >= 30:
                 return out
             page += 1
@@ -558,7 +589,9 @@ class GitHub:
     def find_marker_comment(self, number: int) -> Optional[int]:
         page = 1
         while True:
-            batch = self.api(f"/repos/{self.repo}/issues/{number}/comments?per_page=100&page={page}")
+            batch = self.api(
+                f"/repos/{self.repo}/issues/{number}/comments?per_page=100&page={page}"
+            )
             assert isinstance(batch, list)
             for c in batch:
                 if COMMENT_MARKER in (c.get("body") or ""):
@@ -570,16 +603,27 @@ class GitHub:
     def upsert_comment(self, number: int, body: str) -> None:
         existing = self.find_marker_comment(number)
         if existing:
-            self.api(f"/repos/{self.repo}/issues/comments/{existing}", "PATCH", {"body": body})
+            self.api(
+                f"/repos/{self.repo}/issues/comments/{existing}",
+                "PATCH",
+                {"body": body},
+            )
         else:
-            self.api(f"/repos/{self.repo}/issues/{number}/comments", "POST", {"body": body})
+            self.api(
+                f"/repos/{self.repo}/issues/{number}/comments", "POST", {"body": body}
+            )
 
     def add_label(self, number: int, label: str) -> None:
-        self.api(f"/repos/{self.repo}/issues/{number}/labels", "POST", {"labels": [label]})
+        self.api(
+            f"/repos/{self.repo}/issues/{number}/labels", "POST", {"labels": [label]}
+        )
 
     def remove_label(self, number: int, label: str) -> None:
         try:
-            self.api(f"/repos/{self.repo}/issues/{number}/labels/{urllib.parse.quote(label)}", "DELETE")
+            self.api(
+                f"/repos/{self.repo}/issues/{number}/labels/{urllib.parse.quote(label)}",
+                "DELETE",
+            )
         except urllib.error.HTTPError as e:
             if e.code != 404:
                 raise
@@ -669,7 +713,9 @@ def run_check(pr: PrInfo, files: List[FileChange], docs: DocsContext) -> CheckRe
     try:
         verdict = ask_model(pr, files, docs.paths, only_upgrade_note)
     except Exception as e:  # never fail the workflow on model/API problems
-        return CheckResult(pr.number, "error", f"model call failed: {e}", source="model")
+        return CheckResult(
+            pr.number, "error", f"model call failed: {e}", source="model"
+        )
     verdict.doc_paths = valid_doc_paths(verdict.doc_paths, docs.paths)
     if not verdict.needs_docs:
         outcome = "no_docs_needed"
@@ -749,13 +795,17 @@ def cmd_merged(gh: GitHub, number: int, repo_root: Path) -> None:
     # A PR flagged on open was told a follow-up would be opened if it merged
     # without docs, so keep that promise even if the re-check now disagrees.
     flagged_without_docs = (
-        LABEL_NEEDED in pr.labels and LABEL_SKIP not in pr.labels and not docs_now_cover(files, docs)
+        LABEL_NEEDED in pr.labels
+        and LABEL_SKIP not in pr.labels
+        and not docs_now_cover(files, docs)
     )
     if flagged_without_docs and not result.wants_ticket:
         result = CheckResult(
             number,
             "docs_needed",
-            result.verdict.reason if result.verdict else "Flagged as needing docs when the PR was opened.",
+            result.verdict.reason
+            if result.verdict
+            else "Flagged as needing docs when the PR was opened.",
             result.verdict,
             "label",
         )
@@ -771,10 +821,14 @@ def _search_numbers(gh: GitHub, query: str, limit: int) -> List[int]:
     numbers: List[int] = []
     page = 1
     while len(numbers) < limit:
-        res = gh.api(f"/search/issues?q={urllib.parse.quote(query)}&per_page=100&page={page}&sort=created")
+        res = gh.api(
+            f"/search/issues?q={urllib.parse.quote(query)}&per_page=100&page={page}&sort=created"
+        )
         assert isinstance(res, dict)
         items = res.get("items", [])
-        numbers.extend(int(i["number"]) for i in items if int(i["number"]) not in numbers)
+        numbers.extend(
+            int(i["number"]) for i in items if int(i["number"]) not in numbers
+        )
         # Search can return short pages when results are incomplete, so stop on
         # total_count rather than page size.
         total = min(int(res.get("total_count", 0)), 1000)
@@ -784,9 +838,13 @@ def _search_numbers(gh: GitHub, query: str, limit: int) -> List[int]:
     return numbers[:limit]
 
 
-def cmd_backtest(gh: GitHub, since: str, limit: int, out_path: str, repo_root: Path) -> None:
+def cmd_backtest(
+    gh: GitHub, since: str, limit: int, out_path: str, repo_root: Path
+) -> None:
     """Read-only: run the check over merged PRs and write one JSON line per PR."""
-    numbers = _search_numbers(gh, f"repo:{gh.repo} is:pr is:merged base:master merged:>={since}", limit)
+    numbers = _search_numbers(
+        gh, f"repo:{gh.repo} is:pr is:merged base:master merged:>={since}", limit
+    )
     docs = load_docs(repo_root)
     members = team_members()
     counts: Dict[str, int] = {}
@@ -818,18 +876,24 @@ def cmd_report(gh: GitHub, since: str) -> None:
     """Read-only: list PRs updated since a date that carry one of the check's labels."""
     print(f"PRs labelled by the docs check, updated since {since}\n")
     for label in ALL_LABELS:
-        numbers = _search_numbers(gh, f'repo:{gh.repo} is:pr label:"{label}" updated:>={since}', 200)
+        numbers = _search_numbers(
+            gh, f'repo:{gh.repo} is:pr label:"{label}" updated:>={since}', 200
+        )
         print(f"{label} ({len(numbers)})")
         for n in numbers:
             d = gh.api(f"/repos/{gh.repo}/pulls/{n}")
             assert isinstance(d, dict)
             state = "merged" if d.get("merged_at") else d.get("state", "")
-            print(f"  #{n:<6} {state:<7} @{d['user']['login']:<20} {(d.get('title') or '')[:70]}")
+            print(
+                f"  #{n:<6} {state:<7} @{d['user']['login']:<20} {(d.get('title') or '')[:70]}"
+            )
         print()
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
     for name in ("check", "sync", "merged"):
         p = sub.add_parser(name)
@@ -840,7 +904,9 @@ def main() -> int:
     bt.add_argument("--out", default="docs_check_backtest.jsonl")
     rp = sub.add_parser("report")
     rp.add_argument("--since", required=True, help="updated on or after, YYYY-MM-DD")
-    parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "datahub-project/datahub"))
+    parser.add_argument(
+        "--repo", default=os.environ.get("GITHUB_REPOSITORY", "datahub-project/datahub")
+    )
     parser.add_argument("--repo-root", default=".")
     args = parser.parse_args()
 

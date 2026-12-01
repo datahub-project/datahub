@@ -85,7 +85,9 @@ def sha_is_on_source(sha: str, source: str, repo: str) -> None:
     try:
         ahead_by = json.loads(result.stdout).get("ahead_by", 0)
     except json.JSONDecodeError:
-        print(f"Error: GitHub API returned unexpected response: {result.stdout[:200]!r}")
+        print(
+            f"Error: GitHub API returned unexpected response: {result.stdout[:200]!r}"
+        )
         sys.exit(1)
 
     if ahead_by != 0:

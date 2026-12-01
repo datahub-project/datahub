@@ -33,7 +33,12 @@ def test_rc_skips_deleted_previous_rc():
 
 
 def test_rc1_falls_back_to_last_official():
-    tags = [_official("1.0.0"), _official("1.0.1"), CUSTOM_SUFFIX_TAG, FOUR_COMPONENT_TAG]
+    tags = [
+        _official("1.0.0"),
+        _official("1.0.1"),
+        CUSTOM_SUFFIX_TAG,
+        FOUR_COMPONENT_TAG,
+    ]
     assert cpt.compute_preceding_tag(_rc("1.1.0", 1), tags) == _official("1.0.1")
 
 

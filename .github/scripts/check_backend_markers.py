@@ -78,8 +78,10 @@ def _call_name(func: ast.expr) -> Optional[str]:
 def _is_mark(node: ast.expr, name: str) -> bool:
     """True for ``pytest.mark.<name>`` and ``mark.<name>``, called or not."""
     target = node.func if isinstance(node, ast.Call) else node
-    return isinstance(target, ast.Attribute) and target.attr == name and (
-        ast.unparse(target.value).endswith("mark")
+    return (
+        isinstance(target, ast.Attribute)
+        and target.attr == name
+        and (ast.unparse(target.value).endswith("mark"))
     )
 
 
@@ -131,7 +133,11 @@ def _pytestmark(body: list[ast.stmt]) -> list[ast.expr]:
             isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets
         ):
             value = node.value
-            return list(value.elts) if isinstance(value, (ast.List, ast.Tuple)) else [value]
+            return (
+                list(value.elts)
+                if isinstance(value, (ast.List, ast.Tuple))
+                else [value]
+            )
     return []
 
 
@@ -151,9 +157,9 @@ def _canary_gaps(tree: ast.Module) -> list[str]:
                 node, (ast.FunctionDef, ast.AsyncFunctionDef)
             ) and node.name.startswith("test_"):
                 own = marks + node.decorator_list
-                if any(_is_mark(d, "docker_canary") for d in node.decorator_list) and not (
-                    _marks_p0(own)
-                ):
+                if any(
+                    _is_mark(d, "docker_canary") for d in node.decorator_list
+                ) and not (_marks_p0(own)):
                     gaps.append(node.name)
 
     visit(tree.body, [], "<module>")
@@ -188,7 +194,8 @@ def check_source(source: str, capabilities: dict[str, str]) -> list[str]:
                 named, unknown = _required_capabilities(node, capabilities)
                 declared |= named
                 problems += [
-                    f"requires(...) names unknown capability {name!r}" for name in unknown
+                    f"requires(...) names unknown capability {name!r}"
+                    for name in unknown
                 ]
 
     for capability, reason in sorted(used.items()):
@@ -196,9 +203,7 @@ def check_source(source: str, capabilities: dict[str, str]) -> list[str]:
             problems.append(
                 f"{reason} but no requires(...) in the module names {capability!r}"
             )
-    problems += [
-        f"{scope} is docker_canary but not p0" for scope in _canary_gaps(tree)
-    ]
+    problems += [f"{scope} is docker_canary but not p0" for scope in _canary_gaps(tree)]
     return problems
 
 

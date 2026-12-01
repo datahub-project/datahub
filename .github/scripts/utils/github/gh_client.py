@@ -29,7 +29,9 @@ def handle_rate_limit(
             for attempt in range(1, max_retries + 1):
                 last_resp = func(*args, **kwargs)
 
-                is_rate_limited = last_resp.headers.get("retry-after") or last_resp.headers.get("x-ratelimit-remaining")
+                is_rate_limited = last_resp.headers.get(
+                    "retry-after"
+                ) or last_resp.headers.get("x-ratelimit-remaining")
                 if last_resp.status_code in [403, 429] and is_rate_limited:
                     retry_after = last_resp.headers.get("retry-after")
                     reset_timestamp = last_resp.headers.get("x-ratelimit-reset")
@@ -75,7 +77,9 @@ class GitHubAPIClient:
     _RUN_PATH = "/repos/{repo}/actions/runs/{run_id}"
     _RUN_ATTEMPT_PATH = "/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}"
     _RUN_JOBS_PATH = "/repos/{repo}/actions/runs/{run_id}/jobs"
-    _RUN_ATTEMPT_JOBS_PATH = "/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs"
+    _RUN_ATTEMPT_JOBS_PATH = (
+        "/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs"
+    )
 
     def __init__(self, token: str, base_url: str = BASE_URL) -> None:
         self.base_url = base_url

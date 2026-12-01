@@ -158,9 +158,7 @@ def resolve_base(mode: Optional[str] = None) -> str:
     else:
         raise ValueError(f"unknown mode: {mode!r}")
 
-    stable = _latest_tag(
-        match=match, exclude_substr="rc", exclude_extra=exclude_extra
-    )
+    stable = _latest_tag(match=match, exclude_substr="rc", exclude_extra=exclude_extra)
     if stable:
         return stable
     rc_fallback = _latest_tag(match=match, exclude_extra=exclude_extra)
@@ -176,6 +174,7 @@ def resolve_base(mode: Optional[str] = None) -> str:
 # ---------------------------------------------------------------------------
 # PDL parsing (heuristic)
 # ---------------------------------------------------------------------------
+
 
 def _strip_comments(src: str) -> str:
     # String-aware (shared with the auto-bumper): a naive `/\*.*?\*/` regex
@@ -448,7 +447,9 @@ def upstream_attribution_for_transitive(
 # (optional fields, new enum values) do not — previously-serialized aspects
 # remain valid, so no migration / version hop is warranted.
 BUMP_DONE = "bump_done"  # head schemaVersion > base AND a bump-required change exists
-BUMP_NEEDED = "bump_needed"  # breaking change (direct or transitive) but version not bumped
+BUMP_NEEDED = (
+    "bump_needed"  # breaking change (direct or transitive) but version not bumped
+)
 BUMP_SPURIOUS = "bump_spurious"  # version bumped but NO bump-required change (auto-bumper side-effect, e.g. PR #9579 / CorpUserInfo #18278)
 BUMP_NOT_NEEDED = "bump_not_needed"  # new file, deleted, non-aspect, additive-only, unchanged, or version regressed — no forward bump applies
 # Backwards-compat aliases. Both now resolve to BUMP_NOT_NEEDED so the
@@ -929,9 +930,7 @@ class FileFinding:
         None  # last-commit author name (owner) when the file was directly touched
     )
     last_commit_date: Optional[str] = None  # YYYY-MM-DD of most recent commit
-    has_structural: bool = (
-        False  # True when a bump-required (breaking) change exists; additive-only does not set this
-    )
+    has_structural: bool = False  # True when a bump-required (breaking) change exists; additive-only does not set this
     old_v: Optional[int] = None  # schemaVersion at base (None if missing/not-aspect)
     new_v: Optional[int] = None  # schemaVersion at head (None if missing/not-aspect)
     is_purely_transitive: bool = False
@@ -1085,7 +1084,9 @@ def analyze_file(path: str, base: str, head: str) -> FileFinding:
             has_structural = True
         o_ann, n_ann = o.get("annotations") or {}, n.get("annotations") or {}
         if o_ann != n_ann:
-            f.breaking.append(f"annotation change on {name}: {o_ann or '{}'} → {n_ann or '{}'}")
+            f.breaking.append(
+                f"annotation change on {name}: {o_ann or '{}'} → {n_ann or '{}'}"
+            )
             has_structural = True
 
     old_enums, new_enums = enums(old), enums(new)
@@ -1112,7 +1113,8 @@ def analyze_file(path: str, base: str, head: str) -> FileFinding:
             # A difference the diff above calls structural but the bumper
             # proves backward-compatible: keep it visible, not as breaking.
             f.noisy.extend(
-                f"{b} (backward-compatible per bump_schema_versions)" for b in f.breaking
+                f"{b} (backward-compatible per bump_schema_versions)"
+                for b in f.breaking
             )
             f.breaking = []
         has_structural = bump_required
@@ -2048,9 +2050,9 @@ def _aggregate_per_pr_verdict(entries: list[dict]) -> str:
     # recognized as reconciled.
     paid: set[str] = set()
     for e in entries:
-        for key in (e.get("catch_up_shas") or []):
+        for key in e.get("catch_up_shas") or []:
             paid.add(key)
-        for pr in (e.get("catch_up_for_prs") or []):
+        for pr in e.get("catch_up_for_prs") or []:
             paid.add(pr)
     has_spurious = any(e["bump_status"] == BUMP_SPURIOUS for e in entries)
     has_unreconciled_needed = any(
@@ -2112,9 +2114,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.per_pr:
         audit = per_pr_audit(base, head)
-        report = render_per_pr_report(
-            audit, base=base, head=head, head_sha=head_sha
-        )
+        report = render_per_pr_report(audit, base=base, head=head, head_sha=head_sha)
     else:
         findings = _classify_window(base, head)
         # Enrich cumulative bump_status with per-PR-aware verdicts: walk each
@@ -2151,9 +2151,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Append mutator section (subclasses of AspectMigrationMutator added in window).
     # Same data in both modes — it's a window-level audit, not per-PR.
-    mutators = find_mutators_added_in_window(
-        base, head, discover_mutator_hierarchy()
-    )
+    mutators = find_mutators_added_in_window(base, head, discover_mutator_hierarchy())
     mutator_section = _render_mutator_section(mutators)
     if mutator_section:
         report = report.rstrip("\n") + "\n\n" + "\n".join(mutator_section) + "\n"

@@ -18,7 +18,9 @@ from docs_impact_check import (  # noqa: E402
     valid_doc_paths,
 )
 
-NO_DOCS = DocsContext(paths=["docs/cli.md", "docs/deploy/environment-vars.md"], tokens={"EXISTING_VAR"})
+NO_DOCS = DocsContext(
+    paths=["docs/cli.md", "docs/deploy/environment-vars.md"], tokens={"EXISTING_VAR"}
+)
 APP_YAML = "metadata-service/configuration/src/main/resources/application.yaml"
 
 
@@ -49,9 +51,14 @@ def _outcome(pr: PrInfo, files: list) -> Optional[str]:
 
 def test_classify_path() -> None:
     assert classify_path("docs/cli.md") == "doc"
-    assert classify_path("metadata-ingestion/docs/sources/snowflake/snowflake_pre.md") == "doc"
+    assert (
+        classify_path("metadata-ingestion/docs/sources/snowflake/snowflake_pre.md")
+        == "doc"
+    )
     assert classify_path("docs/how/breaking-changes.md") == "upgrade_note"
-    assert classify_path("docs/tests/metadata-tests.md") == "doc"  # published page in a "tests" folder
+    assert (
+        classify_path("docs/tests/metadata-tests.md") == "doc"
+    )  # published page in a "tests" folder
     assert classify_path("metadata-ingestion/tests/unit/README.md") == "ignored"
     for not_docs in (
         "docs/generated/ingestion/sources/snowflake.md",
@@ -62,7 +69,12 @@ def test_classify_path() -> None:
         "metadata-ingestion/tests/unit/test_x.py",
     ):
         assert classify_path(not_docs) == "ignored", not_docs
-    assert classify_path("metadata-ingestion/src/datahub/ingestion/source/snowflake/config.py") == "user_facing"
+    assert (
+        classify_path(
+            "metadata-ingestion/src/datahub/ingestion/source/snowflake/config.py"
+        )
+        == "user_facing"
+    )
     assert classify_path("metadata-io/src/main/java/Foo.java") == "other"
 
 
@@ -77,7 +89,10 @@ def test_prefilter_skips_cheap_cases() -> None:
 
 
 def test_upgrade_note_alone_still_goes_to_model() -> None:
-    files = [_f("metadata-ingestion/src/datahub/cli/foo.py"), _f("docs/how/breaking-changes.md")]
+    files = [
+        _f("metadata-ingestion/src/datahub/cli/foo.py"),
+        _f("docs/how/breaking-changes.md"),
+    ]
     result, only_upgrade_note = prefilter(_pr(), files, NO_DOCS)
     assert result is None and only_upgrade_note
 
@@ -91,7 +106,9 @@ def test_env_rule_flags_new_undocumented_vars() -> None:
 
 def test_env_rule_accepts_docs_in_same_pr_and_renames() -> None:
     added = _f(APP_YAML, "+  enabled: ${NEW_FEATURE_ENABLED:false}\n")
-    doc = _f("docs/deploy/environment-vars.md", "+| `NEW_FEATURE_ENABLED` | false | ... |\n")
+    doc = _f(
+        "docs/deploy/environment-vars.md", "+| `NEW_FEATURE_ENABLED` | false | ... |\n"
+    )
     assert new_undocumented_env_vars([added, doc], NO_DOCS) == []
     moved = _f(APP_YAML, "-  a: ${MOVED_VAR:1}\n+  b: ${MOVED_VAR:1}\n")
     assert new_undocumented_env_vars([moved], NO_DOCS) == []
@@ -101,13 +118,19 @@ def test_sync_needs_the_env_var_documented_not_just_any_page() -> None:
     env = _f(APP_YAML, "+  enabled: ${NEW_FEATURE_ENABLED:false}\n")
     unrelated_doc = _f("docs/cli.md", "+Some unrelated wording.\n")
     assert not docs_now_cover([env, unrelated_doc], NO_DOCS)
-    env_doc = _f("docs/deploy/environment-vars.md", "+| `NEW_FEATURE_ENABLED` | false | ... |\n")
+    env_doc = _f(
+        "docs/deploy/environment-vars.md", "+| `NEW_FEATURE_ENABLED` | false | ... |\n"
+    )
     assert docs_now_cover([env, unrelated_doc, env_doc], NO_DOCS)
-    assert docs_now_cover([_f("metadata-ingestion/src/datahub/cli/x.py"), unrelated_doc], NO_DOCS)
+    assert docs_now_cover(
+        [_f("metadata-ingestion/src/datahub/cli/x.py"), unrelated_doc], NO_DOCS
+    )
 
 
 def test_model_doc_paths_are_validated() -> None:
-    assert valid_doc_paths(["./docs/cli.md", "docs/made-up.md"], NO_DOCS.paths) == ["docs/cli.md"]
+    assert valid_doc_paths(["./docs/cli.md", "docs/made-up.md"], NO_DOCS.paths) == [
+        "docs/cli.md"
+    ]
 
 
 def test_comments_are_general_optional_and_marked() -> None:
@@ -116,7 +139,9 @@ def test_comments_are_general_optional_and_marked() -> None:
     assert community != internal
     for body in (community, internal, render_included_comment(_pr())):
         assert body.startswith(COMMENT_MARKER)
-        assert "Linear:" not in body  # pr-to-linear.yml keys off "Linear: <ID>" comments
+        assert (
+            "Linear:" not in body
+        )  # pr-to-linear.yml keys off "Linear: <ID>" comments
     assert "optional" in community.lower() and "no-docs-needed" in community
     assert "no-docs-needed" in internal
 
@@ -135,11 +160,17 @@ class _FakeGitHub:
         self.labels_added.append(label)
 
 
-def test_merge_keeps_the_follow_up_promise_for_flagged_prs(monkeypatch, tmp_path) -> None:
+def test_merge_keeps_the_follow_up_promise_for_flagged_prs(
+    monkeypatch, tmp_path
+) -> None:
     import docs_impact_check as dic
 
     created = []
-    monkeypatch.setattr(dic, "create_linear_ticket", lambda pr, result: created.append(result) or "OSS-1")
+    monkeypatch.setattr(
+        dic,
+        "create_linear_ticket",
+        lambda pr, result: created.append(result) or "OSS-1",
+    )
     # Title type "chore" makes the re-check skip, as a disagreeing re-check would.
     flagged = _pr("chore: tidy", labels=["docs-needed"], is_external=False)
     gh = _FakeGitHub(flagged, [_f("metadata-ingestion/src/datahub/cli/x.py")])

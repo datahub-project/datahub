@@ -42,9 +42,13 @@ def test_properties_from_result() -> None:
     assert json.loads(props["escapes"]) == ["tests.e2e.b::test_b"]
 
 
-def test_clean_check_still_sends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_clean_check_still_sends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     result_file = tmp_path / "escape-check.json"
-    result_file.write_text(json.dumps(RESULT | {"post_merge_failures": [], "escapes": []}))
+    result_file.write_text(
+        json.dumps(RESULT | {"post_merge_failures": [], "escapes": []})
+    )
     for name, value in ENV.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("POSTHOG_API_KEY", "key")

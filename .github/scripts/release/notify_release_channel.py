@@ -22,12 +22,17 @@ def main() -> int:
 
     token = os.environ.get("SLACK_BOT_TOKEN")
     if not token:
-        print("ERROR: SLACK_BOT_TOKEN environment variable is required.", file=sys.stderr)
+        print(
+            "ERROR: SLACK_BOT_TOKEN environment variable is required.", file=sys.stderr
+        )
         return 2
 
     channel = version_util.release_channel(args.version)
     if channel is None:
-        print(f"ERROR: could not derive a release channel from version {args.version!r}.", file=sys.stderr)
+        print(
+            f"ERROR: could not derive a release channel from version {args.version!r}.",
+            file=sys.stderr,
+        )
         return 2
 
     text = f"{args.emoji} {args.message}" if args.emoji else args.message
