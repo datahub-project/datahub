@@ -4805,7 +4805,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         prompt_outcome: Optional[_PromptAnswerOutcome],
     ) -> "_VisualizationFetch":
         """On a prompt refusal, answers the dashboard's prompts unless an
-        earlier visualization already tried, then fetches once more."""
+        earlier visualization already tried, then fetches once more. Reads after
+        answering run the dashboard, so they are bounded like an execution."""
+        answered = prompt_outcome == _PromptAnswerOutcome.ANSWERED
         try:
             return _VisualizationFetch(
                 detail=self._fetch_visualization(
@@ -4814,6 +4816,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     instance_id,
                     chapter_key,
                     visualization_key,
+                    executes=answered,
                 ),
                 prompt_outcome=prompt_outcome,
             )
@@ -4823,11 +4826,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 or prompt_outcome is not None
             ):
                 return _VisualizationFetch(error=error, prompt_outcome=prompt_outcome)
-            prompt_outcome = self._answer_dashboard_prompts(
-                project_id, dashboard_id, instance_id
-            )
-            if prompt_outcome != _PromptAnswerOutcome.ANSWERED:
-                return _VisualizationFetch(error=error, prompt_outcome=prompt_outcome)
+            refusal = error
+        prompt_outcome = self._answer_dashboard_prompts(
+            project_id, dashboard_id, instance_id
+        )
+        if prompt_outcome != _PromptAnswerOutcome.ANSWERED:
+            return _VisualizationFetch(error=refusal, prompt_outcome=prompt_outcome)
         try:
             return _VisualizationFetch(
                 detail=self._fetch_visualization(
@@ -4836,6 +4840,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     instance_id,
                     chapter_key,
                     visualization_key,
+                    executes=True,
                 ),
                 prompt_outcome=prompt_outcome,
             )
@@ -4849,14 +4854,34 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         instance_id: str,
         chapter_key: str,
         visualization_key: str,
+        executes: bool = False,
     ) -> Dict[str, object]:
-        return self.client.get_dossier_visualization(
-            project_id=project_id,
-            dossier_id=dashboard_id,
-            instance_id=instance_id,
-            chapter_key=chapter_key,
-            visualization_key=visualization_key,
-        )
+        if not executes:
+            return self.client.get_dossier_visualization(
+                project_id=project_id,
+                dossier_id=dashboard_id,
+                instance_id=instance_id,
+                chapter_key=chapter_key,
+                visualization_key=visualization_key,
+            )
+        if self._execution_limit_reached(project_id):
+            raise MicroStrategyAPIError(
+                "Skipped after max_consecutive_execution_timeouts was reached"
+            )
+        try:
+            detail = self.client.get_dossier_visualization(
+                project_id=project_id,
+                dossier_id=dashboard_id,
+                instance_id=instance_id,
+                chapter_key=chapter_key,
+                visualization_key=visualization_key,
+                executes=True,
+            )
+        except MicroStrategyAPIError as error:
+            self._note_dashboard_execution(project_id, error)
+            raise
+        self._note_dashboard_execution(project_id, None)
+        return detail
 
     def _visualization_prompt_blocked(
         self,

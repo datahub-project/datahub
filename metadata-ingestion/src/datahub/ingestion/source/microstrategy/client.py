@@ -864,7 +864,18 @@ class MicroStrategyClient:
         instance_id: str,
         chapter_key: str,
         visualization_key: str,
+        executes: bool = False,
     ) -> Dict[str, object]:
+        """`executes` marks a read that runs the dashboard (after its prompts
+        were answered), so it gets the execution timeout and one attempt."""
+        execution: Dict[str, Any] = (
+            {
+                "timeout_seconds": self.config.warehouse_lineage_sql_timeout_seconds,
+                "max_attempts": 1,
+            }
+            if executes
+            else {}
+        )
         path = (
             f"/api/v2/dossiers/{dossier_id}/instances/{instance_id}"
             f"/chapters/{chapter_key}/visualizations/{visualization_key}"
@@ -879,6 +890,7 @@ class MicroStrategyClient:
                     project_id=project_id,
                     params={"limit": MSTR_VISUALIZATION_RESULT_ROW_LIMIT},
                     uncounted_statuses={HTTPStatus.BAD_REQUEST},
+                    **execution,
                 )
             except MicroStrategyAPIError as error:
                 if error.status_code != HTTPStatus.BAD_REQUEST:
@@ -886,10 +898,10 @@ class MicroStrategyClient:
             # Some server versions reject the limit. Only a retry that succeeds
             # without it shows the limit was the cause; then the rest of the run
             # skips the failing call. A 400 for a bad key fails both ways.
-            payload = self._get_json(path, project_id=project_id)
+            payload = self._get_json(path, project_id=project_id, **execution)
             self._visualization_limit_rejected.set()
             return payload
-        return self._get_json(path, project_id=project_id)
+        return self._get_json(path, project_id=project_id, **execution)
 
     def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
         """Raw cube definition JSON with availableObjects (attributes with

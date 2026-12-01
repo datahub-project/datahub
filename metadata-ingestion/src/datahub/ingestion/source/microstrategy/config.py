@@ -422,9 +422,10 @@ class MicroStrategyConfig(
             "(HTTP 406) for unanswered prompts, so their details can be read. "
             "Each prompt gets its `dashboard_prompt_answers` entry, else its "
             "default, else (for a required element prompt) the first element "
-            "MicroStrategy lists; other prompts are left unanswered. The "
-            "visualizations are then read like an unprompted dashboard's, which "
-            "may run the dashboard against the warehouse."
+            "MicroStrategy lists; other prompts are left unanswered. Reading the "
+            "visualizations afterwards runs the dashboard against the warehouse, "
+            "bounded by `warehouse_lineage_sql_timeout_seconds` and "
+            "`max_consecutive_execution_timeouts`."
         ),
     )
     dashboard_prompt_answers: Dict[str, List[str]] = Field(

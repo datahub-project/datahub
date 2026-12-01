@@ -64,6 +64,8 @@ class _PromptedClient:
         self.prompts = prompts
         self.answer_error = answer_error
         self.answers: Optional[List[Dict[str, object]]] = None
+        self.executed_reads = 0
+        self.read_error: Optional[MicroStrategyAPIError] = None
 
     def create_document_instance(self, project_id: str, document_id: str) -> str:
         return "inst-1"
@@ -73,9 +75,14 @@ class _PromptedClient:
     ) -> bool:
         return True
 
-    def get_dossier_visualization(self, **kwargs: object) -> Dict[str, object]:
+    def get_dossier_visualization(
+        self, executes: bool = False, **kwargs: object
+    ) -> Dict[str, object]:
         if self.answers is None:
             raise MicroStrategyAPIError("open prompts", status_code=406)
+        self.executed_reads += executes
+        if self.read_error is not None:
+            raise self.read_error
         return {"definition": {"grid": {"rows": [], "columns": []}}}
 
     def get_document_instance_prompts(
@@ -258,3 +265,16 @@ def test_answer_timeout_counts_towards_the_execution_limit() -> None:
 
     assert not complete
     assert source.report.execution_timeouts == 1
+
+
+def test_reads_after_answering_are_bounded_as_executions() -> None:
+    client = _PromptedClient([_LOCATION])
+    timeout = MicroStrategyAPIError("timed out")
+    timeout.__cause__ = requests.Timeout()
+    client.read_error = timeout
+
+    source, _, complete = _enrich(client)
+
+    assert not complete
+    assert client.executed_reads == 2
+    assert source.report.execution_timeouts == 2
