@@ -58,7 +58,7 @@ def report_redshift_failure(
                 exc=e,
             )
     elif "could not open relation with oid" in error_message:
-        report.warning(
+        report.failure(
             title="Transient catalog error",
             message="Failed to extract some metadata because a referenced relation was concurrently dropped or recreated on the Redshift cluster (e.g. by a CTAS-and-swap ETL job). This is usually a transient catalog-race condition and may resolve on the next scheduled run.",
             exc=e,

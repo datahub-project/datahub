@@ -84,14 +84,13 @@ def _programming_error(message: str) -> redshift_connector.error.ProgrammingErro
         "Could Not Open Relation With OID 999",
     ],
 )
-def test_could_not_open_relation_with_oid_reported_as_warning(message: str) -> None:
-    """A concurrent catalog change (e.g. an ETL job dropping/recreating a table
-    mid-extraction) surfaces as 'could not open relation with OID <n>'. This is
-    a transient catalog-race condition, not a hard failure like a permissions
-    or connectivity problem, so it must land in warnings, not failures."""
+def test_could_not_open_relation_with_oid_reported_as_failure(message: str) -> None:
+    """The catalog race aborts the rest of the extraction, so it has to be a
+    failure: stale-entity removal only holds off soft-deleting the tables this
+    run never reached when the report has a failure."""
     report = RedshiftReport()
 
     report_redshift_failure(report, _programming_error(message))
 
-    assert [w.title for w in report.warnings] == ["Transient catalog error"]
-    assert not report.failures
+    assert [f.title for f in report.failures] == ["Transient catalog error"]
+    assert not report.warnings
