@@ -37,14 +37,13 @@ type Props = {
     content: string;
     /** Shown while the diagram renders and when the source does not parse. Defaults to the source as text. */
     fallback?: React.ReactNode;
-    className?: string;
 };
 
 /**
  * Renders mermaid source as an inline SVG diagram. Until the diagram is ready, or if the
  * source is invalid, it shows the fallback, so a broken diagram never hides its source.
  */
-export function MermaidDiagram({ content, fallback, className }: Props) {
+export function MermaidDiagram({ content, fallback }: Props) {
     const theme = useTheme();
     const dark = theme?.id === DARK_THEME_ID;
     // The source each svg was drawn from, so a diagram for old content is never shown for new content.
@@ -66,7 +65,7 @@ export function MermaidDiagram({ content, fallback, className }: Props) {
     }, [content, dark]);
 
     if (diagram?.source === content) {
-        return <DiagramContainer className={className} dangerouslySetInnerHTML={{ __html: diagram.svg }} />;
+        return <DiagramContainer dangerouslySetInnerHTML={{ __html: diagram.svg }} />;
     }
-    return <>{fallback ?? <FallbackPre className={className}>{content}</FallbackPre>}</>;
+    return <>{fallback ?? <FallbackPre>{content}</FallbackPre>}</>;
 }

@@ -104,13 +104,37 @@ describe('MermaidDiagram', () => {
         const { container, rerender } = render(wrap(<MermaidDiagram content={SOURCE} />));
         await waitFor(() => expect(screen.getByText('Old')).toBeInTheDocument());
 
-        // The next render never settles, so only the content check can hide the old svg.
-        renderMock.mockReturnValueOnce(new Promise(() => {}));
+        // Hold the next render open, so only the source check can hide the old svg.
+        let finishRender: (value: { svg: string }) => void = () => {};
+        renderMock.mockReturnValueOnce(
+            new Promise((resolve) => {
+                finishRender = resolve;
+            }),
+        );
         rerender(wrap(<MermaidDiagram content="graph TD; C-->D" />));
+        await waitFor(() => expect(renderMock).toHaveBeenCalledTimes(2));
 
         expect(screen.queryByText('Old')).not.toBeInTheDocument();
         expect(container.querySelector('svg')).not.toBeInTheDocument();
         expect(screen.getByText('graph TD; C-->D')).toBeInTheDocument();
+
+        finishRender({ svg: '<svg><g><text>New</text></g></svg>' });
+        await waitFor(() => expect(screen.getByText('New')).toBeInTheDocument());
+    });
+
+    it('sanitizes the rendered svg before putting it in the page', async () => {
+        parseMock.mockResolvedValue(true);
+        renderMock.mockResolvedValue({
+            svg: '<svg><script>alert(1)</script><g onclick="alert(2)"><a href="javascript:alert(3)"><text>A</text></a></g></svg>',
+        });
+
+        const { container } = render(wrap(<MermaidDiagram content={SOURCE} />));
+        await waitFor(() => expect(screen.getByText('A')).toBeInTheDocument());
+
+        expect(container.querySelector('script')).toBeNull();
+        expect(container.innerHTML).not.toContain('onclick');
+        // eslint-disable-next-line no-script-url -- asserting the scheme is absent
+        expect(container.innerHTML).not.toContain('javascript:');
     });
 });
 

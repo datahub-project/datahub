@@ -6,7 +6,13 @@ type Mermaid = typeof import('mermaid').default;
 let mermaidPromise: Promise<Mermaid> | null = null;
 function loadMermaid(): Promise<Mermaid> {
     if (!mermaidPromise) {
-        mermaidPromise = import('mermaid').then((mod) => mod.default);
+        mermaidPromise = import('mermaid')
+            .then((mod) => mod.default)
+            .catch((error) => {
+                // Forget a failed chunk load (e.g. after a deploy) so the next render retries it.
+                mermaidPromise = null;
+                throw error;
+            });
     }
     return mermaidPromise;
 }
