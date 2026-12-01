@@ -10,10 +10,16 @@ function mermaid(prism: Parameters<RefractorSyntax>[0]): void {
     prism.languages.mermaid = {
         comment: /%%.*/,
         string: { pattern: /"[^"\r\n]*"/, greedy: true },
-        keyword:
-            /\b(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|gitGraph|mindmap|timeline|quadrantChart|requirementDiagram|subgraph|end|participant|actor|loop|alt|else|opt|par|and|critical|break|rect|note|over|title|section|class|state|direction|style|classDef|linkStyle|click)\b/,
+        // Keywords only count at the start of a statement, so words like `end` or `note`
+        // inside an unquoted label are not highlighted.
+        keyword: {
+            pattern:
+                /((?:^|;)[ \t]*)(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|gitGraph|mindmap|timeline|quadrantChart|requirementDiagram|subgraph|end|participant|actor|loop|alt|else|opt|par|and|critical|break|rect|note|title|section|class|state|direction|style|classDef|linkStyle|click)\b/m,
+            lookbehind: true,
+        },
         constant: /\b(?:TB|TD|BT|RL|LR)\b/,
-        operator: /<?[-=.]{2,}[>x)o]?|<?-->>|-x|--x|-\)|~~~|\|/,
+        // Longest arrows first, so `-->>` and `->>` are not cut short by `-->`.
+        operator: /<?-{1,2}>>|<?[-=.]{2,}[>x)o]?|--?x|-\)|~~~|\|/,
         punctuation: /[[\](){};:,]/,
     };
 }
