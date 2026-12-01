@@ -6124,3 +6124,18 @@ def test_embedded_warehouse_reference_resolves_through_the_project_datasource() 
 
     assert context is not None
     assert context.database == "SALES_DB"
+
+
+def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:
+    source = _source({"extract_derived_metrics": True})
+    client = mock.MagicMock()
+    client.create_model_report_instance.return_value = None
+    client.get_model_report.side_effect = MicroStrategyAPIError(
+        "unavailable", status_code=503
+    )
+    client.get_report_definition.return_value = {}
+    source.client = client
+
+    source._report_derived_metric_definitions("project-1", "report-1")
+
+    assert source._failed_transiently("project-1", ["report-1"])

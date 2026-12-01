@@ -165,14 +165,21 @@ class _Stamp(BaseModel):
 
 
 def stamped_and_present(
-    graph: DataHubGraph, urns: Sequence[str], stamp: _Stamp
+    graph: DataHubGraph,
+    urns: Sequence[str],
+    stamp: _Stamp,
+    live_urns: Set[str],
 ) -> bool:
     """Whether DataHub holds the stamped fingerprint and every entity is live.
 
     The stamp is read in the same request as its entity's status. Status also
-    catches entities the sink failed to write."""
+    catches entities the sink failed to write. `live_urns` holds entities this
+    run already found live (shared folders and cubes); it gains the ones
+    checked here when every entity is live."""
     by_type: Dict[str, List[str]] = {}
     for urn in [stamp.urn, *urns]:
+        if urn != stamp.urn and urn in live_urns:
+            continue
         entity_type = guess_entity_type(urn)
         if entity_type not in SHARED_REFERENCE_ENTITY_TYPES:
             typed = by_type.setdefault(entity_type, [])
@@ -197,6 +204,8 @@ def stamped_and_present(
                     return False
                 if urn == stamp.urn and not _carries(found, stamp):
                     return False
+    for typed_urns in by_type.values():
+        live_urns.update(typed_urns)
     return True
 
 
@@ -223,6 +232,8 @@ class MicroStrategyChangeDetector:
         self.config = config
         self._salts: Dict[str, str] = {}
         self._salt_inputs: Dict[str, Callable[[], str]] = {}
+        # Entities found live in DataHub during this project's change checks.
+        self._live_urns: Set[str] = set()
 
     def init_project(
         self,
@@ -230,10 +241,12 @@ class MicroStrategyChangeDetector:
         source_warehouses: Sequence[Datasource],
         predefined_folders: PredefinedFolderResolution,
         model_tables: Callable[[], Optional[Sequence[Mapping[str, object]]]],
+        connections: Callable[[], List[str]],
     ) -> None:
         self._salts.pop(project_id, None)
+        self._live_urns = set()
         self._salt_inputs[project_id] = lambda: self._salt(
-            source_warehouses, predefined_folders, model_tables()
+            source_warehouses, predefined_folders, model_tables(), connections()
         )
 
     def _salt(
@@ -241,6 +254,7 @@ class MicroStrategyChangeDetector:
         source_warehouses: Sequence[Datasource],
         predefined_folders: PredefinedFolderResolution,
         model_tables: Optional[Sequence[Mapping[str, object]]],
+        connections: List[str],
     ) -> str:
         # Anything shaping every object's output re-reads the whole project.
         return json.dumps(
@@ -262,6 +276,9 @@ class MicroStrategyChangeDetector:
                 "folder_labels": sorted(predefined_folders.labels.items()),
                 "hidden_folders": sorted(predefined_folders.hidden_ids),
                 "model_tables": _rows_digest(model_tables),
+                # The connection's database and schema shape every table URN
+                # but are not part of the datasource listing.
+                "connections": connections,
             },
             sort_keys=True,
             default=str,
@@ -349,6 +366,7 @@ class MicroStrategyChangeDetector:
                     aspect_class=stamped_aspect,
                     fingerprint=fingerprint,
                 ),
+                self._live_urns,
             )
 
         return _checked(project_id, mstr_object.id, unchanged)
@@ -387,6 +405,7 @@ class MicroStrategyChangeDetector:
                     aspect_class=DatasetPropertiesClass,
                     fingerprint=fingerprint,
                 ),
+                self._live_urns,
             )
 
         return _checked(project_id, report_id, unchanged)

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy.checkpoint_state import (
     MicroStrategyCheckpointState,
@@ -21,6 +22,10 @@ from datahub.ingestion.source.microstrategy.constants import (
     FINGERPRINT_EXCLUDED_CONFIG_FIELDS,
     MSTR_PROP_FINGERPRINT,
 )
+from datahub.ingestion.source.microstrategy.incremental import (
+    _Stamp,
+    stamped_and_present,
+)
 from datahub.ingestion.source.microstrategy.models import (
     Datasource,
     DatasourceConnection,
@@ -31,8 +36,11 @@ from datahub.ingestion.source.microstrategy.models import (
     object_cache_key,
 )
 from datahub.ingestion.source.microstrategy.source import MicroStrategySource
+from datahub.ingestion.source.state.checkpoint import CheckpointStateBase
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
+from datahub.ingestion.source.state.stateful_ingestion_base import StateProviderWrapper
 from datahub.metadata.schema_classes import (
+    ChangeAuditStampsClass,
     DashboardInfoClass,
     DatasetPropertiesClass,
     SchemaMetadataClass,
@@ -194,6 +202,10 @@ class _MicroStrategy:
             "ds-2": {"id": "ds-2", "name": "Cost Cube", "subtype": "776"},
             "report-1": {"id": "report-1", "name": "Orders Report", "subtype": "768"},
         }
+        self.metrics: Dict[str, Dict[str, object]] = {
+            metric_id: {"id": metric_id, "name": name, "type": "4", "version": "V1"}
+            for metric_id, name in (("metric-1", "Revenue"), ("metric-2", "Cost"))
+        }
         for object_id, obj in self.objects.items():
             obj.update(
                 type="3",
@@ -224,7 +236,11 @@ class _MicroStrategy:
         self.unexpected_requests: List[str] = []
 
     def bump(self, object_id: str, field: str = "version") -> None:
-        obj = self.dashboards.get(object_id) or self.objects[object_id]
+        obj = (
+            self.dashboards.get(object_id)
+            or self.objects.get(object_id)
+            or self.metrics[object_id]
+        )
         obj[field] = f"{obj[field]}-changed"
 
     def patches(self) -> List[AbstractContextManager[object]]:
@@ -260,6 +276,7 @@ class _MicroStrategy:
             fixed("delete_document_instance", True),
             faked("search_dashboards"),
             faked("search_reports"),
+            faked("search_metrics"),
             faked("get_object_info"),
             faked("get_object_dependencies"),
             faked("get_dossier_definition"),
@@ -292,6 +309,13 @@ class _MicroStrategy:
         self, _client: MicroStrategyClient, project_id: str
     ) -> List[MicroStrategyObject]:
         return [MicroStrategyObject.model_validate(self.objects["report-1"])]
+
+    def search_metrics(
+        self, _client: MicroStrategyClient, project_id: str
+    ) -> List[MicroStrategyObject]:
+        return [
+            MicroStrategyObject.model_validate(obj) for obj in self.metrics.values()
+        ]
 
     def get_object_info(
         self,
@@ -1157,3 +1181,114 @@ def test_per_report_transient_derived_metric_failure_is_read_again(
     rerun = _run(mock_datahub_graph, first.server, "run-3", **options)
 
     assert rerun.source.report.report_datasets_skipped_unchanged == 0
+
+
+def test_per_report_enrichment_error_keeps_the_last_read(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity="per_report")
+    first.server.bump("report-1")
+
+    with patch.object(
+        MicroStrategySource, "_enrich_report_dataset", side_effect=RuntimeError("x")
+    ):
+        second = _run(
+            mock_datahub_graph, first.server, "run-2", dataset_identity="per_report"
+        )
+    first.datahub.write(second.workunits)
+
+    assert _soft_deleted_urns(second.workunits) == set()
+    first.server.report_definition_reads.clear()
+
+    _run(mock_datahub_graph, first.server, "run-3", dataset_identity="per_report")
+
+    # The failed read was not stamped, so the next run reads the report again.
+    assert "report-1" in first.server.report_definition_reads
+
+
+def test_unreadable_checkpoint_reads_everything_and_warns_once(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    original = StateProviderWrapper.get_last_checkpoint
+
+    def unreadable(
+        self: StateProviderWrapper,
+        job_id: JobId,
+        checkpoint_state_class: Type[CheckpointStateBase],
+    ) -> object:
+        if checkpoint_state_class is MicroStrategyCheckpointState:
+            raise ValueError("saved by another version")
+        return original(self, job_id, checkpoint_state_class)
+
+    with patch.object(StateProviderWrapper, "get_last_checkpoint", unreadable):
+        second = _run(mock_datahub_graph, first.server, "run-2")
+
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
+    assert [warning.title for warning in second.source.report.warnings].count(
+        "Unchanged-object checkpoint unreadable"
+    ) == 1
+    assert _soft_deleted_urns(second.workunits) == set()
+
+
+def test_changed_metric_reads_the_dashboards_using_it(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    # Editing a metric changes neither dashboard's own version.
+    first.server.bump("metric-1")
+
+    _run(mock_datahub_graph, first.server, "run-2")
+
+    assert first.server.definition_reads == ["dash-1"]
+
+
+def test_failed_linked_report_lookup_leaves_the_dashboard_unstamped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, include_personal_folders=False)
+    first.server.bump("dash-1")
+
+    # A failed lookup returns no object, after warning.
+    with patch.object(MicroStrategySource, "_linked_report_object", return_value=None):
+        second = _run(
+            mock_datahub_graph,
+            first.server,
+            "run-2",
+            include_personal_folders=False,
+        )
+
+    assert DASH_1_URN not in _stamped_urns(second.workunits)
+
+
+def test_entities_found_live_are_not_checked_again() -> None:
+    folder_urn = "urn:li:container:shared-folder"
+    graph = MagicMock()
+    graph.get_entities.side_effect = lambda entity_type, urns, aspects: {
+        urn: {
+            StatusClass.ASPECT_NAME: (StatusClass(removed=False),),
+            DashboardInfoClass.ASPECT_NAME: (
+                DashboardInfoClass(
+                    title="d",
+                    description="",
+                    lastModified=ChangeAuditStampsClass(),
+                    customProperties={MSTR_PROP_FINGERPRINT: "fp"},
+                ),
+            ),
+        }
+        for urn in urns
+    }
+    live_urns: Set[str] = set()
+
+    for dashboard_id in ("dash-1", "dash-2"):
+        stamp = _Stamp(
+            urn=f"urn:li:dashboard:(microstrategy,{dashboard_id})",
+            aspect_class=DashboardInfoClass,
+            fingerprint="fp",
+        )
+        assert stamped_and_present(graph, [folder_urn], stamp, live_urns)
+
+    checked = [
+        urn for call in graph.get_entities.call_args_list for urn in call.args[1]
+    ]
+    assert checked.count(folder_urn) == 1

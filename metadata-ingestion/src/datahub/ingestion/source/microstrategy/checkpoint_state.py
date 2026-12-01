@@ -11,6 +11,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     UsageTargetKind,
 )
 from datahub.ingestion.source.microstrategy.models import object_cache_key
+from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.state.checkpoint import Checkpoint, CheckpointStateBase
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.stateful_ingestion_base import (
@@ -100,6 +101,7 @@ class MicroStrategyStateHandler(
         self,
         state_provider: StateProviderWrapper,
         config: MicroStrategyConfig,
+        report: MicroStrategyReport,
         pipeline_name: Optional[str],
         run_id: str,
         stale_job_id: Optional[JobId],
@@ -109,9 +111,11 @@ class MicroStrategyStateHandler(
         # it may miss entities a run without skip_unchanged_objects created.
         self.stale_job_id = stale_job_id
         self.config = config
+        self.report = report
         self.pipeline_name = pipeline_name
         self.run_id = run_id
         self._job_id = JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
+        self._last_unreadable = False
         self.state_provider.register_stateful_ingestion_usecase_handler(self)
 
     @property
@@ -240,18 +244,32 @@ class MicroStrategyStateHandler(
         return self.state_provider.get_current_checkpoint(self.job_id)
 
     def _trusted_last(self) -> Optional[MicroStrategyCheckpointState]:
-        if not self.is_checkpointing_enabled():
+        if not self.is_checkpointing_enabled() or self._last_unreadable:
             return None
-        last = self.state_provider.get_last_checkpoint(
-            self.job_id, MicroStrategyCheckpointState
-        )
-        stale = (
-            self.state_provider.get_last_checkpoint(
-                self.stale_job_id, GenericCheckpointState
+        try:
+            last = self.state_provider.get_last_checkpoint(
+                self.job_id, MicroStrategyCheckpointState
             )
-            if self.stale_job_id
-            else None
-        )
+            stale = (
+                self.state_provider.get_last_checkpoint(
+                    self.stale_job_id, GenericCheckpointState
+                )
+                if self.stale_job_id
+                else None
+            )
+        except Exception as error:
+            # Saved by another connector version, or no longer valid. Failing
+            # here would fail every later run too, since nothing is committed.
+            self._last_unreadable = True
+            self.report.warning(
+                title="Unchanged-object checkpoint unreadable",
+                message=(
+                    "The saved checkpoint could not be read, so every object "
+                    "is read as if there were no previous run."
+                ),
+                exc=error,
+            )
+            return None
         return self._trusted(last, stale)
 
     def _trusted(
