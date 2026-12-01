@@ -1,5 +1,7 @@
 from typing import Dict, List, Optional
 
+import requests
+
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.microstrategy.client import MicroStrategyAPIError
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
@@ -31,11 +33,24 @@ _DIVISION = ReportPrompt.model_validate(
         "defaultAnswer": [],
     }
 )
-_STORES = [
-    PromptElement(id="h1;LOC", name="1"),
-    PromptElement(id="h1020;LOC", name="1020"),
-    PromptElement(id="h1037;LOC", name="1037"),
-]
+_REGION = ReportPrompt.model_validate(
+    {
+        "key": "P-REG@0@10",
+        "id": "P-REG",
+        "name": "Choose Region",
+        "type": "ELEMENTS",
+        "required": False,
+        "defaultAnswer": [{"id": "hEast;REG", "name": "East"}],
+    }
+)
+_ELEMENTS = {
+    "P-LOC@0@10": [
+        PromptElement(id="h1;LOC", name="1"),
+        PromptElement(id="h1020;LOC", name="1020"),
+        PromptElement(id="h1037;LOC", name="1037"),
+    ],
+    "P-DIV@0@10": [PromptElement(id="h5;DIV", name="5")],
+}
 
 
 class _PromptedClient:
@@ -77,7 +92,7 @@ class _PromptedClient:
         offset: int,
         limit: int,
     ) -> List[PromptElement]:
-        return _STORES[offset : offset + limit]
+        return _ELEMENTS[prompt_key][offset : offset + limit]
 
     def answer_document_prompts(
         self,
@@ -194,3 +209,52 @@ def test_failed_answer_is_retried_next_run() -> None:
     assert not complete
     assert all(viz.details_unread for viz in dashboard.visualizations)
     assert source.report.visualizations_prompt_blocked == 0
+
+    client.answer_error = None
+    _, dashboard, complete = _enrich(client)
+
+    assert complete
+    assert not any(viz.details_unread for viz in dashboard.visualizations)
+
+
+def test_prompt_with_a_default_is_answered_with_it() -> None:
+    client = _PromptedClient([_LOCATION, _REGION])
+
+    _enrich(client)
+
+    assert client.answers is not None
+    assert client.answers[1] == {
+        "useDefault": True,
+        "key": "P-REG@0@10",
+        "id": "P-REG",
+        "type": "ELEMENTS",
+    }
+
+
+def test_empty_configured_answer_falls_back_to_first_element() -> None:
+    client = _PromptedClient([_LOCATION])
+
+    _enrich(client, {"dashboard_prompt_answers": {"Enter Location": []}})
+
+    assert client.answers is not None
+    assert client.answers[0]["answers"] == [{"id": "h1;LOC", "name": "1"}]
+
+
+def test_empty_prompt_listing_is_retried_next_run() -> None:
+    client = _PromptedClient([])
+
+    source, _, complete = _enrich(client)
+
+    assert not complete
+    assert source.report.visualizations_prompt_blocked == 0
+
+
+def test_answer_timeout_counts_towards_the_execution_limit() -> None:
+    timeout = MicroStrategyAPIError("timed out")
+    timeout.__cause__ = requests.Timeout()
+    client = _PromptedClient([_LOCATION], answer_error=timeout)
+
+    source, _, complete = _enrich(client)
+
+    assert not complete
+    assert source.report.execution_timeouts == 1
