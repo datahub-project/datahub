@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { WrappedRow } from '@app/homeV3/templateRow/types';
-import { getVisibleRows, wrapRows } from '@app/homeV3/templateRow/utils';
+import { getNewRowInsertIndex, getVisibleRows, wrapRows } from '@app/homeV3/templateRow/utils';
 
 import { DataHubPageModuleType, DataHubPageTemplateRow, EntityType, PageModuleScope } from '@types';
 
@@ -136,5 +136,14 @@ describe('getVisibleRows', () => {
         const rows = [makeRow(0, ['hidden', 'a']), makeRow(1, [])];
 
         expect(getVisibleRows(rows, isHidden).map((row) => row.rowIndex)).toEqual([0, 1]);
+    });
+
+    it('inserts a new row after hidden rows, so they stay with the row above them', () => {
+        const rows = [makeRow(0, ['hidden']), makeRow(1, ['a']), makeRow(2, ['hidden']), makeRow(3, ['b'])];
+        const visible = getVisibleRows(rows, isHidden);
+
+        expect(getNewRowInsertIndex(visible, -1, rows.length)).toBe(1);
+        expect(getNewRowInsertIndex(visible, 0, rows.length)).toBe(3);
+        expect(getNewRowInsertIndex(visible, 1, rows.length)).toBe(4);
     });
 });
