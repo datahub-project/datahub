@@ -1554,16 +1554,24 @@ def test_failed_cache_release_does_not_stop_later_projects() -> None:
 
     source.client = FakeClient()  # type: ignore[assignment]
     source._process_project_content = content  # type: ignore[method-assign]
-    with mock.patch.object(
-        source._spill_connection,
-        "close",
-        side_effect=[OSError("temp dir busy"), None],
+    lineage_resets: List[int] = []
+    with (
+        mock.patch.object(
+            source._spill_connection,
+            "close",
+            side_effect=[OSError("temp dir busy"), None],
+        ),
+        mock.patch.object(
+            source.lineage,
+            "reset_project_caches",
+            side_effect=lambda: lineage_resets.append(len(processed)),
+        ),
     ):
         list(source._process_projects())
 
     assert processed == [_PROJECT.id, "project-2"]
     # The other releases still ran for the project whose close failed.
-    assert source._report_caches_released
+    assert lineage_resets[:2] == [1, 2]
     assert any(
         warning.title == "Failed to Release MicroStrategy Project Caches"
         for warning in source.report.warnings
