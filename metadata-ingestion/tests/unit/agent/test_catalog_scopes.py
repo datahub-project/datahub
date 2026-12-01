@@ -10,6 +10,7 @@ surfaces sitting beside them in the same schemas.
 from typing import Any, Dict, Iterator, List, Tuple, Type
 
 import pytest
+import sqlglot
 
 from datahub.ingestion.agent.filter_check import check_filters
 from datahub.ingestion.agent.probe_methods import (
@@ -341,6 +342,20 @@ def test_dialects_the_gate_cannot_resolve(platform: str) -> None:
     """
     with pytest.raises(SqlScopeError, match="cannot resolve a SQL dialect"):
         check_query_scope("SELECT tabname FROM syscat.tables", platform=platform)
+
+
+def test_a_dialect_registered_outside_sqlglot_is_not_trusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Db2Source registers its own dialect under "db2" in sqlglot's process-wide
+    # registry when it is constructed. That must not make the gate start
+    # parsing DB2 queries against a scope written for another catalog.
+    from datahub.ingestion.source.sql.db2 import CustomDb2SqlGlotDialect
+
+    monkeypatch.setitem(sqlglot.Dialect.classes, "db2", CustomDb2SqlGlotDialect)
+
+    with pytest.raises(SqlScopeError, match="cannot resolve a SQL dialect"):
+        check_query_scope("SELECT * FROM information_schema.tables", platform="db2")
 
 
 def test_cockroachdb_is_parsed_as_postgres_because_that_is_what_it_speaks():

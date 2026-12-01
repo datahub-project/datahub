@@ -495,7 +495,7 @@ def _with_dialect_folding(
 
 def _resolve_dialect(platform: str) -> sqlglot.Dialect:
     try:
-        return get_dialect(platform)
+        dialect = get_dialect(platform)
     except Exception as exc:
         # Falling back to a default dialect would parse the query against the
         # wrong grammar and clear references it had misread.
@@ -503,6 +503,15 @@ def _resolve_dialect(platform: str) -> sqlglot.Dialect:
             f"cannot resolve a SQL dialect for platform '{platform}', so the "
             f"query cannot be checked"
         ) from exc
+    # sqlglot's dialect registry is process-wide, and a source may register its
+    # own grammar there (Db2Source does, under "db2"). Only sqlglot's own
+    # dialects are trusted to parse a query the scope is then checked against.
+    if not type(dialect).__module__.startswith("sqlglot."):
+        raise SqlScopeError(
+            f"cannot resolve a SQL dialect for platform '{platform}', so the "
+            f"query cannot be checked"
+        )
+    return dialect
 
 
 def _refuse_comments(sql: str, dialect: sqlglot.Dialect) -> None:
