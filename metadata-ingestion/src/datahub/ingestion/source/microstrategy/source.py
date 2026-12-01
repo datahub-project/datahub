@@ -1367,11 +1367,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 is not None
             )
         except Exception as error:
-            self.report.warning(
+            # A failure, so stale removal is skipped and does not soft-delete
+            # metrics whose links this run cannot clear.
+            self.report.failure(
                 title="Could not check DataHub for MicroStrategy metrics",
                 message=(
                     "Links from datasets and charts to metrics a previous run "
-                    "emitted are not cleared this run."
+                    "emitted are not cleared this run, and stale-entity removal "
+                    "is skipped."
                 ),
                 exc=error,
             )
@@ -2075,8 +2078,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if entry is None:
                 entry = _ReportDatasetEntry(dataset=dataset)
                 self._report_datasets[cache_key] = entry
-            elif entry.dataset.source_warehouse is None:
-                entry.dataset.source_warehouse = dataset.source_warehouse
+            else:
+                if entry.dataset.source_warehouse is None:
+                    entry.dataset.source_warehouse = dataset.source_warehouse
+                # A report whose definition failed left no object ids; the
+                # dashboard read them, so its metric links are written.
+                if dataset.object_ids:
+                    entry.dataset.object_ids = sorted(
+                        {*entry.dataset.object_ids, *dataset.object_ids}
+                    )
             # Set before the dashboard's charts are emitted, so a dashboard that fails
             # part-way cannot leave charts pointing at a dataset that is never emitted.
             entry.referenced_by_dashboard = True
@@ -2145,6 +2155,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         entry.lineage_resolved = False
                 if description:
                     entry.dataset.description = description
+                entry.dataset.definition_unread = (
+                    entry.dataset.definition_unread or fresh.definition_unread
+                )
             entry.report_object = report_object
             entry.report_definition = report_definition
             return entry
