@@ -77,6 +77,8 @@ _MODEL_READ_RETRYABLE_STATUS_CODES = _RETRYABLE_STATUS_CODES - {500}
 # Cap backoff so a hostile Retry-After header or large max_retries cannot
 # stall ingestion for minutes per request.
 _MAX_RETRY_DELAY_SECONDS = 60
+# Replays a request may make on tokens other workers refreshed.
+_MAX_BORROWED_TOKEN_REPLAYS = 3
 # How often a retry wait with a caller's stop event also checks for lost auth.
 _RETRY_WAIT_POLL_SECONDS = 0.5
 
@@ -820,6 +822,7 @@ class MicroStrategyClient:
                     path,
                     project_id=project_id,
                     params={"limit": MSTR_VISUALIZATION_RESULT_ROW_LIMIT},
+                    uncounted_statuses={HTTPStatus.BAD_REQUEST},
                 )
             except MicroStrategyAPIError as error:
                 if error.status_code != HTTPStatus.BAD_REQUEST:
@@ -1054,6 +1057,7 @@ class MicroStrategyClient:
         headers: Optional[Dict[str, str]] = None,
         retry_statuses: Optional[Set[int]] = None,
         stop: Optional[threading.Event] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         response = self._request(
             method,
@@ -1066,6 +1070,7 @@ class MicroStrategyClient:
             retry_statuses=retry_statuses,
             headers=dict(headers) if headers else {},
             stop=stop,
+            uncounted_statuses=uncounted_statuses,
         )
         if not response.content:
             return {}
@@ -1126,12 +1131,15 @@ class MicroStrategyClient:
         timeout_seconds = kwargs.pop("timeout_seconds", None)
         max_attempts = kwargs.pop("max_attempts", None)
         retry_statuses = kwargs.pop("retry_statuses", None)
+        # Statuses the caller recovers from, so they are not API errors.
+        uncounted_statuses = kwargs.pop("uncounted_statuses", None) or set()
         if retry_statuses is None:
             retry_statuses = _RETRYABLE_STATUS_CODES
 
         attempts = max_attempts or self.config.max_retries + 1
         last_error: Optional[Exception] = None
         reauth_attempted = False
+        borrowed_replays = 0
         attempt = 0
         while attempt < attempts:
             self._raise_if_stopped(stop, method, path)
@@ -1185,6 +1193,20 @@ class MicroStrategyClient:
                     method, path, reauth_attempted, sent_token=sent_token
                 ):
                     reauth_attempted = True
+                else:
+                    # Each login by another worker can invalidate this one's
+                    # token again (a user limited to one session), so replays
+                    # on a borrowed token are bounded.
+                    borrowed_replays += 1
+                    if borrowed_replays > _MAX_BORROWED_TOKEN_REPLAYS:
+                        self.report.report_api_error()
+                        raise MicroStrategyAPIError(
+                            "MicroStrategy kept rejecting the session token "
+                            "other workers refreshed: "
+                            f"{method} {path}",
+                            status_code=401,
+                            url=url,
+                        )
                 continue
             if response.status_code in retry_statuses and attempt < attempts - 1:
                 self._wait_before_retry(
@@ -1195,7 +1217,8 @@ class MicroStrategyClient:
             try:
                 response.raise_for_status()
             except requests.HTTPError as error:
-                self.report.report_api_error()
+                if response.status_code not in uncounted_statuses:
+                    self.report.report_api_error()
                 raise MicroStrategyAPIError(
                     f"MicroStrategy API request failed: {method} {path}: {error}"
                     f"{self._server_message(response)}",
