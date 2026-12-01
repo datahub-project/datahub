@@ -433,6 +433,7 @@ MSTR_THREE_PART_NAME_PLATFORMS = frozenset(
     {
         "bigquery",
         "databricks",
+        "db2",
         "mssql",
         "postgres",
         "presto",
