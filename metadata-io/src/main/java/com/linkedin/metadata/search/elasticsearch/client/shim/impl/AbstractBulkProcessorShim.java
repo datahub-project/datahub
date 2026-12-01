@@ -320,8 +320,8 @@ public abstract class AbstractBulkProcessorShim<T> {
           // receive native callbacks; settle them here. A running native add may still need the
           // upstream client close to unblock it.
           for (Runnable abandoned : requeueExecutor.shutdownNow()) {
-            ((AbandonableRequeue) abandoned).fail(
-                new RejectedExecutionException("Bulk processor shutdown budget exhausted"));
+            ((AbandonableRequeue) abandoned)
+                .fail(new RejectedExecutionException("Bulk processor shutdown budget exhausted"));
           }
         }
       }
@@ -386,9 +386,9 @@ public abstract class AbstractBulkProcessorShim<T> {
   }
 
   /**
-   * Requeue without {@code recordEnqueued}: the item is already pending from the original add.
-   * Once the shim accepts responsibility for a retry, it settles submission failures itself.
-   * Returning normally prevents the listener from counting the same failure a second time.
+   * Requeue without {@code recordEnqueued}: the item is already pending from the original add. Once
+   * the shim accepts responsibility for a retry, it settles submission failures itself. Returning
+   * normally prevents the listener from counting the same failure a second time.
    */
   protected void requeueFailedRequest(@Nonnull DocWriteRequest<?> writeRequest) {
     RequeueTask task = new RequeueTask(writeRequest);
@@ -438,10 +438,7 @@ public abstract class AbstractBulkProcessorShim<T> {
     @Override
     public void fail(Throwable failure) {
       log.warn(
-          "Failed to requeue bulk item index [{}] id [{}]",
-          request.index(),
-          request.id(),
-          failure);
+          "Failed to requeue bulk item index [{}] id [{}]", request.index(), request.id(), failure);
       if (bulkItemRequeueSupport != null) {
         bulkItemRequeueSupport.clearAttempts(request);
       }
