@@ -130,7 +130,10 @@ from datahub.ingestion.source.microstrategy.lineage import (
     warehouse_context_from_mapping,
     warehouse_context_with_connection,
 )
-from datahub.ingestion.source.microstrategy.mapper import MicroStrategyMapper
+from datahub.ingestion.source.microstrategy.mapper import (
+    MicroStrategyMapper,
+    is_cube_object,
+)
 from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
     MicroStrategySemanticModelMapper,
 )
@@ -2772,9 +2775,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if normalize_object_id(source_id) == normalize_object_id(report_object.id):
             return
         cube_object = self._dataset_object_info(project_id, source_id)
-        if cube_object is None or (
-            (cube_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
-        ):
+        if cube_object is None or (not is_cube_object(cube_object)):
             return
         cache_key = _report_dataset_key(project_id, source_id)
         reader_id = normalize_object_id(report_object.id)
@@ -2873,10 +2874,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 dataset_object = cached.report_object
             elif not cached_only:
                 dataset_object = self._dataset_object_info(project_id, entry.dataset.id)
-        return (
-            dataset_object is not None
-            and (dataset_object.subtype or "").strip() in MSTR_CUBE_SUBTYPES
-        )
+        return dataset_object is not None and is_cube_object(dataset_object)
 
     def _source_cube_urns(
         self, project_id: str, entry: "_ReportDatasetEntry", cached_only: bool
@@ -2894,9 +2892,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             source_object = None if isinstance(cached, Unset) else cached.report_object
         else:
             source_object = self._dataset_object_info(project_id, source_id)
-        if source_object is None or (
-            (source_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
-        ):
+        if source_object is None or (not is_cube_object(source_object)):
             return []
         if normalize_object_id(source_id) not in self._existing_report_dataset_ids:
             return []
@@ -3770,9 +3766,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             sql_fetch_skipped = self._prefetch_report_dataset_enrichment(
                 project_id, report_object.id, preview_dataset, lineage_context
             )
-            if (
-                self.config.extract_derived_metrics
-                and (report_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
+            if self.config.extract_derived_metrics and not is_cube_object(
+                report_object
             ):
                 self._report_derived_metric_definitions(project_id, report_object.id)
             return _PrefetchedReport(
@@ -4028,10 +4023,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             and complete
         )
-        if (
-            self.config.extract_derived_metrics
-            and (report_object.subtype or "").strip() not in MSTR_CUBE_SUBTYPES
-        ):
+        if self.config.extract_derived_metrics and not is_cube_object(report_object):
             definitions = self._report_derived_metric_definitions(
                 project_id, report_object.id
             )

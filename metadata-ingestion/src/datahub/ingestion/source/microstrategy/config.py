@@ -709,7 +709,7 @@ class MicroStrategyConfig(
         missing = sorted(
             key
             for key, detail in self.cube_platform_mapping.items()
-            if not detail.platform
+            if not (detail.platform or "").strip()
         )
         if missing:
             raise ValueError(

@@ -2306,6 +2306,32 @@ def test_cube_whose_reader_failed_is_not_treated_as_unread() -> None:
     assert "CUBE-1" not in plan.dirty
 
 
+def test_cube_leaving_the_report_pass_is_kept_while_an_unchanged_reader_uses_it() -> (
+    None
+):
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={
+            "CUBE-1": ReportDatasetCheckpoint(
+                from_report_pass=True, reader_report_ids=["REPORT-1"]
+            ),
+            "REPORT-1": ReportDatasetCheckpoint(from_report_pass=True),
+            "REPORT-2": ReportDatasetCheckpoint(from_report_pass=True),
+        },
+        candidates=[],
+        unchanged=set(),
+    )
+    # Neither the cube nor REPORT-2 is in this run's search; REPORT-1 is,
+    # unchanged, and still reads the cube.
+    plan.reports_in_pass.add("REPORT-1")
+
+    plan.mark_reports_left_report_pass()
+
+    assert not plan.emits("CUBE-1")
+    assert "CUBE-1" in plan.kept_reports()
+    assert plan.emits("REPORT-2")
+
+
 def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
     urns = [
         f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,ds-{index},PROD)"
