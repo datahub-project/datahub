@@ -108,29 +108,7 @@ Open **Claude Desktop → Settings → Developer → Edit Config** and update `c
 
 ### DataHub Core
 
-Claude Desktop's custom connectors are called from Anthropic's cloud and can't reach a private DataHub, so connect through the [`mcp-remote`](https://github.com/geelen/mcp-remote) bridge, which runs on your machine (it needs Node.js). Open **Claude Desktop → Settings → Developer → Edit Config** and update `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "datahub": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "<your-datahub-url>/mcp",
-        "--header",
-        "Authorization:${AUTH_HEADER}"
-      ],
-      "env": {
-        "AUTH_HEADER": "Bearer <your-datahub-token>"
-      }
-    }
-  }
-}
-```
-
-Without a token (Metadata Service Authentication off), keep only `"args": ["-y", "mcp-remote", "<your-datahub-url>/mcp"]`. See [Connect a Client](../../features/feature-guides/mcp.md#connect-a-client) for details.
+Add DataHub as a custom connector: open **Customize → Connectors**, select **Add custom connector**, and enter `<your-datahub-url>/mcp`. Claude calls custom connectors from Anthropic's cloud, so this works only when DataHub has a public HTTPS URL. When Metadata Service Authentication is on, add an `authorization` request header with `Bearer <your-datahub-token>`. See [Connect a Client](../../features/feature-guides/mcp.md#connect-a-client) for the steps. For a private DataHub, use [Claude Code](#claude-code), which connects over HTTP from your machine.
 
 ### Verify
 

@@ -672,24 +672,22 @@ The simplest option for claude.ai and Claude Desktop, with nothing to install, w
 3. When GMS authentication is on, open **Request headers**, choose `authorization`, and enter `Bearer <your-access-token>`. Claude sends the value exactly as entered, so keep the `Bearer ` prefix.
 4. Click **Add**.
 
-On Team and Enterprise plans, an Owner adds the connector for everyone under **Organization settings > Connectors**, and its request header is shared: every member calls DataHub as the token's user. Use a token whose permissions suit everyone, such as a [service account's](#service-accounts-for-agentic-workflows), or have each person connect with their own token through Claude Code or Claude Desktop with `mcp-remote`. Request headers are in beta and not every Claude organization has them yet; if the dialog doesn't show **Request headers**, use the `mcp-remote` setup below. See Anthropic's [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
+On Team and Enterprise plans, an Owner adds the connector for everyone under **Organization settings > Connectors**, and its request header is shared: every member calls DataHub as the token's user. Use a token whose permissions suit everyone, such as a [service account's](#service-accounts-for-agentic-workflows), or have each person connect with their own token through Claude Code. Request headers are in beta and not every Claude organization has them yet; if the dialog doesn't show **Request headers**, use Claude Code. See Anthropic's [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
 
 </details>
 
 <details>
-  <summary>ChatGPT</summary>
+  <summary>Codex</summary>
 
-ChatGPT adds an MCP server as a custom plugin, which authenticates only with OAuth or with no authentication. It can't send a DataHub access token, and DataHub's MCP server doesn't offer OAuth, so ChatGPT can connect only while GMS authentication is off. It calls the server from OpenAI's servers, so it also needs a public HTTPS URL (see the note below). With GMS authentication on, use another client.
+Add to `~/.codex/config.toml`:
 
-Without GMS authentication, anyone who finds a public `/mcp` URL can call it too, and every call runs as DataHub's system user. Connect ChatGPT only to a DataHub whose metadata you are comfortable exposing.
+```toml
+[mcp_servers.datahub]
+url = "<your-datahub-url>/mcp"
+bearer_token_env_var = "DATAHUB_TOKEN"
+```
 
-1. In ChatGPT on the web, open [Plugins](https://chatgpt.com/plugins), select the **+** button, then **Add custom MCP server**.
-2. Enter a name, such as `DataHub`, and under **Connection**, the **Server URL**: `<your-datahub-url>/mcp`.
-3. For authentication, choose **No authentication**.
-4. Review the risk warning, select **I understand and want to continue**, then **Create as a plugin**.
-5. Install the plugin. In a conversation, type `@` and select it.
-
-Your ChatGPT workspace's permissions decide whether you can add custom MCP servers. To reach a private server from ChatGPT, OpenAI offers [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels), which runs a tunnel client inside your network. See OpenAI's [Add custom MCP server](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+Codex reads the access token from the `DATAHUB_TOKEN` environment variable, so set it to your token before you start Codex. Without GMS authentication, leave out `bearer_token_env_var`. To add the server in the Codex app instead, choose **Streamable HTTP**, enter the URL, and enter `DATAHUB_TOKEN` as the **Bearer token env var**. Codex connects from your machine, so it works with a private DataHub URL.
 
 </details>
 
@@ -712,35 +710,6 @@ Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
 ```
 
 The MCP settings page should show a green dot and list the DataHub tools. See also the [Cursor integration guide](../../dev-guides/agent-context/cursor.md).
-
-</details>
-
-<details>
-  <summary>Claude Desktop (local, with mcp-remote)</summary>
-
-Use this when Anthropic's cloud can't reach DataHub (a private URL, or plain `http://`), or when your Claude organization doesn't offer connector request headers yet. The [`mcp-remote`](https://github.com/geelen/mcp-remote) bridge runs on your machine and needs Node.js. Open **Settings > Developer > Edit Config** and add to `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "datahub": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "<your-datahub-url>/mcp",
-        "--header",
-        "Authorization:${AUTH_HEADER}"
-      ],
-      "env": {
-        "AUTH_HEADER": "Bearer <your-access-token>"
-      }
-    }
-  }
-}
-```
-
-`mcp-remote` expands `${AUTH_HEADER}` itself; passing the header through an environment variable avoids Claude Desktop splitting it on the space. Without a token, keep only `"args": ["-y", "mcp-remote", "<your-datahub-url>/mcp"]`. `mcp-remote` refuses a plain `http://` URL for any host but `localhost` unless you add `--allow-http`; use that only on a network you trust.
 
 </details>
 
@@ -788,12 +757,12 @@ Any client that supports the [Streamable HTTP transport](https://modelcontextpro
 - Transport: Streamable HTTP
 - Header: `Authorization: Bearer <your-access-token>` (when GMS authentication is on)
 
-Set the client's authentication mode to a header or bearer token, not OAuth. For a client that only starts local (stdio) servers, use `mcp-remote` as in the Claude Desktop example, or the [stdio server](#run-locally-over-stdio).
+Set the client's authentication mode to a header or bearer token, not OAuth. For a client that only starts local (stdio) servers, use the [stdio server](#run-locally-over-stdio).
 
 </details>
 
-:::note claude.ai, ChatGPT and the Claude API need a public HTTPS URL
-Custom connectors in claude.ai and Claude Desktop, and the Claude API's MCP connector, call your server from Anthropic's cloud, not from your computer, and ChatGPT's custom MCP servers call it from OpenAI's servers. They can reach only a public HTTPS URL: never `localhost`, a VPN, or a private network. For a private DataHub, use a client that connects from your machine (Claude Code, Cursor, VS Code, or Claude Desktop with `mcp-remote`). If you do publish `/mcp`, turn on GMS authentication first, so every request needs an access token.
+:::note claude.ai and the Claude API need a public HTTPS URL
+Custom connectors in claude.ai and Claude Desktop, and the Claude API's MCP connector, call your server from Anthropic's cloud, not from your computer. They can reach only a public HTTPS URL: never `localhost`, a VPN, or a private network. For a private DataHub, use a client that connects from your machine: Claude Code, Codex, Cursor or VS Code. If you do publish `/mcp`, turn on GMS authentication first, so every request needs an access token.
 :::
 
 ### Authentication {#self-hosted-authentication}
@@ -964,7 +933,7 @@ After, over stdio:
 }
 ```
 
-Or over HTTP, with the [Claude Desktop setup](#connect-a-client) under Connect a Client.
+Or over HTTP, with the Claude custom connector under [Connect a Client](#connect-a-client) when DataHub has a public HTTPS URL, or with Claude Code.
 
 </details>
 
