@@ -379,6 +379,7 @@ MSTR_NAME_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 MSTR_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 # SQL identifier (column/table token) extractor for expression parsing.
 MSTR_SQL_IDENTIFIER_RE = re.compile(r"[A-Za-z_][\w$#]*")
+MSTR_SQL_QUOTED_TEXT_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
 # Metric formulas reference sibling catalog objects as `{Object Name}` tokens
 # in the Modeling API's expression text, e.g. `({Net Amt} - {Net Amt LY}) /
 # Abs({Net Amt LY})`, and as `[Object Name]` in Strategy Web's editor syntax,

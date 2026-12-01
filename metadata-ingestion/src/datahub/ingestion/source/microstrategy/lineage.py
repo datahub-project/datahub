@@ -50,6 +50,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_EXPRESSION_KEYWORDS,
     MSTR_SQL_IDENTIFIER_RE,
+    MSTR_SQL_QUOTED_TEXT_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_THREE_PART_NAME_PLATFORMS,
     MSTR_WHITESPACE_RE,
@@ -184,6 +185,9 @@ class SqlViewLineage:
     # upstream warehouse schemaField urns feeding that field.
     upstream_urns: List[str] = field(default_factory=list)
     field_upstreams: Dict[str, List[str]] = field(default_factory=dict)
+    # An upstream table's schema could not be read, so the edges above may be
+    # missing columns DataHub already holds.
+    lookup_failed: bool = False
 
 
 class _SqlViewParseStatus(StrEnum):
@@ -588,8 +592,9 @@ class MicroStrategyLineageExtractor:
             self.report.report_logical_view_parsed()
         else:
             self.report.report_sql_view_parsed()
+        lookup_failed = bool(parsed.failed_lookup_urns)
         if parsed.status == _SqlViewParseStatus.FAILED:
-            return SqlViewLineage()
+            return SqlViewLineage(lookup_failed=lookup_failed)
 
         field_upstreams: Dict[str, List[str]] = {}
         for column, upstream_urns in parsed.column_upstreams.items():
@@ -604,6 +609,7 @@ class MicroStrategyLineageExtractor:
                 field_path: _dedupe_sorted(urns)
                 for field_path, urns in field_upstreams.items()
             },
+            lookup_failed=lookup_failed,
         )
 
     def _parse_sql_view_cached(
@@ -943,6 +949,21 @@ class MicroStrategyLineageExtractor:
             name=qualified_name.lower()
             if context.convert_urns_to_lowercase
             else qualified_name,
+        )
+
+    def warehouse_field_urns(
+        self,
+        field_names: List[str],
+        upstream_dataset_urn: str,
+        context: WarehouseLineageContext,
+        graph: Optional[DataHubGraph],
+    ) -> Optional[List[str]]:
+        # None when DataHub's schema for the table could not be read, so the
+        # caller can tell a failed lookup from a field with no columns.
+        if self._warehouse_schema(upstream_dataset_urn, graph).lookup_failed:
+            return None
+        return self._upstream_field_urns(
+            field_names, upstream_dataset_urn, context.lowercase_columns, graph
         )
 
     def _upstream_field_urns(
@@ -1485,10 +1506,15 @@ def _model_expression_field_names(item: Dict[str, object]) -> List[str]:
 def extract_field_names_from_expression(expression: str) -> List[str]:
     if not expression.strip():
         return []
+    # Quoted text is a literal or an ApplySimple SQL template (its columns are
+    # passed as the later arguments), and a name followed by "(" is a function
+    # such as ApplySimple or ToNumber, so neither is a column.
+    unquoted = MSTR_SQL_QUOTED_TEXT_RE.sub(" ", expression)
     identifiers = [
-        identifier
-        for identifier in MSTR_SQL_IDENTIFIER_RE.findall(expression)
-        if identifier.lower() not in MSTR_SQL_EXPRESSION_KEYWORDS
+        match.group(0)
+        for match in MSTR_SQL_IDENTIFIER_RE.finditer(unquoted)
+        if match.group(0).lower() not in MSTR_SQL_EXPRESSION_KEYWORDS
+        and not unquoted[match.end() :].lstrip().startswith("(")
     ]
     return _dedupe_sorted(identifiers)
 
@@ -1949,6 +1975,10 @@ def object_id(value: object) -> Optional[str]:
 
 def coerce_dicts(value: object) -> List[Dict[str, object]]:
     return _coerce_dicts(value)
+
+
+def model_expression_field_names(item: Dict[str, object]) -> List[str]:
+    return _model_expression_field_names(item)
 
 
 def physical_table_name(

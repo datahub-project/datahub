@@ -896,6 +896,13 @@ def test_extract_field_names_excludes_function_names() -> None:
     ) == ["NET_SALES", "REGION"]
 
 
+def test_extract_field_names_skips_applysimple_template_and_functions() -> None:
+    assert extract_field_names_from_expression(
+        "ApplySimple(\"ToNumber(#0) || '-' || #1\", CLASS, CLASS_NAME)"
+    ) == ["CLASS", "CLASS_NAME"]
+    assert extract_field_names_from_expression("ToNumber (DEPT_NBR)") == ["DEPT_NBR"]
+
+
 def test_metric_fact_ids_from_model_accepts_nested_and_top_level_tokens() -> None:
     nested_model: Dict[str, Any] = {
         "expression": {
