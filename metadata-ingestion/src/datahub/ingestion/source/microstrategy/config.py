@@ -672,10 +672,11 @@ class MicroStrategyConfig(
     def _cube_mapping_is_usable(self) -> "MicroStrategyConfig":
         if not self.cube_platform_mapping:
             return self
-        if not self.extract_warehouse_lineage:
+        if not (self.extract_lineage and self.extract_warehouse_lineage):
             raise ValueError(
-                "cube_platform_mapping requires extract_warehouse_lineage: cube "
-                "warehouse lineage is emitted through the dataset lineage path."
+                "cube_platform_mapping requires extract_lineage and "
+                "extract_warehouse_lineage: cube warehouse lineage is emitted "
+                "through the dataset lineage path."
             )
         missing = sorted(
             key

@@ -116,10 +116,10 @@ from datahub.ingestion.source.microstrategy.lineage import (
     matching_datasource,
     metric_fact_ids_from_model,
     metric_metric_ids_from_model,
+    model_table_read_by_sql,
     object_id,
-    physical_table_leaf_name,
     project_warehouse_contexts,
-    sql_source_table_leaf_names,
+    sql_source_tables,
     sql_statement_from_sql_view_entry,
     sql_view_dataset_key,
     sql_view_dataset_name,
@@ -1106,6 +1106,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             for outcome in outcomes:
                 if not outcome.unwrap():
                     plan.dirty.add(outcome.item)
+        plan.mark_readers_of_changed_cubes()
         return plan
 
     def _report_dataset_unchanged(
@@ -1279,6 +1280,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 )
             if self._changes.report_plan is not None:
                 self._changes.report_plan.mark_reports_left_report_pass()
+                self._changes.report_plan.mark_cubes_without_readers(
+                    {
+                        normalize_object_id(key.report_id)
+                        for key in self._report_datasets
+                        if key.project_id == project.id
+                    }
+                )
                 yield from self._read_dashboards_of_changed_reports(
                     project, lineage_context, linked_report_ids
                 )
@@ -2272,6 +2280,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     for dashboard_id in entry.dashboard_ids
                 ]
                 checkpoint.from_report_pass = entry.from_report_pass
+                checkpoint.reader_report_ids = sorted(entry.reader_report_ids)
             workunits = self._build_report_dataset_workunits(
                 project_id, entry, predefined_folders, checkpoint, cached_only
             )
@@ -2328,7 +2337,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # The datasets _keep_unemitted_report_datasets keeps once the loop ends.
         unchanged = set(plan.kept_reports()) if plan is not None else set()
         in_loop = {normalize_object_id(key.report_id) for key in project_keys}
-        failed = self._changes.failed_dashboards
         kept = {normalize_object_id(report_id) for report_id in unchanged}
         for report_id, previous in self._object_state.previous_report_datasets(
             project_id
@@ -2336,10 +2344,18 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if (
                 normalize_object_id(report_id) not in in_loop
                 and report_id not in unchanged
-                and failed.intersection(previous.dashboard_ids)
+                and self._failed_reader(previous)
             ):
                 kept.add(normalize_object_id(report_id))
         return kept
+
+    def _failed_reader(self, previous: ReportDatasetCheckpoint) -> bool:
+        # A dashboard or view report that failed to read may have been the
+        # dataset's only embedder or reader.
+        return bool(
+            self._changes.failed_dashboards.intersection(previous.dashboard_ids)
+            or self._changes.failed_reports.intersection(previous.reader_report_ids)
+        )
 
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]
@@ -2348,15 +2364,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         for report_id, previous in unchanged.items():
             self._keep_report_dataset(project_id, report_id, previous)
             self.report.report_report_dataset_skipped_unchanged()
-        # A dashboard that failed to read may have been a dataset's only embedder.
-        failed = self._changes.failed_dashboards
         for report_id, previous in self._object_state.previous_report_datasets(
             project_id
         ).items():
             if (
                 report_id not in settled
                 and report_id not in unchanged
-                and failed.intersection(previous.dashboard_ids)
+                and self._failed_reader(previous)
             ):
                 self._keep_report_dataset(
                     project_id, report_id, _without_fingerprint(previous)
@@ -2453,8 +2467,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._attach_cube_sql_lineage(
                 project_id, dataset, dataset_object, entry, checkpoint
             )
-        dataset.source_dataset_urns = self._source_cube_urns(
-            project_id, entry, cached_only
+        dataset.source_dataset_urns = (
+            self._source_cube_urns(project_id, entry, cached_only)
+            if self.config.extract_lineage
+            else []
         )
         yield from _recording_urns(
             self.mapper.gen_report_dataset_workunits(
@@ -2512,8 +2528,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             subtype != MSTR_INTELLIGENT_CUBE_SUBTYPE or project_lineage is None
         ):
             return
-        sql = self._cube_sql(project_id, dataset_object)
-        if not sql:
+        sql = self._cube_sql(project_id, dataset_object, mapped=detail is not None)
+        if sql == "":
+            self.report.report_sql_view_without_statement()
+            return
+        if sql is None:
             # A timeout or 5xx is cached for the project, so the next run must
             # read this dataset again rather than skip it as unchanged.
             if self._failed_transiently(project_id, [dataset_object.id]):
@@ -2540,7 +2559,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.mapper.attach_dataset_model_lineage(dataset, index)
 
     def _cube_sql(
-        self, project_id: str, dataset_object: MicroStrategyObject
+        self, project_id: str, dataset_object: MicroStrategyObject, mapped: bool
     ) -> Optional[str]:
         key = object_cache_key(project_id, dataset_object.id)
         with self._cache_lock:
@@ -2553,22 +2572,30 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             raise
         except MicroStrategyAPIError as error:
             self._note_failure(project_id, dataset_object.id, error)
-            self.report.warning(
-                title="Cube SQL unavailable",
-                message=(
-                    "The cube's published SQL could not be read, so it gets no "
-                    "warehouse lineage. Live-connect and file-import cubes have "
-                    "none; remove such a cube from cube_platform_mapping."
-                ),
-                context=(
-                    f"project_id={project_id}, cube_id={dataset_object.id}, "
-                    f"cube_name={dataset_object.name!r}"
-                ),
-                exc=error,
-            )
+            # A live-connect or file-import cube answers 400; only a mapped one
+            # is worth a warning, since its mapping can never apply.
+            if mapped or error.status_code != 400:
+                self.report.warning(
+                    title="Cube SQL unavailable",
+                    message=(
+                        "The cube's published SQL could not be read, so it gets "
+                        "no warehouse lineage. Live-connect and file-import cubes "
+                        "have none; remove such a cube from cube_platform_mapping."
+                        if mapped
+                        else "The cube's published SQL could not be read, so it "
+                        "gets no warehouse lineage."
+                    ),
+                    context=(
+                        f"project_id={project_id}, cube_id={dataset_object.id}, "
+                        f"cube_name={dataset_object.name!r}"
+                    ),
+                    exc=error,
+                )
         with self._cache_lock:
-            self._cube_sql_statements[key] = sql
-        return sql
+            # Another worker's successful read is kept over a later failure.
+            if sql is not None or key not in self._cube_sql_statements:
+                self._cube_sql_statements[key] = sql
+            return self._cube_sql_statements[key]
 
     def _register_source_cube(
         self,
@@ -2589,10 +2616,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         ):
             return
         cache_key = _report_dataset_key(project_id, source_id)
+        reader_id = normalize_object_id(report_object.id)
         with self._cache_lock:
             entry = self._report_datasets.get(cache_key)
             if entry is not None:
                 entry.referenced_by_report = True
+                entry.reader_report_ids.add(reader_id)
                 return
         available_objects: MicroStrategyDict = {}
         definition_failed = False
@@ -2632,6 +2661,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if entry.dataset.definition_unread and not definition_failed:
                 entry.dataset = dataset
             entry.referenced_by_report = True
+            entry.reader_report_ids.add(reader_id)
 
     def _is_cube_entry(
         self, project_id: str, entry: "_ReportDatasetEntry", cached_only: bool = True
@@ -5322,6 +5352,8 @@ class _ReportDatasetEntry(BaseModel):
     referenced_by_dashboard: bool = False
     # A cube a view report reads, emitted even when no dashboard embeds it.
     referenced_by_report: bool = False
+    # The view reports that registered this cube in this run.
+    reader_report_ids: Set[str] = Field(default_factory=set)
     # Every dashboard that read this dataset, including ones that then failed.
     bound_dashboard_ids: Set[str] = Field(default_factory=set)
     # An API failure left part of this run's read out.
@@ -5490,16 +5522,42 @@ class _LazyProjectLineage:
         single = self.contexts.single
         if single is not None:
             return single
-        tables = self.model_tables if self.contexts.has_several else None
+        if not (
+            self.contexts.has_several and self._source.config.extract_model_lineage
+        ):
+            return None
+        tables = self.model_tables
         if not tables:
             return None
-        leaf_names = sql_source_table_leaf_names(sql)
-        datasources: Dict[str, Datasource] = {}
-        for table in tables:
-            name = physical_table_leaf_name(table)
-            if name is None or name not in leaf_names:
+        table_datasources = [
+            (table, datasource_for_model_table(table, self._source_warehouses))
+            for table in tables
+        ]
+        # Parse in each candidate connection's dialect, so bracket or backtick
+        # quoting only its own platform understands still finds its tables.
+        platforms = set()
+        for _, datasource in table_datasources:
+            context = self._datasource_context(datasource) if datasource else None
+            if context is not None:
+                platforms.add(context.platform)
+        read_tables: List[Dict[str, object]] = []
+        parsed_any = False
+        for platform in sorted(platforms):
+            sql_tables = sql_source_tables(sql, platform)
+            if sql_tables is None:
                 continue
-            datasource = datasource_for_model_table(table, self._source_warehouses)
+            parsed_any = True
+            read_tables.extend(
+                table
+                for table, _ in table_datasources
+                if model_table_read_by_sql(table, sql_tables)
+            )
+        if not parsed_any:
+            return None
+        datasources: Dict[str, Datasource] = {}
+        for table, datasource in table_datasources:
+            if not any(table is read for read in read_tables):
+                continue
             if datasource is None:
                 return None
             datasources[normalize_object_id(datasource.id)] = datasource

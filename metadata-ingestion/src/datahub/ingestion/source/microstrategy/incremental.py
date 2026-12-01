@@ -101,6 +101,21 @@ class ReportDatasetPlan(BaseModel):
         self.dirty.add(report_id)
         return True
 
+    def mark_readers_of_changed_cubes(self) -> None:
+        # An unchanged view report is skipped, and a cube only it reads is
+        # registered by reading it, so a changed cube re-reads its readers.
+        for report_id, previous in self.previous_reports.items():
+            if report_id in self.dirty:
+                self.dirty.update(previous.reader_report_ids)
+
+    def mark_cubes_without_readers(self, registered: Set[str]) -> None:
+        # Every reader was re-read or left and none registered the cube, so no
+        # report reads it any more and it is not kept.
+        for report_id, previous in self.previous_reports.items():
+            readers = set(previous.reader_report_ids)
+            if readers and report_id not in registered and readers <= self.dirty:
+                self.dirty.add(report_id)
+
     def mark_reports_left_report_pass(self) -> None:
         for report_id, previous in self.previous_reports.items():
             if previous.from_report_pass and report_id not in self.reports_in_pass:

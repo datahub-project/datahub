@@ -846,8 +846,7 @@ class MicroStrategyClient:
         payload = self._get_json(
             f"/api/v2/cubes/{cube_id}/sqlView", project_id=project_id
         )
-        statement = payload.get("sqlStatement")
-        return statement if isinstance(statement, str) else ""
+        return SqlView.model_validate(payload).get_statement()
 
     def execute_cube_query(
         self,
