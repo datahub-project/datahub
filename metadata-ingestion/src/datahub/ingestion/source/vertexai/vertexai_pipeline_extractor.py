@@ -215,19 +215,23 @@ class VertexAIPipelineExtractor:
         if is_cache_hit(detail):
             return {}
         container = detail.executor_detail.container_detail
+        # Without the job records, a record URN would name an entity never written.
+        names_records = self.config.links_pipeline_backed_jobs
         properties: Dict[str, str] = {}
         if container.main_job:
             properties[TASK_RUN_MAIN_JOB] = container.main_job
-            properties[TASK_RUN_MAIN_JOB_RECORD] = self._job_record_urn(
-                container.main_job
-            )
+            if names_records:
+                properties[TASK_RUN_MAIN_JOB_RECORD] = self._job_record_urn(
+                    container.main_job
+                )
         if container.failed_main_jobs:
             properties[TASK_RUN_FAILED_JOBS] = TASK_RUN_JOB_SEPARATOR.join(
                 container.failed_main_jobs
             )
-            properties[TASK_RUN_FAILED_JOB_RECORDS] = TASK_RUN_JOB_SEPARATOR.join(
-                self._job_record_urn(name) for name in container.failed_main_jobs
-            )
+            if names_records:
+                properties[TASK_RUN_FAILED_JOB_RECORDS] = TASK_RUN_JOB_SEPARATOR.join(
+                    self._job_record_urn(name) for name in container.failed_main_jobs
+                )
         return properties
 
     def _job_record_urn(self, job_resource_name: str) -> str:

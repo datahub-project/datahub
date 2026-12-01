@@ -1473,7 +1473,9 @@ def test_no_job_records_without_listing(case: str) -> None:
     )
     world = run_world(JOBS_WORLD, **config)
     assert not job_records(world)
-    assert "main_job" in task_run_properties(world, f"{CACHE1}_flaky")
+    properties = task_run_properties(world, f"{CACHE1}_flaky")
+    assert {"main_job", "failed_jobs"} <= properties.keys()
+    assert not {"main_job_record", "failed_job_records"} & properties.keys()
 
 
 def test_held_jobs_do_not_advance_checkpoint() -> None:
