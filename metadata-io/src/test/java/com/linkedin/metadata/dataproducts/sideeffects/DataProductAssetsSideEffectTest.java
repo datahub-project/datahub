@@ -91,7 +91,7 @@ public class DataProductAssetsSideEffectTest {
 
   private CachingAspectRetriever mockAspectRetriever;
   private RetrieverContext retrieverContext;
-  private OperationFingerprint fingerprint = OperationFingerprint.EMPTY;
+  private OperationFingerprint fingerprint = SnapshotMarkerTestContexts.withSnapshotDatasets();
 
   @BeforeMethod
   public void tolerateUnknownDataByDefault() {
@@ -105,7 +105,7 @@ public class DataProductAssetsSideEffectTest {
 
   @BeforeMethod
   public void setup() {
-    fingerprint = OperationFingerprint.EMPTY;
+    fingerprint = SnapshotMarkerTestContexts.withSnapshotDatasets();
     mockAspectRetriever = mock(CachingAspectRetriever.class);
     when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
     when(mockAspectRetriever.getLatestAspectObjects(any(), any(), any())).thenReturn(Map.of());

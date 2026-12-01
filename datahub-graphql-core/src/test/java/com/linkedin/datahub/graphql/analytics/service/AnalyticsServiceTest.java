@@ -285,6 +285,7 @@ public class AnalyticsServiceTest {
     assertTrue(compact.contains("\"hasOwners\":[true]"));
     assertFalse(compact.contains("\"hasOwners\":[\"true\"]"));
     assertTrue(source.contains("removed"), "soft-deleted entities must be excluded");
+    assertTrue(source.contains("isSnapshot"), "version snapshots must be excluded");
   }
 
   @Test

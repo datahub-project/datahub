@@ -233,6 +233,24 @@ public class SemanticEntitySearchServiceTest {
   }
 
   @Test
+  public void testNullFilterStillCarriesLatestVersionAndSnapshotClause() throws IOException {
+    when(mockEntityRegistry.getEntitySpec(TEST_ENTITY_NAME)).thenReturn(mockEntitySpec);
+    when(mockSearchFlags.isFilterNonLatestVersions()).thenReturn(true);
+    when(mockSearchFlags.isUseHeadInsteadOfLatestSnapshot()).thenReturn(true);
+    setupMockKnnResponse(
+        List.of("urn:li:dataset:(urn:li:dataPlatform:hive,test.table,PROD)"), List.of(0.85));
+
+    service.search(mockOpContext, Arrays.asList(TEST_ENTITY_NAME), TEST_QUERY, null, null, 0, 5);
+
+    ArgumentCaptor<KnnSearchRequest> requestCaptor =
+        ArgumentCaptor.forClass(KnnSearchRequest.class);
+    verify(searchClientShim).searchKnn(any(OperationContext.class), requestCaptor.capture());
+    String filter = requestCaptor.getValue().filter().orElseThrow().toString();
+    assertTrue(filter.contains("isLatest"), filter);
+    assertTrue(filter.contains("isSnapshot"), filter);
+  }
+
+  @Test
   public void testSearchWithFilters() throws IOException {
     // Setup entity spec for field types
     when(mockEntityRegistry.getEntitySpec(TEST_ENTITY_NAME)).thenReturn(mockEntitySpec);
