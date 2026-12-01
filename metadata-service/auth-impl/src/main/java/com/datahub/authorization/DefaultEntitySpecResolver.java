@@ -6,6 +6,7 @@ import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
@@ -56,7 +57,7 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
   @Nonnull
   public ResolvedEntitySpec resolve(
       @Nonnull EntitySpec entitySpec, @Nonnull OperationContext opContext) {
-    final Urn head = versionHeadOf(opContext, entitySpec);
+    final Urn head = versionHeadOf(opContext, entityClient, entitySpec.getEntity());
     if (head == null) {
       return new ResolvedEntitySpec(entitySpec, getFieldResolvers(opContext, entitySpec));
     }
@@ -74,9 +75,11 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
 
   /** HEAD urn when the spec is a snapshot, a snapshot column copy or a version set; else null. */
   @Nullable
-  private Urn versionHeadOf(@Nonnull OperationContext opContext, EntitySpec entitySpec) {
+  static Urn versionHeadOf(
+      @Nonnull OperationContext opContext,
+      @Nonnull EntityClient entityClient,
+      @Nonnull String raw) {
     try {
-      final String raw = entitySpec.getEntity();
       if (raw.isEmpty()) {
         return null;
       }
@@ -106,7 +109,7 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
       }
       return VersionSnapshotMarkers.headOf(opContext, UrnUtils.getUrn(raw)).orElse(null);
     } catch (Exception e) {
-      log.error("Failed to resolve HEAD for {}, authorizing it directly", entitySpec, e);
+      log.error("Failed to resolve HEAD for {}, authorizing it directly", raw, e);
       return null;
     }
   }
