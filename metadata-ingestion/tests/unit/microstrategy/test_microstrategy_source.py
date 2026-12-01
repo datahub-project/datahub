@@ -27,7 +27,10 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy import spill_cache
-from datahub.ingestion.source.microstrategy.checkpoint_state import CheckpointDraft
+from datahub.ingestion.source.microstrategy.checkpoint_state import (
+    CheckpointDraft,
+    ObjectCheckpoint,
+)
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
@@ -45,6 +48,9 @@ from datahub.ingestion.source.microstrategy.lineage import (
     ModelLineageIndex,
     SqlViewLineage,
     WarehouseLineageContext,
+)
+from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
+    MicroStrategySemanticModelMapper,
 )
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
@@ -83,6 +89,7 @@ from datahub.metadata.schema_classes import (
     StructuredPropertiesClass,
     StructuredPropertyDefinitionClass,
     UpstreamLineageClass,
+    UpstreamMetricsClass,
     _Aspect,
 )
 from datahub.sql_parsing.sqlglot_lineage import create_lineage_from_sql_statements
@@ -7036,6 +7043,302 @@ def test_report_sql_replaces_model_edges_attached_before_it_was_read() -> None:
 
     assert dataset.warehouse_upstream_urns == [sql_table_urn]
     assert dataset.field_warehouse_upstreams == {}
+
+
+_DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.ds-1,PROD)"
+_CHART_URN = "urn:li:chart:(microstrategy,project-1.doc-1.viz-1)"
+_REVENUE_URN = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,METRIC-1)"
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_datasets_and_charts_are_linked_to_the_metrics_they_use(
+    complete: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    # METRIC-2 is not a catalog metric (a report-level derived metric), so it
+    # has no entity to link to; the chart uses no metric at all.
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1", "metric-2"])
+    source.mapper.record_metric_consumer(_CHART_URN, ["attribute-1"])
+
+    def fake_emit(
+        mapper: MicroStrategySemanticModelMapper, **_: object
+    ) -> Iterator[MetadataWorkUnit]:
+        mapper.metric_urns["METRIC-1"] = _REVENUE_URN
+        mapper.metrics_complete = complete
+        return iter([])
+
+    with mock.patch.object(
+        MicroStrategySemanticModelMapper, "emit", autospec=True, side_effect=fake_emit
+    ):
+        workunits = list(
+            source._process_project_semantic_model(
+                _PROJECT,
+                _FixedTablesLineage(source, [{"physicalTable": {"tableName": "T1"}}]),
+            )
+        )
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    if not complete:
+        # A partial metric pass must not clear links to metrics it did not reach.
+        assert links == {}
+        return
+    assert {
+        urn: [edge.destinationUrn for edge in aspect.metrics]
+        for urn, aspect in links.items()
+    } == {_DATASET_URN: [_REVENUE_URN], _CHART_URN: []}
+    assert source.report.metric_consumer_edges_emitted == 1
+
+
+def test_metric_links_are_cleared_when_the_project_has_no_model_tables() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+
+    workunits = list(
+        source._process_project_semantic_model(
+            _PROJECT, _FixedTablesLineage(source, [])
+        )
+    )
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    assert {urn: aspect.metrics for urn, aspect in links.items()} == {_DATASET_URN: []}
+
+
+def test_empty_model_keeps_links_while_earlier_metrics_are_kept() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+    source._metric_references_unknown = True
+
+    workunits = list(
+        source._process_project_semantic_model(
+            _PROJECT, _FixedTablesLineage(source, [])
+        )
+    )
+
+    assert _aspects_by_urn(workunits, UpstreamMetricsClass) == {}
+
+
+def test_object_without_a_read_definition_keeps_its_metric_links() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Report"}
+    )
+
+    list(
+        source.mapper.gen_report_workunits(
+            "project-1",
+            report_object,
+            ReportDefinition.from_search_result(report_object),
+            None,
+            source.mapper.project_key("project-1"),
+            definition_read=False,
+        )
+    )
+
+    assert source.mapper.take_metric_consumers() == {}
+
+
+@pytest.mark.parametrize("definition_unread", [True, False])
+def test_dataset_without_objects_clears_links_only_when_its_definition_was_read(
+    definition_unread: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    dataset = DatasetObject(id="ds-1", name="Dataset")
+    dataset.definition_unread = definition_unread
+
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            "project-1",
+            dataset,
+            source.mapper.project_key("project-1"),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    consumers = source.mapper.take_metric_consumers()
+    # A read definition with no objects is recorded, so its links are cleared.
+    assert consumers == ({} if definition_unread else {_DATASET_URN: set()})
+
+
+def test_metric_consumers_are_not_recorded_without_semantic_model_entities() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+
+    assert source.mapper.take_metric_consumers() == {}
+
+
+@pytest.mark.parametrize("metrics_in_datahub", [True, False])
+def test_turning_the_semantic_model_off_clears_metric_links(
+    metrics_in_datahub: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.return_value = iter(
+        [_REVENUE_URN] if metrics_in_datahub else []
+    )
+    source.ctx.graph = graph
+
+    def read_project(*_: object) -> Iterator[MetadataWorkUnit]:
+        source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+        return iter([])
+
+    with (
+        mock.patch.object(source, "_get_project_source_warehouses", return_value=[]),
+        mock.patch.object(source.mapper, "gen_project_container", return_value=[]),
+        mock.patch.object(source, "_process_project_content", side_effect=read_project),
+    ):
+        workunits = list(source._process_project(_PROJECT))
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    if metrics_in_datahub:
+        assert {urn: aspect.metrics for urn, aspect in links.items()} == {
+            _DATASET_URN: []
+        }
+    else:
+        assert links == {}
+
+
+def test_failed_report_definition_marks_a_dashboard_registered_dataset_unread() -> None:
+    source = _per_report_source({"emit_semantic_model_entities": True})
+    source._shared_report_dataset(
+        "project-1",
+        _SHARING_DASHBOARD,
+        DatasetObject.model_validate({"id": "report-1", "name": "Sales"}),
+    )
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales", "type": "3"}
+    )
+
+    entry = source._register_report_dataset("project-1", report_object, None)
+
+    # No object ids and an unread definition: the previous links are kept.
+    assert entry.dataset.definition_unread
+
+
+def test_dashboard_object_ids_reach_a_dataset_whose_report_definition_failed() -> None:
+    source = _per_report_source({"emit_semantic_model_entities": True})
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales", "type": "3"}
+    )
+    source._register_report_dataset("project-1", report_object, None)
+    dashboard_dataset = DatasetObject.model_validate(
+        {"id": "report-1", "name": "Sales"}
+    )
+    dashboard_dataset.object_ids = ["METRIC-1"]
+
+    shared = source._shared_report_dataset(
+        "project-1", _SHARING_DASHBOARD, dashboard_dataset
+    )
+
+    assert shared.object_ids == ["METRIC-1"]
+
+
+@pytest.mark.parametrize(
+    ("stale_removal", "last_urns", "fails"),
+    [
+        (
+            True,
+            ["urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-1)"],
+            True,
+        ),
+        (True, ["urn:li:dataset:(urn:li:dataPlatform:microstrategy,x.y,PROD)"], False),
+        (True, None, False),
+        (
+            False,
+            ["urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-1)"],
+            False,
+        ),
+    ],
+)
+def test_failed_metric_presence_check_fails_the_run_only_when_metrics_could_go(
+    stale_removal: bool, last_urns: Optional[List[str]], fails: bool
+) -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
+    source.ctx.graph = graph
+    handler = source.stale_entity_removal_handler
+    last = None
+    if last_urns is not None:
+        last = mock.MagicMock()
+        last.state.urns = last_urns
+
+    with (
+        mock.patch.object(
+            handler, "is_checkpointing_enabled", return_value=stale_removal
+        ),
+        mock.patch.object(
+            handler.state_provider, "get_last_checkpoint", return_value=last
+        ),
+    ):
+        assert source._datahub_has_metrics() is False
+
+    # A failure is only needed when stale removal could soft-delete metrics
+    # the last run recorded.
+    assert bool(source.report.failures) == fails
+    assert bool(source.report.warnings) != fails
+
+
+def test_unreadable_checkpoint_during_metric_check_skips_stale_removal() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
+    source.ctx.graph = graph
+    handler = source.stale_entity_removal_handler
+
+    with (
+        mock.patch.object(handler, "is_checkpointing_enabled", return_value=True),
+        mock.patch.object(
+            handler.state_provider,
+            "get_last_checkpoint",
+            side_effect=ConnectionError("gms unavailable"),
+        ),
+    ):
+        assert source._datahub_has_metrics() is False
+
+    # The second error is absorbed, and an unknown checkpoint is treated as one
+    # that may hold metrics.
+    assert source.report.failures
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_unread_dataset_is_recorded_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": semantic_model})
+    source.mapper.tracks_metric_consumers = True
+    dataset = DatasetObject(id="ds-1", name="Dataset")
+    dataset.definition_unread = True
+
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            "project-1",
+            dataset,
+            source.mapper.project_key("project-1"),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    # With the model off its links are cleared, not left on soft-deleted metrics.
+    assert (_DATASET_URN in source.mapper.take_metric_consumers()) != semantic_model
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_kept_chart_drops_its_metric_links_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": semantic_model})
+    source.mapper.tracks_metric_consumers = True
+    chart_urn = "urn:li:chart:(microstrategy,project-1.dash-1.viz-1)"
+    dashboard_urn = "urn:li:dashboard:(microstrategy,project-1.dash-1)"
+
+    # A dashboard whose read failed, or that was skipped, keeps its last entities.
+    source._keep_entities(ObjectCheckpoint(urns=[dashboard_urn, chart_urn]))
+
+    consumers = source.mapper.take_metric_consumers()
+    assert consumers == ({} if semantic_model else {chart_urn: set()})
 
 
 def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:

@@ -180,6 +180,14 @@ class MicroStrategySemanticModelMapper:
         self.graph = graph
         # Shares the source's per-project metric search when it has one.
         self.search_metrics = search_metrics or client.search_metrics
+        # Normalized metric id -> urn of each metric this pass emitted or
+        # confirmed present in DataHub (metrics out of scope are not here), and
+        # whether the pass read the whole metric scope.
+        self.metric_urns: Dict[str, str] = {}
+        self.metrics_complete = False
+        # A metric whose model failed and whose presence in DataHub is unknown
+        # may still be linked; rewriting links without it would drop that link.
+        self._metric_presence_unknown = False
 
     def emit(
         self,
@@ -211,6 +219,9 @@ class MicroStrategySemanticModelMapper:
                 ),
                 context=f"project_id={project_id}",
             )
+            # No metric is emitted, so stale removal drops earlier ones and
+            # links to them must be cleared.
+            self.metrics_complete = True
             return
 
         datasets, alias_to_dataset = self._logical_datasets(
@@ -743,6 +754,7 @@ class MicroStrategySemanticModelMapper:
             self.report.report_semantic_model_metrics_out_of_scope(
                 len(by_id) - len(queued)
             )
+        self.metrics_complete = not self._metric_presence_unknown
 
     def _read_metric_wave(
         self,
@@ -842,6 +854,12 @@ class MicroStrategySemanticModelMapper:
                         return None
                     if scoped and presence == MetricPresence.PRESENT:
                         built_from.extend(self._previous_built_from(metric_urn))
+                    if presence == MetricPresence.PRESENT:
+                        self.metric_urns[normalize_object_id(metric_object.id)] = (
+                            metric_urn
+                        )
+                    elif presence == MetricPresence.UNKNOWN:
+                        self._metric_presence_unknown = True
                     # UNKNOWN fails the run, so stale removal keeps what it misses.
                     if presence != MetricPresence.ABSENT:
                         continue
@@ -858,6 +876,9 @@ class MicroStrategySemanticModelMapper:
                     consolidation_cache=consolidation_cache,
                 )
                 yield from metric.as_workunits()
+                self.metric_urns[normalize_object_id(metric_object.id)] = str(
+                    metric.urn
+                )
                 self.report.report_semantic_model_metrics_emitted(1)
                 built_from.extend(
                     normalize_object_id(metric_id)

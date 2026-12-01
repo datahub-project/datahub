@@ -439,6 +439,9 @@ class DatasetObject(MicroStrategyBaseModel):
         alias="sourceWarehouse",
     )
     warehouse_upstream_urns: List[str] = Field(default_factory=list)
+    # Built without its definition, so an empty object list says nothing about
+    # the metrics it uses.
+    definition_unread: bool = False
     field_warehouse_upstreams: Dict[str, List[str]] = Field(default_factory=dict)
     # Keyed by normalized (upper-cased) metric object ID.
     metric_enrichments: Dict[str, MetricEnrichment] = Field(default_factory=dict)
@@ -602,6 +605,9 @@ class Visualization(MicroStrategyBaseModel):
     # False when the key was made up from the definition, so the server
     # cannot be asked about this visualization by key.
     native_key: bool = True
+    # The runtime detail could not be read, so object_ids may miss objects it
+    # would have named.
+    details_unread: bool = False
 
     @model_validator(mode="before")
     @classmethod

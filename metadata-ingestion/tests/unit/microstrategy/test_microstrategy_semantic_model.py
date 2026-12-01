@@ -361,6 +361,9 @@ def test_table_with_no_usable_fields_is_skipped_with_warning() -> None:
 
     assert workunits == []
     assert mapper.report.warnings
+    # No metric is emitted, so links to earlier ones may be cleared.
+    assert mapper.metrics_complete
+    assert mapper.metric_urns == {}
 
 
 def test_role_playing_logical_tables_get_distinct_dataset_identities() -> None:
@@ -1490,6 +1493,28 @@ def test_metric_failures_trip_the_breaker_across_waves() -> None:
     assert "MicroStrategy Metric Models Unavailable" in {
         failure.title for failure in mapper.report.failures
     }
+
+
+@pytest.mark.parametrize(
+    "graph_exists, complete",
+    [(True, True), (False, True), (RuntimeError("graph down"), False)],
+    ids=["kept", "absent", "unknown"],
+)
+def test_metric_links_are_only_rewritten_when_every_metric_is_accounted_for(
+    graph_exists: object, complete: bool
+) -> None:
+    graph = mock.Mock()
+    if isinstance(graph_exists, Exception):
+        graph.exists.side_effect = graph_exists
+    else:
+        graph.exists.return_value = graph_exists
+    mapper = _failing_metric_mapper(graph=graph)
+
+    _emit_metrics(mapper)
+
+    # An unknown metric may still be linked, so links are not rewritten.
+    assert mapper.metrics_complete is complete
+    assert (_BROKEN_METRIC_URN in mapper.metric_urns.values()) is complete
 
 
 @pytest.mark.parametrize("sql", [None, "", "   \n"])
