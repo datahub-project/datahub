@@ -355,6 +355,7 @@ class TestConnectorRegistrySinkConnectors:
 
     def test_s3_sink_connector_cloud(self) -> None:
         """Test routing for the Confluent Cloud managed S3 sink connector."""
+        assert S3_SINK_CLOUD == "S3_SINK"  # the literal Confluent Cloud reports
         manifest = create_manifest(SINK, S3_SINK_CLOUD)
         config = create_mock_config()
         report = create_mock_report()
