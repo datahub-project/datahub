@@ -438,9 +438,6 @@ class CubeSourceReport(StaleEntityRemovalSourceReport):
     semantic_models_emitted: int = 0
     semantic_model_datasets_emitted: int = 0
     metrics_emitted: int = 0
-    # Metrics whose measure is not a field of their logical dataset's schema,
-    # so they are emitted with dataset-level lineage only.
-    metric_upstream_fields_unresolved: int = 0
     metadata_api_references_skipped: int = 0
     metadata_api_entities_skipped: int = 0
     # null items in the Metadata API entity list; they carry no entity to lose.

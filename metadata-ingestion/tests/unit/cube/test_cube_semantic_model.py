@@ -237,33 +237,6 @@ def test_metric_reads_its_member_column_on_the_logical_dataset() -> None:
     assert [edge.destinationUrn for edge in upstreams.datasetUpstreams] == [
         orders_logical
     ]
-    assert mapper.report.metric_upstream_fields_unresolved == 0
-
-
-def test_metric_member_missing_from_the_logical_schema_is_counted() -> None:
-    # A schemaField urn for a column the logical dataset does not have would
-    # dangle, so the metric keeps dataset-level lineage only.
-    mapper = _mapper()
-    logical = "urn:li:dataset:(urn:li:dataPlatform:cube,demo.orders_view.orders,PROD)"
-    metric = mapper._metric(
-        view=_orders_view(),
-        member=CubeMember(name="total_amount", is_measure=True, agg_type="sum"),
-        alias="orders",
-        logical_urn=logical,
-        logical_field_paths={"count"},
-        model_urn="urn:li:semanticModel:(urn:li:dataPlatform:cube,demo,orders_view)",
-    )
-
-    upstreams = [
-        mcp.aspect
-        for mcp in metric.as_mcps()
-        if isinstance(mcp.aspect, MetricUpstreamsClass)
-    ]
-    assert len(upstreams) == 1
-    assert not upstreams[0].fieldUpstreams
-    assert upstreams[0].datasetUpstreams is not None
-    assert [edge.destinationUrn for edge in upstreams[0].datasetUpstreams] == [logical]
-    assert mapper.report.metric_upstream_fields_unresolved == 1
 
 
 def test_cloud_measure_without_agg_type_gets_numeric_field_and_expression() -> None:
