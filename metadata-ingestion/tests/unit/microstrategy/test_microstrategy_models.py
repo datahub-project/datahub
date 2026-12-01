@@ -792,3 +792,30 @@ def test_view_media_is_read_from_search_results() -> None:
     assert mstr_object.view_media == 1879072805
     assert is_dossier_view_media(1879072805)
     assert not is_dossier_view_media(1073741827)
+
+
+def test_visualization_without_a_native_key_is_not_enriched_by_key() -> None:
+    definition = DashboardDefinition.from_api_response(
+        object_id="dash-1",
+        object_name="Executive Sales",
+        response={
+            "chapters": [
+                {
+                    "key": "chapter-1",
+                    "pages": [
+                        {
+                            "key": "page-1",
+                            "visualizations": [
+                                {"key": "viz-1", "name": "Top"},
+                                {"name": "No Key"},
+                            ],
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+
+    native = {viz.name: viz.native_key for viz in definition.visualizations}
+
+    assert native == {"Top": True, "No Key": False}

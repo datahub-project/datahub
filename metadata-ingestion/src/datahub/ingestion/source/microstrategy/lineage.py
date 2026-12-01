@@ -669,12 +669,13 @@ class MicroStrategyLineageExtractor:
             )
 
         schema_resolver = self._schema_resolver(context, graph) if graph else None
+        default_db, default_schema = _sql_defaults_for_platform(context)
         self.report.report_sql_parse_executed(len(statements))
         try:
             result = create_lineage_from_sql_statements(
                 queries=queries,
-                default_db=context.database,
-                default_schema=context.schema,
+                default_db=default_db,
+                default_schema=default_schema,
                 platform=context.platform,
                 platform_instance=context.platform_instance,
                 env=context.env,
@@ -1311,6 +1312,16 @@ def _platform_name_parts(platform: str) -> int:
     return MSTR_PLATFORM_QUALIFIED_NAME_PARTS.get(
         platform, MSTR_DEFAULT_QUALIFIED_NAME_PARTS
     )
+
+
+def _sql_defaults_for_platform(
+    context: WarehouseLineageContext,
+) -> Tuple[Optional[str], Optional[str]]:
+    # Same rule as _qualify_for_platform: on these platforms the table's
+    # database is what MicroStrategy calls its schema.
+    if context.platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
+        return context.schema, None
+    return context.database, context.schema
 
 
 def _qualify_for_platform(
