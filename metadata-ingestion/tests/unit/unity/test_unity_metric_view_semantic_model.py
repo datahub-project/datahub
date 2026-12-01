@@ -36,6 +36,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelPropertiesClass,
     SubTypesClass,
     UpstreamLineageClass,
+    ViewPropertiesClass,
 )
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
 
@@ -575,6 +576,39 @@ def test_table_reading_a_metric_view_points_at_logical_datasets(
             [f"urn:li:schemaField:({_dataset('customer')},region)"]
         ]
         assert instance.report.num_metric_view_lineage_redirected == 1
+
+
+@pytest.mark.parametrize(
+    "raw_source, view_definition",
+    [
+        (
+            "SELECT * FROM c.s.orders WHERE amount > 0",
+            "SELECT * FROM c.s.orders WHERE amount > 0",
+        ),
+        ("(SELECT * FROM c.s.orders)", "(SELECT * FROM c.s.orders)"),
+        # A one-part name is not SQL a viewer could run, so it is not kept.
+        ("orders", None),
+    ],
+)
+def test_only_a_subquery_source_becomes_a_view_definition(
+    source: UnityCatalogSource, raw_source: str, view_definition: Optional[str]
+) -> None:
+    workunits = _emit(
+        source,
+        f"""
+version: 1.1
+source: "{raw_source}"
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+    )
+    view_properties = _aspects(workunits, ViewPropertiesClass).get(_dataset("source"))
+    if view_definition is None:
+        assert view_properties is None
+    else:
+        assert isinstance(view_properties, ViewPropertiesClass)
+        assert view_properties.viewLogic == view_definition
 
 
 def test_subquery_source_takes_upstreams_from_table_lineage(

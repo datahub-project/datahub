@@ -864,10 +864,13 @@ class UnityMetricViewSemanticModelMapper:
                 fineGrainedLineages=logical_table.lineages or None,
             )
         # A subquery `source` has no table to point lineage at, so keep its SQL as
-        # the logical dataset's view definition instead.
+        # the logical dataset's view definition instead. An unresolved table name
+        # (e.g. a one-part `orders`) is not a query, so it is not kept.
         view_definition = (
             logical_table.raw_source
-            if logical_table.ref is None and logical_table.raw_source
+            if logical_table.ref is None
+            and logical_table.raw_source
+            and _is_query(logical_table.raw_source)
             else None
         )
         name = self._logical_dataset_name(view_ref, logical_table.alias)
@@ -986,6 +989,14 @@ class UnityMetricViewSemanticModelMapper:
                 context=f"{view_name}: refs={sorted(unresolved)!r}",
             )
         return list(metrics.values())
+
+
+def _is_query(sql: str) -> bool:
+    try:
+        tree = sqlglot.parse_one(sql, dialect="databricks")
+    except _SQLGLOT_PARSE_ERRORS:
+        return False
+    return isinstance(tree, sqlglot_exp.Query)
 
 
 def _description(comment: Optional[str]) -> Optional[str]:
