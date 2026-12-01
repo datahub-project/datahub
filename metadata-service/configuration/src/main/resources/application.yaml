@@ -1154,6 +1154,24 @@ elasticsearch:
           spaceType: cosinesimil
           efConstruction: 128
           m: 16
+      # Which fields make a profile stale (triggers) and which further fields the embedding
+      # reads without making it stale (includes). A model entry selects a binding by name.
+      # An undeclared profile key uses defaultBinding. An external binding is never dirtied
+      # and declares neither. A binding with no triggers must set external: true.
+      # A defaultBinding or model binding that names no configured binding fails startup.
+      profiles:
+        generationEnabled: ${ELASTICSEARCH_SEMANTIC_GENERATION_ENABLED:false}
+        defaultBinding: documentText
+        bindings:
+          documentText:
+            triggers:
+              documentInfo:
+                - contents.text
+              semanticText:
+                - text
+            includes: {}
+          external:
+            external: true
       # Embedding provider configuration for generating query embeddings
       # Supports: "aws-bedrock", "openai", "cohere", "local", "vertex_ai", "onnx", or "classical"
       embeddingProvider:
@@ -1250,6 +1268,8 @@ elasticsearch:
     # When true, MAE UpdateIndices awaits bulk transfer before Kafka/pgQueue ack.
     ackAfterTransfer: ${ES_BULK_ACK_AFTER_TRANSFER:false}
     ackAfterTransferTimeoutSeconds: ${ES_BULK_ACK_AFTER_TRANSFER_TIMEOUT_SECONDS:60}
+    # Shutdown wait for in-flight bulks before the client closes; keep below the termination grace period.
+    closeTimeoutSeconds: ${ES_BULK_CLOSE_TIMEOUT_SECONDS:30}
     # By-query HTTP socket timeout (seconds) for delete/update-by-query RequestOptions (DEFAULT tuning).
     # Distinct from elasticsearch.buildIndices.slowOperationTimeoutSeconds (system-update / ESIndexBuilder jobs).
     slowByQueryOperationTimeoutSeconds: ${ELASTICSEARCH_BULK_BY_QUERY_SLOW_OPERATION_TIMEOUT_SECONDS:180}
@@ -2290,6 +2310,7 @@ featureFlags:
   unknownEnumToleranceEnabled: ${UNKNOWN_ENUM_TOLERANCE_ENABLED:${UNKNOWN_DATA_TOLERANCE_ENABLED:false}} # Enum symbols and union members a newer version added to aspects this version knows: fall back in GraphQL, and rows failing only on them are skipped instead of failing consumers and upgrade steps. Defaults to UNKNOWN_DATA_TOLERANCE_ENABLED; set this to override that kind. Off keeps the previous behavior
   browserTracingEnabled: ${BROWSER_TRACING_ENABLED:false} # If enabled, the React app emits browser (RUM) OpenTelemetry spans, exported via the frontend /otel/v1/traces proxy and correlated with backend traces.
   browserWebVitalsEnabled: ${BROWSER_WEB_VITALS_ENABLED:false} # If enabled, the React app emits Core Web Vitals (LCP/CLS/FID/FCP/TTFB) as OTel spans. Requires browserTracingEnabled.
+  createMcpServersEnabled: ${CREATE_MCP_SERVERS_ENABLED:false} # If enabled, admins can create scoped MCP servers (exposed at /mcp/:slug) in addition to customizing the default server. When off, updateMcpSettings rejects servers whose slug is not already stored.
 
 entityChangeEvents:
   enabled: ${ENABLE_ENTITY_CHANGE_EVENTS_HOOK:true}
