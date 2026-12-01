@@ -2443,6 +2443,7 @@ def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
     assert prefixed == "finance.orders"
 
 
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
 def test_two_part_platform_table_takes_its_database(platform: str) -> None:
     context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")
 
