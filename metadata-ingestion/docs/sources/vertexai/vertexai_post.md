@@ -26,7 +26,7 @@ With `include_pipelines: true`, a custom job that a pipeline task ran is written
 
 A custom job counts as run by a pipeline task only when it carries the label `vertex-ai-pipelines-run-billing-id` and its display name is `caip_pipelines_<billing id>_<task id>` with that same billing id. Any other custom job, labelled or not, is written as a Training Job.
 
-- A task run always names its jobs by resource name, and by job record URN when CustomJobs are listed. A job record exists only under the conditions below. Otherwise the named record does not exist.
+- Unless it was served from the cache, a task run names its jobs by resource name, and by job record URN when CustomJobs are listed. A job record exists only under the conditions below. Otherwise the named record does not exist.
 - Job records exist only for jobs within `max_training_jobs_per_type`.
 - Job records exist only when CustomJobs are listed: `include_training_jobs: true` and a `training_job_type_pattern` that allows `CustomJob`.
 - A task run that was served from the cache names no job. Its job record belongs to the earlier run.
