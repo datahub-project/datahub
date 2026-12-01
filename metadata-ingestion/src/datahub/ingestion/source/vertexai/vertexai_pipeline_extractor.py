@@ -474,7 +474,13 @@ class VertexAIPipelineExtractor:
         attempt: Optional[int] = None,
     ) -> Iterable[MetadataWorkUnit]:
         start_millis = _first_set_millis(start_time)
-        if start_millis is not None:
+        end_millis = _first_set_millis(end_time)
+        # An end time without an outcome is a state we cannot map, so no result.
+        writes_end = outcome is not None and end_millis is not None
+        # GMS stores run events by timestamp and URN, so an end event at the same
+        # time would overwrite the start event.
+        start_is_end = writes_end and start_millis == end_millis
+        if start_millis is not None and not start_is_end:
             yield MetadataChangeProposalWrapper(
                 entityUrn=dpi_urn,
                 aspect=DataProcessInstanceRunEventClass(
@@ -482,8 +488,6 @@ class VertexAIPipelineExtractor:
                     timestampMillis=start_millis,
                 ),
             ).as_workunit()
-        end_millis = _first_set_millis(end_time)
-        # An end time without an outcome is a state we cannot map, so no result.
         if outcome is None or end_millis is None:
             return
         yield MetadataChangeProposalWrapper(
