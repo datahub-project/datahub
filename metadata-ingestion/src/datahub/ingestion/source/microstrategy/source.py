@@ -113,6 +113,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_metric_ids_from_model,
     object_id,
     project_warehouse_contexts,
+    qualifies_bare_table_names,
     sql_statement_from_sql_view_entry,
     sql_view_dataset_key,
     sql_view_dataset_name,
@@ -1427,7 +1428,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            if context.database:
+            # A default schema alone qualifies names on Oracle, Athena and
+            # Teradata, so it is enough there without a database.
+            if context.database or qualifies_bare_table_names(context):
                 with self._connection_lock:
                     failed = (
                         project_id,
@@ -1436,7 +1439,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 return (
                     replace(context, connection_unavailable=True) if failed else context
                 )
-            # Without a database the table URNs would be guesses.
             self.report.report_datasource_skipped_without_database()
             return None
         return warehouse_context_with_connection(

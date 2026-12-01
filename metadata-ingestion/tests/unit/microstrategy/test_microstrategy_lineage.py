@@ -2466,3 +2466,35 @@ def test_two_part_platform_table_takes_its_schema_as_the_database(
     )
 
     assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"
+
+
+def test_teradata_takes_its_default_database_when_no_schema_is_set() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="teradata", env="PROD", database="SALES_DB"
+    )
+    expected = "urn:li:dataset:(urn:li:dataPlatform:teradata,sales_db.orders,PROD)"
+
+    model_name = physical_table_name({"tableName": "ORDERS"}, context)
+    sql_lineage = extractor.warehouse_lineage_from_sql(
+        "select * from ORDERS", context, []
+    )
+
+    assert model_name is not None
+    assert extractor.warehouse_dataset_urn(context, model_name) == expected
+    assert sql_lineage.upstream_urns == [expected]
+
+
+def test_athena_never_takes_its_catalog_as_the_table_database() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="athena", env="PROD", database="awsdatacatalog"
+    )
+
+    assert physical_table_name({"tableName": "orders"}, context) is None
+    assert (
+        extractor.warehouse_lineage_from_sql(
+            "select * from orders", context, []
+        ).upstream_urns
+        == []
+    )
