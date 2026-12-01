@@ -20,7 +20,7 @@ public class ValidationContext implements ContextInterface {
   // deletes, since a rollback removes rows in no particular order)
   private final boolean isRollbackDeletion;
 
-  // Name of the server component (e.g. "snapshotService") whose writes may touch version snapshots.
+  // Name of the server component whose writes may touch version snapshots.
   // Set only by server code through VersionSnapshotWriters.markExempt; never from a request.
   @Nullable private final String snapshotWriterExemption;
 

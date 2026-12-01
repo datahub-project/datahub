@@ -49,6 +49,11 @@ public class VersionSnapshotException extends RuntimeException {
 
   private final Code code;
 
+  public VersionSnapshotException(@Nonnull Code code, @Nonnull String message) {
+    super(code + ": " + message);
+    this.code = code;
+  }
+
   /**
    * True when a retry can succeed: CREATE_LIMIT_REACHED retries the same call after a short wait;
    * HEAD_MODIFIED and STALE_LATEST need the caller to re-read first (latest, or its own write time)
@@ -58,10 +63,5 @@ public class VersionSnapshotException extends RuntimeException {
     return code == Code.CREATE_LIMIT_REACHED
         || code == Code.HEAD_MODIFIED
         || code == Code.STALE_LATEST;
-  }
-
-  public VersionSnapshotException(@Nonnull Code code, @Nonnull String message) {
-    super(code + ": " + message);
-    this.code = code;
   }
 }
