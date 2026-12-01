@@ -42,15 +42,16 @@ remove it in the UI.
 ### Term transformers no longer replace terms that a source adds by patch ([#21759](https://github.com/datahub-project/datahub/pull/21759))
 
 **Affected:** recipes that use `simple_add_dataset_terms`, `pattern_add_dataset_terms` or `tags_to_term`
-with a source that adds glossary terms to datasets by patch, such as BigID.
+with a source that adds glossary terms by patch, such as BigID. This covers datasets, and containers for
+`tags_to_term`.
 
-**Before:** for such a dataset, the transformer wrote the dataset's full list of glossary terms at the
-end of the run, holding only its own terms. That removed the terms the source had just added, and
+**Before:** for such a dataset or container, the transformer wrote its full list of glossary terms at
+the end of the run, holding only its own terms. That removed the terms the source had just added, and
 terms added in the UI.
 
-**Now:** for such a dataset, the transformer adds its own terms and keeps all others, with either
-`semantics` setting. `replace_existing: true` has no effect on these datasets, so the source's terms
-stay. Datasets whose source writes the full term list are not affected.
+**Now:** for such a dataset or container, the transformer adds its own terms and keeps all others,
+with either `semantics` setting. `replace_existing: true` has no effect on them, so the source's terms
+stay. Entities whose source writes the full term list are not affected.
 
 ### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
 
