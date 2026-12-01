@@ -15,6 +15,7 @@ from datahub.ingestion.source.cube.models import (
 from datahub.metadata.schema_classes import (
     ERModelRelationshipCardinalityClass,
     MetricInfoClass,
+    MetricUpstreamsClass,
     NumberTypeClass,
     SemanticModelInfoClass,
     SemanticModelPropertiesClass,
@@ -213,6 +214,56 @@ def test_view_emits_semantic_model_metrics_and_logical_datasets() -> None:
     assert mapper.report.semantic_models_emitted == 1
     assert mapper.report.metrics_emitted == 2
     assert mapper.report.semantic_model_datasets_emitted == 2
+
+
+def test_metric_reads_its_member_column_on_the_logical_dataset() -> None:
+    mapper = _mapper()
+    cubes = {"orders": _orders_cube(), "customers": _customers_cube()}
+    aspects = _aspects_by_urn(list(mapper.emit(_orders_view(), cubes)))
+
+    orders_logical = (
+        "urn:li:dataset:(urn:li:dataPlatform:cube,demo.orders_view.orders,PROD)"
+    )
+    amount_metric = (
+        "urn:li:metric:(urn:li:dataPlatform:cube,demo.orders_view.orders,total_amount)"
+    )
+    upstreams = aspects[amount_metric]["MetricUpstreamsClass"]
+    assert isinstance(upstreams, MetricUpstreamsClass)
+    assert upstreams.fieldUpstreams is not None
+    assert [edge.destinationUrn for edge in upstreams.fieldUpstreams] == [
+        f"urn:li:schemaField:({orders_logical},total_amount)"
+    ]
+    assert upstreams.datasetUpstreams is not None
+    assert [edge.destinationUrn for edge in upstreams.datasetUpstreams] == [
+        orders_logical
+    ]
+    assert mapper.report.metric_upstream_fields_unresolved == 0
+
+
+def test_metric_member_missing_from_the_logical_schema_is_counted() -> None:
+    # A schemaField urn for a column the logical dataset does not have would
+    # dangle, so the metric keeps dataset-level lineage only.
+    mapper = _mapper()
+    logical = "urn:li:dataset:(urn:li:dataPlatform:cube,demo.orders_view.orders,PROD)"
+    metric = mapper._metric(
+        view=_orders_view(),
+        member=CubeMember(name="total_amount", is_measure=True, agg_type="sum"),
+        alias="orders",
+        logical_urn=logical,
+        logical_field_paths={"count"},
+        model_urn="urn:li:semanticModel:(urn:li:dataPlatform:cube,demo,orders_view)",
+    )
+
+    upstreams = [
+        mcp.aspect
+        for mcp in metric.as_mcps()
+        if isinstance(mcp.aspect, MetricUpstreamsClass)
+    ]
+    assert len(upstreams) == 1
+    assert not upstreams[0].fieldUpstreams
+    assert upstreams[0].datasetUpstreams is not None
+    assert [edge.destinationUrn for edge in upstreams[0].datasetUpstreams] == [logical]
+    assert mapper.report.metric_upstream_fields_unresolved == 1
 
 
 def test_cloud_measure_without_agg_type_gets_numeric_field_and_expression() -> None:

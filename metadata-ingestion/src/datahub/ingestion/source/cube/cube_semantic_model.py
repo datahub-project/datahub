@@ -16,7 +16,7 @@ from datahub.metadata.schema_classes import (
     ERModelRelationshipCardinalityClass,
     SemanticFieldTypeClass,
 )
-from datahub.metadata.urns import SemanticModelUrn
+from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     DialectExpressionInput,
@@ -123,6 +123,7 @@ class CubeSemanticModelMapper:
             logical = dataset_by_alias.get(cube_name)
             if logical is None:
                 continue
+            logical_field_paths = {field.field_path for field in logical.schema}
             for member in cube_members:
                 if not member.is_measure:
                     continue
@@ -132,6 +133,7 @@ class CubeSemanticModelMapper:
                         member=member,
                         alias=cube_name,
                         logical_urn=str(logical.urn),
+                        logical_field_paths=logical_field_paths,
                         model_urn=model_urn,
                     )
                 )
@@ -356,6 +358,7 @@ class CubeSemanticModelMapper:
         member: CubeMember,
         alias: str,
         logical_urn: str,
+        logical_field_paths: Set[str],
         model_urn: str,
     ) -> Metric:
         expression = None
@@ -365,6 +368,14 @@ class CubeSemanticModelMapper:
                 expression=f"{agg_type}({alias}.{member.name})",
                 dialect=DialectClass.ANSI_SQL,
             )
+        # The member's own schema field on the logical dataset, i.e. the
+        # `alias.member` the expression aggregates. Only referenced when the
+        # logical schema carries it, so the edge can never dangle.
+        upstream_fields: List[SchemaFieldUrn] = []
+        if member.name in logical_field_paths:
+            upstream_fields.append(SchemaFieldUrn(logical_urn, member.name))
+        else:
+            self.report.metric_upstream_fields_unresolved += 1
         return Metric(
             platform=CUBE_PLATFORM,
             path=f"{self.path}.{view.name}.{alias}",
@@ -375,6 +386,7 @@ class CubeSemanticModelMapper:
             description=member.description,
             expression=expression,
             upstream_datasets=[logical_urn],
+            upstream_fields=upstream_fields,
         )
 
     def _relationships(
