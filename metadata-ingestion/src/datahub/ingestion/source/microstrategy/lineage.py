@@ -49,8 +49,10 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_CREATED_TABLE_RE,
     MSTR_SQL_EXPRESSION_KEYWORDS,
+    MSTR_SQL_FROM_ARGUMENT_FUNCTIONS,
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_SOURCE_TABLE_RE,
+    MSTR_SQL_TRAILING_NAME_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_WHITESPACE_RE,
 )
@@ -1835,9 +1837,29 @@ def sql_source_table_leaf_names(sql: str) -> Set[str]:
         for name in MSTR_SQL_CREATED_TABLE_RE.findall(sql)
     }
     return {
-        _leaf_identifier(name.replace(" ", ""))
-        for name in MSTR_SQL_SOURCE_TABLE_RE.findall(sql)
+        _leaf_identifier(match.group(1).replace(" ", ""))
+        for match in MSTR_SQL_SOURCE_TABLE_RE.finditer(sql)
+        if not _is_function_argument_from(sql, match.start())
     } - created
+
+
+def _is_function_argument_from(sql: str, position: int) -> bool:
+    depth = 0
+    for index in range(position - 1, -1, -1):
+        char = sql[index]
+        if char == ")":
+            depth += 1
+        elif char == "(":
+            if depth == 0:
+                function = MSTR_SQL_TRAILING_NAME_RE.search(
+                    sql[max(0, index - 64) : index]
+                )
+                return (
+                    function is not None
+                    and function.group(1).lower() in MSTR_SQL_FROM_ARGUMENT_FUNCTIONS
+                )
+            depth -= 1
+    return False
 
 
 # Public reuse surface for other MicroStrategy modules (the semantic-model

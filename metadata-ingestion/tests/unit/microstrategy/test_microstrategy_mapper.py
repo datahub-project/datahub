@@ -1,5 +1,5 @@
 import json
-from typing import Dict, Iterable, List, Optional, Tuple, Type, TypeVar
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, Type, TypeVar
 
 import pytest
 
@@ -874,7 +874,17 @@ def test_dataset_upstreams_restricted_to_field_lineage_tables_when_available() -
     assert mapper.report.warehouse_lineage_edges == 1
 
 
-def test_report_source_dataset_warehouse_lineage_is_opt_in() -> None:
+@pytest.mark.parametrize(
+    "enabled_mapper",
+    [
+        lambda: _mapper(extract_report_sql_lineage=True),
+        lambda: _mapper(extract_warehouse_lineage=True),
+    ],
+    ids=["report_sql", "warehouse"],
+)
+def test_report_source_dataset_warehouse_lineage_is_opt_in(
+    enabled_mapper: Callable[[], MicroStrategyMapper],
+) -> None:
     report_object = MicroStrategyObject.model_validate(
         {"id": "report-1", "name": "Sales Report", "type": "3"}
     )
@@ -895,7 +905,7 @@ def test_report_source_dataset_warehouse_lineage_is_opt_in() -> None:
         )
     )
     enabled_workunits = list(
-        _mapper(extract_report_sql_lineage=True).gen_report_source_dataset_workunits(
+        enabled_mapper().gen_report_source_dataset_workunits(
             "project-1",
             report_object,
             source_dataset,
