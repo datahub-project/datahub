@@ -2632,27 +2632,6 @@
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
             },
-            "status": "STARTED"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1795487460373,
-        "runId": "vertexai-pipeline-tasks-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataProcessInstance",
-    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.nested-pipe-20261104161316_exit-handler-1.importer",
-    "changeType": "UPSERT",
-    "aspectName": "dataProcessInstanceRunEvent",
-    "aspect": {
-        "json": {
-            "timestampMillis": 1793789002655,
-            "partitionSpec": {
-                "partition": "FULL_TABLE_SNAPSHOT",
-                "type": "FULL_TABLE"
-            },
             "status": "COMPLETE",
             "attempt": 1,
             "result": {
@@ -3773,27 +3752,6 @@
             "parentTemplate": "urn:li:dataJob:(urn:li:dataFlow:(vertexai,nested-pipe,PROD),exit-handler-1.importer-2)",
             "parentInstance": "urn:li:dataProcessInstance:my-project.pipeline_task_run.nested-pipe-20261104161316_exit-handler-1",
             "upstreamInstances": []
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1795487460380,
-        "runId": "vertexai-pipeline-tasks-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataProcessInstance",
-    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.nested-pipe-20261104161316_exit-handler-1.importer-2",
-    "changeType": "UPSERT",
-    "aspectName": "dataProcessInstanceRunEvent",
-    "aspect": {
-        "json": {
-            "timestampMillis": 1793789002667,
-            "partitionSpec": {
-                "partition": "FULL_TABLE_SNAPSHOT",
-                "type": "FULL_TABLE"
-            },
-            "status": "STARTED"
         }
     },
     "systemMetadata": {
@@ -4987,27 +4945,6 @@
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
             },
-            "status": "STARTED"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1795487460390,
-        "runId": "vertexai-pipeline-tasks-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataProcessInstance",
-    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.loop-pipe-20261103171359_importer",
-    "changeType": "UPSERT",
-    "aspectName": "dataProcessInstanceRunEvent",
-    "aspect": {
-        "json": {
-            "timestampMillis": 1793706244186,
-            "partitionSpec": {
-                "partition": "FULL_TABLE_SNAPSHOT",
-                "type": "FULL_TABLE"
-            },
             "status": "COMPLETE",
             "attempt": 1,
             "result": {
@@ -5896,27 +5833,6 @@
             "parentTemplate": "urn:li:dataJob:(urn:li:dataFlow:(vertexai,loop-pipe,PROD),importer)",
             "parentInstance": "urn:li:dataProcessInstance:my-project.pipeline_run.loop-pipe-20261103170000",
             "upstreamInstances": []
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1795487460397,
-        "runId": "vertexai-pipeline-tasks-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataProcessInstance",
-    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.loop-pipe-20261103170000_importer",
-    "changeType": "UPSERT",
-    "aspectName": "dataProcessInstanceRunEvent",
-    "aspect": {
-        "json": {
-            "timestampMillis": 1793706244186,
-            "partitionSpec": {
-                "partition": "FULL_TABLE_SNAPSHOT",
-                "type": "FULL_TABLE"
-            },
-            "status": "STARTED"
         }
     },
     "systemMetadata": {
@@ -9243,27 +9159,6 @@
                 "partition": "FULL_TABLE_SNAPSHOT",
                 "type": "FULL_TABLE"
             },
-            "status": "STARTED"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1795487460420,
-        "runId": "vertexai-pipeline-tasks-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataProcessInstance",
-    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.demo-cache-20261123160226_emit",
-    "changeType": "UPSERT",
-    "aspectName": "dataProcessInstanceRunEvent",
-    "aspect": {
-        "json": {
-            "timestampMillis": 1795429950208,
-            "partitionSpec": {
-                "partition": "FULL_TABLE_SNAPSHOT",
-                "type": "FULL_TABLE"
-            },
             "status": "COMPLETE",
             "attempt": 1,
             "result": {
@@ -9347,27 +9242,6 @@
             "upstreamInstances": [
                 "urn:li:dataProcessInstance:my-project.pipeline_task_run.demo-cache-20261123160226_emit"
             ]
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1795487460421,
-        "runId": "vertexai-pipeline-tasks-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataProcessInstance",
-    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.demo-cache-20261123160226_flaky",
-    "changeType": "UPSERT",
-    "aspectName": "dataProcessInstanceRunEvent",
-    "aspect": {
-        "json": {
-            "timestampMillis": 1795429950788,
-            "partitionSpec": {
-                "partition": "FULL_TABLE_SNAPSHOT",
-                "type": "FULL_TABLE"
-            },
-            "status": "STARTED"
         }
     },
     "systemMetadata": {

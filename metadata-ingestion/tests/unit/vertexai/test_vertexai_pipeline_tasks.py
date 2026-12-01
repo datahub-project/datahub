@@ -788,14 +788,44 @@ def millis(iso: str) -> int:
 )
 def test_task_run_result(fixture: str, run_id: str, result: Any, native: Any) -> None:
     by_status = events(run_world([fixture]), run(run_id))
-    assert "STARTED" in by_status
     if result is None:
-        assert "COMPLETE" not in by_status
+        assert list(by_status) == ["STARTED"]
         return
     complete = by_status["COMPLETE"]
     assert complete["result"] == {"type": result, "nativeResultType": native}
     if run_id.endswith("_importer"):
         assert complete["durationMillis"] == 0
+
+
+@pytest.mark.parametrize("ends_at_start", [True, False], ids=["same_time", "later"])
+@pytest.mark.parametrize(
+    "kind,native",
+    [
+        pytest.param("pipeline_run", "PIPELINE_STATE_SUCCEEDED", id="pipeline_run"),
+        pytest.param("task_run", "SUCCEEDED", id="task_run"),
+    ],
+)
+def test_run_ending_at_its_start_gets_only_an_end_event(
+    kind: str, native: str, ends_at_start: bool
+) -> None:
+    # GMS stores both events under one timestamp + URN, so the end event wins.
+    data = load_fixture("nested_run")
+    if kind == "pipeline_run":
+        timed, urn = data, pipeline_run(NESTED)
+    else:
+        timed = next(d for d in _task_details(data) if d["taskName"] == "announce")
+        urn = run(f"{NESTED}_announce")
+    if ends_at_start:
+        timed["endTime"] = timed["startTime"]
+    by_status = events(run_world([data]), urn)
+    if not ends_at_start:
+        assert list(by_status) == ["STARTED", "COMPLETE"]
+        return
+    assert list(by_status) == ["COMPLETE"]
+    complete = by_status["COMPLETE"]
+    assert complete["timestampMillis"] == millis(timed["startTime"])
+    assert complete["result"] == {"type": "SUCCESS", "nativeResultType": native}
+    assert complete["durationMillis"] == 0
 
 
 @pytest.mark.parametrize("which", ["created", "start_event", "end_event"])
