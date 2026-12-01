@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
@@ -25,7 +26,9 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
  * x, y} rules: as whole-term synonyms they scored {@code cac} as an exact name match for {@code
  * customer}. The matched-field scan takes their outputs, as the analyzers emit them.
  */
+@Slf4j
 public final class SearchTemplateSynonyms {
+  private static final String SYNONYM_FILES = "classpath*:elasticsearch/synonyms/*.txt";
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
   // A word is a run of letters, digits, marks and underscores, as MatchedFields splits a query.
   private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}\\p{M}_]+");
@@ -225,9 +228,12 @@ public final class SearchTemplateSynonyms {
   private static Catalog load() {
     List<String> lines = new ArrayList<>();
     try {
-      Resource[] resources =
-          new PathMatchingResourcePatternResolver()
-              .getResources("classpath*:elasticsearch/synonyms/*.txt");
+      Resource[] resources = new PathMatchingResourcePatternResolver().getResources(SYNONYM_FILES);
+      if (resources.length == 0) {
+        log.warn(
+            "No synonym files match {}; template synonyms and matched-field synonyms are off",
+            SYNONYM_FILES);
+      }
       for (Resource resource : resources) {
         try (InputStream in = resource.getInputStream();
             BufferedReader reader =
