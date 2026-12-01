@@ -15,6 +15,27 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Search template `clauses` can set `minimum_should_match` ([PR #21665](https://github.com/datahub-project/datahub/pull/21665))
+
+**Affected config:** custom search templates whose `clauses` set `minimum_should_match`, or add a `must` or `filter` to a body whose bool has only `should` clauses. No shipped template has either shape.
+
+**Now:** a `clauses` value for `minimum_should_match` sets the minimum of the bool the clauses merge into and replaces the body's; before, it was ignored. Without one, the body's value stays. A bool with no minimum of its own needs one of its `should` clauses only while it has no `must` or `filter`, so a template that adds one of those to a should-only body should set `"minimum_should_match": 1` in `clauses`; without it, the body's `should` clauses stay optional, as they are today. Templates that do not set the key compose exactly as before.
+
+**Rejected when a template is written:** a `clauses` minimum that is not an integer or a spec string, a `clauses` minimum above the composed query's `should` count (such a query matches no document), a `clauses` minimum while the template's structured-property clauses run, unless it is 1 over a body bool with only `should` clauses and no minimum of its own (otherwise it means one thing where the request has such properties and another where it does not), `clauses` that are not one JSON object or that have keys other than `must`, `must_not`, `filter`, `should` and `minimum_should_match`, and a parent write that would leave an inheriting child breaking either `clauses` minimum rule above. A child is judged on the body, parameters and query fragments it inherits. Write validation now renders every section the way a search does, with the template's `parameters` and its rendered query fragments, so a custom template that sets either can be rejected on its next write for a section that a search renders. No shipped template sets them.
+
+**Upgrade check:** before upgrading, review custom templates whose `clauses` already set `minimum_should_match`. The composed query needs at least as many `should` clauses as that minimum asks for, or its searches return nothing, and an invalid value now fails the search. Beside structured-property clauses, a stored minimum that computes to 0 keeps the wrapper's 1, as before; such a template is rejected on its next write. To list the templates to review, print each one whose `clauses` set the key; a response with a `scrollId` has more pages, read with `&scrollId=<value>`:
+
+```bash
+curl -s -H "Authorization: Bearer $DATAHUB_GMS_TOKEN" \
+  "$DATAHUB_GMS_URL/openapi/v3/entity/searchtemplate?count=500&aspects=searchTemplateProperties" |
+  jq -r '.entities[] | .urn as $u | .searchTemplateProperties.value
+    | select(.clauses != null and (.clauses | test("minimum_should_match"))) | $u'
+```
+
+After upgrading, `search.template.clauses.unmatchableMinimum` counts searches whose `clauses` minimum is above the `should` count they compose. A later system update that rewrites a shipped template does not apply that template's change when it would newly break an inheriting custom child's `clauses` minimum: the system update logs the rejection, which names the child, and drops that write. The step still completes, so after the child is fixed the template is written only by a later version of the `search-templates` step or a forced run of it.
+
+**Rollback:** a release without this change ignores the key again, and it drops a request's whole `clauses`, `filter` and `must` included, when the request empties the clauses' `should` under a minimum.
+
 ### Audit events search requires Get Analytics ([#21734](https://github.com/datahub-project/datahub/pull/21734))
 
 `POST /openapi/v1/events/audit/search` now requires the **Get Analytics** privilege
