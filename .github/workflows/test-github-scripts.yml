@@ -8,6 +8,7 @@ on:
       - "scripts/dev/**"
       - "metadata-service/gms-lite/bin/**"
       - "metadata-ingestion/src/datahub/cli/_profile_store.py"
+      - ".github/workflows/test-github-scripts.yml"
     branches:
       - master
       - releases/**
@@ -18,6 +19,7 @@ on:
       - "scripts/dev/**"
       - "metadata-service/gms-lite/bin/**"
       - "metadata-ingestion/src/datahub/cli/_profile_store.py"
+      - ".github/workflows/test-github-scripts.yml"
     branches:
       - "**"
 
