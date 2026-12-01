@@ -188,7 +188,10 @@ class ToolCallRecorder(Middleware):
         try:
             name, version = client_info(context)
             call = ToolCall(
-                tool=str(getattr(context.message, "name", None) or "unknown"),
+                # Bounded like the other client-supplied strings: a client can
+                # send any name.
+                tool=_client_string(getattr(context.message, "name", None))
+                or "unknown",
                 source=context.source,
                 type=context.type,
                 method=context.method,
@@ -251,6 +254,9 @@ class BackgroundDispatcher:
             return
         with self._lock:
             if self._thread is None:
+                # A close() that had to stop the last worker set this; a new
+                # worker must run.
+                self._stop.clear()
                 thread = threading.Thread(
                     target=self._run, name=self._name, daemon=True
                 )

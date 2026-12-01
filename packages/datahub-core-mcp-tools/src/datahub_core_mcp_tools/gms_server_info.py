@@ -81,10 +81,17 @@ class GmsServerInfo:
 def fetch_gms_config(
     gms_url: str, session: Optional[requests.Session] = None
 ) -> Mapping[str, Any]:
-    """GMS's /config, through ``session`` when given (keeping its TLS settings)."""
-    response = (session or requests).get(
-        f"{gms_url.rstrip('/')}/config", timeout=CONFIG_REQUEST_TIMEOUT_SECONDS
-    )
+    """GMS's /config, with ``session``'s TLS settings when given."""
+    with requests.Session() as http:
+        if session is not None:
+            # TLS settings only: the client's Authorization header must not
+            # reach /config, which needs no credential.
+            http.verify = session.verify
+            http.cert = session.cert
+            http.proxies = session.proxies
+        response = http.get(
+            f"{gms_url.rstrip('/')}/config", timeout=CONFIG_REQUEST_TIMEOUT_SECONDS
+        )
     response.raise_for_status()
     config = response.json()
     if not isinstance(config, dict):

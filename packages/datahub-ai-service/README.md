@@ -74,10 +74,12 @@ than the slowest tool call.
 Each served tool call is recorded in DataHub's own usage analytics as a `ToolInvocation` event,
 attributed to the caller: the service posts it to GMS's `/openapi/v1/tracking/track` with the
 caller's own token, naming the user GMS verified for that token (the system user while GMS auth
-is off). The event names the tool, its group (`read` or `write`), the MCP client, the duration,
-the result size and the error's class; never the tool's arguments or results. Events are sent in
-the background and dropped when GMS can't keep up (see `datahub_ai_usage_events_dropped_total`),
-so they never slow or fail a call.
+is off). The event names the tool, its group (`read` or `write`), the MCP client's name and
+version and its HTTP user agent, the duration, the result size and the error's class; never the
+tool's arguments, results or error messages. Events are sent in the background and dropped when
+GMS can't keep up (see `datahub_ai_usage_events_dropped_total`), so they never slow or fail a
+call; sends GMS refuses or that can't reach it are counted in
+`datahub_ai_usage_events_failed_total` and logged at most once a minute.
 
 ## Metrics
 
@@ -93,6 +95,7 @@ process metrics:
 | `datahub_ai_gms_request_duration_seconds`   | `endpoint`         | Latency of requests to GMS made for callers, retries included                                         |
 | `datahub_ai_gms_request_errors_total`       | `endpoint`, `kind` | Failed GMS requests: `timeout`, `connection`, `rejected`, `throttled`, `client_error`, `server_error` |
 | `datahub_ai_usage_events_dropped_total`     |                    | Usage events dropped because the send queue was full                                                  |
+| `datahub_ai_usage_events_failed_total`      |                    | Usage events GMS refused or that could not reach it                                                   |
 
 A call to a tool the server doesn't serve is counted under `tool="other"`.
 

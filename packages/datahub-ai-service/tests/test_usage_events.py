@@ -99,7 +99,10 @@ async def test_write_tools_and_failures(gms: FakeGms) -> None:
     assert event["toolName"] == "add_tags"
     assert event["toolGroup"] == "write"
     assert event["actorUrn"] == "urn:li:corpuser:bob"
-    # No tool arguments.
+    # The fake GMS fails the write: recorded as an error, by class only.
+    assert event["isError"] is True
+    assert event["errorType"]
+    # No tool arguments, and no error message (it names the dataset).
     assert "private_table" not in str(event)
 
 
@@ -238,10 +241,34 @@ def test_calls_in_the_same_millisecond_get_distinct_timestamps(
 
 
 async def test_gms_refusing_events_never_affects_calls(gms: FakeGms) -> None:
+    refused = threading.Event()
+
     def refuse(event: dict[str, Any], token: Optional[str]) -> None:
+        refused.set()
         raise httpx.HTTPError("GMS answered 500")
 
     async with serve(_app(gms, refuse)) as url, _client(url, "alice-token") as client:
         result = await client.call_tool("get_me")
+        # The event was sent and refused while the call still succeeded.
+        assert await asyncio.to_thread(refused.wait, 5)
 
     assert result.data["data"]["corpUser"]["urn"] == "urn:li:corpuser:alice"
+
+
+def test_failed_sends_are_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    caller = Caller(token="t", actor_urn="urn:li:corpuser:alice", gms_auth=GmsAuth.ON)
+    monkeypatch.setattr(
+        "datahub_ai_service.usage_events.current_caller", lambda: caller
+    )
+
+    def refuse(event: dict[str, Any], token: Optional[str]) -> None:
+        raise RuntimeError("GMS answered HTTP 500")
+
+    metrics = ServiceMetrics()
+    sender = UsageEventSender("http://gms.invalid", metrics=metrics, post=refuse)
+    sender(_call())
+    sender(_call())
+    sender.close()
+
+    failed = metrics.registry.get_sample_value("datahub_ai_usage_events_failed_total")
+    assert failed == 2

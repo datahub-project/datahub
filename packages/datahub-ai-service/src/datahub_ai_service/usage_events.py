@@ -93,6 +93,8 @@ class UsageEventSender:
         self._last_timestamp_ms = 0
         self._post = post or self._post_to_gms
         self._session: Optional[requests.Session] = None
+        self._failed = metrics.usage_events_failed.inc if metrics is not None else None
+        self._last_failure_warning = 0.0
         dropped = metrics.usage_events_dropped.inc if metrics is not None else None
         self._dispatch = BackgroundDispatcher(
             max_pending, name="datahub-usage-events", on_drop=dropped
@@ -110,9 +112,24 @@ class UsageEventSender:
         token, post = caller.token, self._post
 
         def send() -> None:
-            post(event, token)
+            try:
+                post(event, token)
+            except Exception as e:
+                self._on_send_failed(e)
 
         self._dispatch(send)
+
+    def _on_send_failed(self, error: Exception) -> None:
+        if self._failed is not None:
+            self._failed()
+        # At most one warning a minute, so a GMS that's down doesn't flood the log.
+        now = time.monotonic()
+        if now - self._last_failure_warning >= 60:
+            self._last_failure_warning = now
+            logger.warning(
+                f"Could not send a usage event to GMS ({error}); see "
+                "datahub_ai_usage_events_failed_total for how many failed"
+            )
 
     def _next_timestamp_ms(self) -> int:
         # GMS indexes a usage event under its type, actor and timestamp, so two
@@ -141,7 +158,7 @@ class UsageEventSender:
                 self._url, json=event, headers=headers, timeout=self._timeout_seconds
             )
         except requests.RequestException as e:
-            logger.debug(f"Could not send a usage event: {type(e).__name__}")
-            return
+            # The class only: the message can carry the GMS URL.
+            raise RuntimeError(type(e).__name__) from None
         if response.status_code >= 400:
-            logger.debug(f"GMS refused a usage event: HTTP {response.status_code}")
+            raise RuntimeError(f"GMS answered HTTP {response.status_code}")

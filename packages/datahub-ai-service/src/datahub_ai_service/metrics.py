@@ -91,6 +91,11 @@ class ServiceMetrics:
             ["endpoint", "kind"],
             registry=self.registry,
         )
+        self.usage_events_failed = Counter(
+            "datahub_ai_usage_events_failed",
+            "Usage events GMS refused or that could not reach it.",
+            registry=self.registry,
+        )
         self.usage_events_dropped = Counter(
             "datahub_ai_usage_events_dropped",
             "Usage events dropped because the send queue was full.",
