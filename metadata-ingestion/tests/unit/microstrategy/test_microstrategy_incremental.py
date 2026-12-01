@@ -1,7 +1,7 @@
 import random
 from contextlib import AbstractContextManager, ExitStack
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, Type
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -2469,25 +2469,35 @@ def test_size_probe_counts_escaped_non_ascii(
 
 @pytest.mark.parametrize("identity", ["per_dashboard", "per_report"])
 @pytest.mark.parametrize(
-    "report_id, unknown",
+    "first_run_records, kept",
     [
         # Read last run: its record keeps the metrics it used.
-        pytest.param("report-1", False, id="recorded"),
-        # Never read: the metrics only it uses are unknown, so all are kept.
-        pytest.param("report-9", True, id="never-read"),
+        pytest.param(True, False, id="recorded"),
+        # Never recorded: the metrics only it uses are unknown, so the
+        # project's metrics from the last run are all kept.
+        pytest.param(False, True, id="unrecorded"),
     ],
 )
 def test_unread_linked_report_without_a_record_keeps_metrics_when_scoped(
     mock_datahub_graph: MagicMock,  # noqa: F811
     identity: str,
-    report_id: str,
-    unknown: bool,
+    first_run_records: bool,
+    kept: bool,
 ) -> None:
-    config = {**_SCOPED_METRICS, "dataset_identity": identity}
-    first = _first_run(mock_datahub_graph, **config)
-    source = _run(mock_datahub_graph, first.server, "run-2", **config).source
-    source._metric_references_unknown = False
+    config = {
+        **_SCOPED_METRICS,
+        "dataset_identity": identity,
+        "include_personal_folders": False,
+    }
+    first = _first_run(
+        mock_datahub_graph, **config, skip_unchanged_objects=first_run_records
+    )
+    first.server.bump("dash-1")
 
-    source._keep_unread_linked_report(PROJECT_ID, report_id)
+    with (
+        patch.object(MicroStrategySource, "_linked_report_object", return_value=None),
+        patch.object(MicroStrategySource, "_keep_previous_metrics") as keep,
+    ):
+        _run(mock_datahub_graph, first.server, "run-2", **config)
 
-    assert source._metric_references_unknown == unknown
+    assert (call(PROJECT_ID) in keep.call_args_list) == kept
