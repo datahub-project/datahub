@@ -299,7 +299,7 @@ class MicroStrategySemanticModelMapper:
         ]
 
     def _logical_dataset_browse_path(
-        self, project_container_key: ContainerKey, model_urn: str
+        self, project_container_key: ContainerKey
     ) -> BrowsePathsV2Class:
         # Browsed in a folder of their own rather than straight in the project,
         # where they would sit among the report folders. A plain id, not the
@@ -433,7 +433,7 @@ class MicroStrategySemanticModelMapper:
             return SqlViewLineage()
         if warehouse_name:
             upstream_urn = self.lineage.warehouse_dataset_urn(
-                table_context, warehouse_name, self.graph
+                table_context, warehouse_name
             )
             field_upstreams: Dict[str, List[str]] = {}
             for field_path, columns in field_columns.items():
@@ -463,7 +463,12 @@ class MicroStrategySemanticModelMapper:
             {column for columns in field_columns.values() for column in columns}
         )
         view_lineage = self.lineage.warehouse_lineage_from_sql(
-            sql, table_context, view_columns, self.graph, label=f"logical view {alias}"
+            sql,
+            table_context,
+            view_columns,
+            self.graph,
+            label=f"logical view {alias}",
+            logical_view=True,
         )
         if view_lineage.lookup_failed:
             # As for a physical table: leave the field lineage DataHub holds.
@@ -576,7 +581,7 @@ class MicroStrategySemanticModelMapper:
                 env=self.config.env,
                 extra_aspects=[
                     *self._container_aspects(project_container_key),
-                    self._logical_dataset_browse_path(project_container_key, model_urn),
+                    self._logical_dataset_browse_path(project_container_key),
                 ],
             )
             # Without a display name the UI shows the urn's dotted name
