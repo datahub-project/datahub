@@ -56,6 +56,7 @@ from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     DatasetObject,
     Datasource,
+    DerivedMetricSpec,
     MetricEnrichment,
     MicroStrategyObject,
     ModelTablesResponse,
@@ -7212,6 +7213,57 @@ def test_metric_columns_are_linked_to_their_metrics() -> None:
         f"urn:li:schemaField:({dataset_urn},Revenue)": [_REVENUE_URN],
     }
     assert source.report.metric_consumer_field_edges_emitted == 2
+
+
+def test_derived_metric_column_gets_no_metric_link() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    dataset = _metric_column_dataset()
+    # Report-level derived metrics have no catalog metric entity.
+    dataset.derived_metrics["D-1"] = DerivedMetricSpec(id="D-1", name="Profit")
+    dataset_urn = source.lineage.report_dataset_urn(_PROJECT.id, dataset)
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            _PROJECT.id,
+            dataset,
+            source.mapper.project_key(_PROJECT.id),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    workunits = list(
+        source._gen_metric_consumer_workunits(
+            source.mapper.take_metric_consumers(),
+            {"METRIC-1": _REVENUE_URN, "D-1": _MARGIN_URN},
+        )
+    )
+
+    fields = {
+        entry.field
+        for entry in _aspects_by_urn(workunits, UpstreamMetricsClass)[
+            dataset_urn
+        ].fieldMetrics
+        or []
+    }
+    assert fields == {f"urn:li:schemaField:({dataset_urn},Revenue)"}
+
+
+def test_unread_dataset_keeps_its_previous_metric_links() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    dataset = DatasetObject.model_validate({"id": "ds-1", "name": "Sales"})
+    dataset.definition_unread = True
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            _PROJECT.id,
+            dataset,
+            source.mapper.project_key(_PROJECT.id),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    # Nothing is recorded, so no write replaces the dataset's earlier links.
+    assert source.mapper.take_metric_consumers() == {}
 
 
 def test_cleared_dataset_also_clears_its_column_metric_links() -> None:
