@@ -53,6 +53,8 @@ public abstract class GenericRelationshipController {
    * @param relationshipType the relationship type
    * @param count number of results
    * @param scrollId scrolling id
+   * @param sourceTypes optional entity types to restrict the source side to
+   * @param destinationTypes optional entity types to restrict the destination side to
    * @return list of relation edges
    */
   @GetMapping(value = "/{relationshipType}", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -67,7 +69,9 @@ public abstract class GenericRelationshipController {
       @RequestParam(value = "sliceId", required = false) Integer sliceId,
       @RequestParam(value = "sliceMax", required = false) Integer sliceMax,
       @RequestParam(value = "pitKeepAlive", required = false, defaultValue = "5m")
-          String pitKeepAlive) {
+          String pitKeepAlive,
+      @RequestParam(value = "sourceTypes", required = false) Set<String> sourceTypes,
+      @RequestParam(value = "destinationTypes", required = false) Set<String> destinationTypes) {
 
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
@@ -104,9 +108,9 @@ public abstract class GenericRelationshipController {
     RelatedEntitiesScrollResult result =
         graphService.scrollRelatedEntities(
             opContext,
-            null,
+            sourceTypes,
             QueryUtils.EMPTY_FILTER,
-            null,
+            destinationTypes,
             QueryUtils.EMPTY_FILTER,
             Set.of(relationshipType),
             QueryUtils.newRelationshipFilter(

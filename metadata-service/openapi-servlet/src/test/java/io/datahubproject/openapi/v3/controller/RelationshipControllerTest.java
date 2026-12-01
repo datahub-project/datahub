@@ -246,6 +246,52 @@ public class RelationshipControllerTest extends AbstractTestNGSpringContextTests
   }
 
   @Test
+  public void testGetRelationshipsByTypeWithEntityTypeFilters() throws Exception {
+    RelatedEntitiesScrollResult expectedResult =
+        new RelatedEntitiesScrollResult(0, 10, null, Arrays.asList());
+
+    when(mockGraphService.scrollRelatedEntities(
+            any(OperationContext.class),
+            eq(Set.of("glossaryTerm")),
+            any(),
+            eq(Set.of("glossaryNode", "container")),
+            any(),
+            eq(Set.of("IsPartOf")),
+            any(),
+            any(),
+            isNull(),
+            anyString(),
+            anyInt(),
+            isNull(),
+            isNull()))
+        .thenReturn(expectedResult);
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get("/openapi/v3/relationship/IsPartOf")
+                .param("sourceTypes", "glossaryTerm")
+                .param("destinationTypes", "glossaryNode", "container")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().is2xxSuccessful());
+
+    verify(mockGraphService)
+        .scrollRelatedEntities(
+            any(OperationContext.class),
+            eq(Set.of("glossaryTerm")),
+            any(),
+            eq(Set.of("glossaryNode", "container")),
+            any(),
+            eq(Set.of("IsPartOf")),
+            any(),
+            any(),
+            isNull(),
+            anyString(),
+            anyInt(),
+            isNull(),
+            isNull());
+  }
+
+  @Test
   public void testGetRelationshipsByEntityWithSliceParameters() throws Exception {
     String entityUrn = "urn:li:dataset:(urn:li:dataPlatform:testPlatform,test,PROD)";
 
