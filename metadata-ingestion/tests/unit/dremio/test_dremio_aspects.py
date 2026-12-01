@@ -269,9 +269,13 @@ class TestDremioAspectsGlossaryTerms:
         assert isinstance(mcp, MetadataChangeProposalClass)
         assert mcp.changeType == ChangeTypeClass.PATCH
         assert mcp.aspect is not None
-        add_op = json.loads(mcp.aspect.value)["patch"][-1]
+        *remove_ops, add_op = json.loads(mcp.aspect.value)["patch"]
         assert add_op["path"] == "/terms/urn:li:dataPlatform:dremio"
         assert set(add_op["value"]) == {term.urn for term in terms}
+        # Copies left unattributed by earlier full-aspect writes are removed.
+        assert {op["path"] for op in remove_ops} == {
+            f"/terms//{term.urn}" for term in terms
+        }
 
     def test_no_terms_emits_nothing(self) -> None:
         assert self._glossary_mcps([]) == []

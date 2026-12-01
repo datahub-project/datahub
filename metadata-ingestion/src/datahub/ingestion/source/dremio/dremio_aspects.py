@@ -294,6 +294,9 @@ class DremioAspects:
                 dataset_urn,
                 [term.urn for term in dataset.glossary_terms],
                 attribution_source=make_data_platform_urn(self.platform),
+                # Earlier releases wrote the full aspect, leaving these terms
+                # unattributed; remove those copies so they don't show twice.
+                remove_unattributed=True,
             )
             yield MetadataWorkUnit(
                 id=MetadataWorkUnit.generate_workunit_id(terms_patch),
