@@ -425,6 +425,10 @@ MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
     "mariadb": 2,
 }
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
+# Platforms whose native names are always <database>.table, where that database
+# (an Athena/Glue database, a Teradata database) is what MicroStrategy calls the
+# table's schema or prefix. A configured database is never part of the name.
+MSTR_SCHEMA_QUALIFIED_PLATFORMS = frozenset({"athena", "teradata"})
 # Platforms whose native dataset names are always database.schema.table, so a
 # two-part name parsed from SQL can never join. Any other platform, including
 # free-text ones from datasource_platform_mapping (hive, clickhouse), may use

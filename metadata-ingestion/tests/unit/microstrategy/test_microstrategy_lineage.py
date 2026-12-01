@@ -2399,3 +2399,17 @@ def test_logical_view_parses_are_counted_apart_from_sql_views() -> None:
 
     assert extractor.report.logical_views_parsed == 1
     assert extractor.report.sql_views_parsed == 0
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_schema_qualified_platforms_never_take_the_default_database(
+    platform: str,
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="awsdatacatalog", schema="sales"
+    )
+
+    assert extractor.warehouse_dataset_urn(context, "orders") == (
+        f"urn:li:dataset:(urn:li:dataPlatform:{platform},sales.orders,PROD)"
+    )

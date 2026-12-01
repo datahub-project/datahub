@@ -41,6 +41,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PARSE_LABEL_HASH_CHARS,
     MSTR_PARSE_LABEL_PREFIX,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
+    MSTR_SCHEMA_QUALIFIED_PLATFORMS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_EXPRESSION_KEYWORDS,
@@ -863,11 +864,8 @@ class MicroStrategyLineageExtractor:
         context: WarehouseLineageContext,
         table_name: str,
     ) -> str:
-        qualified_name = qualify_table_name(
-            table_name,
-            database=context.database,
-            schema=context.schema,
-            name_parts=_platform_name_parts(context.platform),
+        qualified_name = _qualify_for_platform(
+            table_name, context.platform, context.database, context.schema
         )
         return make_dataset_urn_with_platform_instance(
             platform=context.platform,
@@ -1258,6 +1256,22 @@ def _platform_name_parts(platform: str) -> int:
     )
 
 
+def _qualify_for_platform(
+    table_name: str,
+    platform: str,
+    database: Optional[str],
+    schema: Optional[str],
+) -> str:
+    if platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
+        return qualify_table_name(table_name, database=schema, name_parts=2)
+    return qualify_table_name(
+        table_name,
+        database=database,
+        schema=schema,
+        name_parts=_platform_name_parts(platform),
+    )
+
+
 def _min_name_parts(platform: str) -> int:
     return 3 if platform in MSTR_THREE_PART_NAME_PLATFORMS else 2
 
@@ -1280,12 +1294,11 @@ def _physical_table_name(
     # MicroStrategy's table "namespace" is a logical namespace (e.g.
     # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
     # the warehouse context supplies one.
-    name = qualify_table_name(
+    name = _qualify_for_platform(
         table_name,
-        database=context.database,
-        schema=_clean_identifier_part(physical_table.get("tablePrefix"))
-        or context.schema,
-        name_parts=_platform_name_parts(context.platform),
+        context.platform,
+        context.database,
+        _clean_identifier_part(physical_table.get("tablePrefix")) or context.schema,
     )
     # A name missing a part the platform's native URNs carry (no database on
     # Snowflake, no schema anywhere) would never join. Oracle's are
