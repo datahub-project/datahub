@@ -443,8 +443,14 @@ def test_get_lineage_basic(client: DataHubClient) -> None:
     }
 
     # Patch the GraphQL execution method
-    with patch.object(client._graph, "execute_graphql", return_value=mock_response):
+    with patch.object(
+        client._graph, "execute_graphql", return_value=mock_response
+    ) as execute:
         results = client.lineage.get_lineage(source_urn=source_urn)
+
+    # The query has a Metric fragment that servers before v1.7.0 reject, so it
+    # must go through schema projection to keep working against them.
+    assert execute.call_args.kwargs["strip_unsupported_fields"] is True
 
     # Validate results
     assert len(results) == 1

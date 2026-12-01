@@ -1010,7 +1010,12 @@ class LineageClient:
                 variables["input"]["scrollId"] = scroll_id
 
             # Execute GraphQL query
-            response = self._graph.execute_graphql(graphql_query, variables=variables)
+            # Servers older than v1.7.0 have no Metric GraphQL type and reject the
+            # whole document over the `... on Metric` fragment; stripping
+            # unsupported fields drops it there instead of failing every call.
+            response = self._graph.execute_graphql(
+                graphql_query, variables=variables, strip_unsupported_fields=True
+            )
             data = response["scrollAcrossLineage"]
             scroll_id = data.get("nextScrollId")
 
