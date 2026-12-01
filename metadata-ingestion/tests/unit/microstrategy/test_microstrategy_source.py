@@ -7728,6 +7728,22 @@ def test_cube_retry_refused_for_good_stops_later_retries() -> None:
     assert client.definitions == ["cube-1", "cube-1"]
 
 
+def test_emitted_cube_keeps_previous_readers_whose_read_failed() -> None:
+    source = _per_report_source()
+    source._changes.failed_reports.add("REPORT-1")
+    source._changes.unread_report_definitions.add("REPORT-2")
+    previous = mock.MagicMock()
+    previous.reader_report_ids = ["REPORT-1", "REPORT-2", "REPORT-3"]
+
+    with mock.patch.object(
+        source._object_state, "previous_report_dataset", return_value=previous
+    ):
+        readers = source._failed_previous_readers(_PROJECT.id, "CUBE-1")
+
+    # REPORT-3 read fine, so only the failed readers are carried over.
+    assert readers == {"REPORT-1", "REPORT-2"}
+
+
 def test_report_sourced_from_another_report_registers_nothing() -> None:
     source = _per_report_source()
     source.client = _CubeDefinitionClient()  # type: ignore[assignment]
@@ -8123,6 +8139,28 @@ def test_failed_metric_presence_check_fails_the_run_only_when_metrics_could_go(
     # the last run recorded.
     assert bool(source.report.failures) == fails
     assert bool(source.report.warnings) != fails
+
+
+def test_unreadable_checkpoint_during_metric_check_skips_stale_removal() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
+    source.ctx.graph = graph
+    handler = source.stale_entity_removal_handler
+
+    with (
+        mock.patch.object(handler, "is_checkpointing_enabled", return_value=True),
+        mock.patch.object(
+            handler.state_provider,
+            "get_last_checkpoint",
+            side_effect=ConnectionError("gms unavailable"),
+        ),
+    ):
+        assert source._datahub_has_metrics() is False
+
+    # The second error is absorbed, and an unknown checkpoint is treated as one
+    # that may hold metrics.
+    assert source.report.failures
 
 
 @pytest.mark.parametrize("semantic_model", [True, False])
