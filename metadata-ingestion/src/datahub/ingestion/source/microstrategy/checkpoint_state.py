@@ -72,6 +72,8 @@ class ReportDatasetCheckpoint(CheckpointRecord):
     # View reports that read this cube; a cube no dashboard embeds is only
     # registered while one of them is read.
     reader_report_ids: List[NormalizedId] = Field(default_factory=list)
+    # Source cube and metrics the dataset reads, re-checked for changes.
+    dependency_ids: List[NormalizedId] = Field(default_factory=list)
 
 
 class CheckpointDraft(BaseModel):
@@ -124,6 +126,7 @@ class CheckpointDraft(BaseModel):
             dashboard_ids=self.dashboard_ids,
             from_report_pass=self.from_report_pass,
             reader_report_ids=self.reader_report_ids,
+            dependency_ids=self.dependency_ids,
         )
 
 
@@ -196,7 +199,9 @@ class MicroStrategyStateHandler(
         # bz2 never grows JSON by more than a little and base85 adds a quarter,
         # so a state well under the cap skips the level-9 compression probe.
         with self._lock:
-            json_size = len(current.state.model_dump_json())
+            # Measured on to_bytes' own encoding, whose json.dumps escapes
+            # non-ASCII.
+            json_size = len(CheckpointStateBase._to_bytes_utf8(current.state))
         if json_size * 5 // 4 + MSTR_STATE_SIZE_PROBE_MARGIN_BYTES < (
             stateful.max_checkpoint_state_size
         ):
