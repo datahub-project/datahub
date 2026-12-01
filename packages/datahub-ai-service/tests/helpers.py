@@ -48,6 +48,9 @@ class FakeGms:
     """What /config reports; None is a GMS from before it reported it."""
     mcp_server_enabled: Optional[bool] = True
     """MCP_SERVER_ENABLED as /config reports it; None is a GMS from before the flag."""
+    entity_versioning_enabled: Optional[bool] = None
+    """ENTITY_VERSIONING_ENABLED as /config reports it; None is a GMS from before it
+    reported it."""
     me_calls: int = 0
     open_clients: int = 0
     # When set, every getMe call waits here, so concurrent calls overlap.
@@ -72,6 +75,7 @@ class FakeGms:
             server_type="quickstart",
             auth_enabled=self.auth_enabled,
             mcp_server_enabled=self.mcp_server_enabled,
+            entity_versioning_enabled=self.entity_versioning_enabled,
         )
 
     def execute_graphql(

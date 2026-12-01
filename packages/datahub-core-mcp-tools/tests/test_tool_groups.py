@@ -133,6 +133,9 @@ READ_TOOLS = {
     "search_documents",
     "grep_documents",
     "grep_entities",
+    "list_lifecycle_stages",
+    "get_glossary_term_versions",
+    "compare_glossary_term_versions",
 }
 WRITE_TOOLS = {
     "create_tag",
@@ -141,6 +144,7 @@ WRITE_TOOLS = {
     "add_terms",
     "remove_terms",
     "create_glossary_term",
+    "create_glossary_term_version",
     "add_related_terms",
     "create_domain",
     "set_domains",
@@ -150,6 +154,7 @@ WRITE_TOOLS = {
     "update_description",
     "add_structured_properties",
     "remove_structured_properties",
+    "set_lifecycle_stage",
     "save_document",
     "update_document",
 }

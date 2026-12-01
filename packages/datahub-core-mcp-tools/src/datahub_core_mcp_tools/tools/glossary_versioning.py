@@ -2,20 +2,25 @@
 get_glossary_term_versions and compare_glossary_term_versions.
 
 A versioned glossary term is one GlossaryTerm entity per version, linked into a
-VersionSet. These tools create a version and read that history; they are
-registered only when ENTITY_VERSIONING_ENABLED is true. The glossary writes that
-need no versioning are in glossary.py.
+VersionSet. These tools create a version and read that history. They are shown
+only while GMS has entity versioning on; ENTITY_VERSIONING_ENABLED on the service
+overrides what GMS reports. The glossary writes that need no versioning are in
+glossary.py.
 """
 
 from typing import Annotated, Dict, Optional
 
-from datahub.cli.env_utils import get_boolean_env_variable
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from .. import arg_validation, graphql_helpers
 from ..read_backend import get_read_backend, require_existing
-from ..version_requirements import min_version, read_only
+from ..version_requirements import (
+    GmsFeature,
+    min_version,
+    read_only,
+    requires_feature,
+)
 from .glossary import new_term_id, require_parent_node, require_term_urn
 
 # GlossaryTerm.versionProperties reached OSS master after the 1.9.0 release branch
@@ -28,11 +33,6 @@ _MAX_VERSIONS = 50
 
 _TERM_PREFIX = "urn:li:glossaryTerm:"
 _VERSION_SET_PREFIX = "urn:li:versionSet:"
-
-
-def is_entity_versioning_enabled() -> bool:
-    """Whether the entity versioning tools are registered (default off)."""
-    return get_boolean_env_variable("ENTITY_VERSIONING_ENABLED", default=False)
 
 
 def _version_fields(entity: dict) -> dict:
@@ -99,6 +99,7 @@ _COMPARABLE_FIELDS = (
 
 @read_only
 @min_version(cloud=VERSIONING_MIN_CLOUD, oss=VERSIONING_MIN_OSS)
+@requires_feature(GmsFeature.ENTITY_VERSIONING)
 def get_glossary_term_versions(
     urn: Annotated[str, Field(validation_alias=arg_validation.URN_ALIASES)],
 ) -> dict:
@@ -166,6 +167,7 @@ def get_glossary_term_versions(
 
 @read_only
 @min_version(cloud=VERSIONING_MIN_CLOUD, oss=VERSIONING_MIN_OSS)
+@requires_feature(GmsFeature.ENTITY_VERSIONING)
 def compare_glossary_term_versions(term_urn_a: str, term_urn_b: str) -> dict:
     """Compare two versions of a GlossaryTerm and show what changed between them.
 
@@ -216,6 +218,7 @@ def compare_glossary_term_versions(term_urn_a: str, term_urn_b: str) -> dict:
 
 
 @min_version(cloud=VERSIONING_MIN_CLOUD, oss=VERSIONING_MIN_OSS)
+@requires_feature(GmsFeature.ENTITY_VERSIONING)
 def create_glossary_term_version(
     name: str,
     description: str,
