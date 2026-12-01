@@ -20,7 +20,7 @@ Plugins unlock powerful capabilities that go beyond what metadata alone can prov
 
 ## Available Plugins
 
-DataHub provides built-in plugin templates for Databricks, dbt Cloud, GitHub, and Snowflake. BigQuery and Glean are connected with the **Custom MCP** option, as are other MCP servers — including internal services, custom APIs, or any tool with an MCP server.
+DataHub provides built-in plugin templates for Databricks, dbt Cloud, GitHub, and Snowflake. If your DataHub version does not list the Databricks template, connect it with the **Custom MCP** option, as you would BigQuery, Glean, and other MCP servers — including internal services, custom APIs, or any tool with an MCP server.
 
 | Plugin         | Description                                         | Guide                                         |
 | -------------- | --------------------------------------------------- | --------------------------------------------- |

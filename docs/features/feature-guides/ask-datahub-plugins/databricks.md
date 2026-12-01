@@ -52,8 +52,10 @@ Do not reuse the client ID of the service principal that runs DataHub ingestion.
 | ---------------------------- | -------------------------------------------------------- |
 | **Application Name**         | `DataHub` (or any name you'll recognize)                 |
 | **Redirect URLs**            | `https://<your-datahub-url>/integrations/oauth/callback` |
-| **Access scopes**            | Check **SQL** and **offline_access**                     |
+| **Access scopes**            | Check **SQL**                                            |
 | **Generate a client secret** | Checked                                                  |
+
+Databricks automatically allows `offline_access`, `openid`, `email` and `profile` on app connections created in the UI, so **SQL** is the only scope to select.
 
 :::caution Redirect URL
 The **Redirect URL** must match the OAuth Callback URL shown in the DataHub plugin creation form exactly (e.g. `https://your-org.acryl.io/integrations/oauth/callback`). You can copy this URL from the DataHub form when creating the plugin in Step 3.
