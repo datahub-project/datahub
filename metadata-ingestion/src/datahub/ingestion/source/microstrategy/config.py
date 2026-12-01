@@ -78,7 +78,8 @@ class ConnectionPlatformConfig(ConfigModel):
         description="Database to qualify table names with when neither the MicroStrategy "
         "connection nor the datasource names one. On platforms whose names are "
         "database.schema.table, such as Snowflake, logical table lineage needs one. "
-        "Ignored for Athena and Teradata, whose names are schema.table.",
+        "Ignored for Athena, whose names are schema.table. On Teradata it "
+        "qualifies bare table names when no schema is set.",
     )
     default_schema: Optional[str] = Field(
         default=None,

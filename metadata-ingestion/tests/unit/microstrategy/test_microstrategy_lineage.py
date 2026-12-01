@@ -333,6 +333,21 @@ def test_datasource_platform_mapping_column_lowercase_is_independent_of_table() 
     assert unset.lowercase_columns is False
 
 
+def test_unmapped_datasource_type_blocks_a_single_project_warehouse() -> None:
+    unknown = DatasourceReference.model_validate(
+        {"id": "source-2", "name": "Other", "database": {"type": "unknown_db"}}
+    )
+    unknown_context = warehouse_context_from_datasource(unknown, "PROD")
+    snowflake_context = warehouse_context_from_datasource(
+        _snowflake_datasource(), "PROD"
+    )
+
+    assert unknown_context is None
+    contexts = project_warehouse_contexts([snowflake_context, unknown_context])
+    assert contexts.single is None
+    assert contexts.has_several
+
+
 def test_project_warehouse_contexts_single_requires_one_supported_context() -> None:
     first = WarehouseLineageContext(platform="snowflake", env="PROD", database="A")
     second = WarehouseLineageContext(platform="snowflake", env="PROD", database="B")
@@ -2436,9 +2451,24 @@ def test_logical_view_parses_are_counted_apart_from_sql_views() -> None:
 
 @pytest.mark.parametrize("table_name", ["sales..orders", "db..orders"])
 def test_table_name_with_an_empty_part_gets_no_lineage(table_name: str) -> None:
+    # With a database in the context the qualified name would otherwise look
+    # complete ("DB.sales.orders").
+    for database in (None, "DB"):
+        context = WarehouseLineageContext(
+            platform="snowflake", env="PROD", database=database
+        )
+        assert _physical_table_name({"tableName": table_name}, context) is None
+
+
+def test_model_table_without_a_full_name_is_counted() -> None:
+    extractor = _extractor()
     context = WarehouseLineageContext(platform="snowflake", env="PROD")
 
-    assert _physical_table_name({"tableName": table_name}, context) is None
+    extractor.model_lineage_index_from_tables(
+        [{"physicalTable": {"tableName": "orders"}, "facts": []}], lambda _: context
+    )
+
+    assert extractor.report.model_tables_without_schema_skipped == 1
 
 
 @pytest.mark.parametrize("platform", ["athena", "teradata"])
@@ -2496,3 +2526,48 @@ def test_two_part_platform_table_takes_its_schema_as_the_database(
     )
 
     assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"
+
+
+def test_teradata_takes_its_default_database_when_no_schema_is_set() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="teradata", env="PROD", database="SALES_DB"
+    )
+    expected = "urn:li:dataset:(urn:li:dataPlatform:teradata,sales_db.orders,PROD)"
+
+    model_name = physical_table_name({"tableName": "ORDERS"}, context)
+    sql_lineage = extractor.warehouse_lineage_from_sql(
+        "select * from ORDERS", context, []
+    )
+
+    assert model_name is not None
+    assert extractor.warehouse_dataset_urn(context, model_name) == expected
+    assert sql_lineage.upstream_urns == [expected]
+
+
+def test_athena_never_takes_its_catalog_as_the_table_database() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="athena", env="PROD", database="awsdatacatalog"
+    )
+
+    assert physical_table_name({"tableName": "orders"}, context) is None
+    assert (
+        extractor.warehouse_lineage_from_sql(
+            "select * from orders", context, []
+        ).upstream_urns
+        == []
+    )
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+@pytest.mark.parametrize("database", [None, "other_db"])
+def test_two_part_platform_table_prefix_is_its_database(
+    platform: str, database: Optional[str]
+) -> None:
+    context = WarehouseLineageContext(platform=platform, env="PROD", database=database)
+
+    assert (
+        _physical_table_name({"tableName": "orders", "tablePrefix": "sales"}, context)
+        == "sales.orders"
+    )

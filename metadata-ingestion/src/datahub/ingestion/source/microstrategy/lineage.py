@@ -813,6 +813,7 @@ class MicroStrategyLineageExtractor:
                 continue
             physical_table_name = _physical_table_name(physical_table, table_context)
             if not physical_table_name:
+                self.report.report_model_table_without_schema_skipped()
                 continue
             upstream_dataset_urn = self.warehouse_dataset_urn(
                 table_context,
@@ -1269,6 +1270,17 @@ def _platform_name_parts(platform: str) -> int:
     )
 
 
+def _schema_slot_default(
+    platform: str, database: Optional[str], schema: Optional[str]
+) -> Optional[str]:
+    # Teradata's one namespace often arrives as the database (DATABASE= in the
+    # connection string, or default_database); Athena's database is the
+    # catalog, which its native names never carry.
+    if platform == "teradata":
+        return schema or database
+    return schema
+
+
 def _sql_defaults_for_platform(
     context: WarehouseLineageContext,
 ) -> Tuple[Optional[str], Optional[str]]:
@@ -1276,7 +1288,9 @@ def _sql_defaults_for_platform(
     # database is what MicroStrategy calls its schema. The parser fills the
     # schema slot of a bare table name and leaves a schema.table name alone.
     if context.platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
-        return None, context.schema
+        return None, _schema_slot_default(
+            context.platform, context.database, context.schema
+        )
     return context.database, context.schema
 
 
@@ -1287,7 +1301,11 @@ def _qualify_for_platform(
     schema: Optional[str],
 ) -> str:
     if platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
-        return qualify_table_name(table_name, database=schema, name_parts=2)
+        return qualify_table_name(
+            table_name,
+            database=_schema_slot_default(platform, database, schema),
+            name_parts=2,
+        )
     return qualify_table_name(
         table_name,
         database=database,
@@ -1298,6 +1316,15 @@ def _qualify_for_platform(
 
 def _min_name_parts(platform: str) -> int:
     return 3 if platform in MSTR_THREE_PART_NAME_PLATFORMS else 2
+
+
+def qualifies_bare_table_names(context: WarehouseLineageContext) -> bool:
+    """Whether a table name with no database or schema of its own gets a
+    joinable name from this context's defaults."""
+    name = _qualify_for_platform(
+        "t", context.platform, context.database, context.schema
+    )
+    return len(name.split(".")) >= _min_name_parts(context.platform)
 
 
 def _physical_table_name(
@@ -1314,6 +1341,10 @@ def _physical_table_name(
         if isinstance(information, dict):
             table_name = _clean_identifier_part(information.get("name"))
     if not table_name:
+        return None
+    # qualify_table_name collapses an empty part ("sales..orders"), which would
+    # hide that the name is missing one, so it is checked on the raw name.
+    if not all(part.strip() for part in table_name.split(".")):
         return None
     # MicroStrategy's table "namespace" is a logical namespace (e.g.
     # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
