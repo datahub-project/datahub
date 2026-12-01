@@ -5266,6 +5266,30 @@ def test_skip_missing_upstreams_in_lineage_all_missing_returns_none():
     assert source.report.lineage_upstreams_skipped_missing == 1
 
 
+@pytest.mark.parametrize(
+    "node_type, expected",
+    [
+        ("model", []),
+        ("snapshot", []),
+        # A seed never has upstreams, so any lineage on it isn't dbt's to clear.
+        ("seed", None),
+    ],
+)
+def test_node_without_upstreams_clears_lineage_only_for_models(
+    node_type: str, expected: Optional[List[str]]
+) -> None:
+    source = DBTCoreSource(
+        DBTCoreConfig.model_validate(create_base_dbt_config()),
+        PipelineContext(run_id="test-run-id", pipeline_name="dbt-source"),
+    )
+    node = _make_dbt_model_node("orphan", [])
+    node.node_type = node_type
+
+    lineage = source._create_lineage_aspect_for_dbt_node(node, {"orphan": node})
+
+    assert (None if lineage is None else lineage.upstreams) == expected
+
+
 def test_skip_missing_upstreams_existence_is_cached():
     """graph.exists() is called only once per unique upstream URN."""
     graph = mock.MagicMock()

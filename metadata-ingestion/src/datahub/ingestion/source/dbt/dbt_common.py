@@ -5782,6 +5782,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     )
                 ]
 
+            declares_no_upstreams = not upstream_urns
             if self.config.skip_missing_upstreams_in_lineage:
                 upstream_urns = [
                     urn
@@ -5808,6 +5809,12 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     cll = filtered_cll
 
             if not upstream_urns:
+                # A model or snapshot that declares no upstreams gets an empty
+                # aspect, so lineage from earlier runs is cleared. Not when the
+                # upstreams were only filtered out because DataHub doesn't have
+                # them yet: that lookup can miss, and would wipe good lineage.
+                if declares_no_upstreams and node.node_type in {"model", "snapshot"}:
+                    return UpstreamLineageClass(upstreams=[])
                 return None
 
             # Same as COPY lineage: dbt has no per-edge event time, so omit
