@@ -1392,7 +1392,7 @@ def test_an_explicit_request_the_server_refuses_is_warned_about():
 
     assert not source._emit_semantic_model_entities()
     assert [w.title for w in source.report.warnings] == [
-        "Cannot emit dbt semanticModel/metric entities"
+        "emit_semantic_model_entities forced off"
     ]
 
 

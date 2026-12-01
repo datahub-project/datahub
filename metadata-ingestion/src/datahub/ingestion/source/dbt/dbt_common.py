@@ -3769,7 +3769,6 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             setting_name="emit_semantic_model_entities",
             fallback_description="semantic models are still emitted as datasets "
             "with their usual subtype, exactly as before",
-            forced_off_title="Cannot emit dbt semanticModel/metric entities",
         )
         self._emit_semantic_models = decision.enabled
         return decision.enabled

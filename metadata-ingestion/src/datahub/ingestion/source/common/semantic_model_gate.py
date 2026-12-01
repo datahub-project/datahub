@@ -321,14 +321,12 @@ def resolve_and_report_emission(
     *,
     setting_name: str,
     fallback_description: str,
-    forced_off_title: Optional[str] = None,
 ) -> ResolvedEmitDecision:
     """Resolve the decision, record it on the report and warn where it fell back.
 
     ``setting_name`` names the recipe setting in titles and messages, and
     ``fallback_description`` says what the source emitted instead (e.g. "metric
-    views were emitted as datasets"). ``forced_off_title`` keeps a source's own
-    title for the warning raised when an explicit request is refused.
+    views were emitted as datasets").
     """
     decision = resolve_emit_semantic_model_entities(graph, recipe_value)
     report.semantic_model_emission_effective = decision.enabled
@@ -368,7 +366,7 @@ def resolve_and_report_emission(
     # explicit request that was refused is a warning.
     if recipe_value is True and not decision.enabled:
         report.warning(
-            title=forced_off_title or f"{setting_name} forced off",
+            title=f"{setting_name} forced off",
             message=f"{setting_name} was requested but could not be enabled, so "
             f"{fallback_description}.",
             context=decision.reason,

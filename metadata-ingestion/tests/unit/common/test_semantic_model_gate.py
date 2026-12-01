@@ -236,22 +236,6 @@ def test_resolve_and_report_emission_recipe_true_with_server_veto():
     assert _warning_titles(report) == ["emit_semantic_model_entities forced off"]
 
 
-def test_resolve_and_report_emission_keeps_a_source_specific_title():
-    graph = _make_graph(
-        is_cloud=True, version="2.1.0", metrics_flags={"metricsEnabled": False}
-    )
-    report = _EmissionReport()
-    resolve_and_report_emission(
-        graph,
-        True,
-        report,
-        setting_name="emit_semantic_model_entities",
-        fallback_description="the views were emitted as datasets",
-        forced_off_title="Cannot emit these entities",
-    )
-    assert _warning_titles(report) == ["Cannot emit these entities"]
-
-
 def test_resolve_and_report_emission_enabled_has_no_warning():
     graph = _make_graph(
         is_cloud=True, version="2.1.0", metrics_flags={"metricsEnabled": True}
