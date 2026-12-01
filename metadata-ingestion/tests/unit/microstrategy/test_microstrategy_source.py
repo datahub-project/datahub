@@ -7234,25 +7234,50 @@ def test_dashboard_object_ids_reach_a_dataset_whose_report_definition_failed() -
     assert shared.object_ids == ["METRIC-1"]
 
 
-@pytest.mark.parametrize("stale_removal", [True, False])
-def test_failed_metric_presence_check_fails_the_run_only_with_stale_removal(
-    stale_removal: bool,
+@pytest.mark.parametrize(
+    ("stale_removal", "last_urns", "fails"),
+    [
+        (
+            True,
+            ["urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-1)"],
+            True,
+        ),
+        (True, ["urn:li:dataset:(urn:li:dataPlatform:microstrategy,x.y,PROD)"], False),
+        (True, None, False),
+        (
+            False,
+            ["urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-1)"],
+            False,
+        ),
+    ],
+)
+def test_failed_metric_presence_check_fails_the_run_only_when_metrics_could_go(
+    stale_removal: bool, last_urns: Optional[List[str]], fails: bool
 ) -> None:
     source = _source({"emit_semantic_model_entities": False})
     graph = mock.MagicMock()
     graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
     source.ctx.graph = graph
+    handler = source.stale_entity_removal_handler
+    last = None
+    if last_urns is not None:
+        last = mock.MagicMock()
+        last.state.urns = last_urns
 
-    with mock.patch.object(
-        source.stale_entity_removal_handler,
-        "is_checkpointing_enabled",
-        return_value=stale_removal,
+    with (
+        mock.patch.object(
+            handler, "is_checkpointing_enabled", return_value=stale_removal
+        ),
+        mock.patch.object(
+            handler.state_provider, "get_last_checkpoint", return_value=last
+        ),
     ):
         assert source._datahub_has_metrics() is False
 
-    # A failure is only needed to stop stale removal soft-deleting the metrics.
-    assert bool(source.report.failures) == stale_removal
-    assert bool(source.report.warnings) != stale_removal
+    # A failure is only needed when stale removal could soft-delete metrics
+    # the last run recorded.
+    assert bool(source.report.failures) == fails
+    assert bool(source.report.warnings) != fails
 
 
 @pytest.mark.parametrize("semantic_model", [True, False])

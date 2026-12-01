@@ -1400,7 +1400,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
         except Exception as error:
             title = "Could not check DataHub for MicroStrategy metrics"
-            if self.stale_entity_removal_handler.is_checkpointing_enabled():
+            if self._last_run_recorded_metrics():
                 # A failure, so stale removal is skipped and does not soft-delete
                 # metrics whose links this run cannot clear.
                 self.report.failure(
@@ -1422,6 +1422,18 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     exc=error,
                 )
             return False
+
+    def _last_run_recorded_metrics(self) -> bool:
+        # Stale removal can only soft-delete metrics the last checkpoint holds.
+        handler = self.stale_entity_removal_handler
+        if not handler.is_checkpointing_enabled():
+            return False
+        last = handler.state_provider.get_last_checkpoint(
+            handler.job_id, GenericCheckpointState
+        )
+        return last is not None and any(
+            guess_entity_type(urn) == MetricUrn.ENTITY_TYPE for urn in last.state.urns
+        )
 
     def _gen_metric_consumer_workunits(
         self, consumers: Dict[str, Set[str]], metric_urns: Dict[str, str]
