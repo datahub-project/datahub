@@ -3927,7 +3927,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         complete = True
         enriched = []
         for visualization in dashboard.visualizations:
-            if not visualization.chapter_key:
+            if not visualization.chapter_key or not visualization.native_key:
                 enriched.append(visualization)
                 continue
             try:
