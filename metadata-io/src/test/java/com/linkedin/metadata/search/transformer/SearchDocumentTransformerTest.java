@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.linkedin.agentskill.AgentSkillInfo;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -51,6 +52,7 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
@@ -1464,6 +1466,39 @@ public class SearchDocumentTransformerTest {
   }
 
   @Test
+  public void testRichTextBodyOverTheKeywordLimitIsNotTruncated() throws Exception {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+
+    // Two-byte characters put the value well over the 32,766-byte keyword term limit, so the
+    // final word is only searchable if the value reaches the index whole.
+    String body = "é".repeat(20_000) + " tailword";
+    assertTrue(body.getBytes(StandardCharsets.UTF_8).length > ESUtils.KEYWORD_MAXLENGTH);
+
+    AgentSkillInfo skill =
+        new AgentSkillInfo().setName("skill").setDescription(body).setInstructions(body);
+    Urn urn = UrnUtils.getUrn("urn:li:agentSkill:skill1");
+    EntitySpec entitySpec = ENTITY_REGISTRY.getEntitySpec("agentSkill");
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    Optional<ObjectNode> result =
+        transformer.transformAspect(
+            opContext,
+            urn,
+            skill,
+            entitySpec.getAspectSpec("agentSkillInfo"),
+            false,
+            AuditStampUtils.createDefaultAuditStamp());
+
+    assertTrue(result.isPresent());
+    ObjectNode searchDoc = result.get();
+    assertEquals(searchDoc.get("instructions").asText(), body, "RICH_TEXT keeps the whole value");
+    assertFalse(
+        searchDoc.get("description").asText().endsWith("tailword"),
+        "TEXT is still cut to the keyword limit");
+  }
+
+  @Test
   public void testSetSemanticContentSearchValue_EmptyEmbeddingsProjectsExplicitNull() {
     SearchDocumentTransformer transformer =
         new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
@@ -1509,6 +1544,95 @@ public class SearchDocumentTransformerTest {
     // previous skip marker under doc_as_upsert merging.
     assertTrue(doc.get("skipReason").isNull(), "Embed must clear skipReason");
     assertTrue(doc.get("skippedAt").isNull(), "Embed must clear skippedAt");
+  }
+
+  @Test
+  public void testSetSemanticContentSearchValue_StripsProfileControlFields() {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    com.linkedin.common.EmbeddingModelDataMap embeddings =
+        new com.linkedin.common.EmbeddingModelDataMap();
+    embeddings.put(
+        "cohere_embed_v3",
+        new com.linkedin.common.EmbeddingModelData()
+            .setModelVersion("bedrock/cohere.embed-english-v3")
+            .setGeneratedAt(456L)
+            .setTotalChunks(0)
+            .setChunks(new com.linkedin.common.EmbeddingChunkArray())
+            .setSourceTextSha256("abc")
+            .setVectorState(com.linkedin.common.SemanticVectorState.READY)
+            .setCurrent(true)
+            .setContentHash("hash"));
+    com.linkedin.common.SemanticContent aspect =
+        new com.linkedin.common.SemanticContent()
+            .setEmbeddings(embeddings)
+            .setRefreshMarker(new com.linkedin.common.SemanticRefreshMarker());
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+
+    transformer.setSemanticContentSearchValue(aspect, doc, false);
+
+    ObjectNode profile = (ObjectNode) doc.get("embeddings").get("cohere_embed_v3");
+    assertEquals(profile.get("modelVersion").asText(), "bedrock/cohere.embed-english-v3");
+    assertEquals(profile.get("sourceTextSha256").asText(), "abc");
+    assertFalse(profile.has("vectorState"));
+    assertFalse(profile.has("current"));
+    assertFalse(profile.has("contentHash"));
+    assertFalse(doc.has("refreshMarker"));
+  }
+
+  @Test
+  public void testSetSemanticContentSearchValue_KeepsProfileStateOnV3() {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    com.linkedin.common.EmbeddingModelDataMap embeddings =
+        new com.linkedin.common.EmbeddingModelDataMap();
+    embeddings.put(
+        "cohere_embed_v3",
+        new com.linkedin.common.EmbeddingModelData()
+            .setModelVersion("bedrock/cohere.embed-english-v3")
+            .setGeneratedAt(456L)
+            .setTotalChunks(0)
+            .setChunks(new com.linkedin.common.EmbeddingChunkArray())
+            .setSourceTextSha256("abc")
+            .setVectorState(com.linkedin.common.SemanticVectorState.READY)
+            .setCurrent(true)
+            .setContentHash("hash"));
+    com.linkedin.common.SemanticSourceTokenMap sources =
+        new com.linkedin.common.SemanticSourceTokenMap();
+    sources.put(
+        "documentInfo",
+        new com.linkedin.common.SemanticSourceToken().setCreatedTime(80L).setVersion(3L));
+    com.linkedin.common.SemanticContent aspect =
+        new com.linkedin.common.SemanticContent()
+            .setEmbeddings(embeddings)
+            .setRefreshMarker(new com.linkedin.common.SemanticRefreshMarker().setSources(sources));
+    ObjectNode doc = JsonNodeFactory.instance.objectNode();
+
+    SearchDocumentTransformer.beginV3Projection();
+    try {
+      transformer.setSemanticContentSearchValue(aspect, doc, false);
+
+      ObjectNode profile = (ObjectNode) doc.get("embeddings").get("cohere_embed_v3");
+      assertEquals(profile.get("vectorState").asText(), "READY");
+      assertTrue(profile.get("current").asBoolean());
+      assertEquals(profile.get("contentHash").asText(), "hash");
+      JsonNode token = doc.get("refreshMarker").get("sources").get("documentInfo");
+      assertEquals(token.get("createdTime").asLong(), 80L);
+      assertEquals(token.get("version").asLong(), 3L);
+
+      ObjectNode cleared = JsonNodeFactory.instance.objectNode();
+      transformer.setSemanticContentSearchValue(aspect, cleared, true);
+      assertTrue(cleared.get("embeddings").isNull());
+      assertTrue(cleared.get("refreshMarker").isNull());
+
+      ObjectNode unmarked = JsonNodeFactory.instance.objectNode();
+      transformer.setSemanticContentSearchValue(
+          new com.linkedin.common.SemanticContent().setEmbeddings(embeddings), unmarked, false);
+      assertTrue(unmarked.get("refreshMarker").isNull());
+      assertTrue(unmarked.get("embeddings").get("cohere_embed_v3").has("current"));
+    } finally {
+      SearchDocumentTransformer.endV3Projection();
+    }
   }
 
   @Test
