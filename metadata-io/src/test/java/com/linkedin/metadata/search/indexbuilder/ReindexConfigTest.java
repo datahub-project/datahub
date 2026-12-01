@@ -8,12 +8,16 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.collect.ImmutableMap;
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.Es8SearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import java.util.*;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.opensearch.common.settings.Settings;
 import org.testng.Assert;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -24,6 +28,11 @@ public class ReindexConfigTest {
   private static final String PROPERTIES_KEY = "properties";
   private static final String TYPE_KEY = "type";
   private static final String IGNORE_ABOVE_KEY = "ignore_above";
+
+  @BeforeMethod
+  public void tolerateUnknownDataByDefault() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+  }
 
   private static SearchClientShim<?> es8SettingsComparisonShim() {
     SearchClientShim<?> shim = mock(SearchClientShim.class);
@@ -43,6 +52,11 @@ public class ReindexConfigTest {
   @BeforeMethod
   void setUp() {
     // Reset any static state if needed
+  }
+
+  @AfterMethod
+  void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
   }
 
   @Test
@@ -202,6 +216,148 @@ public class ReindexConfigTest {
   }
 
   @Test
+  void testNewEmbeddingProfileKeyIsAppliedInPlace() {
+    Map<String, Object> modelA = embeddingModelMapping("knn_vector");
+    Map<String, Object> current = embeddingMappings(Map.of("model_a", modelA));
+    Map<String, Object> target =
+        embeddingMappings(
+            Map.of("model_a", modelA, "model_b", embeddingModelMapping("knn_vector")));
+
+    ReindexConfig config = embeddingReindexConfig(TEST_INDEX_NAME, current, target, true);
+
+    Assert.assertTrue(config.requiresApplyMappings());
+    Assert.assertTrue(config.isPureMappingsAddition());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  @Test
+  void testNewEmbeddingProfileKeyOnV3RequiresReindexAndBackfill() {
+    Map<String, Object> modelA = embeddingModelMapping("knn_vector");
+    Map<String, Object> current = embeddingMappings(Map.of("model_a", modelA));
+    Map<String, Object> target =
+        embeddingMappings(
+            Map.of("model_a", modelA, "model_b", embeddingModelMapping("knn_vector")));
+
+    ReindexConfig rebuilt = embeddingReindexConfig("datasetindex_v3", current, target, true);
+    Assert.assertTrue(rebuilt.requiresApplyMappings());
+    Assert.assertFalse(rebuilt.isPureMappingsAddition());
+    Assert.assertTrue(rebuilt.requiresReindex());
+    Assert.assertTrue(rebuilt.requiresDataBackfill());
+
+    ReindexConfig held = embeddingReindexConfig("datasetindex_v3", current, target, false);
+    Assert.assertFalse(held.isPureMappingsAddition());
+    Assert.assertFalse(held.requiresReindex());
+    Assert.assertTrue(held.requiresDataBackfill());
+  }
+
+  @Test
+  void testNewProfileKeyWithAGeneratedAtTypeChangeReindexes() {
+    // An index built when generatedAt was dynamically mapped as long reindexes to the declared
+    // date. The new profile key rides on that reindex, but is never what forces it.
+    Map<String, Object> modelA =
+        Map.of(
+            "dynamic",
+            false,
+            PROPERTIES_KEY,
+            Map.of(
+                "vector",
+                Map.of(TYPE_KEY, "knn_vector", "dimension", 8),
+                "generatedAt",
+                Map.of(TYPE_KEY, "long")));
+    Map<String, Object> targetModelA =
+        Map.of(
+            "dynamic",
+            false,
+            PROPERTIES_KEY,
+            Map.of(
+                "vector",
+                Map.of(TYPE_KEY, "knn_vector", "dimension", 8),
+                "generatedAt",
+                Map.of(TYPE_KEY, "date")));
+
+    ReindexConfig keyOnly =
+        embeddingReindexConfig(
+            TEST_INDEX_NAME,
+            embeddingMappings(Map.of("model_a", modelA)),
+            embeddingMappings(
+                Map.of("model_a", modelA, "model_b", embeddingModelMapping("knn_vector"))),
+            true);
+    ReindexConfig withTypeChange =
+        embeddingReindexConfig(
+            TEST_INDEX_NAME,
+            embeddingMappings(Map.of("model_a", modelA)),
+            embeddingMappings(
+                Map.of("model_a", targetModelA, "model_b", embeddingModelMapping("knn_vector"))),
+            true);
+
+    Assert.assertFalse(keyOnly.requiresReindex());
+    Assert.assertTrue(withTypeChange.requiresReindex());
+  }
+
+  @Test
+  void testChangedEmbeddingVectorTypeReindexes() {
+    Map<String, Object> current =
+        embeddingMappings(Map.of("model_a", embeddingModelMapping("knn_vector")));
+    Map<String, Object> target =
+        embeddingMappings(Map.of("model_a", embeddingModelMapping("keyword")));
+
+    ReindexConfig config = embeddingReindexConfig(TEST_INDEX_NAME, current, target, true);
+
+    Assert.assertFalse(config.isPureMappingsAddition());
+    Assert.assertTrue(config.requiresReindex());
+  }
+
+  // Mirrors V3EmbeddingMappings.explicit: dynamic false on the embeddings object, each model, and
+  // chunks. Production indices always carry this shape, so the in-place cases must use it too.
+  private static Map<String, Object> embeddingModelMapping(String vectorType) {
+    return Map.of(
+        "dynamic",
+        false,
+        PROPERTIES_KEY,
+        Map.of(
+            "vector",
+            Map.of(TYPE_KEY, vectorType, "dimension", 8),
+            "sourceTextSha256",
+            Map.of(TYPE_KEY, "keyword"),
+            "chunks",
+            Map.of(
+                TYPE_KEY,
+                "nested",
+                "dynamic",
+                false,
+                PROPERTIES_KEY,
+                Map.of("vector", Map.of(TYPE_KEY, vectorType, "dimension", 8)))));
+  }
+
+  private static Map<String, Object> embeddingMappings(Map<String, Object> models) {
+    Map<String, Object> mappings = new HashMap<>();
+    mappings.put(
+        PROPERTIES_KEY,
+        Map.of(
+            "resolvedTextSha256",
+            Map.of(TYPE_KEY, "keyword"),
+            "embeddings",
+            Map.of("dynamic", false, PROPERTIES_KEY, models)));
+    return mappings;
+  }
+
+  private static ReindexConfig embeddingReindexConfig(
+      String indexName,
+      Map<String, Object> currentMappings,
+      Map<String, Object> targetMappings,
+      boolean enableIndexMappingsReindex) {
+    return ReindexConfig.builder()
+        .name(indexName)
+        .exists(true)
+        .currentMappings(currentMappings)
+        .targetMappings(targetMappings)
+        .currentSettings(Settings.EMPTY)
+        .targetSettings(new HashMap<>())
+        .enableIndexMappingsReindex(enableIndexMappingsReindex)
+        .build();
+  }
+
+  @Test
   void testPureMappingsAddition() {
     // Arrange
     Map<String, Object> currentMappings = createBasicMappings();
@@ -231,6 +387,141 @@ public class ReindexConfigTest {
     Assert.assertTrue(config.requiresApplyMappings());
     Assert.assertTrue(config.isPureMappingsAddition());
     Assert.assertFalse(config.requiresReindex()); // Pure addition should not require reindex
+  }
+
+  @Test
+  void testNestedFieldsOnlyInCurrentMappingDoNotRequireReindex() {
+    // After a rollback the live index was built by a newer version whose mapping is a superset,
+    // e.g. extra aspects under a nested object such as _aspects. They need no reindex here.
+    Map<String, Object> target =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "_aspects",
+                Map.of(
+                    "type",
+                    "object",
+                    PROPERTIES_KEY,
+                    Map.of("status", Map.of("type", "keyword")))));
+    Map<String, Object> current =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "_aspects",
+                Map.of(
+                    "type",
+                    "object",
+                    PROPERTIES_KEY,
+                    Map.of(
+                        "status", Map.of("type", "keyword"),
+                        "aspectFromNewerBuild", Map.of("type", "keyword")))));
+
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(current)
+            .targetMappings(target)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertFalse(config.requiresApplyMappings());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  @Test
+  void testStrictHandlingComparesNestedFieldsOnlyInCurrentMapping() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    Map<String, Object> target =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "_aspects",
+                Map.of(
+                    "type",
+                    "object",
+                    PROPERTIES_KEY,
+                    Map.of("status", Map.of("type", "keyword")))));
+    Map<String, Object> current =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "_aspects",
+                Map.of(
+                    "type",
+                    "object",
+                    PROPERTIES_KEY,
+                    Map.of(
+                        "status", Map.of("type", "keyword"),
+                        "aspectFromNewerBuild", Map.of("type", "keyword")))));
+
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(current)
+            .targetMappings(target)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertTrue(config.requiresApplyMappings());
+  }
+
+  @Test
+  void testObjectChangedToKeywordStillRequiresReindex() {
+    // Pruning only drops field definitions the target lacks; a field the target now types
+    // differently (an object turned keyword) is still a change that needs a reindex.
+    Map<String, Object> target =
+        Map.of(PROPERTIES_KEY, Map.of("changed_field", Map.of("type", "keyword")));
+    Map<String, Object> current =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of(
+                "changed_field",
+                Map.of(
+                    "type", "object", PROPERTIES_KEY, Map.of("child", Map.of("type", "keyword")))));
+
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(current)
+            .targetMappings(target)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertTrue(config.requiresReindex());
+  }
+
+  @Test
+  void testRemovedFieldParameterStillRequiresReindex() {
+    // Only whole field definitions missing from the target are ignored; a parameter removed from
+    // a field both have is still a change.
+    Map<String, Object> target =
+        Map.of(PROPERTIES_KEY, Map.of("existing_field", Map.of("type", "keyword")));
+    Map<String, Object> current =
+        Map.of(
+            PROPERTIES_KEY,
+            Map.of("existing_field", Map.of("type", "keyword", IGNORE_ABOVE_KEY, 256)));
+
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(current)
+            .targetMappings(target)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertTrue(config.requiresReindex());
   }
 
   @Test
@@ -1104,6 +1395,27 @@ public class ReindexConfigTest {
     Assert.assertTrue(config.hasRemovedStructuredProperty());
     Assert.assertFalse(config.hasNewStructuredProperty());
     Assert.assertTrue(config.requiresReindex()); // Removal requires reindex
+  }
+
+  @Test
+  void testTargetWithoutStructuredPropertiesContainerRemovesNoProperty() {
+    // LoadIndices builds configs from empty targets only to manage index settings.
+    ReindexConfig config =
+        ReindexConfig.builder()
+            .name(TEST_INDEX_NAME)
+            .exists(true)
+            .currentMappings(
+                createMappingsWithStructuredProperties(
+                    ImmutableMap.of("prop1", ImmutableMap.of("type", "text"))))
+            .targetMappings(new HashMap<>())
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .enableStructuredPropertiesReindex(true)
+            .build();
+
+    Assert.assertFalse(config.hasRemovedStructuredProperty());
+    Assert.assertFalse(config.requiresReindex());
   }
 
   @Test

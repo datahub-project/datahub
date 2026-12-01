@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, List, Optional
 from unittest.mock import MagicMock, Mock, PropertyMock
 
@@ -21,6 +22,7 @@ from google.cloud.aiplatform_v1.types import (
     PipelineJob as PipelineJobType,
 )
 
+PIPELINE_TASKS_FIXTURE_DIR = Path(__file__).parent / "pipeline_tasks"
 MOCK_CREATE_TIME = datetime(2022, 3, 21, 16, 0, 0, tzinfo=timezone.utc)
 MOCK_UPDATE_TIME = datetime(2022, 3, 21, 16, 1, 40, tzinfo=timezone.utc)
 MOCK_TASK_START_TIME = datetime(2022, 3, 21, 16, 0, 0, tzinfo=timezone.utc)
@@ -182,6 +184,7 @@ def gen_mock_experiment_run() -> ExperimentRun:
     mock_experiment_run.update_time = MOCK_UPDATE_TIME
     mock_experiment_run.display_name = "mock_experiment_run_display_name"
     mock_experiment_run.description = "mock_experiment_run_description"
+    mock_experiment_run._is_legacy_experiment_run.return_value = False
 
     # name must match gen_mock_training_custom_job().name to resolve the ExperimentRun → TrainingJob URN
     mock_logged_job = MagicMock()
@@ -203,6 +206,7 @@ def get_mock_pipeline_job() -> PipelineJob:
     mock_pipeline_job.update_time = MOCK_UPDATE_TIME
     mock_pipeline_job.location = "us-west2"
     gca_resource = MagicMock(spec=PipelineJobType)
+    gca_resource.update_time = MOCK_UPDATE_TIME
     mock_pipeline_job.gca_resource = gca_resource
     task_detail = MagicMock(spec=PipelineTaskDetail)
     task_detail.task_name = "reverse"
