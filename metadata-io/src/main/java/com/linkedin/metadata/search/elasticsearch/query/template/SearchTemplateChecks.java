@@ -1,6 +1,7 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
@@ -11,6 +12,7 @@ import com.linkedin.search.template.SearchTemplateDefaultRoute;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRetrieval;
+import com.linkedin.search.template.StructuredPropertyQuery;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -28,6 +30,21 @@ import org.opensearch.index.query.QueryBuilders;
  * Elasticsearch bodies are parsed. Postgres bodies are rendered only.
  */
 public final class SearchTemplateChecks {
+  private static final Set<String> CLAUSES_KEYS =
+      Set.of("must", "must_not", "filter", "should", "minimum_should_match");
+
+  /**
+   * Keys a search sets after the template's parameters (see {@code SearchV3QueryBuilder}), so a
+   * parameter of the same name never reaches a search and must not reach the write-time sample.
+   */
+  private static final Set<String> SET_AFTER_PARAMETERS =
+      Set.of(
+          SearchTemplateViewer.URN,
+          SearchTemplateViewer.GROUPS,
+          SearchTemplateViewer.DOMAINS,
+          SearchTemplateViewer.DOMAIN_LIST,
+          SearchTemplateContextVariables.FLAGS);
+
   // A body that reads one of these renders differently for a one-word query
   private static final Pattern ONE_WORD_KEYS =
       Pattern.compile(
@@ -513,23 +530,21 @@ public final class SearchTemplateChecks {
             nullToEmpty(sort),
             String.join("\n", fragments.values()));
     rejectUnescaped(query, clauses, functionScore, rescore, knn, aggregations, sort, fragments);
-    Map<String, Object> mustache =
-        new LinkedHashMap<>(SearchTemplateMustache.validationContext(source));
-    // Sample values so a stored native mixed query renders to valid JSON at write time.
-    mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
-    mustache.put("embeddingField", "embeddings.vector");
+    Map<String, String> parameters =
+        properties.hasParameters() ? properties.getParameters() : Map.of();
     Sections sections =
         new Sections(query, clauses, functionScore, rescore, knn, aggregations, sort);
-    Sections sample = renderSections(sections, fragments, mustache);
+    Sections searched = renderSections(sections, fragments, sample(source, parameters));
     if (properties.getDialect() != SearchTemplateDialect.ELASTICSEARCH) {
       return;
     }
-    checkRendered(sample, knnInherited, maxLeafClauses, "");
-    // The search reads knn settings and the blend from knn rendered with the sample, so only the
-    // sample checks them
-    if (sample.knn() != null) {
+    checkRendered(searched, knnInherited, merged, properties, maxLeafClauses, "");
+    // A search reads the knn settings and blend from knn rendered with the bare sample, so only
+    // that render checks them; the forbidden-clause check renders knn as the other sections.
+    String bareKnn = render(knn, sample(source, Map.of()));
+    if (bareKnn != null) {
       checkKnn(
-          sample.knn(),
+          bareKnn,
           properties.hasRetrieval() ? properties.getRetrieval() : null,
           merged || properties.hasRetrieval());
     }
@@ -538,10 +553,13 @@ public final class SearchTemplateChecks {
           SearchTemplateNormalizationPolicy.resolve(
                   properties.hasNormalization() ? properties.getNormalization() : null)
               .wildcardMinimumLength();
-      for (Map<String, Object> oneWord : oneWordContexts(mustache, wildcardMinimumLength)) {
+      for (Map<String, Object> oneWord :
+          oneWordContexts(source, parameters, wildcardMinimumLength)) {
         checkRendered(
             renderSections(sections, fragments, oneWord),
             knnInherited,
+            merged,
+            properties,
             maxLeafClauses,
             " for a one-word query");
       }
@@ -558,27 +576,21 @@ public final class SearchTemplateChecks {
       @Nullable String aggregations,
       @Nullable String sort) {}
 
-  /** Renders the fragments first, so the query can splice them. */
+  /** Renders the fragments, then every section with them, as a search splices them in. */
   @Nonnull
   private static Sections renderSections(
       @Nonnull Sections sections,
       @Nonnull Map<String, String> fragments,
       @Nonnull Map<String, Object> context) {
-    Map<String, Object> spliced = new LinkedHashMap<>(context);
-    for (Map.Entry<String, String> entry : fragments.entrySet()) {
-      String rendered = render(entry.getValue(), context);
-      if (rendered != null) {
-        spliced.put(entry.getKey(), rendered);
-      }
-    }
+    Map<String, Object> searched = spliced(context, fragments);
     return new Sections(
-        render(sections.query(), spliced),
-        render(sections.clauses(), context),
-        render(sections.functionScore(), context),
-        render(sections.rescore(), context),
-        render(sections.knn(), context),
-        render(sections.aggregations(), context),
-        render(sections.sort(), context));
+        render(sections.query(), searched),
+        render(sections.clauses(), searched),
+        render(sections.functionScore(), searched),
+        render(sections.rescore(), searched),
+        render(sections.knn(), searched),
+        render(sections.aggregations(), searched),
+        render(sections.sort(), searched));
   }
 
   /**
@@ -612,7 +624,8 @@ public final class SearchTemplateChecks {
    */
   @Nonnull
   private static List<Map<String, Object>> oneWordContexts(
-      @Nonnull Map<String, Object> sample, int wildcardMinimumLength) {
+      @Nonnull String source, @Nonnull Map<String, String> parameters, int wildcardMinimumLength) {
+    Map<String, Object> sample = sample(source, Map.of());
     List<Map<String, Object>> contexts = new ArrayList<>();
     for (String word : FEWEST_FLAGS) {
       contexts.add(
@@ -624,6 +637,8 @@ public final class SearchTemplateChecks {
           oneWordContext(
               sample, SearchTemplateQueryShape.of(lengthened, wildcardMinimumLength), true));
     }
+    // A search puts the template's parameters over the values it computes from the query's shape.
+    contexts.forEach(context -> putParameters(context, parameters));
     return contexts;
   }
 
@@ -653,11 +668,20 @@ public final class SearchTemplateChecks {
 
   /**
    * The checks on the sections as one context renders them, run for the sample and for each
-   * one-word context, since a search renders every section from one context. {@code shape} names
-   * the context in a message, empty for the sample.
+   * one-word context, since a search renders every section from one context. A knn the render keeps
+   * cannot be combined with a sort that renders clauses, unless the template inherits a
+   * keywordRerank knn, which keeps keyword order on a sorted search so an existing sorted child
+   * stays writable. The clauses minimum is judged only on the merged template, which every write
+   * checks before commit, since one aspect can take its should clauses from the body, parameters or
+   * fragments it inherits. {@code shape} names the context in a message, empty for the sample.
    */
   private static void checkRendered(
-      @Nonnull Sections rendered, boolean knnInherited, int maxLeafClauses, @Nonnull String shape) {
+      @Nonnull Sections rendered,
+      boolean knnInherited,
+      boolean merged,
+      @Nonnull SearchTemplateProperties properties,
+      int maxLeafClauses,
+      @Nonnull String shape) {
     rejectForbidden(rendered.query(), "query");
     rejectForbidden(rendered.clauses(), "clauses");
     rejectForbidden(rendered.functionScore(), "functionScore");
@@ -679,8 +703,6 @@ public final class SearchTemplateChecks {
       throw new SearchTemplateException(
           "Search template rescore cannot be combined with sort" + shape);
     }
-    // A template that inherits a keywordRerank knn and adds a sort keeps keyword order on a sorted
-    // search, so an existing sorted child stays writable. Any other knn with a sort is rejected.
     if (rendered.knn() != null
         && !knnInherited
         && SearchTemplateJson.sortClauseCount(rendered.sort()) > 0) {
@@ -699,7 +721,15 @@ public final class SearchTemplateChecks {
     if (rendered.sort() != null) {
       SearchTemplateJson.parseSort(rendered.sort());
     }
-    int leaves = composedLeaves(rendered.query(), rendered.clauses(), rendered.functionScore());
+    if (rendered.clauses() != null) {
+      rejectUnknownClausesKeys(rendered.clauses());
+    }
+    QueryBuilder composed = composedQuery(rendered.query(), rendered.clauses());
+    if (rendered.clauses() != null && merged) {
+      rejectUnmatchableMinimum(composed, rendered.clauses());
+      rejectPropertyWrapperMinimum(properties, rendered.query(), rendered.clauses());
+    }
+    int leaves = composedLeaves(composed, rendered.functionScore());
     leaves += SearchTemplateJson.rescoreLeaves(rendered.rescore());
     if (leaves > maxLeafClauses) {
       throw new SearchTemplateException(
@@ -736,16 +766,200 @@ public final class SearchTemplateChecks {
     }
   }
 
+  /**
+   * What the merged write check would reject in a merged template's clauses minimum, or null: a
+   * minimum that renders to a value a search rejects, one above its composed query's should clause
+   * count, rendered with the write-time sample, or one {@link #propertyWrapperProblem} rejects
+   * while its structured-property clauses run. Property references resolve as the write check
+   * resolves them. A reference that does not resolve, or a body or clauses that cannot be rendered
+   * or parsed, counts as null: the child's own write check reports that, not a parent's.
+   */
+  @Nullable
+  public static String clausesMinimumProblem(
+      @Nonnull MergedSearchTemplate merged,
+      @Nullable OperationFingerprint context,
+      @Nullable AspectRetriever retriever) {
+    String clauses = merged.getClauses();
+    if (clauses == null
+        || !SearchTemplateDialect.ELASTICSEARCH.name().equals(merged.getDialect())) {
+      return null;
+    }
+    try {
+      String query = rewrite(merged.getQuery(), context, retriever);
+      String resolvedClauses = rewrite(clauses, context, retriever);
+      Map<String, String> fragments = new LinkedHashMap<>();
+      merged
+          .getQueryFragments()
+          .forEach(
+              (name, value) -> {
+                if (value != null) {
+                  fragments.put(name, rewrite(value, context, retriever));
+                }
+              });
+      String source =
+          String.join(
+              "\n", nullToEmpty(query), resolvedClauses, String.join("\n", fragments.values()));
+      Map<String, Object> searched = spliced(sample(source, merged.getParameters()), fragments);
+      String renderedQuery = render(query, searched);
+      String renderedClauses = render(resolvedClauses, searched);
+      if (renderedClauses == null) {
+        return null;
+      }
+      String minimum;
+      try {
+        minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
+      } catch (SearchTemplateException e) {
+        // A parent's parameters can render a child's minimum into a value every search rejects.
+        return "its clauses " + e.getMessage();
+      }
+      if (minimum == null) {
+        return null;
+      }
+      String wrapper =
+          propertyWrapperProblem(merged.getStructuredPropertyQuery(), minimum, renderedQuery);
+      if (wrapper != null) {
+        return "its clauses set " + wrapper;
+      }
+      QueryBuilder built =
+          renderedQuery == null
+              ? QueryBuilders.matchAllQuery()
+              : SearchTemplateJson.parseQueryAsWritten(renderedQuery);
+      if (SearchTemplateJson.minimumUnmatchable(
+          SearchTemplateJson.mergeClauses(built, renderedClauses))) {
+        return "its clauses set minimum_should_match above the should clauses of the query it"
+            + " would compose, so it would match no document";
+      }
+      return null;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
+  /**
+   * A clauses minimum that requires a should clause when the composed bool has none matches no
+   * document: the engine does not cap the minimum at the should count. Structured-property clauses
+   * can add should clauses at search time, but only when such properties exist for the request, so
+   * the template is rejected rather than matching nothing wherever they do not.
+   */
+  private static void rejectUnmatchableMinimum(
+      @Nonnull QueryBuilder built, @Nonnull String clauses) {
+    String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(clauses));
+    if (minimum != null && SearchTemplateJson.minimumUnmatchable(built)) {
+      throw new SearchTemplateException(
+          "Search template clauses set minimum_should_match "
+              + minimum
+              + ", more should clauses than the composed query has for the write-time sample query,"
+              + " so such a query would match no document. Add should clauses or lower the"
+              + " minimum");
+    }
+  }
+
+  private static void rejectPropertyWrapperMinimum(
+      @Nonnull final SearchTemplateProperties properties,
+      @Nullable final String renderedQuery,
+      @Nonnull final String renderedClauses) {
+    String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
+    if (minimum == null) {
+      return;
+    }
+    String problem =
+        propertyWrapperProblem(
+            properties.hasStructuredPropertyQuery()
+                ? properties.getStructuredPropertyQuery()
+                : null,
+            minimum,
+            renderedQuery);
+    if (problem != null) {
+      throw new SearchTemplateException(
+          "Search template clauses set "
+              + problem
+              + ". Set the minimum in the body's own bool instead");
+    }
+  }
+
+  /**
+   * What is wrong with a clauses minimum while structured-property clauses run, or null. A search
+   * makes the body one should beside those clauses, with a minimum of 1 that the clauses minimum
+   * replaces, only when the request has such properties; otherwise the clauses merge into the body.
+   * A minimum of 1 over a body bool with only should clauses and no minimum of its own needs one of
+   * them either way. Any other value or body changes its meaning with the request.
+   */
+  @Nullable
+  private static String propertyWrapperProblem(
+      @Nullable final StructuredPropertyQuery query,
+      @Nonnull final String minimum,
+      @Nullable final String renderedQuery) {
+    if (!propertyClausesRun(query) || ("1".equals(minimum.trim()) && shouldOnly(renderedQuery))) {
+      return null;
+    }
+    return "minimum_should_match "
+        + minimum
+        + " while structured-property clauses run, so it would count the body and those clauses"
+        + " where the request has such properties and the body's own should clauses where it does"
+        + " not. Only 1 over a body bool with only should clauses and no minimum of its own means"
+        + " the same in both";
+  }
+
+  private static boolean shouldOnly(@Nullable final String renderedQuery) {
+    return renderedQuery != null
+        && SearchTemplateJson.shouldOnly(SearchTemplateJson.parseQuery(renderedQuery));
+  }
+
+  private static boolean propertyClausesRun(@Nullable final StructuredPropertyQuery query) {
+    return query != null
+        && (StructuredPropertyClauses.runs(query.getAnalyzedValue())
+            || StructuredPropertyClauses.runs(query.getExactValue())
+            || StructuredPropertyClauses.runs(query.getNameAndValue()));
+  }
+
+  /**
+   * Clauses are one JSON object, and a key the merge does not read, such as a misspelled minimum,
+   * would do nothing: the merge ignores clauses of any other shape.
+   */
+  private static void rejectUnknownClausesKeys(@Nonnull String clauses) {
+    JsonNode parsed = SearchTemplateJson.read(clauses);
+    if (!parsed.isObject()) {
+      throw new SearchTemplateException("Search template clauses must be a JSON object");
+    }
+    List<String> unknown = new ArrayList<>();
+    parsed
+        .fieldNames()
+        .forEachRemaining(
+            name -> {
+              if (!CLAUSES_KEYS.contains(name)) {
+                unknown.add(name);
+              }
+            });
+    if (!unknown.isEmpty()) {
+      throw new SearchTemplateException(
+          "Search template clauses accept must, must_not, filter, should and"
+              + " minimum_should_match, not "
+              + String.join(", ", unknown));
+    }
+  }
+
+  @Nullable
+  private static QueryBuilder composedQuery(@Nullable String query, @Nullable String clauses) {
+    if (query == null && clauses == null) {
+      return null;
+    }
+    QueryBuilder built;
+    if (query == null) {
+      built = QueryBuilders.matchAllQuery();
+    } else if (clauses != null && SearchTemplateJson.minimumOf(clauses) != null) {
+      built = SearchTemplateJson.parseQueryAsWritten(query);
+    } else {
+      built = SearchTemplateJson.parseQuery(query);
+    }
+    return clauses == null ? built : SearchTemplateJson.mergeClauses(built, clauses);
+  }
+
   private static int composedLeaves(
-      @Nullable String query, @Nullable String clauses, @Nullable String functionScore) {
-    if (query == null && clauses == null && functionScore == null) {
+      @Nullable QueryBuilder composed, @Nullable String functionScore) {
+    if (composed == null && functionScore == null) {
       return 0;
     }
-    QueryBuilder built =
-        query == null ? QueryBuilders.matchAllQuery() : SearchTemplateJson.parseQuery(query);
-    if (clauses != null) {
-      built = SearchTemplateJson.mergeClauses(built, clauses);
-    }
+    QueryBuilder built = composed == null ? QueryBuilders.matchAllQuery() : composed;
     if (functionScore != null) {
       built =
           SearchTemplateJson.wrapFunctionScore(
@@ -773,6 +987,53 @@ public final class SearchTemplateChecks {
     SearchTemplateHoles.rejectUnescaped("sort", sort, holes);
     fragments.forEach(
         (name, value) -> SearchTemplateHoles.rejectUnescaped("queryFragments", value, holes));
+  }
+
+  /**
+   * The write-time values a template renders with. Both write paths read it, so a section a search
+   * renders is checked the same way in each.
+   */
+  @Nonnull
+  private static Map<String, Object> sample(
+      @Nonnull final String source, @Nonnull final Map<String, String> parameters) {
+    Map<String, Object> mustache =
+        new LinkedHashMap<>(SearchTemplateMustache.validationContext(source));
+    // Sample values so a stored native mixed query renders to valid JSON at write time.
+    mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
+    mustache.put("embeddingField", "embeddings.vector");
+    putParameters(mustache, parameters);
+    return mustache;
+  }
+
+  /**
+   * The sample plus each rendered query fragment, which a search puts over the template's
+   * parameters for every section it renders.
+   */
+  @Nonnull
+  private static Map<String, Object> spliced(
+      @Nonnull final Map<String, Object> mustache, @Nonnull final Map<String, String> fragments) {
+    Map<String, Object> spliced = new LinkedHashMap<>(mustache);
+    for (Map.Entry<String, String> entry : fragments.entrySet()) {
+      String rendered = render(entry.getValue(), mustache);
+      if (rendered != null) {
+        spliced.put(entry.getKey(), rendered);
+      }
+    }
+    return spliced;
+  }
+
+  /**
+   * Puts the template's parameters over the computed sample values, as a search does, except the
+   * viewer and flags keys a search sets after them.
+   */
+  private static void putParameters(
+      @Nonnull final Map<String, Object> mustache, @Nonnull final Map<String, String> parameters) {
+    parameters.forEach(
+        (key, value) -> {
+          if (!SET_AFTER_PARAMETERS.contains(key)) {
+            mustache.put(key, value);
+          }
+        });
   }
 
   private static void rejectForbidden(@Nullable String json, @Nonnull String section) {
