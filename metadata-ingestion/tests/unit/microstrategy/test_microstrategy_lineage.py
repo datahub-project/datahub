@@ -19,6 +19,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     ModelFieldLineage,
     ModelLineageIndex,
     WarehouseLineageContext,
+    _physical_table_name,
     bind_visualization_column_sets,
     bind_visualizations_by_derived_objects,
     consolidation_attribute_ids,
@@ -2543,3 +2544,14 @@ def test_engine_commentary_before_the_parameters_trailer_is_removed() -> None:
     result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
 
     assert result.upstream_urns == [_FACT_SALES]
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_two_part_platform_table_takes_its_schema_as_the_database(
+    platform: str,
+) -> None:
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="catalog", schema="sales"
+    )
+
+    assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"

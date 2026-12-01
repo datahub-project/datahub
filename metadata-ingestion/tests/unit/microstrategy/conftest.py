@@ -311,6 +311,9 @@ class ConcurrentFakeClient:
             ]
         )
 
+    def search_metrics(self, project_id: str) -> Iterator[MicroStrategyObject]:
+        return iter([])
+
     def search_reports(self, project_id: str) -> Iterator[MicroStrategyObject]:
         return iter(
             [
