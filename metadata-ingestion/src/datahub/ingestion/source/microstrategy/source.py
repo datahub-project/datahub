@@ -4466,11 +4466,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         if result.upstream_urns:
             dataset.warehouse_upstream_urns = result.upstream_urns
+            # Replaces model-only edges from an earlier pass that had no SQL; the
+            # model is attached again afterwards, narrowed to these tables.
+            dataset.field_warehouse_upstreams = result.field_upstreams
             if entry is not None:
                 with self._cache_lock:
                     entry.lineage_resolved = True
-        if result.field_upstreams:
-            dataset.field_warehouse_upstreams = result.field_upstreams
         return result
 
     def _enrich_report_sql_lineage(

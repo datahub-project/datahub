@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
+
+**Affected config:** MicroStrategy recipes with `extract_lineage` and `extract_model_lineage` on (both default) whose
+dossier, document or report datasets have no SQL lineage: document datasets when
+`extract_document_dataset_sql_lineage` is off, report datasets when `extract_report_sql_lineage` is off, and any
+dataset whose SQL view could not be read.
+
+**Now:** those datasets get warehouse table and column upstreams from the logical tables that hold their attributes and
+facts. When an attribute or fact is in more than one table, no upstream is guessed for it.
+
+**Action:** none. Expect new upstream edges on MicroStrategy datasets after upgrading. To keep the previous output, set
+`extract_model_lineage: false`, which also turns off logical table lineage.
+
 ### MicroStrategy: projects with an unmapped datasource no longer get project-level warehouse lineage ([#21694](https://github.com/datahub-project/datahub/pull/21694))
 
 **Affected config:** MicroStrategy projects whose datasources include one that the connector does not recognize and that `datasource_platform_mapping` does not map, alongside a supported warehouse.

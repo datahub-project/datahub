@@ -43,6 +43,7 @@ from datahub.ingestion.source.microstrategy.constants import (
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelFieldLineage,
     ModelLineageIndex,
+    SqlViewLineage,
     WarehouseLineageContext,
 )
 from datahub.ingestion.source.microstrategy.models import (
@@ -7007,6 +7008,34 @@ def test_answering_defaults_sends_use_default_per_prompt() -> None:
             {"useDefault": True, "key": "P1", "id": "prompt-1", "type": "ELEMENTS"}
         ]
     }
+
+
+def test_report_sql_replaces_model_edges_attached_before_it_was_read() -> None:
+    source = _source()
+    dataset = _dashboard().datasets[0]
+    model_field_urn = (
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "db.schema.model_table,PROD),amt)"
+    )
+    dataset.field_warehouse_upstreams = {"Revenue": [model_field_urn]}
+    sql_table_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.sql_table,PROD)"
+    )
+    source.lineage.warehouse_lineage_from_sql = (  # type: ignore[method-assign]
+        lambda *args, **kwargs: SqlViewLineage(
+            upstream_urns=[sql_table_urn], field_upstreams={}
+        )
+    )
+
+    source._attach_sql_view_lineage(
+        "SELECT 1",
+        dataset,
+        WarehouseLineageContext(platform="snowflake", env="PROD"),
+        None,
+    )
+
+    assert dataset.warehouse_upstream_urns == [sql_table_urn]
+    assert dataset.field_warehouse_upstreams == {}
 
 
 def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:

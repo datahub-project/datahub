@@ -15,6 +15,8 @@ from datahub.ingestion.source.microstrategy.constants import (
 )
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
+    ModelFieldLineage,
+    ModelLineageIndex,
     WarehouseLineageContext,
     _physical_table_name,
     bind_visualization_column_sets,
@@ -2293,6 +2295,34 @@ def test_each_warehouse_gets_its_own_schema_resolver_closed_on_reset() -> None:
     assert all(resolver.closed for resolver in resolvers)
 
 
+def test_fact_uniqueness_is_checked_per_fact() -> None:
+    orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.orders,PROD)"
+    returns = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.returns,PROD)"
+    index = ModelLineageIndex(
+        fact_upstreams={
+            "FACT-SALES": [
+                ModelFieldLineage(orders, [f"urn:li:schemaField:({orders},amount)"])
+            ],
+            "FACT-RETURNS": [
+                ModelFieldLineage(returns, [f"urn:li:schemaField:({returns},amount)"])
+            ],
+            "FACT-SHARED": [
+                ModelFieldLineage(orders, [f"urn:li:schemaField:({orders},qty)"]),
+                ModelFieldLineage(returns, [f"urn:li:schemaField:({returns},qty)"]),
+            ],
+        },
+        attribute_upstreams={},
+        attribute_form_upstreams={},
+    )
+
+    assert index.fact_field_urns(
+        ["fact-sales", "fact-returns", "fact-shared"], unambiguous_only=True
+    ) == [
+        f"urn:li:schemaField:({orders},amount)",
+        f"urn:li:schemaField:({returns},amount)",
+    ]
+
+
 def test_model_lineage_skips_a_table_with_a_database_but_no_schema() -> None:
     extractor = _extractor()
     context = WarehouseLineageContext(platform="snowflake", env="PROD", database="DB")
@@ -2541,6 +2571,83 @@ def test_two_part_platform_table_prefix_is_its_database(
         _physical_table_name({"tableName": "orders", "tablePrefix": "sales"}, context)
         == "sales.orders"
     )
+
+
+def _model_table_with_fact(table_name: str, database: str) -> Dict[str, Any]:
+    return {
+        "physicalTable": {"tableName": table_name},
+        "primaryDataSource": {"objectId": database},
+        "facts": [
+            {
+                "information": {"objectId": "fact-1"},
+                "expression": {"text": "AMOUNT"},
+            }
+        ],
+        "attributes": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "second_table, unique",
+    [
+        # The second table's warehouse is unmapped, so a report may read it.
+        pytest.param(_model_table_with_fact("orders_copy", "UNMAPPED"), False),
+        # Role-playing logical tables over one physical table are one table.
+        pytest.param(_model_table_with_fact("orders", "MAPPED"), True),
+    ],
+)
+def test_field_on_a_table_without_a_warehouse_is_not_unique(
+    second_table: Dict[str, Any], unique: bool
+) -> None:
+    extractor = _extractor()
+    mapped = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="sales_db", schema="public"
+    )
+
+    index = extractor.model_lineage_index_from_tables(
+        [_model_table_with_fact("orders", "MAPPED"), second_table],
+        lambda table: (
+            mapped
+            if table["primaryDataSource"]["objectId"] == "MAPPED"  # type: ignore[index]
+            else None
+        ),
+    )
+
+    assert bool(index.fact_field_urns(["fact-1"], unambiguous_only=True)) == unique
+    assert index.fact_field_urns(["fact-1"])
+
+
+def test_attribute_form_uniqueness_counts_only_tables_with_that_form() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="sales_db", schema="public"
+    )
+
+    def table(name: str, forms: List[str]) -> Dict[str, Any]:
+        return {
+            "physicalTable": {"tableName": name},
+            "facts": [],
+            "attributes": [
+                {
+                    "information": {"objectId": "attr-customer"},
+                    "forms": [
+                        {"name": form, "expression": {"text": f"CUSTOMER_{form}"}}
+                        for form in forms
+                    ],
+                }
+            ],
+        }
+
+    index = extractor.model_lineage_index_from_tables(
+        [table("orders", ["ID"]), table("customers", ["ID", "DESC"])],
+        lambda _: context,
+    )
+
+    # The ID form is on two tables, so it is ambiguous; DESC is only on one.
+    assert (
+        index.attribute_field_urns("attr-customer", "ID", unambiguous_only=True) == []
+    )
+    assert index.attribute_field_urns("attr-customer", "DESC", unambiguous_only=True)
 
 
 @pytest.mark.parametrize("platform", ["mysql", "mariadb"])

@@ -351,9 +351,10 @@ class MicroStrategyConfig(
             "Whether to execute report SQL-view APIs and emit coarse table-level "
             "lineage from report source datasets to source warehouse datasets. "
             "Disabled by default for the same reason as `extract_warehouse_lineage`. "
-            "Field-level model lineage for report source datasets also requires "
-            "this flag, because model lineage only attaches to datasets with "
-            "known warehouse upstreams."
+            "Field-level model lineage (`extract_model_lineage` with "
+            "`extract_lineage`) does not need it: "
+            "without report SQL, fields the model maps to a single table still get "
+            "column lineage; with it, the tables the SQL read narrow the rest."
         ),
     )
     extract_document_dataset_sql_lineage: bool = Field(
@@ -373,8 +374,9 @@ class MicroStrategyConfig(
             "`warehouse_lineage_sql_timeout_seconds` and "
             "`max_consecutive_execution_timeouts`. Cube datasets have no report "
             "SQL view and are skipped. Requires `extract_warehouse_lineage`. "
-            "Off by default, so documents keep their previous behaviour: "
-            "datasets emitted without warehouse lineage."
+            "Off by default: document datasets then get no warehouse lineage from "
+            "SQL, but still get model field lineage from `extract_model_lineage` "
+            "(with `extract_lineage`) for fields the model maps to a single table."
         ),
     )
     resolve_report_metrics_via_instance: bool = Field(
