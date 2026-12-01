@@ -30,6 +30,7 @@ from datahub.ingestion.source.microstrategy import spill_cache
 from datahub.ingestion.source.microstrategy.checkpoint_state import (
     CheckpointDraft,
     ObjectCheckpoint,
+    ReportDatasetCheckpoint,
 )
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
@@ -43,6 +44,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     ReportObjectLookupKind,
     UsageTargetKind,
 )
+from datahub.ingestion.source.microstrategy.incremental import ReportDatasetPlan
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelFieldLineage,
     ModelLineageIndex,
@@ -7728,21 +7730,34 @@ def test_cube_retry_refused_for_good_stops_later_retries() -> None:
     assert client.definitions == ["cube-1", "cube-1"]
 
 
-def test_emitted_cube_keeps_previous_readers_whose_read_failed() -> None:
+@pytest.mark.parametrize("with_plan", [False, True])
+def test_emitted_cube_keeps_previous_readers_not_read_again(with_plan: bool) -> None:
     source = _per_report_source()
     source._changes.failed_reports.add("REPORT-1")
     source._changes.unread_report_definitions.add("REPORT-2")
     source._changes.unread_linked_reports.add("REPORT-4")
-    previous = mock.MagicMock()
-    previous.reader_report_ids = ["REPORT-1", "REPORT-2", "REPORT-3", "REPORT-4"]
+    previous = ReportDatasetCheckpoint(
+        reader_report_ids=["REPORT-1", "REPORT-2", "REPORT-3", "REPORT-4", "REPORT-5"]
+    )
+    plan = None
+    if with_plan:
+        plan = ReportDatasetPlan(
+            previous_dashboards={},
+            previous_reports={"CUBE-1": previous},
+            candidates=[],
+            unchanged=set(),
+        )
+        # REPORT-3 was re-read and did not register the cube; REPORT-5 was
+        # skipped as unchanged and still reads it.
+        plan.dirty.update({"REPORT-1", "REPORT-2", "REPORT-3", "REPORT-4"})
 
     with mock.patch.object(
         source._object_state, "previous_report_dataset", return_value=previous
     ):
-        readers = source._failed_previous_readers(_PROJECT.id, "CUBE-1")
+        readers = source._carried_previous_readers(_PROJECT.id, "CUBE-1", plan)
 
-    # REPORT-3 read fine, so only the failed readers are carried over.
-    assert readers == {"REPORT-1", "REPORT-2", "REPORT-4"}
+    failed = {"REPORT-1", "REPORT-2", "REPORT-4"}
+    assert readers == (failed | {"REPORT-5"} if with_plan else failed)
 
 
 def test_report_sourced_from_another_report_registers_nothing() -> None:
