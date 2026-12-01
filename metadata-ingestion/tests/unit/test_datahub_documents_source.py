@@ -6627,9 +6627,18 @@ def _waiting_partition_md(**kwargs: Any) -> list:
     return []
 
 
+def _warm_up_partitioner() -> None:
+    # The first partition in a process does one-time setup before the limit starts
+    # (langdetect profiles, the markdown import). On a slow runner that alone can
+    # take over a second, so tests that bound elapsed CPU time do it first, outside
+    # the measured span.
+    with patch("unstructured.partition.md.partition_md", Mock(return_value=[])):
+        TextPartitioner(timeout_seconds=0.5).partition_text("warm up")
+
+
 class TestPartitionTimeout:
     # Elapsed time is measured as CPU time, like the limit, so a loaded CI machine
-    # can't make these flaky.
+    # can't make these flaky. One-time setup is excluded with _warm_up_partitioner.
 
     def test_config_default_timeout(self):
         assert _make_config().partition_timeout_seconds == 30.0
@@ -6651,6 +6660,7 @@ class TestPartitionTimeout:
             signal.signal(signal.SIGVTALRM, previous)
 
     def test_timeout_passes_through_except_exception(self):
+        _warm_up_partitioner()
         with patch(
             "unstructured.partition.md.partition_md", _catch_exception_loop_partition_md
         ):
@@ -6660,6 +6670,7 @@ class TestPartitionTimeout:
             assert time.process_time() - start < 2
 
     def test_timeout_survives_a_swallowed_alarm(self):
+        _warm_up_partitioner()
         with patch("unstructured.partition.md.partition_md", _swallowing_partition_md):
             start = time.process_time()
             with pytest.raises(PartitionTimeoutError):
@@ -6710,11 +6721,7 @@ class TestPartitionTimeout:
         def previous(signum: int, frame: Any) -> None:
             pass
 
-        # The first partition in a process does one-time setup before the limit
-        # starts (langdetect profiles, the markdown import). On a slow runner that
-        # alone can take over a second, so do it now, outside the measured span.
-        with patch("unstructured.partition.md.partition_md", Mock(return_value=[])):
-            TextPartitioner(timeout_seconds=0.5).partition_text("warm up")
+        _warm_up_partitioner()
 
         original = signal.signal(signal.SIGVTALRM, previous)
         try:
