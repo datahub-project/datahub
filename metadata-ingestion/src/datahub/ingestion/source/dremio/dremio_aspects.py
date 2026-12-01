@@ -59,7 +59,7 @@ from datahub.metadata.schema_classes import (
     TimeTypeClass,
     ViewPropertiesClass,
 )
-from datahub.specific.aspect_helpers.terms import make_source_scoped_terms_patch
+from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
@@ -290,18 +290,17 @@ class DremioAspects:
         if dataset.glossary_terms:
             # Patch only Dremio's own terms. A full glossaryTerms aspect would
             # drop terms added in the UI or written by other sources.
-            terms_patch = make_source_scoped_terms_patch(
-                dataset_urn,
+            terms_patch = DatasetPatchBuilder(dataset_urn).set_terms_for_source(
                 [term.urn for term in dataset.glossary_terms],
-                attribution_source=make_data_platform_urn(self.platform),
+                make_data_platform_urn(self.platform),
                 # Earlier releases wrote the full aspect, leaving these terms
                 # unattributed; remove those copies so they don't show twice.
                 remove_unattributed=True,
             )
-            yield MetadataWorkUnit(
-                id=MetadataWorkUnit.generate_workunit_id(terms_patch),
-                mcp_raw=terms_patch,
-            )
+            for mcp_raw in terms_patch.build():
+                yield MetadataWorkUnit(
+                    id=MetadataWorkUnit.generate_workunit_id(mcp_raw), mcp_raw=mcp_raw
+                )
 
         if dataset.columns:
             schema_metadata = self._create_schema_metadata(dataset)
