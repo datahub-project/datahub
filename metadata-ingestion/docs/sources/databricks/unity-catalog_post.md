@@ -46,7 +46,7 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 #### Metric Views
 
-[Unity Catalog Metric Views](https://docs.databricks.com/aws/en/metric-views/) are first-class semantic layer assets that expose dimensions and measures via a YAML specification. DataHub ingests them as datasets with subtype `Metric View` when you opt in with `include_metric_views: true`.
+[Unity Catalog Metric Views](https://docs.databricks.com/aws/en/metric-views/) are first-class semantic layer assets that expose dimensions and measures via a YAML specification. DataHub always labels them with the `Metric View` subtype. Reading their YAML, described below, is opt-in with `include_metric_views: true`.
 
 ```yaml
 source:
@@ -89,7 +89,7 @@ Per-field agent metadata (Databricks Runtime 17.3+, YAML 1.1) is exposed as data
 
 If a metric view's `source` is a SQL subquery, or if it uses a 1-part identifier that DataHub can't resolve, the YAML lineage path is skipped and DataHub falls back to the Unity Catalog table-lineage REST API for upstream resolution.
 
-`include_metric_views` is `false` by default for backwards compatibility — when the flag is off (or when the installed `databricks-sdk` predates `TableType.METRIC_VIEW`), metric views continue to be emitted as plain `Table` entities with no view body.
+`include_metric_views` is `false` by default for backwards compatibility. When the flag is off, metric views are still emitted as `Metric View` datasets with their YAML body as the view definition, but without the lineage, tags, descriptions and properties read from the YAML. When the installed `databricks-sdk` predates `TableType.METRIC_VIEW`, metric views cannot be told apart from tables and are emitted with the `Table` subtype.
 
 #### Metric views as Semantic Models and Metrics
 
@@ -101,10 +101,12 @@ With `include_metric_views: true`, metric views can be ingested as [Semantic Mod
 | `true`           | Request Semantic Models and Metrics. On OSS, the server must register these entities.                                                                                                                |
 | `false`          | Always emit `Metric View` datasets.                                                                                                                                                                  |
 
+If the DataHub server's version cannot be read, or checking whether Metrics are enabled on the server fails, metric views are emitted as `Metric View` datasets and the report says why.
+
 Each metric view then becomes:
 
 - A **Semantic Model** holding the YAML as its definition and the `joins` as relationships.
-- A **logical dataset** (subtype `Semantic Model Dataset`) named `<metric view>.source` for the `source` table, and one named `<metric view>.<join name>` per join, nested joins included. Each has upstream lineage to the table it reads, with column-level lineage when `include_column_lineage` is on. A subquery `source` becomes the logical dataset's view definition. Its upstreams then come from Unity Catalog table lineage, provided it is the only table in the metric view that cannot be read as a table name; otherwise it has no upstreams and the report says so.
+- A **logical dataset** (subtype `Semantic Model Dataset`) named `<metric view>.source` for the `source` table, and one named `<metric view>.<join name>` per join, nested joins included. Each has upstream lineage to the table it reads, with column-level lineage when `include_column_lineage` is on. A subquery `source` becomes the logical dataset's view definition. A `source` that is a subquery, or a name that is not a 2- or 3-part table name, takes its upstreams from Unity Catalog table lineage, provided it is the only table in the metric view that cannot be read as a table name; otherwise it has no upstreams and the report says so.
 - **Dimensions** as fields on the logical dataset their `expr` reads. They can be declared under `fields:`, the key Databricks documents, or under its synonym `dimensions:`. Unqualified columns read `source`. A dimension reading columns from several tables is placed on `source`, the grain the metric view is computed at, and the report counts it.
 - A **Metric** per measure, upstream of the logical datasets its `expr` reads (`COUNT(1)` reads `source`). `MEASURE(name)` references become metric-to-metric `derivedFrom` lineage. The view's `filter` and a measure's `window` are kept as trailing comments on the expression, since neither is part of `expr`.
 
