@@ -111,8 +111,11 @@ public final class SearchTemplateFieldPruner {
     // is pruned on its own first, and a body should clause on such a field is dropped.
     ObjectNode clauses = (ObjectNode) parsed;
     JsonNode written = clauses.remove("minimum_should_match");
-    // A null minimum is no minimum, as in SearchTemplateJson.mergeClauses.
-    JsonNode minimum = written == null || written.isNull() ? null : written;
+    // A null or blank minimum is no minimum, as in SearchTemplateJson.mergeClauses.
+    JsonNode minimum =
+        written == null || written.isNull() || (written.isTextual() && written.asText().isBlank())
+            ? null
+            : written;
     ArrayNode should = minimum == null ? null : clauseList(clauses.get("should"));
     if (should != null) {
       clauses.remove("should");

@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 
@@ -549,7 +550,7 @@ public final class SearchTemplateChecks {
     // so only the merged check, which every write runs before commit, judges the minimum.
     if (renderedClauses != null && merged) {
       rejectUnmatchableMinimum(composed, renderedClauses);
-      rejectPropertyWrapperMinimum(properties, renderedClauses);
+      rejectPropertyWrapperMinimum(properties, renderedQuery, renderedClauses);
     }
     int leaves = composedLeaves(composed, renderedFunctionScore);
     leaves += SearchTemplateJson.rescoreLeaves(renderedRescore);
@@ -622,15 +623,20 @@ public final class SearchTemplateChecks {
       if (renderedClauses == null) {
         return null;
       }
-      String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
+      String minimum;
+      try {
+        minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
+      } catch (SearchTemplateException e) {
+        // A parent's parameters can render a child's minimum into a value every search rejects.
+        return "its clauses " + e.getMessage();
+      }
       if (minimum == null) {
         return null;
       }
-      if (propertyClausesRun(merged.getStructuredPropertyQuery()) && !"1".equals(minimum.trim())) {
-        return "its clauses set minimum_should_match "
-            + minimum
-            + " while the structured-property clauses it inherits run, so it would also count"
-            + " those clauses";
+      String wrapper =
+          propertyWrapperProblem(merged.getStructuredPropertyQuery(), minimum, renderedQuery);
+      if (wrapper != null) {
+        return "its clauses set " + wrapper;
       }
       QueryBuilder built =
           renderedQuery == null
@@ -666,26 +672,61 @@ public final class SearchTemplateChecks {
     }
   }
 
-  /**
-   * When structured-property clauses run, a search makes the body one should of a bool with a
-   * minimum of 1 beside those clauses, and a clauses minimum replaces that 1, so it would count the
-   * property clauses too, and only where such properties exist. Only 1 keeps the composed meaning;
-   * a body that needs more of its own should clauses sets its own minimum_should_match.
-   */
   private static void rejectPropertyWrapperMinimum(
-      @Nonnull final SearchTemplateProperties properties, @Nonnull final String renderedClauses) {
-    if (!propertyClausesRun(
-        properties.hasStructuredPropertyQuery() ? properties.getStructuredPropertyQuery() : null)) {
+      @Nonnull final SearchTemplateProperties properties,
+      @Nullable final String renderedQuery,
+      @Nonnull final String renderedClauses) {
+    String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
+    if (minimum == null) {
       return;
     }
-    String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
-    if (minimum != null && !"1".equals(minimum.trim())) {
+    String problem =
+        propertyWrapperProblem(
+            properties.hasStructuredPropertyQuery()
+                ? properties.getStructuredPropertyQuery()
+                : null,
+            minimum,
+            renderedQuery);
+    if (problem != null) {
       throw new SearchTemplateException(
-          "Search template clauses set minimum_should_match "
-              + minimum
-              + " while its structured-property clauses run, so it would also count those"
-              + " clauses. Use 1, or set the minimum in the body's own bool");
+          "Search template clauses set "
+              + problem
+              + ". Set the minimum in the body's own bool instead");
     }
+  }
+
+  /**
+   * What is wrong with a clauses minimum while structured-property clauses run, or null. A search
+   * makes the body one should beside those clauses, with a minimum of 1 that the clauses minimum
+   * replaces, only when the request has such properties; otherwise the clauses merge into the body.
+   * A minimum of 1 over a body bool with only should clauses and no minimum of its own needs one of
+   * them either way. Any other value or body changes its meaning with the request.
+   */
+  @Nullable
+  private static String propertyWrapperProblem(
+      @Nullable final StructuredPropertyQuery query,
+      @Nonnull final String minimum,
+      @Nullable final String renderedQuery) {
+    if (!propertyClausesRun(query) || ("1".equals(minimum.trim()) && shouldOnly(renderedQuery))) {
+      return null;
+    }
+    return "minimum_should_match "
+        + minimum
+        + " while structured-property clauses run, so it would count the body and those clauses"
+        + " where the request has such properties and the body's own should clauses where it does"
+        + " not. Only 1 over a body bool with only should clauses and no minimum of its own means"
+        + " the same in both";
+  }
+
+  private static boolean shouldOnly(@Nullable final String renderedQuery) {
+    if (renderedQuery == null) {
+      return false;
+    }
+    return SearchTemplateJson.parseQuery(renderedQuery) instanceof BoolQueryBuilder bool
+        && !bool.should().isEmpty()
+        && bool.must().isEmpty()
+        && bool.filter().isEmpty()
+        && bool.minimumShouldMatch() == null;
   }
 
   private static boolean propertyClausesRun(@Nullable final StructuredPropertyQuery query) {

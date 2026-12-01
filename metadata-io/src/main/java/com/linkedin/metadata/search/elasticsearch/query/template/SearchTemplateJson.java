@@ -225,12 +225,15 @@ public final class SearchTemplateJson {
    * The {@code minimum_should_match} a clauses object sets, or null when it sets none. The value is
    * an integer or a spec string the engine accepts (a percentage, a negative or a combination), so
    * an array, an object or a spec the engine cannot read is rejected here, where a template write
-   * renders it, and not on every search.
+   * renders it, and not on every search. A value that renders blank, such as a Mustache section a
+   * query's shape leaves off, sets none.
    */
   @Nullable
   static String clausesMinimum(@Nonnull JsonNode clauses) {
     JsonNode minimum = clauses.get("minimum_should_match");
-    if (minimum == null || minimum.isNull()) {
+    if (minimum == null
+        || minimum.isNull()
+        || (minimum.isTextual() && minimum.asText().isBlank())) {
       return null;
     }
     if (!minimum.isIntegralNumber() && !minimum.isTextual()) {

@@ -386,6 +386,36 @@ public class SearchTemplateRenderTest {
   }
 
   /**
+   * Beside structured-property clauses, a clauses minimum of 1 means the same with and without them
+   * only over a should-only body bool, so any other body is rejected.
+   */
+  @Test
+  public void testAClausesMinimumBesidePropertyClausesNeedsAShouldOnlyBody() {
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties disMax =
+        template(
+            "DisMaxBesideProperties",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    disMax.setClauses(
+        filter
+            + "\"should\": [ { \"term\": { \"id\": \"{{unquoted}}\" } } ],"
+            + " \"minimum_should_match\": 1 }");
+    exactValue(disMax);
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("disMaxBesideProperties", disMax));
+    SearchTemplateProperties ownMinimum =
+        template(
+            "OwnMinimumBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+                + " { \"term\": { \"id\": \"{{unquoted}}\" } } ], \"minimum_should_match\": 2 } }");
+    ownMinimum.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(ownMinimum);
+    assertThrows(
+        SearchTemplateException.class,
+        () -> checkWritten("ownMinimumBesideProperties", ownMinimum));
+  }
+
+  /**
    * A search puts the template's parameters over the computed shape flags, so the write check does
    * too: a should clause that a parameter keeps on is counted.
    */

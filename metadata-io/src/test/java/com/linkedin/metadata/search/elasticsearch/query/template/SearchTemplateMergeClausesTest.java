@@ -91,12 +91,23 @@ public class SearchTemplateMergeClausesTest {
       SearchTemplateJson.mergeClauses(shouldOnly(), "{ \"minimum_should_match\": " + valid + " }");
     }
     for (String invalid :
-        List.of("[]", "{}", "true", "1.5", "\"abc\"", "\"\"", "\"2<nope\"", "\"3<-1 5<nope\"")) {
+        List.of("[]", "{}", "true", "1.5", "\"abc\"", "\"2<nope\"", "\"3<-1 5<nope\"")) {
       assertThrows(
           SearchTemplateException.class,
           () ->
               SearchTemplateJson.mergeClauses(
                   shouldOnly(), "{ \"minimum_should_match\": " + invalid + " }"));
+    }
+  }
+
+  /** A minimum that renders blank, such as a Mustache section the query leaves off, sets none. */
+  @Test
+  public void aBlankMinimumSetsNone() {
+    for (String blank : List.of("\"\"", "\"  \"")) {
+      QueryBuilder merged =
+          SearchTemplateJson.mergeClauses(
+              shouldOnly(), "{ \"minimum_should_match\": " + blank + " }");
+      assertNull(((BoolQueryBuilder) merged).minimumShouldMatch(), blank);
     }
   }
 

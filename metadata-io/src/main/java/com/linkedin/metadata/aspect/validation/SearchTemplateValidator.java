@@ -329,7 +329,7 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
             SearchTemplateChecks.clausesMinimumProblem(
                 merged, operationContext, retrieverContext.getAspectRetriever());
         if (problem != null
-            && !hadMinimumProblemBefore(operationContext, child, retrieverContext)) {
+            && !problem.equals(minimumProblemBefore(operationContext, child, retrieverContext))) {
           throw new SearchTemplateException(problem);
         }
       } catch (SearchTemplateException e) {
@@ -341,25 +341,25 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     }
   }
 
-  /** Whether the stored child, under its stored parents, already broke a minimum rule. */
-  private boolean hadMinimumProblemBefore(
+  /**
+   * The minimum rule the stored child, under its stored parents, already broke, or null. A write is
+   * blocked only when it causes a new break, not when the child already had the same one.
+   */
+  @Nullable
+  private String minimumProblemBefore(
       OperationFingerprint operationContext, Urn child, RetrieverContext retrieverContext) {
     SearchTemplateProperties stored = read(operationContext, child, retrieverContext);
     if (stored == null) {
-      return false;
+      return null;
     }
     try {
       return SearchTemplateChecks.clausesMinimumProblem(
-              loader.preview(
-                  operationContext,
-                  retrieverContext.getAspectRetriever(),
-                  child.toString(),
-                  stored),
-              operationContext,
-              retrieverContext.getAspectRetriever())
-          != null;
+          loader.preview(
+              operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored),
+          operationContext,
+          retrieverContext.getAspectRetriever());
     } catch (RuntimeException e) {
-      return false;
+      return null;
     }
   }
 
