@@ -1086,6 +1086,22 @@ def matching_datasource(
     return None
 
 
+def _schema_with_default(
+    platform: str,
+    named_database: Optional[str],
+    named_schema: Optional[str],
+    default_schema: Optional[str],
+) -> Optional[str]:
+    if named_schema:
+        return named_schema
+    if platform == "teradata" and named_database:
+        # Teradata has one namespace, which _schema_slot_default reads from
+        # the schema before the database: a default schema there would replace
+        # the database MicroStrategy names instead of filling a gap.
+        return None
+    return default_schema
+
+
 def warehouse_context_from_datasource(
     datasource: DatasourceReference,
     env: str,
@@ -1106,8 +1122,12 @@ def warehouse_context_from_datasource(
         # still supply defaults the connection entry leaves unset.
         database=datasource.database_name
         or next((d.default_database for d in details if d.default_database), None),
-        schema=datasource.schema_name
-        or next((d.default_schema for d in details if d.default_schema), None),
+        schema=_schema_with_default(
+            platform,
+            datasource.database_name,
+            datasource.schema_name,
+            next((d.default_schema for d in details if d.default_schema), None),
+        ),
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase if detail else True
         ),
@@ -1131,16 +1151,12 @@ def warehouse_context_with_connection(
         or datahub_platform_for_connection(connection)
         or context.platform
     )
-    named_database = connection.database_name or datasource.database_name
-    named_schema = connection.schema_name or datasource.schema_name
-    schema = (
-        named_schema or (detail.default_schema if detail else None) or context.schema
+    schema = _schema_with_default(
+        platform,
+        connection.database_name or datasource.database_name,
+        connection.schema_name or datasource.schema_name,
+        (detail.default_schema if detail else None) or context.schema,
     )
-    if platform == "teradata" and named_database and not named_schema:
-        # Teradata has one namespace, which _schema_slot_default reads from
-        # the schema before the database: a default schema there would replace
-        # the database MicroStrategy names instead of filling a gap.
-        schema = None
     return WarehouseLineageContext(
         platform=platform,
         env=(detail.env if detail and detail.env else context.env),

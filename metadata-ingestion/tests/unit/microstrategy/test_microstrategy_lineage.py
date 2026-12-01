@@ -2585,3 +2585,21 @@ def test_teradata_named_database_wins_over_a_default_schema() -> None:
     result = warehouse_context_with_connection(context, connection, datasource, mapping)
 
     assert physical_table_name({"tableName": "ORDERS"}, result) == "SALES_DB.ORDERS"
+
+
+def test_teradata_datasource_database_wins_over_a_default_schema_without_connection() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {
+            "id": "source-1",
+            "name": "Teradata Sales",
+            "database": {"type": "teradata", "name": "SALES_DB"},
+        }
+    )
+    mapping = {"Teradata Sales": ConnectionPlatformConfig(default_schema="DEFAULTS")}
+
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+
+    assert context is not None
+    assert physical_table_name({"tableName": "ORDERS"}, context) == "SALES_DB.ORDERS"
