@@ -15,6 +15,192 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Model plugins that declare a plugin class that cannot be loaded ([#21461](https://github.com/datahub-project/datahub/pull/21461))
+
+A model plugin whose `entity-registry.yaml` names a validator, mutation hook, side effect or
+observer class that cannot be loaded now fails to load, and the reason shows in the models section
+of `/config`. Previously the plugin loaded without that class, so a validator could silently stop
+being applied. Entities defined in a model plugin now also honour `searchGroup` and
+`viewUnrestricted` from its YAML; `viewUnrestricted` defaults to false, and a plugin cannot make an
+entity it only extends view-unrestricted.
+
+### Search template `clauses` can set `minimum_should_match` ([PR #21665](https://github.com/datahub-project/datahub/pull/21665))
+
+**Affected config:** custom search templates whose `clauses` set `minimum_should_match`, or add a `must` or `filter` to a body whose bool has only `should` clauses. No shipped template has either shape.
+
+**Now:** a `clauses` value for `minimum_should_match` sets the minimum of the bool the clauses merge into and replaces the body's; before, it was ignored. Without one, the body's value stays. A bool with no minimum of its own needs one of its `should` clauses only while it has no `must` or `filter`, so a template that adds one of those to a should-only body should set `"minimum_should_match": 1` in `clauses`; without it, the body's `should` clauses stay optional, as they are today. Templates that do not set the key compose exactly as before.
+
+**Rejected when a template is written:** a `clauses` minimum that is not an integer or a spec string, a `clauses` minimum above the composed query's `should` count (such a query matches no document), a `clauses` minimum while the template's structured-property clauses run, unless it is 1 over a body bool with only `should` clauses and no minimum of its own (otherwise it means one thing where the request has such properties and another where it does not), `clauses` that are not one JSON object or that have keys other than `must`, `must_not`, `filter`, `should` and `minimum_should_match`, and a parent write that would leave an inheriting child breaking either `clauses` minimum rule above. A child is judged on the body, parameters and query fragments it inherits. Write validation now renders every section the way a search does, with the template's `parameters` and its rendered query fragments, so a custom template that sets either can be rejected on its next write for a section that a search renders. No shipped template sets them.
+
+**Upgrade check:** before upgrading, review custom templates whose `clauses` already set `minimum_should_match`. The composed query needs at least as many `should` clauses as that minimum asks for, or its searches return nothing, and an invalid value now fails the search. Beside structured-property clauses, a stored minimum that computes to 0 keeps the wrapper's 1, as before; such a template is rejected on its next write. To list the templates to review, print each one whose `clauses` set the key; a response with a `scrollId` has more pages, read with `&scrollId=<value>`:
+
+```bash
+curl -s -H "Authorization: Bearer $DATAHUB_GMS_TOKEN" \
+  "$DATAHUB_GMS_URL/openapi/v3/entity/searchtemplate?count=500&aspects=searchTemplateProperties" |
+  jq -r '.entities[] | .urn as $u | .searchTemplateProperties.value
+    | select(.clauses != null and (.clauses | test("minimum_should_match"))) | $u'
+```
+
+After upgrading, `search.template.clauses.unmatchableMinimum` counts searches whose `clauses` minimum is above the `should` count they compose. A later system update that rewrites a shipped template does not apply that template's change when it would newly break an inheriting custom child's `clauses` minimum: the system update logs the rejection, which names the child, and drops that write. The step still completes, so after the child is fixed the template is written only by a later version of the `search-templates` step or a forced run of it.
+
+**Rollback:** a release without this change ignores the key again, and it drops a request's whole `clauses`, `filter` and `must` included, when the request empties the clauses' `should` under a minimum.
+
+### Audit events search requires Get Analytics ([#21734](https://github.com/datahub-project/datahub/pull/21734))
+
+`POST /openapi/v1/events/audit/search` now requires the **Get Analytics** privilege
+(`GET_ANALYTICS_PRIVILEGE`) or **Manage System Operations**, the same as
+`/openapi/v2/analytics/datahub_usage_events/_search`. **View Analytics**, which all users hold by
+default, no longer grants access, and such callers get **403**. Callers that use this endpoint
+with a non-admin account or token need a policy that grants Get Analytics.
+
+### BigQuery: `dataset_pattern` entries listing several datasets with `|` ([#21430](https://github.com/datahub-project/datahub/pull/21430))
+
+**Affected config:** a BigQuery recipe with `match_fully_qualified_names: true` (the default) and a
+`dataset_pattern` allow or deny entry that has no `.` and uses `|`:
+
+```yaml
+dataset_pattern:
+  deny:
+    - "staging|tmp"
+```
+
+**Before:** only the first alternative got the project prefix: `.*\.staging|tmp`. The `tmp` alternative
+was compared against `<project_id>.<dataset_name>` and matched only when the project ID itself started
+with `tmp`. So `tmp` datasets were not denied (in `allow`, they were not ingested), while every dataset
+in a project whose ID starts with `tmp` was.
+
+**Now:** the entry becomes `.*\.(?:staging|tmp)`, so in every project, datasets whose names start with
+`staging` or `tmp` are denied (or, in `allow`, ingested). Review such entries: datasets they used to miss
+are now filtered or ingested.
+
+**Unchanged:** an entry that contains a `.` is still matched as written against
+`<project_id>.<dataset_name>`. `^staging_.*` still matches nothing; write `.*\.staging_.*` instead.
+This includes an entry with `|` where any alternative has a `.`, such as `a|proj\.b`: it is kept
+as written, so its `a` alternative is still matched against the start of
+`<project_id>.<dataset_name>`, that is, against project IDs. Write each alternative in full
+(`.*\.a|proj\.b`) or split the entry into one per dataset.
+
+### Snowflake: schemas whose names end in `INFORMATION_SCHEMA` ([#21430](https://github.com/datahub-project/datahub/pull/21430))
+
+**Affected config:** any Snowflake recipe for an account with a schema whose name ends in
+`INFORMATION_SCHEMA` but is not `INFORMATION_SCHEMA` itself, such as `MY_INFORMATION_SCHEMA`.
+
+**Before:** every recipe got the deny rule `.*INFORMATION_SCHEMA$`, which is matched case-insensitively
+against the schema name (or `<database>.<schema>` with `match_fully_qualified_names: true`). It also
+matched `MY_INFORMATION_SCHEMA`, so that schema was skipped silently.
+
+**Now:** the rule is `^(.*\.)?INFORMATION_SCHEMA$`. It skips only `INFORMATION_SCHEMA` itself, and
+schemas such as `MY_INFORMATION_SCHEMA` are ingested. A recipe that already lists `.*INFORMATION_SCHEMA$`
+in `schema_pattern.deny` keeps that entry and still skips them. To keep skipping such a schema, add
+it to the deny list, in either matching mode:
+
+```yaml
+schema_pattern:
+  deny:
+    - ".*MY_INFORMATION_SCHEMA$"
+```
+
+### `gitlab-documents` takes its projects from `repositories`; `repository` is deprecated
+
+The `gitlab-documents` source now reads a list of projects from `repositories` ([PR #21683](https://github.com/datahub-project/datahub/pull/21683)), and can read every project in a `group`. The single-project `repository` option still works and logs a deprecation warning, but it is no longer documented and will be removed.
+
+To update a recipe, replace `repository: group/project` with a list:
+
+```yaml
+repositories:
+  - group/project
+```
+
+`repositories` differs from `repository` in three ways:
+
+- Each project is read from its own default branch unless `branch` is set. `repository` used `main` unless `branch` was set.
+- Each project gets a root document, even when `parent_document_urn` is set. With `repository` and `parent_document_urn`, files sat directly under the parent. After the move they sit under the project's root document, which sits under the parent.
+- A project that cannot be read is skipped with a warning and the others are still imported. The run fails only when no project could be imported.
+
+Sources created in the UI used to save `repository` and `branch: main`. Editing one in the ingestion form now saves its project to `repositories` and keeps `branch: main`, so it is read as before. If you then add more projects or a group, clear **Branch** so each project is read from its own default branch; otherwise every project must have a `main` branch.
+
+### `tags_to_term` transformer matches full tag names and maps column tags to columns
+
+The `tags_to_term` ingestion transformer has changed in four ways ([PR #21479](https://github.com/datahub-project/datahub/pull/21479)):
+
+- **Tags must be configured by their full name.** Before, the transformer matched only part of a tag's name: the text after the last `.` and before the first `:`. A tag such as `pii.email` matched a configured `email`, and `sensitivity:high` matched `sensitivity`. Now `tags` must list the name exactly as it appears after `urn:li:tag:`, for example `pii.email` or `sensitivity:high`.
+- **Terms take the full tag name.** The tag `pii.email` now becomes the term `pii.email`, not `email`. Terms added under the old short names are not removed automatically.
+- **Column tags become column terms.** Before, a tag on a column added the term to the whole dataset and left the tag on the column. Now the term is added to that column and the tag is removed from it. Terms already set in the same ingestion run, for example by dbt `meta_mapping`, are no longer dropped.
+- **Column tags are mapped only when the source emits the schema.** Column tags are now read from the `schemaMetadata` the source sends in the same run, not from DataHub. A run that does not emit a table's schema no longer maps that table's column tags.
+
+To update a recipe, replace each short name in `tags` with the tag's full name. For example, for the Snowflake tag `urn:li:tag:snowflakedb.snowflakeschema.tag_name:tag_value`, change `tag_name` to `snowflakedb.snowflakeschema.tag_name:tag_value`.
+
+### Domain and glossary child listings are paged, and totals no longer hide restricted children
+
+The GraphQL `relationships` field for `IsPartOf` (the children of a domain, glossary term group or glossary term) now pages its results and limits the work it does per request, whether or not search access controls are enabled:
+
+- If `count` is omitted, at most 100 children are returned. Before, every child was returned. Set `GRAPHQL_QUERY_DIRECT_CHILD_DEFAULT_COUNT` to change this default.
+- `count` is capped at 1000. A larger value is treated as 1000, and a negative `start` or `count` is treated as 0. Set `GRAPHQL_QUERY_DIRECT_CHILD_MAX_COUNT` to change the cap.
+- `total` is now the number of children that exist, including any the viewer cannot see. Before, with search access controls enabled, it excluded children the viewer cannot see. A page can therefore hold fewer entries than `count` even when more children follow.
+- `count: 0` returns only `total`, with no per-child permission checks.
+- Children are returned in URN order, so an offset selects the same children on every request.
+
+If you read these children through the API, request them in pages and keep going while `start + count` is less than `total`. The web UI's glossary delete check only needs `total`, so it now requests `count: 0`.
+
+### Snowflake default `table_types` includes interactive tables ([PR #21476](https://github.com/datahub-project/datahub/pull/21476))
+
+- **(Ingestion / Snowflake)** The Snowflake source now includes `'INTERACTIVE TABLE'` in the default `table_types` set, so interactive tables are discovered and ingested as datasets with subtype `Interactive Table` on a default recipe. Recipes that set `table_types` explicitly are unchanged. **Action:** none required. To keep interactive tables out of ingestion, set `table_types` to a set that omits `'INTERACTIVE TABLE'` (for example `BASE TABLE` and `EXTERNAL TABLE` only).
+
+### dbt Cloud test results carry the time the test ran ([#21688](https://github.com/datahub-project/datahub/pull/21688))
+
+- **(Ingestion / dbt)** The dbt Cloud source now stamps each assertion result with the time the dbt test ran (the Discovery API's `executeStartedAt`, or `runGeneratedAt` when that is missing), as the dbt Core source already does. Before, it used the ingestion time, so every ingestion of the same dbt Cloud run added another result to each assertion's history. A test result for which the Discovery API returns neither time is no longer emitted; the ingestion report shows a warning naming the test and counts it under `num_test_results_missing_execution_time`. **Action:** none for most users. Results already ingested keep their ingestion-time stamps, including the duplicates.
+
+### Superset and Preset dataset URNs include `platform_instance` ([#19879](https://github.com/datahub-project/datahub/pull/19879))
+
+- **(Ingestion / Superset, Preset)** If a `superset` or `preset` recipe sets `platform_instance`, its dataset URNs now include the instance (`<instance>.<database>.<schema>.<table>`) and chart inputs point at the new URNs. Dashboards, charts and datasets also now carry a `dataPlatformInstance` aspect, with no instance when `platform_instance` is unset. **Action:** none if `platform_instance` is unset, since those URNs do not change. If it is set, run `datahub migrate dataplatform2instance --platform superset --instance <platform_instance> --entity-types dataset` (`--platform preset` for Preset) before the first ingestion on this version, with `--dry-run` first to preview it. It copies documentation, tags, owners and other aspects from the old dataset URNs to the instance-scoped ones, repoints references to them and soft-deletes the old URNs. Dashboard and chart URNs already carried the instance, so only datasets need it. If several deployments were ingested without `platform_instance`, they shared the same old dataset URNs, so the migration can move them into only one instance. With stateful ingestion enabled, the first run may still exceed `stateful_ingestion.fail_safe_threshold` (75% of entities by default) and report a failure; raise the threshold for that one run.
+
+### Remote executor logs ingestion run output ([#21529](https://github.com/datahub-project/datahub/pull/21529))
+
+The remote executor copies each run's output into its container log (`DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS`, default `true`). To turn it off, set:
+
+- Helm: `global.datahub.executor.ingestions.print_subprocess_logs: false`, through values, not `extraEnvs`.
+- Terraform: `executor_ingestions_print_subprocess_logs = false` in `datahub`.
+- CloudFormation: `DataHubIngestionsPrintSubprocessLogs=false`.
+
+### Pinned links removed from Settings > Home Page ([#21466](https://github.com/datahub-project/datahub/pull/21466))
+
+If the home page redesign is enabled (`SHOW_HOME_PAGE_REDESIGN=true`, the default), the
+**Settings > Home Page** page now manages only announcements. The **Pinned Link** option has been
+removed when creating an announcement, and existing pinned link posts no longer appear in the
+table. This option had not worked reliably for some time. With the redesign turned off, the page
+still offers pinned links.
+
+To pin links on the home page, add a **Quick Link** module (pinned link widget) to your home page
+instead. To show pinned links to everyone by default, an admin can edit the **Organization Default
+Home** and add Quick Link modules there. Users who haven't customized their home page will see
+them automatically.
+
+The upgrade reindexes existing posts in the background so the page can tell announcements from
+pinned links. Until that finishes, existing announcements may be missing from the table.
+
+### Stricter permission checks when deleting from the UI or GraphQL
+
+Delete actions in the UI and GraphQL API now check the type of the item being deleted ([PR #21488](https://github.com/datahub-project/datahub/pull/21488)). For example, **Delete Tag** can only delete tags, and **Delete Domain** can only delete domains. Normal use of these actions does not change.
+
+Three cases now require the **Delete Entity** privilege on the item itself:
+
+- Deleting a query that is not attached to any dataset. Before, any signed-in user could delete it.
+- Updating a query that is not attached to any dataset, or updating one so that it is no longer attached to any.
+- Deleting an assertion that has no definition, for example one left behind by a partial ingestion. Before, any signed-in user could delete it.
+
+If someone sees an "Unauthorized" error when cleaning up these items, give them the **Delete Entity** privilege on those items, or have an admin delete them.
+
+Through the GraphQL API, a query can no longer be created unless it is attached to at least one dataset. The UI always attaches a query to a dataset, so it is not affected.
+
+### `applications` on Metric and SemanticModel in GraphQL ([#21576](https://github.com/datahub-project/datahub/pull/21576))
+
+The `applications` field on the `Metric` and `SemanticModel` GraphQL types now returns the
+applications the metric or semantic model belongs to, as it does on other entities. Its type changed
+from `EntityRelationshipsResult` to a list of `ApplicationAssociation`. The old field always returned
+null, so no data is lost, but a query that selects the old shape, such as
+`applications { total relationships { entity { urn } } }`, now fails validation. Select
+`applications { application { urn properties { name } } }` instead.
+
 ### Semantic search template sends an entity URN to similarity ([#21474](https://github.com/datahub-project/datahub/pull/21474))
 
 System update now writes version 19 of the shipped search templates. `urn:li:searchTemplate:semantic`
@@ -35,9 +221,9 @@ embedded. Any other query runs on
 own `routes`.
 
 In `searchAcrossEntities`, `aggregateAcrossEntities`, `scrollAcrossEntities`, `browseV2`,
-`semanticSearchAcrossEntities`, and `searchDocuments`, an entity can anchor a similarity search, routed
+`semanticSearchAcrossEntities`, `semanticSearch`, and `searchDocuments`, an entity can anchor a similarity search, routed
 or named, only if that search would show it to the user, except that with view authorization off a
-`searchDocuments` anchor is not held to the document READ check its results get. In the first five, a
+`searchDocuments` anchor is not held to the document READ check its results get. In the first six, a
 document that is not published, or not shown in global context, cannot anchor one, whatever entity
 types the search asks for, unless the request sets `includeHiddenLifecycleStages`. A user who can
 manage documents can still anchor on an unpublished document that has no lifecycle stage. In `searchDocuments`, a document can
@@ -68,6 +254,42 @@ by another script or agent. To connect to another instance, use a separate name,
 `datahub init --profile acme-staging --host https://acme-staging.example.com/gms --token "<token>"`.
 To intentionally replace an existing connection, add `--force`. Refreshing a token for the same
 server continues to work. Existing connection files and environment variables keep working.
+
+### Databricks metric views as Semantic Models and Metrics ([#21252](https://github.com/datahub-project/datahub/pull/21252))
+
+If you ingest Databricks Unity Catalog metric views (`include_metric_views: true`), they
+can now be ingested as Semantic Models and Metrics instead of `Metric View` datasets
+([PR #21252](https://github.com/datahub-project/datahub/pull/21252)). The new
+`emit_semantic_model_entities` setting works the same way as the Snowflake setting for semantic
+views. Left unset, it turns on against DataHub Cloud 2.1.0 or later with Metrics enabled, and
+stays off on DataHub Core and on runs with no server connection. When it is on, each metric
+view's `Metric View` dataset is replaced by a Semantic Model, one logical dataset per table the
+metric view reads, and a Metric per measure. Stateful ingestion removes the old datasets, and
+anything added to them in DataHub, such as owners, documentation or glossary terms, is not
+moved to the new entities. Usage statistics and profiling are no longer collected for metric
+views. Lineage from tables, notebooks and Genie agents that read a metric view points at its
+logical datasets, and column-level lineage from a measure is dropped. **Action:** on DataHub Cloud, to keep `Metric View` datasets, set
+`emit_semantic_model_entities: false` in the Databricks recipe.
+
+### Structured property writes follow the policy ([#21453](https://github.com/datahub-project/datahub/pull/21453))
+
+A `privilegeConstraints` list filters the sub-resources an action names. An action that names none
+is not filtered by the list. A list of tag URNs matches tag edits and does not match a
+structured-property URN, so it does not authorize that property write. A second policy with no list
+still grants its privilege in full. A tag or domain on the resource filter still selects which
+assets the policy applies to; that is unchanged.
+
+Structured-property and tag writes are allowed by the same privileges as other updates of that
+asset: **Edit Entity**, **Manage Documents** on documents, **Edit Entity Properties** for any
+property, **Edit Dataset Column Properties** on the parent dataset or the schema field for a
+column, **Create Entity** when the asset does not exist yet, and **Delete Entity** when the aspect
+is deleted. Rest.li now returns **403** for these authorization failures, as OpenAPI already did.
+
+Answering a form prompt is checked before anything is written. The form must be on the asset and
+the answer must set the structured property the prompt asks for. An assigned user or group can
+answer that property without **Edit Entity Properties**. The audit stamp stays that user. A user
+who is not assigned still needs the property privilege. **Manage Documentation Forms** does not
+grant the answer.
 
 ### Custom github-documents sources
 
@@ -103,6 +325,46 @@ are ignored; the rerank uses the default embedding profile for each entity type.
 with only `field` keeps today's behavior. To keep the earlier document rerank, remove `model` from
 the section.
 
+### Hard delete removes graph references before the entity
+
+`EntityClient.deleteEntityThenReferences` is renamed to `deleteReferencesThenEntity`
+([PR #21481](https://github.com/datahub-project/datahub/pull/21481)). Java code that calls the old
+method no longer compiles, and a class that overrode it has to override the new method. The old
+override is no longer called.
+
+On GMS, this delete now checks that the delete is allowed, removes the relationships other entities
+hold to the deleted one, then deletes it. A delete that is refused leaves those relationships in
+place. Deleting the entity first dropped them from the graph, so they stayed on the other entities.
+
+Removing the relationships of an entity that has more than 100 incoming relationships (a tag,
+term, domain, user, group or other entity) in one request can time out, so the limit is
+`hardDelete.graph-reference-cleanup-limit` (`DATAHUB_HARD_DELETE_GRAPH_REFERENCE_CLEANUP_LIMIT`,
+default `100`). `hardDelete.graph-reference-over-limit`
+(`DATAHUB_HARD_DELETE_GRAPH_REFERENCE_OVER_LIMIT`) sets what a delete over the limit does. The
+default, `SKIP`, deletes the entity without removing those relationships, as before this change: the
+entities that pointed at it keep pointers to something that no longer exists. GMS logs a warning
+that names the first ten of them and counts `datahub.hard_delete.graph_references_skipped`.
+`REFUSE` deletes nothing and returns an error that says how many relationships point at the entity.
+A limit of `0` puts every entity that has a referrer over the limit. References that are not graph
+relationships are still removed either way. `ReferencesCleanup.choice()` reports which path ran.
+
+To repair the references a skip left behind, [restore the indices](https://docs.datahub.com/docs/how/restore-indices/)
+of the entities that pointed at the deleted one, limited with `urnLike` and `aspectNames` to the
+aspect that holds the reference, then run `datahub delete references --urn <urn>`. The delete dropped
+the graph relationships, and `datahub delete references` finds referrers through the graph, so it
+finds nothing until restoring rebuilds them.
+
+If a delete fails because the entity was written to while it was being deleted (with
+`featureFlags.reliableHardDelete` on), the relationships to it are already removed and the entity
+is only partly deleted. The error says so. Run the delete again to finish it.
+
+The UI and GraphQL use this for hard deletes of applications, assertions, business attributes,
+data products, domains, forms, glossary terms and nodes, groups, incidents, ownership types, page
+modules, page templates, structured properties, tags, users, and views. OpenAPI, Rest.li, and
+`datahub delete` still hard-delete the entity without clearing those relationships first. The Java
+client's default does the same, and a remote client uses that default: it deletes the entity, then
+hands back the reference cleanup for the caller to run.
+
 ### Deleting a Data Product that has children
 
 A Data Product that has child Data Products can no longer be deleted, either hard or soft. Previously
@@ -118,6 +380,13 @@ ingestion run is not affected.
 When a validator rejects a Rest.li request that was previously answered with HTTP 500, such as
 deleting an entity, the response is now 422, 403 for authorization failures or 412 for failed
 preconditions, matching OpenAPI. Clients that retried these 500s will now get the error straight away.
+
+### OpenAPI status codes for skipped and rejected writes ([#21420](https://github.com/datahub-project/datahub/pull/21420))
+
+A synchronous single-aspect POST to OpenAPI v3 that is skipped by a conditional header, such as
+`If-None-Match: *` when the aspect already exists, now returns 204 instead of 404. On OpenAPI v1 and
+v2, a proposal that GMS can't accept now returns 400, or 422 if it fails validation (for example, an
+unknown aspect), instead of 500. Clients that retried these 500s will now get the error straight away.
 
 ### Shipped search templates rerank keyword search and add a semantic template
 
@@ -168,7 +437,7 @@ If you later upgrade to this release again, system update keeps the restored tem
 version this release writes already ran. To write the shipped templates again, run system update once with
 `DATAHUB_SEARCH_TEMPLATES_REVISION='{"force":true}'`, then unset the variable.
 
-### Semantic search can run the semantic search template
+### Semantic search can run the semantic search template ([#21473](https://github.com/datahub-project/datahub/pull/21473))
 
 Semantic search (`semanticSearchAcrossEntities`) can now run `urn:li:searchTemplate:semantic` through a
 new `semanticSearch` template surface. It is off by default, and nothing changes while it is off. To
@@ -185,14 +454,17 @@ so after upgrading OpenSearch to 3.5 or later, restart GMS for the switch to tak
   returns documents only. Other entity types in `ELASTICSEARCH_SEMANTIC_SEARCH_ENTITIES` return
   nothing, and a request for only those types returns an empty page. Keep the switch off if semantic
   search serves other entity types for you.
-- Documents follow the same defaults as keyword search: only published documents shown in global
-  context come back, unless the request sets `includeHiddenLifecycleStages`. A user who can manage
-  documents also gets unpublished documents that have no lifecycle stage.
+- Documents follow the same defaults as keyword search: only published documents come back, and only
+  those shown in global context unless the filter names `showInGlobalContext`. A request that sets
+  `includeHiddenLifecycleStages` gets both kinds. A user who can manage documents also gets
+  unpublished documents that have no lifecycle stage.
 - As in keyword search, soft-deleted entities and entities in a hidden lifecycle stage are left out
   unless the request sets `includeSoftDeleted` or `includeHiddenLifecycleStages`.
 - `ELASTICSEARCH_SEMANTIC_SEARCH_MIN_SIMILARITY`, when set, drops results below that cosine. The
   legacy semantic search applies only the `minScore` search flag.
-- The facets count the results semantic search found, not every document that matches the filter.
+- Facets come back by default, counted over the results semantic search found, which takes one more
+  search engine request per search. Set the `skipAggregates` search flag to skip that request. The
+  legacy semantic search returns no facets unless the request asks for structured property facets.
 - The query embedding and the vector search share a budget of two seconds, where the legacy semantic
   search sets no timeout. A slow embedding fails as `DEADLINE_EXCEEDED`, and a vector search that
   runs past the budget fails the search, which the keyword fallback below does not cover.
@@ -211,12 +483,141 @@ template or `ELASTICSEARCH_SEMANTIC_SEARCH_MIN_SIMILARITY` sets, and never lower
 off or does not take effect, semantic search rejects the flag. **Action:** none. Before you turn the
 switch on, check that clients expect the document defaults and facet counts above.
 
+### Searches through a vector template report why the query could not be embedded ([#21493](https://github.com/datahub-project/datahub/pull/21493))
+
+Any GraphQL operation whose search runs a vector template, such as a search that names
+`urn:li:searchTemplate:semantic` in the `searchTemplate` search flag, now fails with the same errors as
+semantic search when the query cannot be embedded, instead of a generic server error:
+`DEADLINE_EXCEEDED` (`timeout`), `SERVICE_UNAVAILABLE` (`rejected`), or a server error (`failed`), with
+the reason in the message. A Vertex AI or Amazon Bedrock query embedding that is throttled now fails as
+`rejected` instead of `failed` or `timeout`, also on semantic search through the semantic search
+template: a throttle is not retried, since a retry would outlast the search's budget.
+`searchAcrossEntities` and `search` now honor the `keywordFallbackOnEmbeddingFailure` search flag: with
+it set, a query that cannot be embedded gets the keyword search results for the same request, without
+the named template, and the results' `keywordFallback` field names the reason. A search that names
+`urn:li:searchTemplate:similarity` embeds nothing, so it never falls back. **Action:** if a client
+retries these searches on a server error, retry on `SERVICE_UNAVAILABLE` and `DEADLINE_EXCEEDED`
+instead.
+
+### A similarity search that cannot use its anchor is a bad request ([#21495](https://github.com/datahub-project/datahub/pull/21495))
+
+A similarity search whose query names no entity it can use now fails as a bad request (`BAD_REQUEST`)
+on every GraphQL search, as it already did on semantic search, instead of a server error: for example a
+search that names `urn:li:searchTemplate:similarity` in the `searchTemplate` search flag, or one that
+names `urn:li:searchTemplate:semantic` with an entity URN as the query. **Action:** if a client retries
+these searches on a server error, do not retry a bad request.
+
+### Single-entity semantic search can run the semantic search template ([#21495](https://github.com/datahub-project/datahub/pull/21495))
+
+Single-entity semantic search (`semanticSearch`) now follows the same switch as
+`semanticSearchAcrossEntities` (`SEARCH_V3_TEMPLATES_ROLLOUT_SEMANTIC_SEARCH`, above). It is off by
+default, and nothing changes while it is off: `semanticSearch` keeps its own kNN search and rejects the
+`minSimilarity` search flag. With it on, `semanticSearch` runs `urn:li:searchTemplate:semantic` for its
+entity type, with every change listed above for `semanticSearchAcrossEntities`. Only documents have an
+embedding profile in this release, so `semanticSearch` for any other entity type returns an empty page,
+or fails as a bad request (`BAD_REQUEST`) when its query is an entity URN that cannot anchor the
+search, such as the URN of an entity that is not a document. An entity URN as the query finds the
+entities nearest that entity, which is held to the same rules as on `semanticSearchAcrossEntities`
+(see the similarity route entry above): a document that is not published, or not shown in global
+context, cannot anchor the search unless the request sets `includeHiddenLifecycleStages`. The keyword
+fallback searches the same entity type with the document defaults, so it can return different results
+than the single-entity `search`, which adds no document defaults. **Action:** keep
+the switch off if clients call `semanticSearch` for entity types other than documents. Before you turn
+it on, check that clients of `semanticSearch` expect the document defaults and facets above.
+
+### Search filters on `showInGlobalContext` find documents hidden from global context ([#21490](https://github.com/datahub-project/datahub/pull/21490))
+
+`searchAcrossEntities`, `scrollAcrossEntities`, `aggregateAcrossEntities` and `browseV2` add a
+default that hides documents not shown in global context. They also added it to a filter on
+`showInGlobalContext`, so a filter for `showInGlobalContext` set to `false` found no documents unless
+the request set `includeHiddenLifecycleStages`. Now a filter that names `showInGlobalContext` takes
+the place of that default. When the filter has several `orFilters` entries, only those that name the
+field lose the default, and a view's filter counts as part of the request's filter. The results are
+still published documents only: as before, a filter on `state` or `lifecycleStage` does not change
+that, only `includeHiddenLifecycleStages` does, and a user who can manage documents also gets
+unpublished documents that have no lifecycle stage. `semanticSearchAcrossEntities` does the same when
+it runs the semantic search template. **Action:** none, unless a client filters on
+`showInGlobalContext` and expects documents hidden from global context to stay out.
+
+### Vector search templates need OpenSearch 3.5 or later ([#21596](https://github.com/datahub-project/datahub/pull/21596))
+
+On OpenSearch before 3.5, a search that a vector search template serves from the DataHub index now
+fails instead of returning an empty page. This covers a search that names
+`urn:li:searchTemplate:semantic` or `urn:li:searchTemplate:similarity` in the `searchTemplate`
+search flag, an entity URN that `semantic` sends to `similarity`, and a custom template whose ladder
+reaches a vector rung. Before 3.5 the OpenSearch k-NN plugin can apply these searches' filter to the
+wrong documents, so they could return an empty or incomplete page, depending on the filter; a search
+of this kind that returned results before now fails too. The search fails with a server error, GMS
+logs a warning once, and the `search.template.vectorRetrieval` metric counts it as `unavailable`. It
+fails whatever the template's `onFailure` says, and the `keywordFallbackOnEmbeddingFailure` search
+flag does not turn it into keyword results. Keyword search is not affected, including the rerank of
+the shipped `fulltext` template (`keywordRerank`), and neither is semantic search
+(`semanticSearchAcrossEntities`), which already stays on its own kNN search before 3.5. A template
+that an external vector store serves is not affected either. While GMS cannot read the OpenSearch
+version, or reads a version of 7 or above, which a cluster in compatibility mode reports whatever it
+runs, these searches run as before. **Action:** to use vector templates, upgrade OpenSearch to 3.5
+or later, then restart GMS, which keeps the version it has read until it restarts.
+
+### `searchDocuments` through a vector template honors its search flags ([#21596](https://github.com/datahub-project/datahub/pull/21596))
+
+`searchDocuments` with a vector template named in the `searchTemplate` search flag now applies the
+`minSimilarity` search flag, which it ignored before, and honors
+`keywordFallbackOnEmbeddingFailure`, as `searchAcrossEntities` does: with it set, a query that
+cannot be embedded gets the keyword search results for the same request, without the named template.
+The `searchDocuments` result does not say that it fell back. A `minSimilarity` outside -1 to 1, or
+one on a template whose embedding profile is not cosine, now fails the search as a bad request
+instead of being ignored. **Action:** none, unless a client sends such a `minSimilarity`.
+
+### Search template writes reject unknown `retrieval` values ([#21596](https://github.com/datahub-project/datahub/pull/21596))
+
+Writing a search template now fails when `retrieval.total`, `retrieval.facets`, `retrieval.page`, or
+`retrieval.authorization` holds a value DataHub does not define, whether the template sets it or
+inherits it from a parent. `total` accepts `candidates` and `facets` accepts `candidateUrns`. `page`
+and `authorization` have no value yet, so any value there is rejected. No release reads these fields
+and the shipped templates set none of them, so search results do not change, and a template that
+already stores another value still loads. **Action:** if a custom template sets one of these fields to
+another value, remove it before you next write that template or a template that inherits from it.
+
 ### Parent Data Product is now checked on every API
 
 Setting a Data Product's parent through OpenAPI, Rest.li or YAML now fails if the parent doesn't exist
 or isn't a Data Product, as it already did in the UI and GraphQL ([PR #21307](https://github.com/datahub-project/datahub/pull/21307)).
 Create parents before their children. Existing products are unaffected unless their parent is changed.
 To turn the check off, set `metadataChangeProposal.validation.dataProductProperties.parent.enabled` to `false`.
+
+### A Data Product's parent can no longer be one of its descendants
+
+Setting a Data Product's parent through OpenAPI, Rest.li, YAML or the Python SDK now fails if the new
+parent is one of the product's own descendants, as it already did in the UI and GraphQL. Previously
+the write succeeded and left a loop of Data Products with no root. Move the descendant elsewhere
+first, in the same request or an earlier one. Existing products are unaffected unless their parent is
+changed. The same setting as above turns this check off.
+
+### Kafka Connect: conflicting Confluent Cloud settings now fail
+
+A Kafka Connect recipe whose `connect_uri` names a different Confluent Cloud environment or
+cluster than `confluent_cloud_environment_id` and `confluent_cloud_cluster_id` now fails
+validation ([PR #19154](https://github.com/datahub-project/datahub/pull/19154)). Previously
+this only logged a warning and the ids were ignored. DataHub now uses the ids to link each
+connector to its page in the Confluent Cloud console, so a mismatch would produce links to
+the wrong cluster. To fix the recipe, make the ids match `connect_uri`, or remove
+`connect_uri` and let DataHub build it from the ids. A `connect_uri` that does not name an
+environment and cluster, such as a proxy address, is still accepted alongside the ids.
+
+### A PATCH on a missing entity is authorized as a create ([#21600](https://github.com/datahub-project/datahub/pull/21600))
+
+A PATCH that targets an entity that does not exist yet is now authorized like an UPSERT: it needs the privilege to create that entity. Before, it always needed the privilege to edit it. A PATCH on an existing entity still needs the edit privilege, so create-only principals still can't change existing entities. A PATCH on a schema field always needs the edit privilege, because a column usually isn't stored as its own entity.
+
+For most entity types, creating needs **Create Entity** or **Edit Entity**, so principals with only Create Entity can now create an entity with a PATCH, as they already could with an UPSERT. A few types have their own create privilege that the edit privilege doesn't include. For these, a PATCH that creates the item now needs the create privilege:
+
+| Entity              | Can still edit an existing one | Now needed to create one with a PATCH                                        |
+| ------------------- | ------------------------------ | ---------------------------------------------------------------------------- |
+| Ingestion source    | Edit Entity                    | Manage Ingestion                                                             |
+| Structured property | Edit Entity                    | Manage Structured Properties                                                 |
+| User                | Update Users & Groups          | Create Users & Groups, Manage Users & Groups, Create Users or Update Users   |
+| Group               | Update Users & Groups          | Create Users & Groups, Manage Users & Groups, Create Groups or Update Groups |
+
+**Action:** if a service account creates any of these with a PATCH, grant it the create privilege listed above. An UPSERT of the same item already needed it.
 
 <!--
 
@@ -280,12 +681,27 @@ Requirements:
 
 ### Breaking Changes
 
+- [#21648](https://github.com/datahub-project/datahub/pull/21648) **(Ingestion / Omni)** Owners of Omni dashboards and charts are now DataHub users named by the owner's lowercased email address (for example `urn:li:corpuser:jane.doe@example.com`) instead of Omni's internal user ID, so they match users provisioned through SSO. The source looks up emails once per run through the Omni users API, which accepts only Organization API keys. If the key may not read users, as with a personal access token, owners stay as Omni user IDs. If the lookup fails for another reason, that run leaves ownership unchanged. The rest of ingestion is unaffected either way. The previous ID-based user entities stay in DataHub but are no longer referenced. **Action:** ingest with an Organization API key to get email-based owners. Set `lowercase_owner_emails: false` if your DataHub user IDs keep the email's original case, or `resolve_owner_emails: false` to keep the previous behaviour.
+- [#21608](https://github.com/datahub-project/datahub/pull/21608) **(Ingestion / Qlik Sense)** The `type` property of Qlik space and stream containers now holds the space type, such as `managed`, `shared` or `stream`, instead of the Python enum name, such as `SpaceType.MANAGED`. URNs and other metadata are unchanged. **Action:** after the next Qlik Sense run, update any saved search or filter that matches the old `SpaceType.<TYPE>` values.
+
+- [#21608](https://github.com/datahub-project/datahub/pull/21608) **(Ingestion / Qlik Sense)** The user in the created and last-modified details of Qlik apps and sheets is now the same user the owner of the app or sheet is, taken from the Qlik user's name, instead of a user built from the raw Qlik user id. When the name can't be read it is the unknown user. **Action:** none, unless you filter or report on the old id-based users.
+
+- [#21570](https://github.com/datahub-project/datahub/pull/21570) **(Ingestion / Qlik Sense)** On Qlik Cloud, a Qlik dataset that only an app's upstream lineage graph names, such as a QVD in a space the API key's user can't see, is now ingested only when the last reloads of the apps that load or store it give exactly one `lib://` path for it. It then gets that path, a browse path and containers under its space, connection and folders; its URN is unchanged. A dataset with no single path, for example a file name read through two connections, is no longer ingested: with stale metadata removal on, the first run after upgrading soft-deletes it, along with any tags, terms, owners or documentation added to it, and the tables that load it link to its URN without a dataset behind it. The run lists these under `graph_named_datasets_without_path`. **Action:** give the API key's user access to the spaces named in the "Qlik spaces the API key can't see" warning so these datasets are listed with their usual URNs, and move anything you attached to the soft-deleted datasets.
+
+- [#21538](https://github.com/datahub-project/datahub/pull/21538) **(Ingestion / Qlik Sense)** On Qlik Sense Enterprise with `read_data_model: true` and stateful ingestion, an app with a `BINARY` statement whose last read ingested BINARY tables, and whose data can't be opened this run, for example because section access now denies it to the service user, counts as partly read, so its last read is kept for up to `max_partial_reads_kept` runs. After that it is ingested without those tables, which stale metadata removal soft-deletes, with a "Qlik BINARY tables are no longer kept" warning. An app whose data was never readable is not affected. **Action:** to keep BINARY tables, give the Engine service user access to these apps' data in section access.
+
+- [#21538](https://github.com/datahub-project/datahub/pull/21538) **(Ingestion / Qlik Sense)** A load script `SELECT` labelled with a variable the connector can't expand in brackets or quotes, such as `[$(vTable)]: SQL SELECT ...`, was ingested as a table literally named `$(vTable)` (`<app id>.$(vtable)`). It is now named like an unlabelled table: after the one data model table with exactly its columns, or `table_<n>`. On-prem, a QVD load with such a label is no longer linked to its QVD, as for an unlabelled load. Other tables keep their names. **Action:** move anything attached to the old `$(...)` datasets onto the new ones, or set the variable in `script_variables` so the table gets its real name.
+
+- [#21531](https://github.com/datahub-project/datahub/pull/21531) **(Ingestion / CSV Enricher)** `filename` can now be an `s3://` path as well as a local path or `http(s)://` URL. Reading from `http(s)://` or `s3://` now needs the plugin's dependencies, which a bare `acryl-datahub` install does not include. A `filename` with any other scheme (for example `gs://`) now fails at config validation. **Action:** if you read the CSV from a URL, install `acryl-datahub[csv-enricher]`.
+
 - [#21472](https://github.com/datahub-project/datahub/pull/21472) **(Ingestion / Informatica)** A run that cannot list all projects, folders, Taskflows or Mapping Tasks now fails instead of finishing with a warning. Stale metadata removal is paused for that run, so objects it did not read are no longer soft-deleted. A folder or Taskflow that fails to process is still a warning, but what it ingested in the previous run is kept instead of soft-deleted. A Taskflow whose definition cannot be exported keeps its `orchestrate` job from the previous run. Datasets that appear only in Informatica lineage are no longer soft-deleted by this source, and a dataset another connector soft-deleted is no longer restored by it.
   **Action:** if runs now fail, fix the permission or API error named in the report. Datasets this source soft-deleted before upgrading stay deleted until the connector that owns them ingests them again.
 
 - **(GMS / Search / Groups)** `corpGroupInfo.email` is now searchable. On Search V2 it is a keyword included in the default query. On Search V3 it is an exact keyword plus `text` and `stemmed` subfields under the `email` label. A group written before this change has no value there until it is written again. **Action:** run RestoreIndices for `corpGroup` so existing groups can be found by email.
 
 - **(GMS / Search / Execution requests)** `requestTimeMs`, the execution request's `requestedAt`, is a date on the execution-request index. It was a `long` holding epoch milliseconds. A live `long` field cannot become `date` in place. **Action:** rebuild that index with `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true` on the next system update. Epoch-millis values stay valid under the default date format. The stored aspect JSON is unchanged. New writes record schema version 3, and existing rows are not swept.
+
+- [#21223](https://github.com/datahub-project/datahub/pull/21223) **(Data Products / Authorization)** New "Manage All Data Products" platform privilege; creating from the Data Products page now requires it. The privilege lets a user create, edit and delete Data Products in any Domain, including Data Products with no Domain. The create buttons on the Data Products page are now disabled for users without it, instead of failing when the form is submitted. Users who hold Manage Data Products on specific Domains only can still create Data Products from those Domains' Data Products tab. The Root user, Admins and Editors get the privilege by default on upgrade. **Action:** grant Manage All Data Products to any custom role or policy whose users should keep creating Data Products from the Data Products page.
 
 - [#21311](https://github.com/datahub-project/datahub/pull/21311) **(Ingestion / Azure AD)** Users disabled in Azure AD are now ingested as suspended and can't sign in to DataHub. User country now comes from `usageLocation` instead of the mobile phone number. An `azure_ad_response_to_username_attr` that isn't a Graph user property now fails the run. **Action:** before upgrading, check that no one who still needs DataHub access is disabled in Azure AD.
 
@@ -299,6 +715,8 @@ Requirements:
 - [#21239](https://github.com/datahub-project/datahub/pull/21239) **(Ingestion / Vertex AI)** A project listed in `project_ids` (or set in the deprecated `project_id`) that the connector cannot read now fails the run, after the other projects finish. This includes a project with the Vertex AI API turned off, which was a warning before. A project found by discovery (`project_labels` or `project_id_pattern` without `project_ids`) with the API turned off, or with no Vertex AI role, still gives a warning, and its earlier entities are now kept instead of being soft-deleted, except its experiment folders, which can be soft-deleted while the error lasts (warning "Experiment folders not kept while unreadable") and come back on the first run that reads them. An error in the connector itself, rather than one from Google, keeps them too. Entities the connector could not read in a run are kept, and a failed run pauses soft-deletion for every project. A listed project also fails the run when one resource type cannot be read on every run, for example experiments for a service account without ML Metadata permissions; everything else, models included, is still written. A configured region that Google does not list as a Vertex AI location (a typo), or that cannot be checked, now fails the run before any project is read, discovered projects included; regions that Google lists but the installed SDK does not yet support are skipped with a warning.
   **Action:** if a listed project fails, enable the Vertex AI API and grant the service account a Vertex AI role such as `roles/aiplatform.viewer`, or remove the project from `project_ids`. If one resource type fails, grant the permission the report names or set the switch it names, such as `include_experiments: false`. If a configured region fails the run, correct or remove it, or grant `aiplatform.locations.list`. To silence the warning for a discovered project you do not want, grant the role or exclude it with `project_id_pattern`.
 
+- [#21524](https://github.com/datahub-project/datahub/pull/21524) **(Ingestion / Qlik Sense)** `file_connection_to_storage` now also applies to Qlik Sense Enterprise recipes, where it was ignored, and on-prem every entry needs a `storage_uri`, or the run fails at start. QVDs of a mapped storage connection, which were unresolved before, now link to the `abs`, `s3` or `gcs` dataset of their file. Only a folder connection that is also mapped changes identity: its QVDs move from `qlik-sense` datasets to the storage dataset, so with stale metadata removal on, those old `qlik-sense` QVD datasets are soft-deleted, and tags, terms, owners or documentation added to them are not carried over. **Action:** add a `storage_uri` to each on-prem `file_connection_to_storage` entry, or remove the entries. If you map a folder connection, move any metadata from its old QVD datasets to the new ones.
+
 - [#21219](https://github.com/datahub-project/datahub/pull/21219) **(Ingestion / Qlik Sense)** On Qlik Sense Enterprise, QVD datasets are now placed in `Folder` containers that follow their file path (server or share, then each folder), and are browsed under those folders instead of the path split at its dots. Their URNs, schemas and lineage are unchanged. **Action:** update any bookmark or saved browse path that pointed at the old QVD hierarchy.
 
 - [#21186](https://github.com/datahub-project/datahub/pull/21186) **(Ingestion / Qlik Sense)** A few Qlik datasets get new identities or details, so the first run after upgrading soft-deletes their old versions when stale metadata removal is on:
@@ -308,6 +726,18 @@ Requirements:
   - Charts that read no field of the app's tables, such as text objects, no longer list every table of the app as an input.
 
   **Action:** re-add any tags, terms or descriptions you added in DataHub to unlabelled script tables, as they do not move to the new URNs.
+
+- [#21178](https://github.com/datahub-project/datahub/pull/21178) **(GMS / semantic search)** The `semanticContent` aspect is schema version 3. Each embedding profile can now carry its own state, including whether its vectors are current, a refresh marker, and a content hash. The new fields are optional, so a reader that ignores fields it does not know keeps working, and existing aspects do not need a migration. **Action:** upgrade a client that refuses a `semanticContent` write or read because it requires schema version 1.
+- [#21178](https://github.com/datahub-project/datahub/pull/21178) **(GMS / Search V3 semantic search)** Adding an entity type to `ELASTICSEARCH_SEMANTIC_SEARCH_ENTITIES` does not change any index mapping, so vectors already stored for that type are not copied to the V3 index, and a write that resends the same vectors leaves them out. **Action:** after adding a type, run RestoreIndices for the `semanticContent` aspect (`aspectNames=semanticContent`), or run the `semantic-content-index-mismatch` consistency check with its fix applied, so the stored vectors reach the index. System update does not run that check by default, and a check named without a mode only reports what it would fix. The scheduled `datahub-documents` run covers documents only. See [Enabling another entity type](../how-to/semantic-search-configuration.md#enabling-another-entity-type).
+- [#21260](https://github.com/datahub-project/datahub/pull/21260) **(GMS / Search V3 semantic search)** With Search V3 write on (`ELASTICSEARCH_ENTITY_INDEX_V3_ENABLED`), a `semanticContent` write that adds or changes the vectors of an embedding profile is rejected when the entity type is not enabled for semantic search (outside the primary search group and not in `ELASTICSEARCH_SEMANTIC_SEARCH_ENTITIES`), the model is not in `semanticSearch.models`, or a vector does not have that model's `vectorDimension`, whether the write comes from the embedding service or from an ingestion connector. Search V3 would have dropped those vectors from the index while the aspect kept them. Removing a profile is always allowed, and the removal reaches the index. The V3 `embeddings` mapping no longer creates fields on its own: only configured models and their profile fields are searchable. When a Search V3 index is rebuilt, embedding profiles for models that are no longer configured are left out of the new index. A rebuild while semantic search is disabled leaves stored profiles in place. Until that rebuild they stay in the index and stay searchable, because a live write drops the key instead of clearing it. **Action:** add a model to `semanticSearch.models` before writing embeddings for it. An existing Search V3 index does not gain `dynamic: false` or a new embeddings profile key until system update runs with `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true`. That rebuild backfills the profile from the stored aspects. Enabling a model does not change the mapping on its own, and a metadata-only write does not fill chunks the index never stored. Documents that are never written again stay without that profile until the rebuild. To drop embeddings for a model you remove, run the same rebuild. A model's embeddings written before this change stay in the stored aspect.
+
+- [#21178](https://github.com/datahub-project/datahub/pull/21178) **(Ingestion / datahub-documents)** Incremental mode no longer puts a document's source-version tokens in its content hash. The hash covers the embedded text and processing config. A watched edit that moves a profile's refresh marker re-embeds the document even when its text is unchanged, such as a body edit under a semantic text override. A title-only edit no longer re-embeds it. **Action:** documents checkpointed with source tokens by an earlier build re-embed once when their hash returns to text plus config. Leave incremental mode on to let it happen on the next run.
+
+- [#21178](https://github.com/datahub-project/datahub/pull/21178) **(Ingestion / datahub-documents)** The built-in `datahub-documents` source now runs only when `DATAHUB_DOCUMENTS_BOOTSTRAP_VALUES` sets `"enabled": true`. Values without `enabled` write a schedule that never fires, so new and updated documents stop getting vectors for semantic search, and the system update still reports success. The standard `datahub-upgrade` image already sets `{"enabled": true}`. **Action:** if you set `DATAHUB_DOCUMENTS_BOOTSTRAP_VALUES` yourself (for example to pin `ingestion.version` or change the schedule), include `"enabled": true`. On Helm, use chart version 1.1.12 or later, which sets `enabled: true` in `datahubSystemUpdate.bootstrapMCPs.datahubDocuments.values`. Charts 0.9.1 to 1.1.11 do not, so add `enabled: true` to those values before you upgrade, or upgrade the chart first. Set `"enabled": false` to stop the source on purpose. See [End-to-End: Push, Index, and Verify](../api/tutorials/documents.md#end-to-end-push-index-and-verify).
+
+- [#21260](https://github.com/datahub-project/datahub/pull/21260) **(GMS / semantic search)** Semantic content bindings (`semanticSearch.profiles.bindings`) now list the fields that make a profile stale under `triggers`, and can list further fields the embedding reads without making it stale under `includes`. An external binding is declared with `external: true`. GMS fails to start with a binding in the older shape, where aspect names sit directly under the binding name. **Action:** none if you use the shipped bindings. For a custom binding, move its aspect paths under `triggers`, and replace `external: {}` with `external: true`.
+- [#21178](https://github.com/datahub-project/datahub/pull/21178) **(GMS)** An aspect's creation time and creator (`systemMetadata.aspectCreated`) are now set only by the server. The first write of an aspect records them, including writes made by the system user, and later writes keep them. A value sent with a write, for example through the OpenAPI `systemMetadata` field, is ignored. **Action:** stop sending `aspectCreated` if you relied on setting it; read it back from the stored aspect instead.
+- [#21178](https://github.com/datahub-project/datahub/pull/21178) **(GMS / semantic search)** A write whose search index update runs in the request (a UI write with UI hooks enabled, or a write carrying the `X-DataHub-Sync-Index-Update` header) now also writes the `semanticContent` refresh marker it causes in the request, instead of queueing it. The request takes slightly longer, and it fails if the marker write fails, even though the source aspect is already saved. **Action:** none.
 
 - [#21159](https://github.com/datahub-project/datahub/pull/21159) **(Ingestion / GitHub documents)** OKF import is now off by default. The default-on behavior only shipped in 1.7.0.20 release candidates. Files, including their frontmatter, are imported as plain text unless you opt in. Server support is no longer detected automatically. **Action:** set `enable_okf: true` to import OKF concepts; this requires a DataHub server with the `okfProperties` aspect and fails the run if the server does not support it. Turning OKF off clears previously imported OKF metadata when a graph connection is available.
 
@@ -401,7 +831,17 @@ Requirements:
 
 - [#20962](https://github.com/datahub-project/datahub/pull/20962) **(Ingestion / Kafka emitter, Airflow)** Emitting a `MetadataChangeEvent` with `DatahubKafkaEmitter` (`emit` or `emit_mce_async`) is deprecated. **Action:** emit `MetadataChangeProposalWrapper` instead.
 
+- [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / REST emitter)** Emitting a `MetadataChangeEvent` with `DatahubRestEmitter` or `DataHubGraph` (`emit` or `emit_mce`) is deprecated and will be removed in a future release. **Action:** emit `MetadataChangeProposalWrapper` instead.
+
+- [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / file source)** Reading `MetadataChangeEvent` records with the `file` source is deprecated and will be removed in a future release. The run report shows a warning for each file that contains them, so `datahub ingest --strict-warnings` over such a file now exits non-zero. **Action:** rewrite the file as MCPs, for example by running it through the `file` source into the `file` sink.
+
 ### Other Notable Changes
+
+- [#21554](https://github.com/datahub-project/datahub/pull/21554) **(Ingestion / Grafana)** Grafana ingestion no longer stops or runs forever when Grafana returns unexpected data. Dashboards, search results and panels that cannot be read are skipped and listed as warnings in the ingestion report (`Dashboard Fetch Error`, `Dashboard Parse Error`, `Dashboard Search Result Skipped`, `Panel Skipped`); one bad panel no longer drops the other panels on its dashboard. A dashboard search response that is not a list is reported as a `Dashboard Search Error` failure, and if Grafana keeps returning the same full page, paging stops with a `Paging Stopped` failure. If stateful ingestion removes stale metadata, a run that skips dashboards is also marked as failed and removes no stale metadata, so that the skipped dashboards are not deleted from DataHub. `skip_text_panels: true` now takes effect; before, text panels were still ingested as charts. **Action:** none. Expect new warnings in the report where these problems were previously silent or stopped ingestion. If you set `skip_text_panels: true`, text-panel charts ingested earlier are removed as stale on the next run with stale-metadata removal on.
+
+- [#18483](https://github.com/datahub-project/datahub/pull/18483) **(Ingestion / Grafana)** Grafana dashboards are now placed in a folder only when that folder is ingested in the same run ([#18260](https://github.com/datahub-project/datahub/issues/18260)). Dashboards in the General folder, in a folder excluded by `folder_pattern`, or in a nested folder no longer point at a folder that does not exist. A dashboard whose folder was not ingested is listed in the ingestion report under the `Dashboard folder not ingested` warning. A folder without a title is now named after its uid or id, and a folder Grafana returns without an id is skipped with a `Folder Parse Error` warning instead of stopping ingestion. If stateful ingestion removes stale metadata, a run that skips such a folder is marked as failed and removes no stale metadata at all, so that the folder is not deleted from DataHub. Later runs do the same until the folder is fixed in Grafana. **Action:** optional cleanup. Dashboards ingested earlier into the General, excluded or nested folders still point at a folder that does not exist; in DataHub these dashboard containers show a parent folder that cannot be opened. To remove that link, delete the `container` aspect of each such dashboard container: `curl -X DELETE "<gms_url>/openapi/v3/entity/container/<url-encoded dashboard container urn>/container" -H "Authorization: Bearer <token>"` (`datahub delete --aspect` only handles timeseries aspects).
+
+- [#20247](https://github.com/datahub-project/datahub/pull/20247) **(Ingestion / Sigma)** A column of a Sigma Data Model join element that reads a join key now also gets column lineage from the other side's key, marked with transformOperation `JOIN_KEY` and scored 0.7 (0.6 for an outer join). The other side is added as an upstream of the element. **Action:** none. Set `extract_data_model_spec_lineage: false` to turn this off; that also turns off union lineage.
 
 - [#20466](https://github.com/datahub-project/datahub/pull/20466) **(Sigma ingestion)** A Data Model column with an empty formula now gets column lineage to the warehouse column Sigma's column id names. These columns previously had none. A column whose formula is not empty but reads no other element or table (a constant, only parameters, or only columns of its own element) still gets none, and a column whose id does not name a warehouse column is not matched to other elements by name. Such an empty-formula column whose warehouse table cannot be resolved, for example on a connection DataHub cannot map, now counts once per column under `data_model_element_fgl_warehouse_passthrough_deferred`, so that counter can rise. That counter no longer counts a column whose id does not name a column of one of its element's own source tables, or names a Sigma Dataset this run ingested, since nothing failed there. Among same-named columns of an element, a whitespace-only formula no longer outranks one with no formula, which can change which of them lands in the schema. **Action:** none. Expect more warehouse column lineage on Data Model elements.
 
@@ -416,6 +856,10 @@ Requirements:
 - [#21359](https://github.com/datahub-project/datahub/pull/21359) **(Search / Search V3 templates)** The search template model gains the semantic search fields: `retrieval.combine`, `querySource`, `anchor`, `profileScore`, `minSimilarity`, and `vectorBody`, plus `profiles`, `scope`, and route `match`. A template that sets one must declare `apiVersion: 2`, so an earlier release rejects it instead of ignoring the field. This release stores them and fails a selected template that needs one it does not run, except a `keywordRerank` rung, which binds whether or not document rerank is available and keeps its keyword order. A later release that seeds `keywordRerank` templates can roll back to this one without keyword searches failing. **Action:** none.
 
 - [#21116](https://github.com/datahub-project/datahub/pull/21116) **(GMS / Search)** New `siblingGroups` GraphQL query, used by the search "Show siblings" option and the dataset "Composed of" section. It is off by default: set `GRAPHQL_QUERY_MAX_SIBLING_GROUP_URNS` above 0 (the search UI sends up to 30 urns per page) to turn it on. Each request walks up to 1,000 sibling-group members per dataset, and with view authorization on (`VIEW_AUTHORIZATION_ENABLED`) it view-checks every member, so test it on your largest sibling groups before enabling. **Action:** none unless you want the feature.
+
+- [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / file source)** The `file` source now turns each `MetadataChangeEvent` it reads into one MCP per aspect, so transformers and sinks receive MCPs only. A `file` sink fed from it writes MCPs, and a custom transformer that handles only MCEs no longer sees these records. `datahub check metadata-file --rewrite` therefore rewrites an MCE file as MCPs, and its `--unpack-mces` flag has no effect. `datahub check metadata-file` now counts MCPs (one per aspect) instead of MCEs in its summary and lists the report warnings under it. An MCE with no aspects is skipped with a warning. An MCE that cannot be converted, such as one with an invalid URN, is reported as a failure for that record and the rest of the file is still read. The `aspect` option now applies to these MCPs too, so it ingests only the matching aspect from an MCE instead of the whole MCE; without it, the stored aspects are the same. With the `datahub-rest` sink in `SYNC` or `ASYNC` mode, each of those MCPs is its own request, so the timeline shows one change per aspect instead of one per MCE. **Action:** none, unless a custom transformer expects MCEs from a file or a recipe sets `aspect` over an MCE file and relies on the whole MCE being ingested.
+
+- [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / REST emitter)** `DatahubRestEmitter` and `DataHubGraph` now send a `MetadataChangeEvent` as its MCPs in one batch request, through the same endpoint the emitter uses for MCP batches, instead of posting it to `/entities?action=ingest`. The `datahub-rest` sink does the same in `SYNC` and `ASYNC` mode; the default `ASYNC_BATCH` mode already sent MCPs. The stored aspects are the same. MCEs now follow the emit mode like MCPs do: `emit_mce`, and `emit` without `emit_mode`, use the emitter's `default_emit_mode` or the `DATAHUB_EMIT_MODE` environment variable (default `SYNC_PRIMARY`) instead of always writing synchronously. In the sink's `ASYNC` mode, GMS writes MCE aspects asynchronously, so a validation or database error for them no longer shows in the run report. An MCE is no longer written all-or-nothing: if GMS rejects one aspect, others from the same MCE may already be stored. An MCE with no aspects is no longer sent at all. **Action:** none, unless you rely on an MCE being written atomically.
 
 - [#21155](https://github.com/datahub-project/datahub/pull/21155) **(Ingestion / datahub-gc)** The soft-deleted entity cleanup no longer hard-deletes a soft-deleted container that still has child entities, including soft-deleted, draft or hidden ones (on a server without the `includeHiddenLifecycleStages` search flag, hidden children are not counted). Hard-deleting it left every child linked to a container that no longer exists (before #20589, it removed the link altogether), so the subtree could not be restored. Such containers now stay soft-deleted, are counted in `num_soft_deleted_containers_retained_with_children`, and are listed in the run report. A subtree that is soft-deleted as a whole is now removed one level per run, children first, so a tree N levels deep takes N runs. **Action:** none. Restore the container to bring its subtree back, or delete its children so a later run can remove it.
 
@@ -596,6 +1040,10 @@ Requirements:
 
 - [#20163](https://github.com/datahub-project/datahub/pull/20163) **(Search / refresh interval)** Timeseries aspect indices and the usage-event index now default to 60 seconds instead of following `ELASTICSEARCH_INDEX_BUILDER_REFRESH_INTERVAL_SECONDS`. Entity search, graph, and system metadata stay on that variable (default 3 seconds). Per-entity `ELASTICSEARCH_INDEX_REFRESH_INTERVAL_ENTITIES` and per-aspect `ELASTICSEARCH_INDEX_REFRESH_INTERVAL_ASPECTS` replace those defaults. A deployment that raised it keeps the raised value for those three only; timeseries and usage move to 60 seconds on the next system-update. **Action:** to keep the previous interval, set `ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS` and `ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS`. A `refresh_interval` entry in `ELASTICSEARCH_INDEX_BUILDER_SETTINGS_OVERRIDES` is ignored, and a cluster `index.refreshIntervalSeconds` no longer changes the Elasticsearch refresh interval — use `index.refreshIntervals` on that cluster. The change is a settings update, not a reindex. Quickstart keeps timeseries and usage at 3 seconds.
 
+- [#20244](https://github.com/datahub-project/datahub/pull/20244) **(Ingestion / SQLMesh)** SQLMesh model column (`schemaField`) URNs are now cased the same way as column lineage. They are lowercased when `convert_column_urns_to_lowercase: true` is set, or when it is unset and `convert_urns_to_lowercase` is in effect (set to `true`, or left unset with a Snowflake target). Recipes that match either case get new column URNs; dataset URNs don't change. **Action:** none for most users. The old-cased `schemaField` entities stop being emitted; with stateful ingestion and `remove_stale_metadata` on, the next run soft-deletes them once, and anything attached to them (tags, terms, descriptions) has to be re-applied to the new fields. Only set `convert_column_urns_to_lowercase: false` to keep the old casing if the warehouse recipe keeps column case too (Snowflake `preserve_column_case: true`); otherwise the new column lineage to the warehouse tables won't match their field paths.
+
+- [#20244](https://github.com/datahub-project/datahub/pull/20244) **(Ingestion / SQLMesh)** Lineage on SQLMesh datasets is now restated on each run, as dbt does for its own datasets, instead of added as a patch. Dependencies removed from a SQLMesh project, and edges left by earlier runs, drop out on the next run, unless the model is left with no upstreams: then no lineage is emitted for it and its previous lineage stays, as with dbt. Lineage onto warehouse tables is still added as a patch. The SQLMesh recipe's `incremental_lineage` no longer has any effect and is deprecated; setting it to any value logs a warning. **Action:** none for most users. Lineage added by hand to a SQLMesh dataset is overwritten on the next run. If you ingest more than one SQLMesh environment, give each its own `env` or `platform_instance`, because SQLMesh dataset URNs don't include the environment and the last run's lineage wins.
+
 - **(Ingestion / SAP Datasphere)** The connector now discovers Views and Analytic Models via the design-time dwaas-core listing by default (`discover_unexposed_views: true`), not only the consumption catalog. That closes dangling lineage edges to intermediate modelling views that are not Expose for Consumption. Runs may take longer (extra list + CSN calls) and emit more datasets. **Action:** none if you want the fuller inventory. Set `discover_unexposed_views: false` for the previous catalog-only discovery.
 
 - **(Actions / Kafka)** The DataHub Actions Kafka event source now applies Kafka client properties from `KAFKA_PROPERTIES_*` environment variables (for example `KAFKA_PROPERTIES_SECURITY_PROTOCOL`, `KAFKA_PROPERTIES_SASL_MECHANISM`, `KAFKA_PROPERTIES_OAUTH_CB`), the variables the Helm chart already sets on the actions pod. Previously they were ignored unless the action recipe copied each one into `connection.consumer_config`, so pipelines such as the bundled ingestion executor connected with PLAINTEXT on SASL/SSL/MSK-IAM clusters. Values in `consumer_config` still take precedence, and Java-only or schema-registry properties that librdkafka rejects are skipped. **Action:** none for most deployments. If the actions pod has `KAFKA_PROPERTIES_*` variables that do not describe how it should connect, remove them, override them in `consumer_config`, or set `DATAHUB_ACTIONS_KAFKA_ENV_PROPERTIES_ENABLED=false` to restore the old behaviour. See [Kafka Event Source](../actions/sources/kafka-event-source.md#consumer-properties-from-environment-variables).
@@ -693,6 +1141,7 @@ Requirements:
 - [#20483](https://github.com/datahub-project/datahub/pull/20483) **(Ingestion / SAP Datasphere)** When the ingestion principal can see a space in the catalog but is not a member of it, the `dwaas-core` object listing returns HTTP 403 and the run now records a failure. This is intentional: a failed run suppresses stale-entity soft-deletion, so a space that cannot be listed never has its previously-ingested objects removed. The trade-off is that a persistent membership gap fails every run, and keeps stale-entity removal off for the whole pipeline, until it is resolved. **Action:** add the ingestion user/client as a member of the space in SAP Datasphere, or exclude the space with `space_pattern` if it is not meant to be ingested.
 
 - **(Frontend / Domain icons)** The domain (and glossary) icon picker now saves Phosphor icons (`IconLibrary.PHOSPHOR`) instead of Material UI. Existing `displayProperties.icon` values with `iconLibrary: MATERIAL` keep working: the UI maps Material icon names to Phosphor equivalents at render time. New picks are stored as Phosphor component names with `style: regular`. **Action:** none; re-save an icon only if you want the stored library/name updated to Phosphor.
+- [#20269](https://github.com/datahub-project/datahub/pull/20269) **(Ingestion / Profiling)** `profiling.limit`/`profiling.offset` and `profiling.use_sampling` are two different ways to keep a profiling run cheap on a big table, and they no longer combine. Sampling now takes precedence: where `use_sampling` is on — which is the default on BigQuery and Snowflake, the two sources that implement sampling — a table large enough to be sampled is sampled, and the `limit` or `offset` in your recipe is not applied to it. A limit reads the first rows the database happens to return, so the resulting statistics describe an arbitrary slice of the table; a sample is drawn at random and describes the whole table. Mixing them costs as much as sampling while giving you the weaker answer. `use_sampling` now defaults to off everywhere else, where it never did anything anyway. Alongside this, a limit is now applied on **Snowflake**, where it was previously accepted and then quietly ignored while the whole table was profiled. Each profile is now labelled from the bound that was actually applied to it, so it no longer claims a limit that was never applied — on the sources that cannot apply one (everything other than BigQuery and Snowflake) the profile says it covered the full table, which is what happened. Wherever a `limit` or `offset` you asked for was not applied, the run now reports a warning naming the assets affected, instead of silently producing a mislabelled profile. The SQL profiler declines an `offset` set without a `limit` and warns: skipping rows without bounding them scans more than leaving it unset, not less. `profiling.limit` must now be a positive whole number and `profiling.offset` a non-negative one, both checked when the recipe is read rather than failing against the database mid-run — `limit: 0` used to be accepted and then quietly profile the whole table. **Action:** if you rely on `profiling.limit` or `profiling.offset` today on BigQuery or Snowflake, add `use_sampling: false` to the same `profiling` block to keep them in effect; otherwise prefer `sample_size`, which gives statistics you can trust. **Dremio** no longer appends `profiling.limit`/`profiling.offset` to its profiling query at all. That query is a single-row aggregate, so a limit bounded that row rather than the scan — it never reduced what Dremio read — and an offset skipped the only row there was, producing an empty profile. Neither option was ever usable there, and neither is listed for Dremio any more; if your recipe still sets one, the run now warns once instead of ignoring it silently.
 
 - [#20213](https://github.com/datahub-project/datahub/pull/20213) **(GMS / Search V3 keyword ranking)** With Search V3 keyword reads on (`ELASTICSEARCH_ENTITY_INDEX_V3_KEYWORD_READ_ENABLED=true`, or the V2 indices turned off), keyword search runs a new query, the Stage 1 query that DataHub Cloud runs as Search V2.5, and returns different results than the V2 query. This covers full-text search, structured (`/q`) queries, scroll, lineage search and browse with a query. Outside structured (`/q`) queries, which keep their boolean logic, terms are matched with OR instead of AND, short typos are tolerated (one edit for words of 5-6 characters, two for longer words), a synonym from the default synonym file that writes the same name another way (`stg` / `staging`, not `glue` / `athena`) also matches exact names unless the query is quoted, and a single word of 5 or more characters also matches inside names and titles (`*word*`). Search operators (`-`, `+`, `|`, parentheses, `~`, `*`) are treated as plain text, so `logging -snowflake` also matches `snowflake`; use a structured query (`/q`) for boolean logic. Exact name matches rank above all partial matches, and the best matching field sets an entity's score instead of every matching field adding to it. A URN or a storage path (`s3://`, `gs://`, `hdfs://`) is matched on the identity fields and, as on V2, by an all-terms query over every field searched by default, which also finds entities that reference the URN. A custom search configuration's `boolQuery` wraps the new query: its `should` clauses only add to the score. Prefix matching covers only those identity fields, so `custom` no longer finds a `customer_id` column. With the default search configuration, a quoted query matches the name, title, qualified name, id and URN fields, and the description only for 4 or more words, without typos or matches inside names. To stay within OpenSearch's default limit of 1024 clauses (`indices.query.bool.max_clause_count`), a long query keeps only the words that fit (about 16 on datasets), a single word with more parts than that, such as a deep dotted path, keeps only its leading parts, and its typo tolerance narrows as it grows: short queries keep it in full, and queries of about 10 or more words on datasets are matched without it. The same query serves scroll requests (`scrollAcrossEntities`, the Python SDK's `get_urns_by_filter`, `datahub delete --query`), so a query there can select many more entities than before, even a single word: words are matched with OR, words of 5 or more characters also match words one or two edits away, a single word also matches inside names, and the parts of an identifier such as `temp_table` match separately. `datahub delete --query` prints the number of matches and asks before deleting unless `--force` is set. **Action:** none for V2 keyword reads, which are unchanged. With V3 keyword reads on, check the match count of scripted scroll or delete queries, and leave `search.allow_expensive_queries` at its default of `true`: when it is `false`, the search engine rejects the new query's fuzzy and wildcard clauses. To go back to the V2 query, turn V3 keyword reads off; a deployment that turned the V2 indices off must turn them on again and rebuild them first.
 
@@ -720,7 +1169,7 @@ Requirements:
 
 - [#19973](https://github.com/datahub-project/datahub/pull/19973) **(Ingestion / dbt)** When `target_platform_instance` is set, a target-platform sibling entity the warehouse connector has not ingested (a stub dbt creates for a table the warehouse connector skips, for example one excluded by its `deny` pattern) is now given the `container` of an ingested table in the same database and schema, in addition to its browse path. Those entities previously sat directly under the platform instance; they now appear inside the real database/schema folder, are counted in that container's contents, and are matched by container-scoped search filters. Nothing is created: where the warehouse connector has ingested nothing from a schema the entity simply stays under the platform instance, and where tables the manifest places in one schema turn out to be in different containers it stays there too and a warning is reported. **Action:** none required — this takes effect on the next dbt run for recipes with `target_platform_instance` set, and is covered by the existing `emit_target_platform_instance_aspects` flag if you need to turn it off.
 
-- **(Ingestion / dbt)** dbt semantic models and metrics can now be described with first-class `semanticModel` and `metric` entities, controlled by the new `emit_semantic_model_entities` setting. When it is on, the connector emits one `semanticModel` per dbt project holding the join relationships MetricFlow derives from matching entity names, one `metric` per measure with `create_metric: true` and per top-level `metrics:` entry (dbt Core only - the dbt Cloud Discovery API does not expose the `metrics:` block), and adds semantic field annotations plus a link to the parent semantic model **onto the datasets the connector already emits**. Nothing existing changes: the dataset urns, their `datasetProperties`, schema, subtype, tags, owners and lineage are all exactly as before, so there is nothing to migrate and no re-ingest needed to keep what you have. The setting is three-valued: left unset it follows the server, turning on against DataHub Cloud new enough to register these entity types with the Metrics feature enabled, and staying off on OSS, older Cloud, and runs with no server connection (for example a file sink); `true` asks for it and is refused with a reason in the ingestion report where the server cannot accept it; `false` keeps the old behavior. The new entities are keyed by dbt project name, read from `manifest.metadata.project_name` for dbt Core and from the semantic models' package name for dbt Cloud - set `semantic_model_project_name` to pin it, since it is part of their identity. **Action:** none. To keep a DataHub Cloud run emitting only the datasets, set `emit_semantic_model_entities: false`.
+- **(Ingestion / dbt)** dbt semantic models and metrics can now be described with first-class `semanticModel` and `metric` entities, controlled by the new `emit_semantic_model_entities` setting. When it is on, the connector emits one `semanticModel` per dbt project holding the join relationships MetricFlow derives from matching entity names, one `metric` per measure with `create_metric: true` and per top-level `metrics:` entry, and adds semantic field annotations plus a link to the parent semantic model **onto the datasets the connector already emits**. Nothing existing changes: the dataset urns, their `datasetProperties`, schema, subtype, tags, owners and lineage are all exactly as before, so there is nothing to migrate and no re-ingest needed to keep what you have. The setting is three-valued: left unset it follows the server, turning on against DataHub Cloud new enough to register these entity types with the Metrics feature enabled, and staying off on OSS, older Cloud, and runs with no server connection (for example a file sink); `true` asks for it and is refused with a reason in the ingestion report where the server cannot accept it; `false` keeps the old behavior. The new entities are keyed by dbt project name, read from `manifest.metadata.project_name` for dbt Core and from the semantic models' package name for dbt Cloud - set `semantic_model_project_name` to pin it, since it is part of their identity. **Action:** none. To keep a DataHub Cloud run emitting only the datasets, set `emit_semantic_model_entities: false`.
 
 - #20017 **(Sigma ingestion)** Sigma chart columns gain column lineage in three cases that previously pointed to themselves: a column computed only from other columns of the same chart and parameters (for example `Sum([Amount])`) now inherits their upstreams; a reference through a Data Model join (`[Join Element/Joined Table/Column]`) now resolves to the joined table's column when every named table is one the join element's lineage lists as a source and is an element of the same Data Model (a join against a warehouse table or another Data Model stays unresolved, and so does a relationship reference unless it shares a joined table's name); and a reference to a Data Model element the workbook loads, but that Sigma does not list as the chart's upstream, resolves when exactly one element of that name has the column, no other loaded Data Model could hold a same-named element with that column, and the chart has no source of that name (dataset, warehouse table, pivot table or input table). A join edge is column-level only: the chart's entity-level inputs already include the join element. A loaded-Data-Model edge also adds that element to the chart's entity-level inputs. The loaded-Data-Model lookup runs only for charts whose own lineage Sigma returned in full, and whose Sigma Dataset sources have known warehouse tables. Both Data Model lookups need `ingest_data_models` (on by default); with it off they add no edges. **Action:** none. Expect column-lineage counts on Sigma charts to rise on the next run.
 
