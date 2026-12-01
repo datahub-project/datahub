@@ -15,6 +15,10 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Env OAuth applies to clients with an explicit GMS host ([#18547](https://github.com/datahub-project/datahub/pull/18547))
+
+**(Python SDK / OAuth)** A client built with an explicit GMS host and no token — the Airflow REST hook and lineage listener, the Great Expectations and Prefect plugins, and `DataHubGraph(DatahubClientConfig(server=..., token=None))` — now uses `DATAHUB_AUTH_TYPE` env OAuth when its server matches `DATAHUB_GMS_URL` (or `DATAHUB_GMS_HOST`/`DATAHUB_GMS_PORT`/`DATAHUB_GMS_PROTOCOL`). This is the same origin rule as the `DATAHUB_SYSTEM_CLIENT_ID` / `DATAHUB_SYSTEM_CLIENT_SECRET` credentials. Before, these clients connected without credentials. `datahub.api.graphql.BaseApi` (the circuit breakers) already used env OAuth, for any server; it now goes through the same check, so a circuit breaker whose server does not match loses env OAuth. For a server that does not match, or when none of these variables is set, the client still connects without OAuth and logs a warning. A malformed or unrecognised `DATAHUB_AUTH_TYPE` now raises `ConfigurationError` when such a client is created for the matching server, instead of being ignored. `BaseApi` (circuit breakers) no longer logs the credential source it resolved. **Action:** none if `DATAHUB_AUTH_TYPE` is unset. If it is set, set `DATAHUB_GMS_URL` to the server these clients (including circuit breakers) use, check that the variables `DATAHUB_AUTH_TYPE` requires are present, and unset it for processes that should not authenticate with OAuth.
+
 ### Search template `clauses` can set `minimum_should_match` ([PR #21665](https://github.com/datahub-project/datahub/pull/21665))
 
 **Affected config:** custom search templates whose `clauses` set `minimum_should_match`, or add a `must` or `filter` to a body whose bool has only `should` clauses. No shipped template has either shape.
