@@ -7733,8 +7733,9 @@ def test_emitted_cube_keeps_previous_readers_whose_read_failed() -> None:
     source = _per_report_source()
     source._changes.failed_reports.add("REPORT-1")
     source._changes.unread_report_definitions.add("REPORT-2")
+    source._changes.unread_linked_reports.add("REPORT-4")
     previous = mock.MagicMock()
-    previous.reader_report_ids = ["REPORT-1", "REPORT-2", "REPORT-3"]
+    previous.reader_report_ids = ["REPORT-1", "REPORT-2", "REPORT-3", "REPORT-4"]
 
     with mock.patch.object(
         source._object_state, "previous_report_dataset", return_value=previous
@@ -7742,7 +7743,7 @@ def test_emitted_cube_keeps_previous_readers_whose_read_failed() -> None:
         readers = source._failed_previous_readers(_PROJECT.id, "CUBE-1")
 
     # REPORT-3 read fine, so only the failed readers are carried over.
-    assert readers == {"REPORT-1", "REPORT-2"}
+    assert readers == {"REPORT-1", "REPORT-2", "REPORT-4"}
 
 
 def test_report_sourced_from_another_report_registers_nothing() -> None:
