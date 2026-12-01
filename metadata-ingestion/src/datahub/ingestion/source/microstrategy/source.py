@@ -4113,12 +4113,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> bool:
         # In a project with several warehouses a report naming no datasource is
         # built on the project schema, so the model tables its SQL reads name
-        # the connection it runs on. Without model lineage they cannot, so the
-        # report is not executed for SQL that would stay unresolved.
+        # the connection it runs on. Without model lineage, or when the model
+        # tables are empty or failed to read, they cannot, so the report is not
+        # executed for SQL that would stay unresolved.
         return (
             self.config.extract_model_lineage
             and dataset.source_warehouse is None
             and lineage_context.contexts.has_several
+            and bool(lineage_context.model_tables)
         )
 
     def _get_dashboard_definition(

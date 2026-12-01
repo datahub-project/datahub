@@ -8166,6 +8166,30 @@ def test_report_sql_in_multi_warehouse_project_runs_on_its_model_tables_connecti
     assert source.report.report_sql_connection_unresolved == unresolved
 
 
+@pytest.mark.parametrize("model_tables", [None, []])
+def test_report_sql_is_not_read_when_model_tables_are_unavailable(
+    model_tables: Optional[List[Dict[str, object]]],
+) -> None:
+    source = _source({"extract_report_sql_lineage": True})
+    client = _ReportSqlClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+    dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
+    lineage_context = _multi_warehouse_lineage(None)
+    lineage_context.model_tables = model_tables
+
+    complete = source._enrich_report_dataset_sql_lineage(
+        _PROJECT.id, report_object, dataset, lineage_context, None
+    )
+
+    # Nothing could name the connection, so the report is not executed.
+    assert complete
+    assert client.instances_created == 0
+    assert source.report.report_sql_connection_unresolved == 1
+
+
 def test_report_sql_is_not_read_when_the_project_has_no_warehouse() -> None:
     source = _source({"extract_report_sql_lineage": True})
     client = _ReportSqlClient()
