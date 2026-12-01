@@ -5,14 +5,18 @@ import static com.datahub.authorization.AuthUtil.isViewRestrictedEntityType;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.SearchEntity;
+import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.services.RestrictedService;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -28,7 +32,11 @@ public class ESAccessControlUtil {
    */
   public static void restrictSearchResult(
       @Nonnull OperationContext opContext, @Nonnull SearchResult searchResult) {
-    restrictSearchResult(opContext, searchResult.getEntities());
+    final Collection<SearchEntity> kept =
+        restrictSearchResult(opContext, searchResult.getEntities());
+    if (kept.size() != searchResult.getEntities().size()) {
+      searchResult.setEntities(new SearchEntityArray(kept));
+    }
   }
 
   public static Collection<SearchEntity> restrictSearchResult(
@@ -61,9 +69,32 @@ public class ESAccessControlUtil {
             }
           }
         }
+      } else {
+        return dropUnviewableSnapshots(opContext, searchEntities);
       }
     }
     return searchEntities;
+  }
+
+  /**
+   * A snapshot is authorized as its HEAD, which an index-level access filter cannot express, so it
+   * is checked per hit here. Non-snapshot hits are untouched.
+   */
+  private static Collection<SearchEntity> dropUnviewableSnapshots(
+      @Nonnull OperationContext opContext, @Nonnull Collection<SearchEntity> searchEntities) {
+    final Set<Urn> snapshots =
+        VersionSnapshotMarkers.snapshotsAmong(
+            opContext,
+            searchEntities.stream().map(SearchEntity::getEntity).collect(Collectors.toList()));
+    if (snapshots.isEmpty()) {
+      return searchEntities;
+    }
+    return searchEntities.stream()
+        .filter(
+            e ->
+                !snapshots.contains(e.getEntity())
+                    || EntityAuthorizationUtils.canViewEntity(opContext, e.getEntity()))
+        .collect(Collectors.toList());
   }
 
   public static boolean restrictUrn(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
