@@ -344,8 +344,15 @@ public final class MatchedFields {
     return query.trim();
   }
 
-  /** Exact, then a value that starts with the query, then the earliest word match. */
+  /**
+   * Exact, then a value that starts with the query, then the earliest word match. When no query
+   * word is long enough for the analyzers, the hit matched a keyword clause, which compares whole
+   * values: a value that equals the query, folded, is exact, and no value is a prefix match.
+   */
   private int matchRank(@Nonnull final String text, final int match) {
+    if (lastQueryForms.isEmpty()) {
+      return equalsKeywordQuery(text) ? 0 : 2 + match;
+    }
     final String trimmed = query.trim();
     if (text.equalsIgnoreCase(trimmed)) {
       return 0;
@@ -389,7 +396,7 @@ public final class MatchedFields {
       // No query word is long enough for the analyzers, so a hit matched on a keyword clause: a
       // term on the whole value, folded, which no prefix of it matches. Only a synonym matches a
       // word.
-      if (!keywordQuery.isEmpty() && ESUtils.keywordNormalize(text.trim()).equals(keywordQuery)) {
+      if (equalsKeywordQuery(text)) {
         return new WordMatch(Level.TYPED_WORD, 0);
       }
       top = Level.SYNONYM_WORD.ordinal();
@@ -405,6 +412,11 @@ public final class MatchedFields {
       }
     }
     return found;
+  }
+
+  /** Whether the whole value, folded, equals the query, as a keyword clause compares them. */
+  private boolean equalsKeywordQuery(@Nonnull final String text) {
+    return !keywordQuery.isEmpty() && ESUtils.keywordNormalize(text.trim()).equals(keywordQuery);
   }
 
   /**

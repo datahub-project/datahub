@@ -384,6 +384,28 @@ public class MatchedFieldsTest {
   }
 
   /**
+   * The explanation of a short query says what matched: a value equal to the query, as the keyword
+   * clause compares it, is exact on the keyword root, and a value that starts with the query but
+   * matched through a synonym is a word match.
+   */
+  @Test
+  public void testAShortQueryExplainsAKeywordMatchAsExact() {
+    // s3 is shorter than the minimum word length; s3 and s_3 are one equivalence line
+    List<MatchEvidence> exact =
+        new MatchedFields("\"s3\"", 3, List.of())
+            .explain(Map.of("displayName", "S3"), List.of("displayName"), Map.of());
+    assertEquals(exact.size(), 1);
+    assertEquals(exact.get(0).mode(), MatchEvidence.EXACT);
+    assertEquals(exact.get(0).subfield(), "displayName");
+    List<MatchEvidence> synonym =
+        new MatchedFields("s3", 3, List.of())
+            .explain(Map.of("name", "S3 s_3"), List.of("name"), Map.of());
+    assertEquals(synonym.size(), 1);
+    assertEquals(synonym.get(0).mode(), MatchEvidence.WORD);
+    assertEquals(synonym.get(0).subfield(), "name" + V3SearchFields.STEMMED_SUFFIX);
+  }
+
+  /**
    * Words fold as the analyzers fold them: ASCII folding keeps the vowel signs of an Indic word and
    * turns ß into ss.
    */
