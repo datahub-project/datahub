@@ -1029,6 +1029,27 @@ def test_per_report_dataset_gaining_a_dashboard_reads_its_other_dashboards(
     assert _soft_deleted_urns(second.workunits) == set()
 
 
+def test_per_report_dataset_drops_a_dashboard_that_stopped_using_it(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    server.dashboard_datasets["dash-2"] = ["ds-2", "ds-1"]
+    datahub = _DataHub(mock_datahub_graph)
+    first = _run(mock_datahub_graph, server, "run-1", dataset_identity="per_report")
+    datahub.write(first.workunits)
+    server.bump("dash-2")
+    server.dashboard_datasets["dash-2"] = ["ds-2"]
+
+    second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+
+    (properties,) = _aspects(
+        second.workunits, REPORT_DATASET_1_URN, DatasetPropertiesClass
+    )
+    assert isinstance(properties, DatasetPropertiesClass)
+    assert properties.customProperties["microstrategyDashboardIds"] == "dash-1"
+    assert _soft_deleted_urns(second.workunits) == set()
+
+
 def test_per_report_report_leaving_the_report_pass_is_dropped(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
@@ -1780,7 +1801,10 @@ def test_report_dataset_plan_marks_what_must_be_emitted() -> None:
     assert "REPORT-2" not in plan.dirty
     assert plan.emits("REPORT-4")
     assert not plan.emits("REPORT-2")
-    assert set(plan.kept_reports()) == {"REPORT-2"}
+    kept = plan.kept_reports()
+    assert set(kept) == {"REPORT-2"}
+    # A kept dataset keeps the readers and origin it was last recorded with.
+    assert kept["REPORT-2"] == ReportDatasetCheckpoint(from_report_pass=True)
 
 
 def test_report_dataset_plan_drops_a_report_that_left_the_report_pass() -> None:
