@@ -76,10 +76,16 @@ MAX_CONTENT_WIDTH = 120
 
 
 def _evals_import_suggestion(error: ImportError) -> str:
-    if getattr(error, "name", None) == "acryl_datahub_cloud":
+    if error.name == "acryl_datahub_cloud":
         return "run `pip install 'acryl-datahub-cloud[datahub-evals]'`"
+    # The package is installed, but either predates `cli.evals` or was installed
+    # without the extra's dependencies. A plain `pip install` is a no-op when any
+    # version is already present, so the hint has to upgrade.
     logger.debug("acryl-datahub-cloud is installed but failed to load: %s", error)
-    return f"fix the acryl-datahub-cloud installation ({error})"
+    return (
+        "run `pip install -U 'acryl-datahub-cloud[datahub-evals]'` "
+        f"to upgrade acryl-datahub-cloud ({error})"
+    )
 
 
 # Keep in sync with the Python matrix in .github/workflows/metadata-ingestion.yml.

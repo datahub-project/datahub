@@ -35,20 +35,20 @@ def test_agent_shim_command_behavior():
         ),
         (
             ModuleNotFoundError("No module named 'graphql'", name="graphql"),
-            "fix the acryl-datahub-cloud installation",
+            "pip install -U 'acryl-datahub-cloud[datahub-evals]'",
         ),
         (
             ModuleNotFoundError(
                 "No module named 'acryl_datahub_cloud.cli'",
                 name="acryl_datahub_cloud.cli",
             ),
-            "fix the acryl-datahub-cloud installation",
+            "pip install -U 'acryl-datahub-cloud[datahub-evals]'",
         ),
         (
             ImportError(
                 "cannot import name 'evals' from 'acryl_datahub_cloud.cli.evals'"
             ),
-            "fix the acryl-datahub-cloud installation",
+            "pip install -U 'acryl-datahub-cloud[datahub-evals]'",
         ),
     ],
 )
