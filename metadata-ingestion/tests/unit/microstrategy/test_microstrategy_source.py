@@ -42,6 +42,7 @@ from datahub.ingestion.source.microstrategy.models import (
     DatasetObject,
     Datasource,
     DatasourceConnection,
+    DatasourceReference,
     MetricEnrichment,
     MicroStrategyObject,
     ModelTablesResponse,
@@ -6037,3 +6038,98 @@ def test_failed_connection_lookup_keeps_unenriched_context_and_is_cached(
         for w in source.report.warnings
         if w.title == "Failed to Fetch Datasource Connection"
     ]
+
+
+class _DatabasePerConnectionClient:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.requests: List[Tuple[Optional[str], str]] = []
+
+    def get_datasource_connection(
+        self, connection_id: str, project_id: Optional[str] = None
+    ) -> DatasourceConnection:
+        self.requests.append((project_id, connection_id))
+        if self.fail:
+            raise MicroStrategyAPIError("connection lookup failed")
+        return DatasourceConnection.model_validate(
+            {
+                "id": connection_id,
+                "name": connection_id,
+                "database": {"type": "snow_flake"},
+                "connectionString": f"DATABASE={connection_id.upper()}_DB",
+            }
+        )
+
+
+def _snowflake_on_connection(datasource_id: str, connection_id: str) -> Datasource:
+    return Datasource.model_validate(
+        {
+            "id": datasource_id,
+            "name": datasource_id,
+            "database": {"type": "snow_flake", "schema": "PUBLIC"},
+            "connection": {"id": connection_id, "name": connection_id},
+        }
+    )
+
+
+def test_datasources_on_connections_to_different_databases_are_several_warehouses() -> (
+    None
+):
+    source = _source({"extract_model_lineage": True})
+    source.client = _DatabasePerConnectionClient()  # type: ignore[assignment]
+    datasources = [
+        _snowflake_on_connection("DS-A", "sales"),
+        _snowflake_on_connection("DS-B", "orders"),
+    ]
+
+    contexts = source._project_warehouse_contexts("project-1", datasources)
+
+    assert contexts.single is None
+    assert contexts.has_several
+    assert {context.database for context in contexts.supported} == {
+        "SALES_DB",
+        "ORDERS_DB",
+    }
+    assert source._get_project_warehouse_context("project-1", datasources) is None
+
+
+def test_datasources_on_one_connection_are_one_warehouse() -> None:
+    source = _source({"extract_model_lineage": True})
+    source.client = _DatabasePerConnectionClient()  # type: ignore[assignment]
+    datasources = [
+        _snowflake_on_connection("DS-A", "sales"),
+        _snowflake_on_connection("DS-B", "sales"),
+    ]
+
+    context = source._get_project_warehouse_context("project-1", datasources)
+
+    assert context is not None
+    assert context.database == "SALES_DB"
+
+
+def test_failed_connection_lookup_is_retried_for_the_next_project() -> None:
+    source = _source({"extract_model_lineage": True})
+    client = _DatabasePerConnectionClient(fail=True)
+    source.client = client  # type: ignore[assignment]
+    datasource = _snowflake_on_connection("DS-A", "sales")
+
+    first = source._datasource_warehouse_context("project-1", datasource)
+    source._datasource_warehouse_context("project-1", datasource)
+    source._datasource_warehouse_context("project-2", datasource)
+
+    assert first is not None and first.connection_unavailable
+    assert client.requests == [("project-1", "sales"), ("project-2", "sales")]
+
+
+def test_embedded_warehouse_reference_resolves_through_the_project_datasource() -> None:
+    source = _source({"extract_model_lineage": True})
+    source.client = _DatabasePerConnectionClient()  # type: ignore[assignment]
+    source._project_datasources = [_snowflake_on_connection("DS-A", "sales")]
+    dataset = DatasetObject.model_validate({"id": "ds-1", "name": "Sales"})
+    # The dataset's definition names the datasource without its connection.
+    dataset.source_warehouse = DatasourceReference(id="DS-A", name="DS-A")
+
+    context = source._dataset_warehouse_context("project-1", dataset, None)
+
+    assert context is not None
+    assert context.database == "SALES_DB"
