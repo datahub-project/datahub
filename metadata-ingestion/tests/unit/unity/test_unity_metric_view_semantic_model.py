@@ -990,6 +990,62 @@ def test_view_urn_matcher_respects_platform_instance_and_env() -> None:
         )
 
 
+def test_unknown_qualifier_is_reported_on_semantic_model_path(
+    source: UnityCatalogSource,
+) -> None:
+    _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+dimensions:
+  - name: region
+    expr: typo.region
+  - name: country
+    expr: typo.country
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+    )
+
+    assert source.report.num_metric_view_unresolved_qualifiers == 1
+    assert (
+        _report_titles(source).count(
+            "Metric view expression references an unknown table"
+        )
+        == 1
+    )
+
+
+def test_unparseable_measure_expression_is_reported(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+measures:
+  - name: broken
+    expr: SUM(
+""",
+    )
+
+    upstreams = _aspects(workunits, MetricUpstreamsClass)[_metric("broken")]
+    assert isinstance(upstreams, MetricUpstreamsClass)
+    assert [e.destinationUrn for e in upstreams.datasetUpstreams or []] == [
+        _dataset("source")
+    ]
+    assert source.report.num_metric_views_expr_parse_failures == 1
+    (warning,) = [
+        w
+        for w in source.report.warnings
+        if w.title == "Metric view expression could not be parsed"
+    ]
+    assert any("ParseError" in context for context in warning.context)
+
+
 def test_semantic_model_setting_without_metric_views_warns() -> None:
     for instance in _source(
         emit_semantic_model_entities=True, include_metric_views=False

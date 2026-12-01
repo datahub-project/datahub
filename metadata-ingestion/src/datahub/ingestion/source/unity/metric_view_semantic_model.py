@@ -123,6 +123,21 @@ class _LogicalTable:
     lineages: List[FineGrainedLineageClass] = field(default_factory=list)
 
 
+@dataclass
+class _ExpressionIssues:
+    """Expression problems found while mapping one view, reported once per view."""
+
+    unresolved_qualifiers: Set[str] = field(default_factory=set)
+    # (field or measure name, parse error)
+    parse_failures: List[Tuple[str, Exception]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _ReferencedTables:
+    keys: Set[str]
+    parse_error: Optional[Exception] = None
+
+
 @dataclass(frozen=True)
 class _JoinPairs:
     # (parent column, child column) per equality; None when the join cannot be
@@ -283,9 +298,9 @@ class UnityMetricViewSemanticModelMapper:
 
         column_types = {c.name.lower(): c.type_text for c in table.columns}
         dimensions = spec.dimensions
-        measures = spec.measures
 
         multi_alias_dimensions: List[str] = []
+        expression_issues = _ExpressionIssues()
         for entry in dimensions:
             self._add_dimension(
                 entry,
@@ -295,6 +310,7 @@ class UnityMetricViewSemanticModelMapper:
                 column_types=column_types,
                 view_name=view_name,
                 multi_alias_dimensions=multi_alias_dimensions,
+                expression_issues=expression_issues,
             )
         if multi_alias_dimensions:
             self.report.num_metric_view_dimensions_on_source_multi_alias += len(
@@ -332,7 +348,6 @@ class UnityMetricViewSemanticModelMapper:
         ]
 
         metrics = self._metrics(
-            measures,
             spec=spec,
             table=table,
             logical_tables=logical_tables,
@@ -342,7 +357,9 @@ class UnityMetricViewSemanticModelMapper:
             context=context,
             browse_path=model_browse_path,
             view_name=view_name,
+            expression_issues=expression_issues,
         )
+        self._report_expression_issues(view_name, expression_issues)
 
         model = SemanticModel(
             platform=PLATFORM,
@@ -542,14 +559,22 @@ class UnityMetricViewSemanticModelMapper:
         column_types: Dict[str, str],
         view_name: str,
         multi_alias_dimensions: List[str],
+        expression_issues: _ExpressionIssues,
     ) -> None:
         name: str = entry["name"]
         expr = entry.get("expr")
         expr_str = expr if isinstance(expr, str) else None
 
-        referenced = (
-            self._referenced_tables(expr_str, logical_tables) if expr_str else set()
-        )
+        referenced: Set[str] = set()
+        if expr_str:
+            tables = self._referenced_tables(expr_str, logical_tables)
+            referenced = tables.keys
+            # With column lineage on, the lineage parse below reports it.
+            if (
+                tables.parse_error is not None
+                and not self.config.include_column_lineage
+            ):
+                expression_issues.parse_failures.append((name, tables.parse_error))
         if len(referenced) == 1:
             key = next(iter(referenced))
         else:
@@ -580,9 +605,10 @@ class UnityMetricViewSemanticModelMapper:
             target.field_exprs[name] = expr_str
 
         if self.config.include_column_lineage and expr_str:
-            upstream_columns, _ = self._parse_expression_columns(
+            upstream_columns, unresolved = self._parse_expression_columns(
                 expr_str, alias_map, f"{view_name}:{name}"
             )
+            expression_issues.unresolved_qualifiers.update(unresolved)
             self._add_lineage(
                 target,
                 field_path=name,
@@ -612,24 +638,55 @@ class UnityMetricViewSemanticModelMapper:
             )
         )
 
+    def _report_expression_issues(
+        self, view_name: str, issues: _ExpressionIssues
+    ) -> None:
+        if issues.unresolved_qualifiers:
+            self.report.num_metric_view_unresolved_qualifiers += len(
+                issues.unresolved_qualifiers
+            )
+            self.report.warning(
+                title="Metric view expression references an unknown table",
+                message="An expression qualifies a column with a name that is not "
+                "`source` or one of the metric view's joins, so that column has no "
+                "column-level lineage.",
+                context=f"{view_name}: qualifiers="
+                f"{sorted(issues.unresolved_qualifiers)!r}",
+            )
+        for name, error in issues.parse_failures:
+            self.report.num_metric_views_expr_parse_failures += 1
+            self.report.warning(
+                title="Metric view expression could not be parsed",
+                message="The expression is not valid SQL, so the tables it reads "
+                "are unknown. It is treated as reading `source`.",
+                context=f"{view_name}:{name}",
+                exc=error,
+            )
+
     def _referenced_tables(
         self, expr: str, logical_tables: Dict[str, _LogicalTable]
-    ) -> Set[str]:
+    ) -> _ReferencedTables:
         """Keys of the logical tables an expression reads columns from.
 
         Unqualified columns read `source`. MEASURE(name) references are other
         measures, not columns. Qualifiers that are not table names (e.g. a struct
         field access) are ignored.
         """
-        qualifiers = _column_qualifiers(MEASURE_REF_RE.sub("0", expr))
-        if qualifiers is None:
-            return set()
+        try:
+            tree = sqlglot.parse_one(
+                MEASURE_REF_RE.sub("0", expr), dialect="databricks"
+            )
+        except _SQLGLOT_PARSE_ERRORS as e:
+            return _ReferencedTables(keys=set(), parse_error=e)
+        if tree is None:
+            return _ReferencedTables(keys=set())
         keys: Set[str] = set()
-        for qualifier in qualifiers:
+        for column in tree.find_all(sqlglot_exp.Column):
+            qualifier = (column.table or "").lower()
             key = _SOURCE_KEY if qualifier in (_SOURCE_KEY, SOURCE_ALIAS) else qualifier
             if key in logical_tables:
                 keys.add(key)
-        return keys
+        return _ReferencedTables(keys=keys)
 
     def _relationships(
         self,
@@ -838,7 +895,6 @@ class UnityMetricViewSemanticModelMapper:
 
     def _metrics(
         self,
-        measures: List[Dict[str, Any]],
         *,
         spec: MetricViewSpec,
         table: Table,
@@ -849,6 +905,7 @@ class UnityMetricViewSemanticModelMapper:
         context: MetricViewEntityContext,
         browse_path: List[BrowsePathEntryClass],
         view_name: str,
+        expression_issues: _ExpressionIssues,
     ) -> List[Metric]:
         filter_str = (
             spec.filter.strip() if spec.filter and spec.filter.strip() else None
@@ -857,7 +914,7 @@ class UnityMetricViewSemanticModelMapper:
 
         metrics: Dict[str, Metric] = {}
         references: Dict[str, List[str]] = {}
-        for entry in measures:
+        for entry in spec.measures:
             name: str = entry["name"]
             key = name.lower()
             if key in metrics:
@@ -869,7 +926,10 @@ class UnityMetricViewSemanticModelMapper:
 
             upstream_keys: Set[str] = set()
             if expr_str:
-                upstream_keys = self._referenced_tables(expr_str, logical_tables)
+                tables = self._referenced_tables(expr_str, logical_tables)
+                upstream_keys = tables.keys
+                if tables.parse_error is not None:
+                    expression_issues.parse_failures.append((name, tables.parse_error))
                 # A measure such as COUNT(1) reads no column but still aggregates
                 # the rows of `source`; one built only from other measures reads
                 # through them via derivedFrom instead.
@@ -926,18 +986,6 @@ class UnityMetricViewSemanticModelMapper:
                 context=f"{view_name}: refs={sorted(unresolved)!r}",
             )
         return list(metrics.values())
-
-
-def _column_qualifiers(expr: str) -> Optional[Set[str]]:
-    try:
-        tree = sqlglot.parse_one(expr, dialect="databricks")
-    except _SQLGLOT_PARSE_ERRORS:
-        return None
-    if tree is None:
-        return None
-    return {
-        (column.table or "").lower() for column in tree.find_all(sqlglot_exp.Column)
-    }
 
 
 def _description(comment: Optional[str]) -> Optional[str]:
