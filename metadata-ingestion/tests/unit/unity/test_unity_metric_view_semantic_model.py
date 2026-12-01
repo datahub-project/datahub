@@ -24,6 +24,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
+    SchemaMetadataClass,
     SemanticModelInfoClass,
     SemanticModelPropertiesClass,
     SubTypesClass,
@@ -583,6 +584,33 @@ joins:
     assert _aspects(workunits, SemanticModelInfoClass)
     assert source.report.num_metric_view_joins_skipped == 3
     assert "Metric view YAML entries skipped" in _report_titles(source)
+
+
+def test_fields_key_and_skipped_entries_are_reported(
+    source: UnityCatalogSource,
+) -> None:
+    yaml_body = """
+version: 1.1
+source: c.s.orders
+fields:
+  - name: region
+    expr: region
+dimensions:
+  - name: order_date
+    expr: order_date
+  - name: Region
+    expr: other_region
+measures:
+  - expr: COUNT(1)
+"""
+    workunits = _emit(source, yaml_body)
+
+    schema = _aspects(workunits, SchemaMetadataClass)[_dataset("source")]
+    assert isinstance(schema, SchemaMetadataClass)
+    assert sorted(f.fieldPath for f in schema.fields) == ["order_date", "region"]
+    assert source.report.num_metric_view_entries_without_name == 1
+    assert source.report.num_metric_view_duplicate_field_names == 1
+    assert _report_titles(source).count("Metric view entries skipped") == 1
 
 
 def test_semantic_model_setting_without_metric_views_warns() -> None:

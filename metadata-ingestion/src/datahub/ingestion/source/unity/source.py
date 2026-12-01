@@ -117,6 +117,10 @@ from datahub.ingestion.source.unity.metric_view_semantic_model import (
     MetricViewEntityContext,
     UnityMetricViewSemanticModelMapper,
 )
+from datahub.ingestion.source.unity.metric_view_spec import (
+    MetricViewSpec,
+    parse_metric_view_spec,
+)
 from datahub.ingestion.source.unity.platform_resource_repository import (
     UnityCatalogPlatformResourceRepository,
 )
@@ -285,24 +289,6 @@ def _safe_load_metric_view_yaml(stream: str) -> Any:
         return loader.get_single_data()
     finally:
         loader.dispose()
-
-
-def _collect_join_name_source_pairs(
-    joins: object,
-) -> List[Tuple[str, str]]:
-    """Return (alias_name, source_str) pairs for every level of a nested joins hierarchy."""
-    pairs: List[Tuple[str, str]] = []
-    if not isinstance(joins, list):
-        return pairs
-    for join in joins:
-        if not isinstance(join, dict):
-            continue
-        name = join.get("name")
-        src = join.get("source")
-        if isinstance(name, str) and isinstance(src, str):
-            pairs.append((name, src))
-        pairs.extend(_collect_join_name_source_pairs(join.get("joins")))
-    return pairs
 
 
 def _parse_metric_view_source(
@@ -1004,7 +990,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.metric_views.dropped(table.id)
                 continue
 
-            metric_view_spec: Optional[Dict[str, Any]] = None
+            metric_view_spec: Optional[MetricViewSpec] = None
             if table.is_metric_view and self.config.include_metric_views:
                 metric_view_spec = self._load_metric_view_spec(table)
                 if (
@@ -1065,7 +1051,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         table: Table,
         schema: Schema,
         *,
-        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec: Optional[MetricViewSpec] = None,
         metric_view_spec_loaded: bool = False,
     ) -> Iterable[MetadataWorkUnit]:
         dataset_urn = self.gen_dataset_urn(table.ref)
@@ -2199,7 +2185,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _create_table_property_aspect(
         self,
         table: Table,
-        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec: Optional[MetricViewSpec] = None,
     ) -> DatasetPropertiesClass:
         custom_properties: dict = {}
         if table.storage_location is not None:
@@ -2265,7 +2251,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             and self.config.include_metric_views
             and metric_view_spec is not None
         ):
-            yaml_comment = metric_view_spec.get("comment")
+            yaml_comment = metric_view_spec.comment
             if isinstance(yaml_comment, str) and yaml_comment.strip():
                 description = yaml_comment
 
@@ -2324,7 +2310,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         return SubTypesClass(typeNames=[type_name])
 
     def _create_view_property_aspect(
-        self, table: Table, metric_view_spec: Optional[Dict[str, Any]] = None
+        self, table: Table, metric_view_spec: Optional[MetricViewSpec] = None
     ) -> ViewProperties:
         assert table.view_definition
         # Unity gives these a view definition too, but they store data.
@@ -2335,7 +2321,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         if table.is_metric_view and self.config.include_metric_views:
             view_language = "YAML"
             if metric_view_spec is not None:
-                mat = metric_view_spec.get("materialization")
+                mat = metric_view_spec.raw.get("materialization")
                 # v0.1 used the string "materialized"; v1.1 uses an object.
                 materialized = isinstance(mat, dict) or (
                     isinstance(mat, str) and mat.lower() == "materialized"
@@ -2458,7 +2444,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
 
     def _process_metric_view_as_semantic_model(
-        self, table: Table, schema: Schema, spec: Dict[str, Any]
+        self, table: Table, schema: Schema, spec: MetricViewSpec
     ) -> Iterable[MetadataWorkUnit]:
         assert self._metric_view_semantic_model_mapper is not None
         tags, table_tags = self._create_table_tags_aspect(table)
@@ -2497,7 +2483,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         entries.extend(BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns)
         return entries
 
-    def _load_metric_view_spec(self, table: Table) -> Optional[Dict[str, Any]]:
+    def _load_metric_view_spec(self, table: Table) -> Optional[MetricViewSpec]:
         if not table.view_definition:
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
@@ -2532,46 +2518,58 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 log=False,
             )
             return None
-        return spec
+        parsed = parse_metric_view_spec(spec)
+        self._report_skipped_metric_view_entries(table, parsed)
+        return parsed
+
+    def _report_skipped_metric_view_entries(
+        self, table: Table, spec: MetricViewSpec
+    ) -> None:
+        if not spec.unnamed_entries and not spec.duplicate_field_names:
+            return
+        self.report.num_metric_view_entries_without_name += spec.unnamed_entries
+        self.report.num_metric_view_duplicate_field_names += len(
+            spec.duplicate_field_names
+        )
+        issues: List[str] = []
+        if spec.unnamed_entries:
+            issues.append(f"{spec.unnamed_entries} entries without a name")
+        if spec.duplicate_field_names:
+            issues.append(f"repeated field names {spec.duplicate_field_names!r}")
+        self.report.warning(
+            title="Metric view entries skipped",
+            message="Some field or measure entries in the metric view's YAML have no "
+            "name, or repeat the name of an earlier field, so they were left out. "
+            "Where a name repeats, the first definition is kept.",
+            context=f"{table.ref.qualified_table_name}: {'; '.join(issues)}",
+        )
 
     def _extract_metric_view_lineage(
         self,
         table: Table,
-        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec: Optional[MetricViewSpec] = None,
     ) -> Optional[UpstreamLineageClass]:
         if metric_view_spec is None:
             metric_view_spec = self._load_metric_view_spec(table)
         if metric_view_spec is None:
             return None
 
-        shape_issues: List[str] = []
         source_names: List[str] = []
-        top_source = metric_view_spec.get("source")
-        if isinstance(top_source, str):
-            source_names.append(top_source)
-        elif top_source is not None:
-            shape_issues.append(
-                f"`source` is {type(top_source).__name__}, expected str"
-            )
+        if metric_view_spec.source is not None:
+            source_names.append(metric_view_spec.source)
+        source_names.extend(
+            join.raw_source
+            for join in metric_view_spec.joins
+            if join.raw_source is not None
+        )
 
-        joins = metric_view_spec.get("joins")
-        if isinstance(joins, list):
-            invalid_join_entries = [j for j in joins if not isinstance(j, dict)]
-            if invalid_join_entries:
-                shape_issues.append(
-                    f"`joins` has {len(invalid_join_entries)} non-mapping entry/entries"
-                )
-            for _name, src in _collect_join_name_source_pairs(joins):
-                source_names.append(src)
-        elif joins is not None:
-            shape_issues.append(f"`joins` is {type(joins).__name__}, expected list")
-
-        if shape_issues:
+        if metric_view_spec.shape_issues:
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
                 message="Metric view YAML has unexpected shape. "
                 "Affected entries are skipped; remaining YAML continues to be processed.",
-                context=f"{table.ref.qualified_table_name}: {'; '.join(shape_issues)}",
+                context=f"{table.ref.qualified_table_name}: "
+                f"{'; '.join(metric_view_spec.shape_issues)}",
                 log=False,
             )
 
@@ -2633,35 +2631,33 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _extract_metric_view_column_lineage(
-        self, table: Table, spec: Dict[str, Any]
+        self, table: Table, spec: MetricViewSpec
     ) -> List[FineGrainedLineage]:
         default_catalog = table.ref.catalog
         default_metastore = table.ref.metastore
         alias_map: Dict[str, TableReference] = {}
-        source_raw = spec.get("source")
-        if isinstance(source_raw, str):
+        if spec.source is not None:
             source_ref = _parse_metric_view_source(
-                source_raw,
+                spec.source,
                 default_catalog=default_catalog,
                 default_metastore=default_metastore,
             )
             if source_ref is not None:
                 alias_map[""] = source_ref
 
-        joins_skipped = 0
-        joins = spec.get("joins")
-        if isinstance(joins, list):
-            joins_skipped += sum(1 for j in joins if not isinstance(j, dict))
-            for join_name, join_source in _collect_join_name_source_pairs(joins):
-                ref = _parse_metric_view_source(
-                    join_source,
-                    default_catalog=default_catalog,
-                    default_metastore=default_metastore,
-                )
-                if ref is None:
-                    joins_skipped += 1
-                    continue
-                alias_map[join_name.lower()] = ref
+        joins_skipped = spec.skipped_joins
+        for join in spec.joins:
+            if join.raw_source is None:
+                continue
+            ref = _parse_metric_view_source(
+                join.raw_source,
+                default_catalog=default_catalog,
+                default_metastore=default_metastore,
+            )
+            if ref is None:
+                joins_skipped += 1
+                continue
+            alias_map[join.key] = ref
 
         if joins_skipped:
             self.report.num_metric_view_joins_skipped += joins_skipped
@@ -2676,18 +2672,12 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         downstream_urn = self.gen_dataset_urn(table.ref)
         fine: List[FineGrainedLineage] = []
         unresolved_qualifiers: Set[str] = set()
-        skipped_entries = 0
-        for key in ("dimensions", "measures"):
-            entries = spec.get(key)
-            if not isinstance(entries, list):
-                continue
+        skipped_entries = spec.unnamed_entries
+        for entries in (spec.dimensions, spec.measures):
             for entry in entries:
-                if not isinstance(entry, dict):
-                    skipped_entries += 1
-                    continue
-                col_name = entry.get("name")
+                col_name: str = entry["name"]
                 expr = entry.get("expr")
-                if not isinstance(col_name, str) or not isinstance(expr, str):
+                if not isinstance(expr, str):
                     skipped_entries += 1
                     continue
                 upstream_cols, unresolved = self._parse_metric_view_expr(
@@ -2739,30 +2729,22 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
     def _extract_intra_mv_measure_lineage(
         self,
-        spec: Dict[str, Any],
+        spec: MetricViewSpec,
         downstream_urn: str,
         table: Table,
     ) -> List[FineGrainedLineage]:
         """Emit intra-dataset lineage for MEASURE(name) composable measure references."""
-        measures = spec.get("measures")
-        if not isinstance(measures, list):
-            return []
         # Maps lowercase name → original-case name so emitted URNs match the field path.
-        known_measures: Dict[str, str] = {}
-        for entry in measures:
-            if isinstance(entry, dict):
-                n = entry.get("name")
-                if isinstance(n, str) and n:
-                    known_measures[n.lower()] = n
+        known_measures: Dict[str, str] = {
+            entry["name"].lower(): entry["name"] for entry in spec.measures
+        }
 
         fine: List[FineGrainedLineage] = []
         unresolved_refs: Set[str] = set()
-        for entry in measures:
-            if not isinstance(entry, dict):
-                continue
-            col_name = entry.get("name")
+        for entry in spec.measures:
+            col_name: str = entry["name"]
             expr = entry.get("expr")
-            if not isinstance(col_name, str) or not isinstance(expr, str):
+            if not isinstance(expr, str):
                 continue
             downstream_field = make_schema_field_urn(downstream_urn, col_name)
             for match in _MEASURE_REF_RE.finditer(expr):
@@ -2920,7 +2902,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _create_schema_metadata_aspect(
         self,
         table: Table,
-        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec: Optional[MetricViewSpec] = None,
     ) -> Tuple[SchemaMetadataClass, Iterable[MetadataWorkUnit]]:
         # Collect primary-key column names and FK constraints from the API when
         # enabled. `tables.get()` is required because `tables.list()` does not
@@ -3057,7 +3039,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _build_metric_view_column_overrides(
-        self, table: Table, metric_view_spec: Optional[Dict[str, Any]]
+        self, table: Table, metric_view_spec: Optional[MetricViewSpec]
     ) -> Tuple[Dict[str, List[TagUrn]], Dict[str, str]]:
         """Return (tag_map, desc_map) keyed by lowercase field name."""
         if not (
@@ -3068,20 +3050,16 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             return {}, {}
         tag_map: Dict[str, List[TagUrn]] = {}
         desc_map: Dict[str, str] = {}
-        for key, base_tag in (("dimensions", "Dimension"), ("measures", "Measure")):
-            entries = metric_view_spec.get(key)
-            if not isinstance(entries, list):
-                continue
+        for entries, base_tag in (
+            (metric_view_spec.dimensions, "Dimension"),
+            (metric_view_spec.measures, "Measure"),
+        ):
+            is_measure = entries is metric_view_spec.measures
             for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                name = entry.get("name")
-                if not isinstance(name, str) or not name:
-                    continue
-                key_lower = name.lower()
+                key_lower = entry["name"].lower()
                 tags: List[TagUrn] = [TagUrn(base_tag)]
                 window = entry.get("window")
-                if key == "measures" and isinstance(window, list) and window:
+                if is_measure and isinstance(window, list) and window:
                     tags.append(TagUrn("Window Measure"))
                 tag_map[key_lower] = tags
 
@@ -3092,25 +3070,24 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         return tag_map, desc_map
 
     def _build_metric_view_spec_custom_props(
-        self, spec: Dict[str, Any]
+        self, spec: MetricViewSpec
     ) -> Dict[str, str]:
         """Return dataset-level custom properties derived from the metric view YAML spec."""
         props: Dict[str, str] = {}
-        filter_expr = spec.get("filter")
-        if isinstance(filter_expr, str) and filter_expr.strip():
-            props["metric_view.filter"] = filter_expr
+        if spec.filter is not None and spec.filter.strip():
+            props["metric_view.filter"] = spec.filter
 
-        version = spec.get("version")
+        version = spec.raw.get("version")
         if version is not None:
             props["metric_view.spec_version"] = str(version)
 
-        joins = spec.get("joins")
+        joins = spec.raw.get("joins")
         if isinstance(joins, list) and joins:
             props["metric_view.joins"] = json.dumps(
                 joins, separators=(",", ":"), default=str
             )
 
-        mat = spec.get("materialization")
+        mat = spec.raw.get("materialization")
         if isinstance(mat, dict):
             if isinstance(mat.get("schedule"), str):
                 props["metric_view.materialization.schedule"] = mat["schedule"]
@@ -3126,26 +3103,18 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         return props
 
     def _build_metric_view_field_custom_props(
-        self, spec: Dict[str, Any]
+        self, spec: MetricViewSpec
     ) -> Dict[str, str]:
         """Flatten per-field agent metadata (display_name, synonyms, format, window) into custom properties keyed by metric_view.field.<name>.*."""
         props: Dict[str, str] = {}
-        for section in ("dimensions", "measures"):
-            entries = spec.get(section)
-            if not isinstance(entries, list):
-                continue
+        for entries in (spec.dimensions, spec.measures):
             for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                name = entry.get("name")
-                if not isinstance(name, str) or not name:
-                    continue
                 # Lowercase keeps prop keys consistent with tag/description keys (case-insensitive lookup).
-                prefix = f"metric_view.field.{name.lower()}"
+                prefix = f"metric_view.field.{entry['name'].lower()}"
                 self._add_display_name_prop(entry, prefix, props)
                 self._add_synonyms_props(entry, prefix, props)
                 self._add_format_props(entry, prefix, props)
-                if section == "measures":
+                if entries is spec.measures:
                     self._add_window_props(entry, prefix, props)
         return props
 

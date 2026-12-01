@@ -15,6 +15,12 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
+from datahub.ingestion.source.unity.metric_view_spec import (
+    SOURCE_ALIAS,
+    SOURCE_KEY as _SOURCE_KEY,
+    MetricViewJoin,
+    MetricViewSpec,
+)
 from datahub.ingestion.source.unity.proxy_types import Table, TableReference
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.metadata.schema_classes import (
@@ -46,12 +52,6 @@ from datahub.sdk.semantic_model import (
 logger = logging.getLogger(__name__)
 
 PLATFORM = "databricks"
-
-# Databricks names the metric view's top-level `source` table `source` in join
-# predicates, and unqualified columns in dimension/measure expressions resolve
-# against it too.
-SOURCE_ALIAS = "source"
-_SOURCE_KEY = ""
 
 MEASURE_REF_RE = re.compile(
     r"\bMEASURE\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", re.IGNORECASE
@@ -93,7 +93,7 @@ class _LogicalTable:
     parent_key: Optional[str]
     raw_source: Optional[str]
     ref: Optional[TableReference]
-    join: Optional[Dict[str, Any]] = None
+    join: Optional[MetricViewJoin] = None
     # Upstreams from Unity Catalog table lineage, used when `ref` cannot be read
     # from the YAML (a subquery or a 1-part name).
     lineage_fallback: List[TableReference] = field(default_factory=list)
@@ -205,7 +205,7 @@ class UnityMetricViewSemanticModelMapper:
     def gen_workunits(
         self,
         table: Table,
-        spec: Dict[str, Any],
+        spec: MetricViewSpec,
         context: MetricViewEntityContext,
         table_lineage_upstreams: Optional[List[TableReference]] = None,
     ) -> Iterable[MetadataWorkUnit]:
@@ -216,15 +216,14 @@ class UnityMetricViewSemanticModelMapper:
         )
         view_name = view_ref.qualified_table_name
 
-        shape_issues: List[str] = []
-        logical_tables = self._logical_tables(table, spec, shape_issues)
-        if shape_issues:
-            self.report.num_metric_view_joins_skipped += len(shape_issues)
+        logical_tables = self._logical_tables(table, spec)
+        if spec.shape_issues:
+            self.report.num_metric_view_joins_skipped += len(spec.shape_issues)
             self.report.warning(
                 title="Metric view YAML entries skipped",
                 message="Parts of the metric view's YAML could not be mapped, so "
                 "they are missing from the semantic model.",
-                context=f"{view_name}: {'; '.join(shape_issues)}",
+                context=f"{view_name}: {'; '.join(spec.shape_issues)}",
             )
         self._attach_lineage_fallback(
             logical_tables, table_lineage_upstreams, view_name
@@ -241,8 +240,8 @@ class UnityMetricViewSemanticModelMapper:
         }
 
         column_types = {c.name.lower(): c.type_text for c in table.columns}
-        dimensions = _named_entries(spec, "dimensions")
-        measures = _named_entries(spec, "measures")
+        dimensions = spec.dimensions
+        measures = spec.measures
 
         multi_alias_dimensions: List[str] = []
         for entry in dimensions:
@@ -305,7 +304,7 @@ class UnityMetricViewSemanticModelMapper:
             id=view_ref.table,
             platform_instance=self.platform_instance,
             name=view_ref.table,
-            description=_description(spec) or table.comment,
+            description=_description(spec.comment) or table.comment,
             created=table.created_at,
             last_modified=table.updated_at,
             native_definition=table.view_definition,
@@ -363,63 +362,31 @@ class UnityMetricViewSemanticModelMapper:
         return f"{view_ref}.{alias}"
 
     def _logical_tables(
-        self, table: Table, spec: Dict[str, Any], shape_issues: List[str]
+        self, table: Table, spec: MetricViewSpec
     ) -> Dict[str, _LogicalTable]:
-        raw_source = spec.get("source")
-        source_str = raw_source if isinstance(raw_source, str) else None
-        if raw_source is not None and source_str is None:
-            shape_issues.append(
-                f"`source` is {type(raw_source).__name__}, expected str"
-            )
         tables: Dict[str, _LogicalTable] = {
             _SOURCE_KEY: _LogicalTable(
                 alias=SOURCE_ALIAS,
                 key=_SOURCE_KEY,
                 parent_key=None,
-                raw_source=source_str,
-                ref=self._resolve_source(source_str, table) if source_str else None,
+                raw_source=spec.source,
+                ref=self._resolve_source(spec.source, table) if spec.source else None,
             )
         }
-        self._add_joins(table, spec.get("joins"), _SOURCE_KEY, tables, shape_issues)
-        return tables
-
-    def _add_joins(
-        self,
-        table: Table,
-        joins: object,
-        parent_key: str,
-        tables: Dict[str, _LogicalTable],
-        shape_issues: List[str],
-    ) -> None:
-        if joins is None:
-            return
-        if not isinstance(joins, list):
-            shape_issues.append(f"`joins` is {type(joins).__name__}, expected list")
-            return
-        for join in joins:
-            if not isinstance(join, dict):
-                shape_issues.append("join entry is not a mapping")
-                continue
-            name = join.get("name")
-            raw = join.get("source")
-            if not isinstance(name, str) or not name:
-                shape_issues.append("join has no name")
-                continue
-            key = name.lower()
-            if key in tables or key == SOURCE_ALIAS:
-                # A repeated name would merge two tables onto one logical dataset.
-                shape_issues.append(f"join name {name!r} is used twice")
-                continue
-            raw_source = raw if isinstance(raw, str) else None
-            tables[key] = _LogicalTable(
-                alias=name,
-                key=key,
-                parent_key=parent_key,
-                raw_source=raw_source,
-                ref=self._resolve_source(raw_source, table) if raw_source else None,
+        for join in spec.joins:
+            tables[join.key] = _LogicalTable(
+                alias=join.name,
+                key=join.key,
+                parent_key=join.parent_key,
+                raw_source=join.raw_source,
+                ref=(
+                    self._resolve_source(join.raw_source, table)
+                    if join.raw_source
+                    else None
+                ),
                 join=join,
             )
-            self._add_joins(table, join.get("joins"), key, tables, shape_issues)
+        return tables
 
     def _attach_lineage_fallback(
         self,
@@ -601,14 +568,11 @@ class UnityMetricViewSemanticModelMapper:
         parent: _LogicalTable, child: _LogicalTable
     ) -> Optional[List[Tuple[str, str]]]:
         assert child.join is not None
-        using = child.join.get("using")
-        if isinstance(using, list) and using:
-            if all(isinstance(column, str) and column for column in using):
-                return [(column, column) for column in using]
-            return None
+        if child.join.using:
+            return [(column, column) for column in child.join.using]
 
-        on = child.join.get("on")
-        if not isinstance(on, str) or not on.strip():
+        on = child.join.on
+        if on is None or not on.strip():
             return None
         try:
             tree = sqlglot.parse_one(on, dialect="databricks")
@@ -728,7 +692,7 @@ class UnityMetricViewSemanticModelMapper:
         self,
         measures: List[Dict[str, Any]],
         *,
-        spec: Dict[str, Any],
+        spec: MetricViewSpec,
         table: Table,
         logical_tables: Dict[str, _LogicalTable],
         dataset_urns: Dict[str, str],
@@ -738,11 +702,8 @@ class UnityMetricViewSemanticModelMapper:
         browse_path: List[BrowsePathEntryClass],
         view_name: str,
     ) -> List[Metric]:
-        view_filter = spec.get("filter")
         filter_str = (
-            view_filter.strip()
-            if isinstance(view_filter, str) and view_filter.strip()
-            else None
+            spec.filter.strip() if spec.filter and spec.filter.strip() else None
         )
         metric_path = f"{model_path}.{table.ref.table}"
 
@@ -822,19 +783,6 @@ class UnityMetricViewSemanticModelMapper:
         return list(metrics.values())
 
 
-def _named_entries(spec: Dict[str, Any], section: str) -> List[Dict[str, Any]]:
-    entries = spec.get(section)
-    if not isinstance(entries, list):
-        return []
-    return [
-        entry
-        for entry in entries
-        if isinstance(entry, dict)
-        and isinstance(entry.get("name"), str)
-        and entry["name"]
-    ]
-
-
 def _column_qualifiers(expr: str) -> Optional[Set[str]]:
     try:
         tree = sqlglot.parse_one(expr, dialect="databricks")
@@ -847,9 +795,8 @@ def _column_qualifiers(expr: str) -> Optional[Set[str]]:
     }
 
 
-def _description(spec: Dict[str, Any]) -> Optional[str]:
-    comment = spec.get("comment")
-    return comment if isinstance(comment, str) and comment.strip() else None
+def _description(comment: Optional[str]) -> Optional[str]:
+    return comment if comment is not None and comment.strip() else None
 
 
 def _entry_description(entry: Dict[str, Any]) -> Optional[str]:
