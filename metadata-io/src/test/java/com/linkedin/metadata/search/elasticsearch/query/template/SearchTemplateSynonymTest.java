@@ -68,7 +68,8 @@ public class SearchTemplateSynonymTest {
   /**
    * Matched fields take synonyms as the analyzers' synonym graph applies them: at each word the
    * longest input that starts there wins and covers its words, which get no synonyms of their own.
-   * The input of an explicit rule covers its words too and adds the rule's outputs.
+   * The input of an explicit rule covers its words too and adds the rule's outputs, but not one
+   * word of a multi-word term on the rule.
    */
   @Test
   public void matchExpansionsTakeTheLongestInputAtEachWord() {
@@ -89,10 +90,8 @@ public class SearchTemplateSynonymTest {
             List.of(
                 "cac, customer acquisition cost => cac, customer, acquisition, cost",
                 "customer, client"));
-    assertEquals(
-        explicit.expand("customer acquisition cost"),
-        List.of("cac", "customer", "acquisition", "cost"));
-    assertEquals(explicit.expand("cac"), List.of("customer", "acquisition", "cost"));
+    assertEquals(explicit.expand("customer acquisition cost"), List.of("cac"));
+    assertEquals(explicit.expand("cac"), List.of());
     assertEquals(explicit.expand("customer churn"), List.of("client"));
   }
 

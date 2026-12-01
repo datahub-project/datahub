@@ -8,6 +8,7 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,7 +26,8 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 /**
  * Synonyms from the files the analyzers already load. Template lists take no explicit {@code a =>
  * x, y} rules: as whole-term synonyms they scored {@code cac} as an exact name match for {@code
- * customer}. The matched-field scan takes their outputs, as the analyzers emit them.
+ * customer}. The matched-field scan takes their outputs, as the analyzers emit them, but not one
+ * word of a multi-word term on the same rule.
  */
 @Slf4j
 public final class SearchTemplateSynonyms {
@@ -48,10 +50,10 @@ public final class SearchTemplateSynonyms {
   /**
    * The synonym map the analyzers build from the files. {@code members} holds, for every input, the
    * other members of each equivalence line that lists it and the outputs of each explicit rule it
-   * starts. It is keyed by the input's words, so {@code multi-factor authentication} is found as
-   * {@code multi factor authentication}. {@code longest} is the most words in one input. Its terms
-   * are folded as the scan folds the query, since the analyzers parse each rule through ASCII
-   * folding and lower case.
+   * starts, except an output that is one word of a multi-word term on that rule. It is keyed by the
+   * input's words, so {@code multi-factor authentication} is found as {@code multi factor
+   * authentication}. {@code longest} is the most words in one input. Its terms are folded as the
+   * scan folds the query, since the analyzers parse each rule through ASCII folding and lower case.
    */
   @VisibleForTesting
   record SynonymGraph(@Nonnull Map<String, List<String>> members, int longest) {
@@ -67,9 +69,27 @@ public final class SearchTemplateSynonyms {
         if (arrow < 0 || trimmed.startsWith("#")) {
           continue;
         }
+        List<String> inputs = terms(trimmed.substring(0, arrow));
         List<String> outputs = terms(trimmed.substring(arrow + 2));
-        for (String input : terms(trimmed.substring(0, arrow))) {
-          add(members, input, outputs.stream().filter(output -> !output.equals(input)).toList());
+        // For bigquery, big query => bigquery, big, query the analyzers recall a document that
+        // holds only big, but one word of a multi-word term is not its synonym, so the scan gives
+        // bigquery neither big nor query
+        Set<String> phraseWords = new HashSet<>();
+        for (List<String> side : List.of(inputs, outputs)) {
+          for (String term : side) {
+            List<String> words = words(term);
+            if (words.size() > 1) {
+              phraseWords.addAll(words);
+            }
+          }
+        }
+        for (String input : inputs) {
+          add(
+              members,
+              input,
+              outputs.stream()
+                  .filter(output -> !output.equals(input) && !phraseWords.contains(wordKey(output)))
+                  .toList());
         }
       }
       int longest = 0;

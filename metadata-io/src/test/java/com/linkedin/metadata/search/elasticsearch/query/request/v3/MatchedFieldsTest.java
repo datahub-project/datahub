@@ -156,15 +156,35 @@ public class MatchedFieldsTest {
             .isEmpty());
   }
 
-  /** A one-word output of an explicit synonym rule is a synonym too, as the analyzers emit it. */
+  /**
+   * A one-word output of an explicit synonym rule is a synonym too, as the analyzers emit it, but
+   * one word of a multi-word term on the rule is not a synonym of its inputs.
+   */
   @Test
   public void testExplicitRuleOutputsMatchAsSynonyms() {
-    // cac => cac, customer, acquisition, cost is an explicit rule in the synonym file
+    // The synonym file has bigquery, big query => bigquery, big, query and cac, customer
+    // acquisition cost => cac, customer, acquisition, cost
     assertEquals(
         names(
-            new MatchedFields("cac", 3, List.of())
-                .find(Map.of("name", "customer_ltv"), List.of("name"))),
+            new MatchedFields("big query", 3, List.of())
+                .find(Map.of("name", "bigquery"), List.of("name"))),
         List.of("name"));
+    assertEquals(
+        names(
+            new MatchedFields("customer acquisition cost", 3, List.of())
+                .find(Map.of("name", "cac"), List.of("name"))),
+        List.of("name"));
+    for (String name : List.of("query_logs", "QueryHistory", "big_table")) {
+      assertTrue(
+          new MatchedFields("bigquery", 3, List.of())
+              .find(Map.of("name", name), List.of("name"))
+              .isEmpty(),
+          name);
+    }
+    assertTrue(
+        new MatchedFields("cac", 3, List.of())
+            .find(Map.of("name", "customer_ltv"), List.of("name"))
+            .isEmpty());
   }
 
   /**
