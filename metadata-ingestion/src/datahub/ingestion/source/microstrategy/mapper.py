@@ -574,7 +574,7 @@ class MicroStrategyMapper:
         parent_url = f"{self.config.base_url}/app/{project_id}"
         if parent_id:
             parent_url = f"{parent_url}/{parent_id}"
-        if dataset_object is None or _is_cube_object(dataset_object):
+        if dataset_object is None or is_cube_object(dataset_object):
             return parent_url
         return f"{self.config.base_url}/app/{project_id}/{dataset.id}"
 
@@ -585,7 +585,7 @@ class MicroStrategyMapper:
         report used as a dataset, and for a dataset whose object info was
         unavailable, since without the subtype a cube and a report cannot be
         told apart."""
-        if dataset_object is not None and _is_cube_object(dataset_object):
+        if dataset_object is not None and is_cube_object(dataset_object):
             return DatasetSubTypes.CUBE
         return DatasetSubTypes.MICROSTRATEGY_DATASET
 
@@ -652,7 +652,7 @@ class MicroStrategyMapper:
             dataset=dataset,
             parent_key=parent_key,
             custom_properties=custom_properties,
-            include_coarse_lineage=self.config.extract_report_sql_lineage,
+            include_coarse_lineage=self._report_dataset_lineage_enabled(),
             external_url=self.dataset_external_url(
                 project_id, report_object.id, dataset, dataset_object
             ),
@@ -783,6 +783,10 @@ class MicroStrategyMapper:
             upstream_urns = coarse_upstream_urns
         if upstream_urns:
             self.report.report_warehouse_lineage_edges(len(upstream_urns))
+        upstream_urns = [
+            *upstream_urns,
+            *sorted(set(dataset.source_dataset_urns) - set(upstream_urns)),
+        ]
         # Metric-formula edges are same-dataset field-to-field lineage, so the
         # aspect is emitted even when there are no table-level upstreams.
         if upstream_urns or all_fine_grained_lineages:
@@ -1822,7 +1826,7 @@ class MicroStrategyMapper:
             MSTR_PROPERTY_REPORT_SOURCE_ID: dataset.id,
         }
         properties.update(_dataset_semantic_count_properties(dataset))
-        if self.config.extract_report_sql_lineage and dataset.warehouse_upstream_urns:
+        if self._report_dataset_lineage_enabled() and dataset.warehouse_upstream_urns:
             properties.update(
                 _warehouse_upstream_properties(dataset.warehouse_upstream_urns)
             )
@@ -2010,7 +2014,7 @@ def _resolve_folder_name(
     return part.name
 
 
-def _is_cube_object(dataset_object: MicroStrategyObject) -> bool:
+def is_cube_object(dataset_object: MicroStrategyObject) -> bool:
     """Intelligent or super cube, by object subtype (see MSTR_CUBE_SUBTYPES)."""
     return (dataset_object.subtype or "").strip() in MSTR_CUBE_SUBTYPES
 

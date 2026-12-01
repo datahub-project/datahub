@@ -843,6 +843,14 @@ class MicroStrategyClient:
             project_id=project_id,
         )
 
+    def get_cube_sql_view(self, project_id: str, cube_id: str) -> str:
+        """The SQL that publishes an intelligent or super cube. Live-connect and
+        file-import cubes answer 400."""
+        payload = self._get_json(
+            f"/api/v2/cubes/{cube_id}/sqlView", project_id=project_id
+        )
+        return SqlView.model_validate(payload).get_statement()
+
     def execute_cube_query(
         self,
         project_id: str,

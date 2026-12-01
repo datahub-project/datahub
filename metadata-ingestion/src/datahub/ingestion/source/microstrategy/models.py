@@ -439,6 +439,9 @@ class DatasetObject(MicroStrategyBaseModel):
         alias="sourceWarehouse",
     )
     warehouse_upstream_urns: List[str] = Field(default_factory=list)
+    # MicroStrategy datasets this one is built on, such as the cube a view
+    # report reads.
+    source_dataset_urns: List[str] = Field(default_factory=list)
     # Built without its definition, so an empty object list says nothing about
     # the metrics it uses.
     definition_unread: bool = False

@@ -17,7 +17,9 @@ from typing import (
     TypeVar,
 )
 
+import sqlglot
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlglot import exp
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigurationError
@@ -451,6 +453,9 @@ class MicroStrategyLineageExtractor:
     def report_dataset_qualified_name(project_id: str, dataset: DatasetObject) -> str:
         return f"{project_id}.{dataset.id}".lower()
 
+    def report_dataset_urn_for_id(self, project_id: str, dataset_id: str) -> str:
+        return self._make_dataset_urn(f"{project_id}.{dataset_id}".lower())
+
     def _make_dataset_urn(self, name: str) -> str:
         return make_dataset_urn_with_platform_instance(
             platform=self.config.platform,
@@ -657,7 +662,7 @@ class MicroStrategyLineageExtractor:
         graph: Optional[DataHubGraph],
         label: str,
     ) -> _ParsedSqlView:
-        statements = _sql_statements(sql, context)
+        statements = _sql_statements(sql, context.platform)
         if not statements:
             return _NO_STATEMENTS
 
@@ -1055,10 +1060,10 @@ def _failed_parse(failed_lookups: List[str]) -> _ParsedSqlView:
     )
 
 
-def _sql_statements(sql: str, context: WarehouseLineageContext) -> List[str]:
+def _sql_statements(sql: str, platform: str) -> List[str]:
     statements = split_statements(
         MSTR_ENGINE_COMMENTARY_RE.sub("", sql),
-        dialect=get_dialect_str(context.platform),
+        dialect=get_dialect_str(platform),
     )
     return [
         statement
@@ -1201,6 +1206,25 @@ def warehouse_context_from_datasource(
         convert_column_urns_to_lowercase=(
             detail.convert_column_urns_to_lowercase if detail else None
         ),
+    )
+
+
+def warehouse_context_from_mapping(
+    detail: ConnectionPlatformConfig, env: str
+) -> Optional[WarehouseLineageContext]:
+    platform = detail.platform
+    if not platform or not platform.strip():
+        return None
+    return WarehouseLineageContext(
+        platform=platform,
+        env=detail.env or env,
+        platform_instance=detail.platform_instance,
+        database=detail.default_database,
+        schema=_schema_with_default(
+            platform, detail.default_database, None, detail.default_schema
+        ),
+        convert_urns_to_lowercase=detail.convert_urns_to_lowercase,
+        convert_column_urns_to_lowercase=detail.convert_column_urns_to_lowercase,
     )
 
 
@@ -1826,6 +1850,94 @@ def _created_table_leaf_names(statements: List[str]) -> Set[str]:
         if match:
             names.add(_leaf_identifier(match.group(1)))
     return names
+
+
+class SqlSourceTable(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    # Lowercased and unquoted; a part the SQL leaves implicit is None.
+    catalog: Optional[str] = None
+    schema_name: Optional[str]
+    name: str
+
+
+def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
+    """Tables an engine-generated SQL view reads in `platform`'s dialect,
+    without the intermediate tables it creates. None when a statement does not
+    parse, so a dialect that cannot read the SQL never narrows the choice."""
+    read: Set[SqlSourceTable] = set()
+    # Matched on the whole name, so a created temp table never hides a real
+    # table of the same leaf name in another schema or database.
+    created: Set[SqlSourceTable] = set()
+    try:
+        dialect = get_dialect_str(platform)
+        statements = list(_sql_statements(sql, platform))
+        trees = [
+            sqlglot.parse_one(statement, dialect=dialect) for statement in statements
+        ]
+    except (sqlglot.errors.SqlglotError, ValueError):
+        # Includes a platform sqlglot has no dialect for.
+        return None
+    for tree in trees:
+        if tree is None:
+            return None
+        targets = {
+            id(node.this if isinstance(node.this, exp.Table) else node.this.this)
+            for node in tree.find_all(exp.Create, exp.Insert)
+            if isinstance(node.this, (exp.Table, exp.Schema))
+        }
+        # SELECT ... INTO creates its target, like CREATE TABLE ... AS SELECT.
+        into_targets = {
+            id(node.this)
+            for node in tree.find_all(exp.Into)
+            if isinstance(node.this, exp.Table)
+        }
+        cte_names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
+        for table in tree.find_all(exp.Table):
+            name = table.name.lower()
+            if not name:
+                continue
+            identity = SqlSourceTable(
+                catalog=table.catalog.lower() or None,
+                schema_name=table.db.lower() or None,
+                name=name,
+            )
+            if id(table) in into_targets:
+                created.add(identity)
+                continue
+            if id(table) in targets:
+                if isinstance(tree, exp.Create):
+                    created.add(identity)
+                continue
+            if not table.db and name in cte_names:
+                continue
+            read.add(identity)
+    return read - created
+
+
+def model_table_read_by_sql(
+    table: Dict[str, object],
+    sql_tables: Set[SqlSourceTable],
+    database: Optional[str] = None,
+) -> bool:
+    physical = table.get("physicalTable")
+    if not isinstance(physical, dict):
+        return False
+    name = _clean_identifier_part(physical.get("tableName"))
+    if not name:
+        return False
+    prefix = _clean_identifier_part(physical.get("tablePrefix"))
+    leaf = _leaf_identifier(name)
+    schema = _leaf_identifier(prefix) if prefix else None
+    catalog = database.lower() if database else None
+    # A schema or database named on both sides must agree; otherwise the leaf
+    # name decides.
+    return any(
+        sql_table.name == leaf
+        and (schema is None or sql_table.schema_name in (None, schema))
+        and (catalog is None or sql_table.catalog in (None, catalog))
+        for sql_table in sql_tables
+    )
 
 
 # Public reuse surface for other MicroStrategy modules (the semantic-model
