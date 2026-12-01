@@ -82,8 +82,9 @@ def catalog_endpoint(
         try:
             info: Optional[GmsServerInfo] = await asyncio.to_thread(server_info)
         except Exception as e:
-            # /mcp still hides what GMS can't run, so offering a tool or two
-            # too many meanwhile is harmless.
+            # Without the version, the catalog lists every version-gated tool,
+            # some GMS may not run. /mcp still hides those from callers, so the
+            # settings page only offers more tools than it should meanwhile.
             logger.warning(f"Could not read the GMS version for the catalog: {e}")
             info = None
         if info is not None and info.mcp_server_enabled is False:

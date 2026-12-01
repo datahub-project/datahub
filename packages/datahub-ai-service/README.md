@@ -21,12 +21,13 @@ and the Default server's switch (off: `/mcp` answers 404), the Default server's 
 (filters both the tool list and direct calls) and its instructions. The service reads GraphQL
 `mcpSettings` with the caller's token and shares the validated result with every caller for up to
 60 seconds. If the settings can't be read, or don't validate, `/mcp` answers 503 rather than fall
-back to defaults the settings may have overridden. Only two answers mean defaults (MCP on, every
-tool, Large instructions): GMS returning no settings, and a GMS whose schema has no `mcpSettings`
-query. `TOOLS_IS_MUTATION_ENABLED=false` always wins over the selection.
+back to defaults the settings may have overridden; a caller GMS refuses gets GMS's 401 or 403.
+Full defaults (MCP on, every tool, Large instructions) apply when GMS returns no settings or its
+schema has no `mcpSettings` query, and a Default server with no overrides gets the default tools
+and instructions. `TOOLS_IS_MUTATION_ENABLED=false` always wins over the selection.
 
 `GET /catalog/tools` lists the tools the settings page can select: each registered tool the
-connected GMS can run, with its `toolId`, `description`, `category` (`read_only` or `mutation`),
+connected GMS can run (every tool while GMS's version can't be read), with its `toolId`, `description`, `category` (`read_only` or `mutation`),
 `groups` (e.g. `read_metadata`) and, for version-gated tools, `minVersion`. It ignores the current
 selection and leaves out `get_me`, which is always served. Like `/health` it needs no credential,
 since it holds only the tools' published metadata; browsers reach it through the frontend's

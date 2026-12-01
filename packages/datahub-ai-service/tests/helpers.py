@@ -13,6 +13,13 @@ from starlette.applications import Starlette
 from datahub_ai_service.mcp.client_factory import CallerClientFactory
 from datahub_core_mcp_tools.gms_server_info import GmsServerInfo
 
+# GMS's answer to a query its schema lacks (one older than mcpSettings).
+FIELD_UNDEFINED = {
+    "message": "Validation error (FieldUndefined@[mcpSettings]) : Field "
+    "'mcpSettings' in type 'Query' is undefined",
+    "extensions": {"classification": "ValidationError"},
+}
+
 
 def rejected_token_error(status: int = 401) -> Exception:
     # How the SDK reports a GMS 401: an OperationalError chained from requests'.
@@ -72,13 +79,15 @@ class FakeGms:
     ) -> Any:
         if self.down:
             raise requests.ConnectionError("connection refused")
+        if operation_name == "getMcpSettings":
+            # Counted before the token check, so a read with a rejected token counts.
+            self.settings_calls += 1
         if self.auth_enabled is False:
             # GMS's NoOpAuthenticator: any token, or none, is the system user.
             token = None
         elif token not in self.users:
             raise rejected_token_error()
         if operation_name == "getMcpSettings":
-            self.settings_calls += 1
             if self.settings_error is not None:
                 raise self.settings_error
             if token in self.settings_denied_tokens:

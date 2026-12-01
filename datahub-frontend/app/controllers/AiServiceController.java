@@ -89,7 +89,9 @@ public class AiServiceController extends Controller {
       "{\"error\":\"invalid_request\",\"error_description\":\"Send the token in the"
           + " 'Authorization: Bearer <token>' header, not in the URL.\"}";
 
-  private static final Duration CATALOG_TIMEOUT = Duration.ofSeconds(10);
+  // Above the service's own 10-second GMS /config timeout, so its unfiltered fallback still
+  // arrives.
+  private static final Duration CATALOG_TIMEOUT = Duration.ofSeconds(15);
   private static final String CATALOG_UNAVAILABLE_BODY =
       "{\"error\":\"unavailable\",\"error_description\":\"DataHub's AI service is"
           + " unavailable. Try again shortly.\"}";

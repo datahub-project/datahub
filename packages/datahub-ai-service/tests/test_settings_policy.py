@@ -9,8 +9,7 @@ from datahub.configuration.common import GraphError
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
-from helpers import FakeClientFactory, FakeGms, serve
-from test_settings import FIELD_UNDEFINED
+from helpers import FIELD_UNDEFINED, FakeClientFactory, FakeGms, serve
 
 from datahub_ai_service.app import create_app
 from datahub_ai_service.config import AiServiceConfig

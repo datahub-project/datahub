@@ -5,7 +5,7 @@ from typing import Any, Optional
 import pytest
 import requests
 from datahub.configuration.common import GraphError
-from helpers import rejected_token_error
+from helpers import FIELD_UNDEFINED, rejected_token_error
 
 from datahub_ai_service.mcp.settings import (
     DEFAULT_POLICY,
@@ -23,12 +23,6 @@ from datahub_ai_service.mcp.settings import (
 )
 from datahub_core_mcp_tools.mcp_instructions import InstructionSize
 from datahub_core_mcp_tools.tool_groups import ToolRef
-
-FIELD_UNDEFINED = {
-    "message": "Validation error (FieldUndefined@[mcpSettings]) : Field "
-    "'mcpSettings' in type 'Query' is undefined",
-    "extensions": {"classification": "ValidationError"},
-}
 
 
 def _overrides(**fields: Any) -> dict[str, Any]:
