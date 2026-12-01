@@ -16,6 +16,7 @@ from datahub.ingestion.source.microstrategy.constants import (
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
     WarehouseLineageContext,
+    _physical_table_name,
     bind_visualization_column_sets,
     bind_visualizations_by_derived_objects,
     consolidation_attribute_ids,
@@ -2262,3 +2263,10 @@ def test_logical_view_parses_are_counted_apart_from_sql_views() -> None:
 
     assert extractor.report.logical_views_parsed == 1
     assert extractor.report.sql_views_parsed == 0
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_two_part_platform_table_takes_its_database(platform: str) -> None:
+    context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")
+
+    assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"
