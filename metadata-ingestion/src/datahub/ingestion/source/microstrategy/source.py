@@ -2450,7 +2450,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 )
         self._note_dataset_references(dataset, checkpoint)
         if not cached_only:
-            self._attach_cube_sql_lineage(project_id, dataset, dataset_object, entry)
+            self._attach_cube_sql_lineage(
+                project_id, dataset, dataset_object, entry, checkpoint
+            )
         dataset.source_dataset_urns = self._source_cube_urns(
             project_id, entry, cached_only
         )
@@ -2486,21 +2488,25 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         dataset: DatasetObject,
         dataset_object: Optional[MicroStrategyObject],
         entry: Optional["_ReportDatasetEntry"] = None,
+        checkpoint: Optional[CheckpointDraft] = None,
     ) -> None:
         subtype = (dataset_object.subtype or "").strip() if dataset_object else ""
         if (
             dataset_object is None
             or subtype not in MSTR_CUBE_SUBTYPES
-            or (entry is not None and entry.lineage_resolved)
             or not (
                 self.config.extract_lineage and self.config.extract_warehouse_lineage
             )
         ):
             return
-        # A mapping wins. Otherwise only an intelligent cube is parsed: it is
-        # built on the project schema, so the model tables its SQL reads name
-        # the connection. A super cube's imported tables are not in the schema.
+        # A mapping wins, even over lineage a dossier's SQL view already settled
+        # through the project's warehouse. Otherwise only an intelligent cube is
+        # parsed: it is built on the project schema, so the model tables its SQL
+        # reads name the connection. A super cube's imported tables are not in
+        # the schema.
         detail = self._cube_mapping(dataset_object)
+        if detail is None and entry is not None and entry.lineage_resolved:
+            return
         project_lineage = self._project_lineage
         if detail is None and (
             subtype != MSTR_INTELLIGENT_CUBE_SUBTYPE or project_lineage is None
@@ -2508,6 +2514,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
         sql = self._cube_sql(project_id, dataset_object)
         if not sql:
+            # A timeout or 5xx is cached for the project, so the next run must
+            # read this dataset again rather than skip it as unchanged.
+            if self._failed_transiently(project_id, [dataset_object.id]):
+                _mark_incomplete(checkpoint)
             return
         context = (
             warehouse_context_from_mapping(detail, self.config.env)
@@ -2520,7 +2530,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.report.report_cube_sql_connection_unresolved()
             return
         self.report.report_cube_sql_views_scanned()
-        self._attach_sql_view_lineage(sql, dataset, context, entry)
+        self._attach_sql_view_lineage(
+            sql, dataset, context, entry if detail is None else None
+        )
         # The SQL replaces earlier model edges; the model is attached again,
         # narrowed to the tables the SQL reads, as on the report SQL path.
         index = project_lineage.model_lineage_index if project_lineage else None
@@ -2615,6 +2627,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             entry = self._report_datasets.setdefault(
                 cache_key, _ReportDatasetEntry(dataset=dataset)
             )
+            # Two view reports on one cube can read its definition at once; a
+            # failed read that registered first must not hide the schema.
+            if entry.dataset.definition_unread and not definition_failed:
+                entry.dataset = dataset
             entry.referenced_by_report = True
 
     def _is_cube_entry(
@@ -3643,7 +3659,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dataset_object, parent_key, predefined_folders, checkpoint
             )
             self._note_dataset_references(source_dataset, checkpoint)
-            self._attach_cube_sql_lineage(project_id, source_dataset, dataset_object)
+            self._attach_cube_sql_lineage(
+                project_id, source_dataset, dataset_object, checkpoint=checkpoint
+            )
             yield from self.mapper.gen_report_source_dataset_workunits(
                 project_id,
                 report_object,
@@ -5240,7 +5258,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     predefined_folders,
                     checkpoint,
                 )
-                self._attach_cube_sql_lineage(project_id, dataset, dataset_object)
+                self._attach_cube_sql_lineage(
+                    project_id, dataset, dataset_object, checkpoint=checkpoint
+                )
                 yield from self.mapper.gen_dataset_workunits(
                     project_id,
                     dashboard,
