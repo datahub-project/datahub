@@ -648,7 +648,7 @@ class MicroStrategyMapper:
             dataset=dataset,
             parent_key=parent_key,
             custom_properties=custom_properties,
-            include_coarse_lineage=self.config.extract_report_sql_lineage,
+            include_coarse_lineage=self._report_dataset_lineage_enabled(),
             external_url=self.dataset_external_url(
                 project_id, report_object.id, dataset, dataset_object
             ),
@@ -1816,7 +1816,7 @@ class MicroStrategyMapper:
             MSTR_PROPERTY_REPORT_SOURCE_ID: dataset.id,
         }
         properties.update(_dataset_semantic_count_properties(dataset))
-        if self.config.extract_report_sql_lineage and dataset.warehouse_upstream_urns:
+        if self._report_dataset_lineage_enabled() and dataset.warehouse_upstream_urns:
             properties.update(
                 _warehouse_upstream_properties(dataset.warehouse_upstream_urns)
             )

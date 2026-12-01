@@ -2615,6 +2615,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             entry = self._report_datasets.setdefault(
                 cache_key, _ReportDatasetEntry(dataset=dataset)
             )
+            # Two view reports on one cube can read its definition at once; a
+            # failed read that registered first must not hide the schema.
+            if entry.dataset.definition_unread and not definition_failed:
+                entry.dataset = dataset
             entry.referenced_by_report = True
 
     def _is_cube_entry(

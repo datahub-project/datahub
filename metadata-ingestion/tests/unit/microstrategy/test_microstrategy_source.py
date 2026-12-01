@@ -7279,6 +7279,28 @@ def test_cube_a_dashboard_already_registered_is_not_read_again() -> None:
     assert client.definitions == []
 
 
+def test_cube_definition_read_after_a_failed_one_keeps_its_schema() -> None:
+    source = _per_report_source()
+    failed = DatasetObject(id="cube-1", name="Cube", definition_unread=True)
+
+    class _RacingClient(_CubeDefinitionClient):
+        def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+            # Another view report's failed read registers while this one is in flight.
+            source._report_datasets[_report_dataset_key(project_id, cube_id)] = (
+                _ReportDatasetEntry(dataset=failed)
+            )
+            return super().get_cube_definition(project_id, cube_id)
+
+    source.client = _RacingClient()  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.referenced_by_report
+    assert not entry.dataset.definition_unread
+    assert entry.dataset.object_ids == ["metric-1"]
+
+
 def test_report_sourced_from_another_report_registers_nothing() -> None:
     source = _per_report_source()
     source.client = _CubeDefinitionClient()  # type: ignore[assignment]
@@ -7348,6 +7370,16 @@ def test_engine_sql_source_tables_leave_out_the_ones_it_creates() -> None:
         "orders_fact",
         "region_dim",
     }
+
+
+def test_engine_sql_source_tables_skip_from_inside_functions() -> None:
+    sql = (
+        "select extract(year from a11.ORDER_DATE), trim(both ' ' from a11.NAME), "
+        "substring(a11.CODE from 1 for 2) "
+        "from FINANCE.ORDERS_FACT a11 "
+        "where a11.ID in (select ID from FINANCE.KEEP_IDS)"
+    )
+    assert sql_source_table_leaf_names(sql) == {"orders_fact", "keep_ids"}
 
 
 def _model_table(name: str, datasource_id: str) -> Dict[str, object]:
