@@ -1,9 +1,12 @@
 import logging
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import Optional, Protocol
+
+from typing_extensions import LiteralString
 
 from datahub.configuration.common import GraphError
+from datahub.ingestion.api.source import StructuredLogCategory
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.utilities.server_config_util import ServiceFeature
 
@@ -277,3 +280,97 @@ def resolve_emit_semantic_model_entities(
         metrics_enabled=metrics_enabled,
         entity_types_capable=entity_types_capable,
     )
+
+
+@dataclass
+class SemanticModelEmissionReport:
+    """Report fields for the resolved semantic model emission decision.
+
+    Mixed into the report of every source that runs this gate.
+    """
+
+    semantic_model_emission_effective: Optional[bool] = None
+    semantic_model_emission_reason: Optional[str] = None
+    semantic_model_emission_is_saas: Optional[bool] = None
+    semantic_model_emission_metrics_enabled: Optional[bool] = None
+
+
+class SourceReportWithEmission(Protocol):
+    """A SourceReport that also has the SemanticModelEmissionReport fields."""
+
+    semantic_model_emission_effective: Optional[bool]
+    semantic_model_emission_reason: Optional[str]
+    semantic_model_emission_is_saas: Optional[bool]
+    semantic_model_emission_metrics_enabled: Optional[bool]
+
+    def warning(
+        self,
+        message: LiteralString,
+        context: Optional[str] = None,
+        title: Optional[LiteralString] = None,
+        exc: Optional[BaseException] = None,
+        log: bool = True,
+        log_category: Optional[StructuredLogCategory] = None,
+    ) -> None: ...
+
+
+def resolve_and_report_emission(
+    graph: Optional[DataHubGraph],
+    recipe_value: Optional[bool],
+    report: SourceReportWithEmission,
+    *,
+    setting_name: str,
+    fallback_description: str,
+    forced_off_title: Optional[str] = None,
+) -> ResolvedEmitDecision:
+    """Resolve the decision, record it on the report and warn where it fell back.
+
+    ``setting_name`` names the recipe setting in titles and messages, and
+    ``fallback_description`` says what the source emitted instead (e.g. "metric
+    views were emitted as datasets"). ``forced_off_title`` keeps a source's own
+    title for the warning raised when an explicit request is refused.
+    """
+    decision = resolve_emit_semantic_model_entities(graph, recipe_value)
+    report.semantic_model_emission_effective = decision.enabled
+    report.semantic_model_emission_reason = decision.reason
+    report.semantic_model_emission_is_saas = decision.is_saas
+    report.semantic_model_emission_metrics_enabled = decision.metrics_enabled
+    logger.info(
+        "Resolved %s: effective=%s (recipe=%s, managed_server=%s, version=%s, "
+        "metricsEnabled=%s, reason=%s)",
+        setting_name,
+        decision.enabled,
+        recipe_value,
+        decision.is_saas,
+        decision.version,
+        decision.metrics_enabled,
+        decision.reason,
+    )
+
+    # These two fail closed. On the default managed-server path (recipe_value
+    # None) the refused-request warning below cannot fire, so without them the
+    # source would drop to its fallback silently.
+    if decision.version_unparseable:
+        report.warning(
+            title="Could not parse DataHub server version",
+            message="The DataHub server version string could not be parsed, so "
+            f"{fallback_description}.",
+            context=decision.reason,
+        )
+    if decision.metrics_probe_failed:
+        report.warning(
+            title="Could not verify Metrics kill-switch",
+            message="The metricsEnabled feature-flag probe failed, so "
+            f"{fallback_description}.",
+            context=decision.reason,
+        )
+    # An unset setting resolving to off is the documented default, so only an
+    # explicit request that was refused is a warning.
+    if recipe_value is True and not decision.enabled:
+        report.warning(
+            title=forced_off_title or f"{setting_name} forced off",
+            message=f"{setting_name} was requested but could not be enabled, so "
+            f"{fallback_description}.",
+            context=decision.reason,
+        )
+    return decision

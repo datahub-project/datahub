@@ -1,8 +1,12 @@
-from typing import Optional
+from dataclasses import dataclass
+from typing import List, Optional
 from unittest.mock import MagicMock
 
 from datahub.configuration.common import GraphError
+from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.source.common.semantic_model_gate import (
+    SemanticModelEmissionReport,
+    resolve_and_report_emission,
     resolve_emit_semantic_model_entities,
 )
 from datahub.utilities.server_config_util import RestServiceConfig
@@ -175,3 +179,68 @@ def test_no_graph_recipe_true_enables_and_none_disabled():
     d_none = resolve_emit_semantic_model_entities(None, None)
     assert not d_none.enabled
     assert not d_none.entity_types_capable
+
+
+@dataclass
+class _EmissionReport(SourceReport, SemanticModelEmissionReport):
+    pass
+
+
+def _resolve_and_report(
+    graph: MagicMock, recipe_value: Optional[bool]
+) -> _EmissionReport:
+    report = _EmissionReport()
+    resolve_and_report_emission(
+        graph,
+        recipe_value,
+        report,
+        setting_name="emit_semantic_model_entities",
+        fallback_description="the views were emitted as datasets",
+    )
+    return report
+
+
+def _warning_titles(report: _EmissionReport) -> List[str]:
+    return [str(w.title) for w in report.warnings]
+
+
+def test_resolve_and_report_emission_version_unparseable():
+    graph = _make_graph(
+        is_cloud=True, version="nightly-abc123", metrics_flags={"metricsEnabled": True}
+    )
+    report = _resolve_and_report(graph, None)
+    assert report.semantic_model_emission_effective is False
+    assert report.semantic_model_emission_is_saas is True
+    assert report.semantic_model_emission_metrics_enabled is None
+    assert report.semantic_model_emission_reason is not None
+    assert "could not be parsed" in report.semantic_model_emission_reason
+    assert _warning_titles(report) == ["Could not parse DataHub server version"]
+
+
+def test_resolve_and_report_emission_probe_failed():
+    error = GraphError("Unauthorized: token expired")
+    graph = _make_graph(is_cloud=True, version="2.1.0", metrics_error=error)
+    report = _resolve_and_report(graph, None)
+    assert report.semantic_model_emission_effective is False
+    assert report.semantic_model_emission_is_saas is True
+    assert _warning_titles(report) == ["Could not verify Metrics kill-switch"]
+
+
+def test_resolve_and_report_emission_recipe_true_with_server_veto():
+    graph = _make_graph(
+        is_cloud=True, version="2.1.0", metrics_flags={"metricsEnabled": False}
+    )
+    report = _resolve_and_report(graph, True)
+    assert report.semantic_model_emission_effective is False
+    assert report.semantic_model_emission_metrics_enabled is False
+    assert _warning_titles(report) == ["emit_semantic_model_entities forced off"]
+
+
+def test_resolve_and_report_emission_enabled_has_no_warning():
+    graph = _make_graph(
+        is_cloud=True, version="2.1.0", metrics_flags={"metricsEnabled": True}
+    )
+    report = _resolve_and_report(graph, None)
+    assert report.semantic_model_emission_effective is True
+    assert report.semantic_model_emission_metrics_enabled is True
+    assert not report.warnings

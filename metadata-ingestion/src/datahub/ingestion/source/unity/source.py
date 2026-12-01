@@ -76,7 +76,7 @@ from datahub.ingestion.source.aws.s3_util import (
     strip_s3_prefix,
 )
 from datahub.ingestion.source.common.semantic_model_gate import (
-    resolve_emit_semantic_model_entities,
+    resolve_and_report_emission,
 )
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
@@ -2361,44 +2361,14 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 )
             return
 
-        decision = resolve_emit_semantic_model_entities(self.ctx.graph, recipe_value)
-        self.report.semantic_model_emission_effective = decision.enabled
-        self.report.semantic_model_emission_reason = decision.reason
-        logger.info(
-            "Resolved emit_semantic_model_entities: effective=%s (recipe=%s, "
-            "managed_server=%s, version=%s, metricsEnabled=%s, reason=%s)",
-            decision.enabled,
+        decision = resolve_and_report_emission(
+            self.ctx.graph,
             recipe_value,
-            decision.is_saas,
-            decision.version,
-            decision.metrics_enabled,
-            decision.reason,
+            self.report,
+            setting_name="emit_semantic_model_entities",
+            fallback_description="metric views were emitted as datasets rather "
+            "than semantic models",
         )
-
-        if decision.version_unparseable:
-            self.report.warning(
-                title="Could not parse DataHub server version",
-                message="The DataHub server version string could not be parsed, so "
-                "metric views were emitted as datasets rather than semantic models.",
-                context=decision.reason,
-                log=False,
-            )
-        if decision.metrics_probe_failed:
-            self.report.warning(
-                title="Could not verify Metrics kill-switch",
-                message="The metricsEnabled feature-flag probe failed, so metric "
-                "views were emitted as datasets rather than semantic models.",
-                context=decision.reason,
-                log=False,
-            )
-        if recipe_value is True and not decision.enabled:
-            self.report.warning(
-                title="emit_semantic_model_entities forced off",
-                message="emit_semantic_model_entities was requested but could not be "
-                "enabled; metric views were emitted as datasets.",
-                context=decision.reason,
-                log=False,
-            )
 
         if decision.enabled:
             self._metric_view_semantic_model_mapper = (
