@@ -29,6 +29,7 @@ from datahub.metadata.schema_classes import (
     ContainerClass,
     DatasetLineageTypeClass,
     DialectClass,
+    ERModelRelationshipCardinalityClass,
     FineGrainedLineageClass,
     FineGrainedLineageDownstreamTypeClass,
     FineGrainedLineageUpstreamTypeClass,
@@ -58,6 +59,15 @@ MEASURE_REF_RE = re.compile(
 )
 
 _TIME_TYPE_PREFIXES = ("date", "timestamp")
+
+# YAML 1.1 join `cardinality`. `from` is the parent table and `to` the joined
+# one, so Databricks' many_to_one is N_ONE.
+_JOIN_CARDINALITIES = {
+    "many_to_one": ERModelRelationshipCardinalityClass.N_ONE,
+    "one_to_many": ERModelRelationshipCardinalityClass.ONE_N,
+}
+# Databricks documents many_to_one as the default when a join omits it.
+_DEFAULT_JOIN_CARDINALITY = ERModelRelationshipCardinalityClass.N_ONE
 
 _SQLGLOT_PARSE_ERRORS = (
     sqlglot.errors.SqlglotError,
@@ -525,6 +535,7 @@ class UnityMetricViewSemanticModelMapper:
     ) -> List[SemanticModelRelationshipInput]:
         relationships: List[SemanticModelRelationshipInput] = []
         skipped: List[str] = []
+        unknown_cardinality: List[str] = []
         for child in logical_tables.values():
             if child.join is None or child.parent_key is None:
                 continue
@@ -534,6 +545,12 @@ class UnityMetricViewSemanticModelMapper:
             if not pairs:
                 skipped.append(label)
                 continue
+            raw_cardinality = child.join.cardinality
+            cardinality: Optional[str] = _DEFAULT_JOIN_CARDINALITY
+            if raw_cardinality is not None:
+                cardinality = _JOIN_CARDINALITIES.get(raw_cardinality.strip().lower())
+                if cardinality is None:
+                    unknown_cardinality.append(f"{label}: {raw_cardinality}")
             relationships.append(
                 SemanticModelRelationshipInput(
                     from_alias=parent.alias,
@@ -547,7 +564,19 @@ class UnityMetricViewSemanticModelMapper:
                         for _, child_col in pairs
                     ],
                     name=f"{parent.alias}_to_{child.alias}",
+                    cardinality=cardinality,
                 )
+            )
+        if unknown_cardinality:
+            self.report.num_metric_view_unknown_join_cardinality += len(
+                unknown_cardinality
+            )
+            self.report.warning(
+                title="Unrecognized metric view join cardinality",
+                message="A join's `cardinality` is not `many_to_one` or "
+                "`one_to_many`, so its relationship is emitted without a "
+                "cardinality.",
+                context=f"{view_name}: {sorted(unknown_cardinality)}",
             )
         if skipped:
             self.report.num_metric_view_relationships_skipped += len(skipped)

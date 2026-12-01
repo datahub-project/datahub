@@ -121,7 +121,7 @@ def _collect_joins(
                 raw_source=raw_source if isinstance(raw_source, str) else None,
                 on=on if isinstance(on, str) else None,
                 using=_using_columns(name, using, spec),
-                cardinality=cardinality if isinstance(cardinality, str) else None,
+                cardinality=None if cardinality is None else str(cardinality),
                 raw=join,
             )
         )

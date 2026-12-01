@@ -22,6 +22,7 @@ from datahub.ingestion.source.unity.proxy_types import (
 from datahub.ingestion.source.unity.source import UnityCatalogSource
 from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
+    ERModelRelationshipCardinalityClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
     SchemaMetadataClass,
@@ -256,6 +257,43 @@ def test_joins_become_relationships_with_key_fields(
         ("source", ("customer_id",), "customer", ("id",)),
         ("customer", ("nation_key",), "nation", ("nation_key",)),
     }
+
+
+@pytest.mark.parametrize(
+    "cardinality, expected",
+    [
+        (None, ERModelRelationshipCardinalityClass.N_ONE),
+        ("many_to_one", ERModelRelationshipCardinalityClass.N_ONE),
+        ("ONE_TO_MANY", ERModelRelationshipCardinalityClass.ONE_N),
+        ("many_to_many", None),
+    ],
+)
+def test_join_cardinality_maps_to_relationship(
+    source: UnityCatalogSource, cardinality: Optional[str], expected: Optional[str]
+) -> None:
+    cardinality_line = (
+        f"    cardinality: {cardinality}\n" if cardinality is not None else ""
+    )
+    yaml_body = (
+        "version: 1.1\n"
+        "source: c.s.orders\n"
+        "joins:\n"
+        "  - name: customer\n"
+        "    source: c.s.customers\n"
+        "    on: source.customer_id = customer.id\n"
+        f"{cardinality_line}"
+    )
+    workunits = _emit(source, yaml_body)
+
+    (model_info,) = _aspects(workunits, SemanticModelInfoClass).values()
+    assert isinstance(model_info, SemanticModelInfoClass)
+    (relationship,) = model_info.relationships or []
+    assert relationship.cardinality == expected
+    unknown = expected is None
+    assert source.report.num_metric_view_unknown_join_cardinality == int(unknown)
+    assert (
+        "Unrecognized metric view join cardinality" in _report_titles(source)
+    ) == unknown
 
 
 def test_compound_join_condition_becomes_one_relationship(
