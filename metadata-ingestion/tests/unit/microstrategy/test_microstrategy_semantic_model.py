@@ -1542,6 +1542,30 @@ def _fine_grained_by_field(
     }
 
 
+def _logical_view() -> Dict[str, Any]:
+    view = _table(
+        "Regional Orders",
+        attributes=[_column_attribute("ATTR1", "Region", "region")],
+        facts=[_column_fact("FACT1", "Revenue", "amount")],
+    )
+    view["physicalTable"] = {
+        "type": "sql",
+        "sqlStatement": (
+            "select c.region_name as region, o.order_amt as amount "
+            "from sales.orders o join sales.customers c on o.customer_id = c.id"
+        ),
+        "information": {"objectId": "TBL-VIEW", "name": "Regional Orders"},
+    }
+    return view
+
+
+def _unavailable_graph() -> mock.Mock:
+    graph = mock.Mock()
+    graph.get_schema_metadata.side_effect = ConnectionError("gms unavailable")
+    graph.get_entities.side_effect = ConnectionError("gms unavailable")
+    return graph
+
+
 def test_physical_table_fields_get_column_lineage_from_their_expressions() -> None:
     mapper = _mapper(FakeSemanticModelClient())
     context = WarehouseLineageContext(
@@ -1597,19 +1621,7 @@ def test_logical_view_fields_get_column_lineage_through_its_sql() -> None:
         schema="public",
         convert_column_urns_to_lowercase=False,
     )
-    view = _table(
-        "Regional Orders",
-        attributes=[_column_attribute("ATTR1", "Region", "region")],
-        facts=[_column_fact("FACT1", "Revenue", "amount")],
-    )
-    view["physicalTable"] = {
-        "type": "sql",
-        "sqlStatement": (
-            "select c.region_name as region, o.order_amt as amount "
-            "from sales.orders o join sales.customers c on o.customer_id = c.id"
-        ),
-        "information": {"objectId": "TBL-VIEW", "name": "Regional Orders"},
-    }
+    view = _logical_view()
 
     aspects = _aspects_by_urn(
         list(
@@ -1645,9 +1657,7 @@ def test_logical_view_fields_get_column_lineage_through_its_sql() -> None:
 
 def test_failed_warehouse_schema_lookup_leaves_existing_lineage_alone() -> None:
     mapper = _mapper(FakeSemanticModelClient())
-    graph = mock.Mock()
-    graph.get_schema_metadata.side_effect = ConnectionError("gms unavailable")
-    mapper.graph = graph
+    mapper.graph = _unavailable_graph()
     context = WarehouseLineageContext(
         platform="snowflake",
         env="PROD",
@@ -1683,10 +1693,7 @@ def test_failed_warehouse_schema_lookup_leaves_existing_lineage_alone() -> None:
 
 def test_failed_lookup_leaves_logical_view_lineage_alone() -> None:
     mapper = _mapper(FakeSemanticModelClient())
-    graph = mock.Mock()
-    graph.get_schema_metadata.side_effect = ConnectionError("gms unavailable")
-    graph.get_entities.side_effect = ConnectionError("gms unavailable")
-    mapper.graph = graph
+    mapper.graph = _unavailable_graph()
     context = WarehouseLineageContext(
         platform="snowflake",
         env="PROD",
@@ -1695,19 +1702,7 @@ def test_failed_lookup_leaves_logical_view_lineage_alone() -> None:
         convert_urns_to_lowercase=True,
         convert_column_urns_to_lowercase=False,
     )
-    view = _table(
-        "Regional Orders",
-        attributes=[_column_attribute("ATTR1", "Region", "region")],
-        facts=[_column_fact("FACT1", "Revenue", "amount")],
-    )
-    view["physicalTable"] = {
-        "type": "sql",
-        "sqlStatement": (
-            "select c.region_name as region, o.order_amt as amount "
-            "from sales.orders o join sales.customers c on o.customer_id = c.id"
-        ),
-        "information": {"objectId": "TBL-VIEW", "name": "Regional Orders"},
-    }
+    view = _logical_view()
 
     aspects = _aspects_by_urn(
         list(
