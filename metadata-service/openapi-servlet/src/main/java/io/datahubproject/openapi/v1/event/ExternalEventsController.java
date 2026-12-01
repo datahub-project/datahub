@@ -1,14 +1,12 @@
 package io.datahubproject.openapi.v1.event;
 
 import static com.linkedin.metadata.Constants.DATAHUB_USAGE_EVENT_INDEX;
-import static com.linkedin.metadata.authorization.ApiOperation.READ;
 
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
 import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizerChain;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.linkedin.metadata.authorization.ApiGroup;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.datahubusage.DataHubUsageService;
 import com.linkedin.metadata.datahubusage.ExternalAuditEventsSearchRequest;
@@ -231,13 +229,13 @@ public class ExternalEventsController {
             authentication,
             true);
 
-    if (!AuthUtil.isAPIAuthorized(opContext, ApiGroup.ANALYTICS, READ)) {
+    // Audit events carry actors, source IPs, user agents and entity URNs across the whole
+    // deployment, so VIEW_ANALYTICS (granted to all users by default) is not enough.
+    if (!AuthUtil.isAPIOperationsAuthorized(opContext, PoliciesConfig.GET_ANALYTICS_PRIVILEGE)) {
       throw new UnauthorizedException(
           authentication.getActor().toUrnStr()
-              + " is unauthorized to "
-              + READ
-              + " "
-              + ApiGroup.ANALYTICS
+              + " is unauthorized to search audit events. Requires "
+              + PoliciesConfig.GET_ANALYTICS_PRIVILEGE.getType()
               + ".");
     }
     searchRequest.setEndTime(Optional.ofNullable(endTime).orElse(-1L));
