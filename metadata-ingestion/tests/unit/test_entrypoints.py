@@ -53,7 +53,10 @@ def test_agent_shim_command_behavior():
     ],
 )
 def test_evals_import_suggestion(error, expected, caplog):
-    assert expected in _evals_import_suggestion(error)
+    suggestion = _evals_import_suggestion(error)
+    assert expected in suggestion
+    if error.name != "acryl_datahub_cloud":
+        assert str(error) in suggestion
     assert not any(record.levelno >= logging.WARNING for record in caplog.records)
 
 
@@ -80,8 +83,10 @@ def _assert_optional_command_shows_error_or_help(command_name, install_message):
 
 def test_registered_evals_command_shows_helpful_error_or_help():
     """Test that the registered evals command is usable or explains its dependency."""
+    # Matches both the install and the upgrade hint, since a dev environment may
+    # have an acryl-datahub-cloud release that predates the evals command.
     _assert_optional_command_shows_error_or_help(
-        "evals", "pip install 'acryl-datahub-cloud[datahub-evals]'"
+        "evals", "'acryl-datahub-cloud[datahub-evals]'"
     )
 
 
