@@ -7889,10 +7889,11 @@ def test_report_sql_is_not_read_without_model_lineage() -> None:
             _PROJECT.id, report_object, dataset, lineage, None
         )
 
-    # The connection could only come from model tables, so nothing is run.
+    # The connection could only come from model tables, so nothing is run,
+    # and the skipped report is counted.
     assert complete
     assert client.instances_created == 0
-    assert source.report.report_sql_connection_unresolved == 0
+    assert source.report.report_sql_connection_unresolved == 1
 
 
 def test_failed_report_definition_marks_a_dashboard_registered_dataset_unread() -> None:

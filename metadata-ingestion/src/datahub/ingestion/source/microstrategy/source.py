@@ -3894,6 +3894,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if context is None and not self._resolves_from_report_sql(
             dataset, lineage_context
         ):
+            if (
+                dataset.source_warehouse is None
+                and lineage_context.contexts.has_several
+            ):
+                # Without model lineage nothing can name this report's
+                # connection, so its SQL lineage is skipped; count it.
+                self.report.report_report_sql_connection_unresolved()
             return True
         return self._enrich_report_sql_lineage(
             project_id=project_id,
