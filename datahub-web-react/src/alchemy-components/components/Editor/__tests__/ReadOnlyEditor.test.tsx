@@ -337,7 +337,7 @@ describe('read-only editor', () => {
         // A bare ":where" is concatenated onto the root class and matches nothing.
         expect(css).toContain(' :where(.datahub-editor-content)');
         expect(css).not.toMatch(/[^\s]:where\(\.datahub-editor-content\)/);
-        expect(css).toMatch(/white-space:\s*normal/);
+        expect(css).toMatch(/white-space:\s*inherit/);
     });
 
     it('shows the placeholder without calling the editor when content is empty', () => {

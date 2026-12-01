@@ -38,6 +38,10 @@ const ReadOnlyRoot = styled.div<{
     & :where(.${EDITOR_CONTENT_CLASS}) {
         ${editorContentCss}
         ${readOnlyMarkdownCss}
+        /* Wrapping is opt-in per caller. Forcing it here wraps long descriptions in
+           places that were laid out on one line, which makes them the largest
+           paint on the page. */
+        white-space: inherit;
     }
 `;
 
