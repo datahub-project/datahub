@@ -6,6 +6,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import Field
 
 from .. import arg_validation, entity_cleaning, graphql_helpers
+from ..gms_server_info import GmsServerInfo
 from ..read_backend import JsonObject, get_read_backend, require_existing
 from ..version_requirements import min_version, read_only
 
@@ -60,6 +61,21 @@ def _build_search_filters(
             {"field": "assertionStatus", "values": [status], "condition": "EQUAL"}
         )
     return [{"and": filters}]
+
+
+# DataHub Cloud indexed assertionStatus from 0.3.17; before it, the filter fails.
+_STATUS_FILTER_MIN_CLOUD = (0, 3, 17, 0)
+
+
+def _status_filter_unsupported() -> bool:
+    info = graphql_helpers.get_mcp_context().tool_context.get(GmsServerInfo)
+    version = info.parsed_version if info is not None else None
+    return (
+        info is not None
+        and info.is_cloud
+        and version is not None
+        and version < _STATUS_FILTER_MIN_CLOUD
+    )
 
 
 def _get_column_path(assertion: dict[str, Any]) -> str | None:
@@ -291,11 +307,18 @@ def get_dataset_assertions(
         get_dataset_assertions(urn="urn:li:dataset:...", run_events_count=5)
     """
     urn = arg_validation.require_urn(urn, tool="get_dataset_assertions")
-    if urn.startswith("urn:li:schemaField:"):
-        # Assertions are indexed on their dataset, so a column URN matches none.
+    if not urn.startswith("urn:li:dataset:"):
+        # Assertions are indexed on their dataset, so any other URN, a column's
+        # included, matches none and would read as "no data quality checks".
         raise ToolError(
-            "get_dataset_assertions: pass the dataset's URN, not a column's, and "
-            "name the column in `column`."
+            "get_dataset_assertions: `urn` must be a dataset URN "
+            "(urn:li:dataset:...). For a column, pass its dataset's URN and name "
+            "the column in `column`."
+        )
+    if status and _status_filter_unsupported():
+        raise ToolError(
+            "get_dataset_assertions: filtering by `status` needs DataHub Cloud "
+            "0.3.17 or later. Leave it out and read each assertion's latest result."
         )
     start = max(0, start)
     count = max(1, min(count, MAX_PAGE_SIZE))

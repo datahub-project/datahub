@@ -76,13 +76,15 @@ async def test_catalog_lists_selectable_tools_without_a_token(gms: FakeGms) -> N
         ("v1.10.0", True, True),
         # New enough, but GMS has entity versioning off.
         ("v1.10.0", False, False),
+        # A GMS that doesn't report the flag counts as off.
+        ("v1.10.0", None, False),
     ],
 )
 async def test_catalog_leaves_out_tools_gms_cannot_run(
     gms: FakeGms,
     monkeypatch: pytest.MonkeyPatch,
     version: str,
-    entity_versioning: bool,
+    entity_versioning: Optional[bool],
     versioning_tools: bool,
 ) -> None:
     monkeypatch.delenv("ENTITY_VERSIONING_ENABLED", raising=False)

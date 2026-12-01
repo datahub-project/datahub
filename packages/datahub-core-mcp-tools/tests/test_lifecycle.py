@@ -76,6 +76,7 @@ def graph() -> Iterator[MagicMock]:
         ("dataHubView", "DATAHUB_VIEW"),
         ("corpuser", "CORP_USER"),
         ("MLMODEL", "MLMODEL"),
+        ("erModelRelationship", "ER_MODEL_RELATIONSHIP"),
     ],
 )
 def test_to_graphql_entity_type(entity_type: str, expected: str) -> None:
@@ -111,12 +112,19 @@ def test_list_lifecycle_stages_accepts_graphql_enum(graph: MagicMock) -> None:
     }
 
 
-def test_an_older_gms_without_the_listing_is_a_tool_error(graph: MagicMock) -> None:
+def test_an_older_gms_without_the_listing_is_a_tool_error() -> None:
     # Compiled for GMS 1.8.0, the query keeps only __typename.
-    graph.execute_graphql.return_value = {"__typename": "Query"}
+    client = MagicMock()
+    client._graph.execute_graphql.return_value = {"__typename": "Query"}
+    context = ToolContext([GmsServerInfo(version="v1.8.0", server_env="core")])
 
-    with pytest.raises(ToolError, match="1.9.0"):
-        list_lifecycle_stages("glossaryTerm")
+    with with_datahub_client(client, context):
+        with pytest.raises(ToolError, match="1.9.0"):
+            list_lifecycle_stages("glossaryTerm")
+
+    sent = client._graph.execute_graphql.call_args.kwargs["query"]
+    # The operation keeps its name; the field itself is compiled out.
+    assert "listLifecycleStages(" not in sent
 
 
 def test_a_blank_entity_type_is_a_tool_error(graph: MagicMock) -> None:

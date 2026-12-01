@@ -675,10 +675,11 @@ def test_get_dataset_assertions_no_truncation_flag_within_budget(
         (
             "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD),col_a)",
             True,
-            "not a column",
+            "dataset URN",
         ),
+        ("urn:li:dashboard:(looker,dashboards.1)", True, "dataset URN"),
     ],
-    ids=["missing", "a-name", "a-column"],
+    ids=["missing", "a-name", "a-column", "a-dashboard"],
 )
 def test_bad_urns_are_tool_errors_before_any_search(
     graph: MagicMock, urn: str, exists: bool, message: str
@@ -786,3 +787,15 @@ def test_served_only_by_datahub_cloud(
     info = GmsServerInfo(version=version, server_env=server_env)
     requirement = get_version_requirement(get_dataset_assertions)
     assert is_tool_available(requirement, info) is available
+
+
+def test_the_status_filter_needs_cloud_0_3_17() -> None:
+    client = MagicMock()
+    client._graph.exists.return_value = True
+    context = ToolContext([GmsServerInfo(version="v0.3.16.2", server_env="cloud")])
+
+    with with_datahub_client(client, context):
+        with pytest.raises(ToolError, match="0.3.17"):
+            get_dataset_assertions(urn=DATASET_URN, status="FAILING")
+
+    client._graph.execute_graphql.assert_not_called()

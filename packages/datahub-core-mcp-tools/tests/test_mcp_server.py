@@ -196,6 +196,7 @@ async def test_writes_switch_off_registers_no_write_tool(
 ) -> None:
     monkeypatch.setenv("TOOLS_IS_MUTATION_ENABLED", "false")
     # Every gated tool on, so the switch is shown to cover them too.
+    monkeypatch.setenv("ENTITY_VERSIONING_ENABLED", "true")
     monkeypatch.setenv("DATA_QUALITY_TOOLS_ENABLED", "true")
     mcp = FastMCP("t")
 

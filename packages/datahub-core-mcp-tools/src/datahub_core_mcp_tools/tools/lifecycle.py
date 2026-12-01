@@ -53,7 +53,10 @@ def _to_graphql_entity_type(entity_type: str) -> str:
     exception = _GRAPHQL_ENTITY_TYPE_EXCEPTIONS.get(stripped.lower())
     if exception:
         return exception
-    return re.sub(r"(?<!^)(?=[A-Z])", "_", stripped).upper()
+    # Acronym-aware: erModelRelationship -> ER_MODEL_RELATIONSHIP.
+    return re.sub(
+        r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", stripped
+    ).upper()
 
 
 @read_only
@@ -86,7 +89,8 @@ def list_lifecycle_stages(entity_type: str) -> list:
     if stages is None:
         raise ToolError(
             "list_lifecycle_stages: this DataHub cannot list lifecycle stages per "
-            f"entity type (DataHub {LIFECYCLE_MIN_OSS} or later is needed)."
+            f"entity type (DataHub Core {LIFECYCLE_MIN_OSS} or DataHub Cloud "
+            f"{LIFECYCLE_MIN_CLOUD} or later is needed)."
         )
     # Returned as GMS sends them: null and [] mean different things in
     # allowedPreviousStages and entityTypes, so they must not be cleaned away.
