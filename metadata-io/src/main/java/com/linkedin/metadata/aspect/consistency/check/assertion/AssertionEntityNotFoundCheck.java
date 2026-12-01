@@ -55,7 +55,7 @@ public class AssertionEntityNotFoundCheck extends AbstractAssertionCheck {
       return Collections.emptyList();
     }
 
-    // Skip if invalid type (handled by AssertionEntityTypeInvalidCheck)
+    // Skip a target type an assertion cannot have as its primary entity (for example a schemaField)
     if (!isValidAssertionEntityType(entityUrn.getEntityType())) {
       return Collections.emptyList();
     }

@@ -339,6 +339,38 @@ public class FixImplementationsTest {
     verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
   }
 
+  /** A failed timeseries delete keeps the key, so the fix fails and a later run retries it. */
+  @Test
+  public void testHardDeleteFixTimeseriesFailureKeepsTheKey() {
+    useRealAssertionSpec();
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    when(mockTimeseriesAspectService.deleteAspectValues(any(), any(), any(), any()))
+        .thenThrow(new RuntimeException("timeseries delete failed"));
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertFalse(result.isSuccess());
+    assertNotNull(result.getErrorMessage());
+    verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
+  }
+
+  /** The target re-created while the timeseries values were deleted keeps the assertion's key. */
+  @Test
+  public void testHardDeleteFixSkipsTheKeyWhenTargetReturnsDuringTimeseriesDelete() {
+    useRealAssertionSpec();
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD)");
+    when(mockEntityService.exists(mockOpContext, target, true)).thenReturn(false, true);
+
+    ConsistencyFixDetail result =
+        hardDeleteFix.apply(mockOpContext, requireAbsentIssue(target), false);
+
+    assertTrue(result.isSuccess());
+    assertTrue(result.getDetails().contains("Skipped"));
+    verify(mockTimeseriesAspectService).deleteAspectValues(any(), any(), any(), any());
+    verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
+  }
+
   private void useRealAssertionSpec() {
     EntitySpec spec = TestOperationContexts.defaultEntityRegistry().getEntitySpec("assertion");
     when(mockEntityRegistry.findEntitySpec("assertion")).thenReturn(Optional.of(spec));

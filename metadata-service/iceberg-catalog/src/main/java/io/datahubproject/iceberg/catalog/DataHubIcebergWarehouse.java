@@ -291,6 +291,10 @@ public class DataHubIcebergWarehouse {
       return false;
     }
 
+    // Refused before the tombstones and the resource delete below, so a refused drop changes
+    // nothing.
+    hardDeleteService.refuseIfDependentsOverLimit(operationContext, datasetUrn.get());
+
     IcebergBatch icebergBatch = newIcebergBatch(operationContext);
     icebergBatch.softDeleteEntity(resourceUrn, PLATFORM_RESOURCE_ENTITY_NAME);
     icebergBatch.softDeleteEntity(datasetUrn.get(), DATASET_ENTITY_NAME);

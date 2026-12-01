@@ -81,17 +81,18 @@ public class HardDeleteEntityFix implements ConsistencyFix {
     // Currently EntityService only exposes deleteUrn(opContext, urn) for single URNs
     for (Urn urnToDelete : urnsToDelete) {
       try {
-        if (requireAbsent != null && entityService.exists(opContext, requireAbsent, true)) {
+        if (existsAgain(opContext, requireAbsent, urnToDelete, dryRun)) {
           skippedUrns.add(urnToDelete.toString());
-          log.info(
-              "[{}] HARD_DELETE skipped entity={}: {} exists again",
-              dryRun ? "DRY-RUN" : "APPLY",
-              urnToDelete,
-              requireAbsent);
           continue;
         }
         if (!dryRun) {
           deleteTimeseries(opContext, urnToDelete);
+          // Read again: the timeseries delete can take long enough for the target to be
+          // re-created. The key, and so the entity, then stays.
+          if (existsAgain(opContext, requireAbsent, urnToDelete, false)) {
+            skippedUrns.add(urnToDelete.toString());
+            continue;
+          }
           entityService.deleteUrn(opContext, urnToDelete);
         }
         deletedUrns.add(urnToDelete.toString());
@@ -160,6 +161,23 @@ public class HardDeleteEntityFix implements ConsistencyFix {
                   failedUrns.size(), String.join(", ", failedUrns)))
           .build();
     }
+  }
+
+  /** Whether {@code requireAbsent} exists again, so {@code urnToDelete} is no longer orphaned. */
+  private boolean existsAgain(
+      @Nonnull OperationContext opContext,
+      @Nullable Urn requireAbsent,
+      @Nonnull Urn urnToDelete,
+      boolean dryRun) {
+    if (requireAbsent == null || !entityService.exists(opContext, requireAbsent, true)) {
+      return false;
+    }
+    log.info(
+        "[{}] HARD_DELETE skipped entity={}: {} exists again",
+        dryRun ? "DRY-RUN" : "APPLY",
+        urnToDelete,
+        requireAbsent);
+    return true;
   }
 
   private void deleteTimeseries(@Nonnull OperationContext opContext, @Nonnull Urn urn) {

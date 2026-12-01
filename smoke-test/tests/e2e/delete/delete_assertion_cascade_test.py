@@ -29,7 +29,7 @@ from datahub.metadata.schema_classes import (
 )
 from tests.e2e.privileges.utils import create_metadata_policy, remove_policy
 from tests.e2e.utils import (
-    delete_urns,
+    delete_urn,
     get_gms_url,
     unique_dataset_urn,
     unique_suffix,
@@ -118,6 +118,29 @@ def _wait_until_gone(graph: DataHubGraph, urns: List[str]) -> None:
     assert not remaining, f"still present: {remaining}"
 
 
+def _run_event(
+    graph: DataHubGraph, assertion_urn: str
+) -> Optional[AssertionRunEventClass]:
+    return graph.get_latest_timeseries_value(
+        entity_urn=assertion_urn,
+        aspect_type=AssertionRunEventClass,
+        filter_criteria_map={"status": AssertionRunStatusClass.COMPLETE},
+    )
+
+
+@with_test_retry()
+def _wait_for_run_event(graph: DataHubGraph, assertion_urn: str) -> None:
+    # Indexed before the delete, so that only the delete can remove it.
+    assert _run_event(graph, assertion_urn) is not None
+
+
+@with_test_retry()
+def _wait_until_run_events_gone(graph: DataHubGraph, assertion_urn: str) -> None:
+    assert _run_event(graph, assertion_urn) is None, (
+        f"run events of {assertion_urn} left behind"
+    )
+
+
 def _is_denied(e: BaseException) -> bool:
     return isinstance(e, OperationalError) and e.info.get("status") in (401, 403)
 
@@ -131,10 +154,12 @@ def _hard_delete_once_policy_applies(graph: DataHubGraph, urn: str) -> None:
 
 
 def _cleanup(graph: DataHubGraph, urns: List[str]) -> None:
-    try:
-        delete_urns(graph, urns)
-    except Exception:
-        logger.warning(f"Cleanup failed for {urns}", exc_info=True)
+    # One by one, so a failed delete does not leave the rest behind.
+    for urn in urns:
+        try:
+            delete_urn(graph, urn)
+        except Exception:
+            logger.warning(f"Cleanup failed for {urn}", exc_info=True)
 
 
 @pytest.mark.p0
@@ -148,11 +173,13 @@ def test_hard_delete_dataset_deletes_its_dbt_assertion(graph_client):
         _emit_dataset(graph_client, dataset_urn)
         _emit_dbt_style_assertion(graph_client, assertion_urn, dataset_urn, dataset_urn)
         _wait_for_asserts_edge(graph_client, dataset_urn, assertion_urn)
+        _wait_for_run_event(graph_client, assertion_urn)
 
         rows, timeseries_rows = graph_client.hard_delete_entity(dataset_urn)
         logger.info(f"Hard deleted {dataset_urn}: rows={rows} ts={timeseries_rows}")
 
         _wait_until_gone(graph_client, [dataset_urn, assertion_urn])
+        _wait_until_run_events_gone(graph_client, assertion_urn)
     finally:
         _cleanup(graph_client, [dataset_urn, assertion_urn])
 
@@ -218,6 +245,12 @@ def test_hard_delete_keeps_assertion_that_targets_another_dataset(graph_client):
 
         graph_client.hard_delete_entity(dataset_a)
         _a_gone_assertion_kept()
+        # Kept as it was: the delete of A must not strip A from it either.
+        info = graph_client.get_aspect(assertion_urn, AssertionInfoClass)
+        assert info is not None
+        assert info.entityUrn == dataset_b
+        assert info.datasetAssertion is not None
+        assert info.datasetAssertion.dataset == dataset_a
     finally:
         _cleanup(graph_client, [dataset_a, dataset_b, assertion_urn])
 

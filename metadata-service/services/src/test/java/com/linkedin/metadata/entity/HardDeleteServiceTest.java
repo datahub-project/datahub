@@ -402,6 +402,8 @@ public class HardDeleteServiceTest {
     assertNotSame(references, HardDeleteService.HANDED_OFF);
     verify(dispatcher, times(1)).dispatch(any(), any());
     verify(deleteEntityService).findDependents(any(), eq(URN), anyInt());
+    verify(deleteEntityService, never()).deleteGraphReferences(any(), any());
+    verify(deleteEntityService, never()).countGraphReferrers(any(), any());
     verify(deleteEntityService).deleteReferencesTo(opContext, dependent, false);
     verify(entityService).deleteUrn(any(), eq(dependent), any(DeleteCeiling.class));
     verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(URN), anyBoolean());
@@ -432,6 +434,60 @@ public class HardDeleteServiceTest {
     assertEquals(references.choice(), HardDeleteService.ReferenceCleanup.Choice.PENDING);
     verify(entityService, never()).deleteUrn(any(), eq(URN), any(DeleteCeiling.class));
     verify(entityService, never()).deleteUrn(any(), eq(URN));
+  }
+
+  /**
+   * A dependent whose key delete the validators refuse keeps its references and timeseries values:
+   * the checks run before anything of it is removed. The request fails.
+   */
+  @Test
+  public void aDependentWhoseDeleteIsRefusedKeepsItsReferencesAndTimeseries() {
+    final Urn dependent = UrnUtils.getUrn("urn:li:assertion:dependent");
+    dependsOnAbsentUrn(dependent);
+    doThrow(new IllegalStateException("refused"))
+        .when(entityService)
+        .validateKeyDelete(any(), eq(dependent));
+
+    expectThrows(
+        IllegalStateException.class,
+        () -> service(true, dispatcher).deleteReferencesThenEntity(opContext, URN, Supplier::get));
+
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(dependent), anyBoolean());
+    verify(timeseriesAspectService, never())
+        .deleteAspectValues(any(), anyString(), anyString(), any());
+    verify(entityService, never()).deleteUrn(any(), eq(dependent), any(DeleteCeiling.class));
+  }
+
+  /**
+   * The pre-check refuses what a delete here would refuse, before the caller writes anything: more
+   * dependents than the limit with REFUSE. Within the limit, with SKIP, or with a dispatcher that
+   * may take the delete, it refuses nothing, and it never deletes.
+   */
+  @Test
+  public void refuseIfDependentsOverLimitDecidesAsTheDeleteHere() {
+    final Urn dependent = UrnUtils.getUrn("urn:li:assertion:dependent");
+    when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(true);
+    when(deleteEntityService.getDependentDeleteLimit()).thenReturn(0);
+    when(deleteEntityService.findDependents(any(), eq(URN), anyInt()))
+        .thenReturn(List.of(dependent));
+
+    expectThrows(
+        GraphReferenceLimitExceededException.class,
+        () ->
+            service(true, null, LIMIT, GraphReferenceOverLimit.REFUSE)
+                .refuseIfDependentsOverLimit(opContext, URN));
+    service(true, null, LIMIT, GraphReferenceOverLimit.SKIP)
+        .refuseIfDependentsOverLimit(opContext, URN);
+    service(true, dispatcher, LIMIT, GraphReferenceOverLimit.REFUSE)
+        .refuseIfDependentsOverLimit(opContext, URN);
+    when(deleteEntityService.getDependentDeleteLimit()).thenReturn(1);
+    service(true, null, LIMIT, GraphReferenceOverLimit.REFUSE)
+        .refuseIfDependentsOverLimit(opContext, URN);
+
+    // Read only by the two REFUSE calls without a dispatcher.
+    verify(deleteEntityService, times(2)).findDependents(any(), eq(URN), anyInt());
+    verifyNoDelete();
+    verifyNoInteractions(dispatcher);
   }
 
   /** {@link #URN} is gone, and {@code dependent}, which still depends on it, exists. */

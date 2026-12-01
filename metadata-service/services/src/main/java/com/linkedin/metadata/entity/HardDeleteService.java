@@ -395,6 +395,23 @@ public class HardDeleteService {
   }
 
   /**
+   * Refuses the delete of {@code urn}, as {@link #deleteEntity} would when it runs here, when more
+   * entities depend on it than {@code hardDelete.dependents-in-request-limit} and the over-limit
+   * mode is {@link GraphReferenceOverLimit#REFUSE}: for a caller that writes something else before
+   * it calls {@link #deleteEntity}, so a refused delete leaves that write undone. Reads nothing in
+   * {@link GraphReferenceOverLimit#SKIP} mode, or when there is a dispatcher, which may take the
+   * delete; a taken delete is not limited here.
+   *
+   * @throws GraphReferenceLimitExceededException when the delete would be refused
+   */
+  public void refuseIfDependentsOverLimit(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    if (overLimit == GraphReferenceOverLimit.REFUSE && dispatcher == null) {
+      dependentsInRequest(opContext, urn);
+    }
+  }
+
+  /**
    * Hard-deletes the entity, then its values of the timeseries aspects {@code timeseriesAspects} in
    * the window, as the Rest.li {@code delete} action does; the caller has already authorized both.
    *
@@ -729,6 +746,8 @@ public class HardDeleteService {
             candidates.size());
         return;
       }
+      // A dependent whose delete is refused keeps what goes before its key.
+      validateDelete(opContext, candidate);
       for (final DependentEntityCleanup cleanup : dependentCleanups.get()) {
         cleanup.beforeDelete(opContext, candidate, target);
       }
