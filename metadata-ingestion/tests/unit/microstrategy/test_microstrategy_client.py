@@ -721,15 +721,17 @@ def test_sql_view_and_instance_calls_use_a_single_attempt(
     assert report.api_errors == 2
 
 
+@pytest.mark.parametrize("read_name", ["get_metric_model", "get_model_document"])
 @pytest.mark.parametrize(
     "status, expected_calls",
     [(500, 1), (503, 4), (429, 4)],
 )
-def test_metric_model_does_not_retry_500(
-    monkeypatch: MonkeyPatch, status: int, expected_calls: int
+def test_model_read_does_not_retry_500(
+    monkeypatch: MonkeyPatch, read_name: str, status: int, expected_calls: int
 ) -> None:
-    # The Modeling service answers 500 for every metric it cannot model, so
-    # retrying it only adds backoff; throttling and gateway errors still retry.
+    # The Modeling service answers 500 for every metric or document it cannot
+    # model, so retrying it only adds backoff; throttling and gateway errors
+    # still retry.
     client, report = _make_client({"max_retries": 3})
     call_count = 0
 
@@ -744,11 +746,30 @@ def test_metric_model_does_not_retry_500(
         mock.patch.object(client._auth_dead, "wait"),
         pytest.raises(MicroStrategyAPIError) as error,
     ):
-        client.get_metric_model("project-1", "metric-1")
+        getattr(client, read_name)("project-1", "object-1")
 
     assert call_count == expected_calls
     assert error.value.status_code == status
     assert report.api_errors == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"errors": [{"code": "8004c738", "message": "Model Server internal error"}]},
+        {"code": "ERR001", "message": "Model Server internal error"},
+    ],
+)
+def test_api_error_carries_server_message(
+    monkeypatch: MonkeyPatch, payload: Dict[str, Any]
+) -> None:
+    client, _ = _make_client({"max_retries": 0})
+    monkeypatch.setattr(
+        client.session, "request", lambda **kwargs: StatusResponse(500, payload=payload)
+    )
+
+    with pytest.raises(MicroStrategyAPIError, match="Model Server internal error"):
+        client.get_model_document("project-1", "document-1")
 
 
 def test_request_fails_fast_on_non_retryable_404(monkeypatch: MonkeyPatch) -> None:
@@ -1141,6 +1162,7 @@ def test_model_document_sends_instance_header_only_when_given(
         timeout_seconds: Optional[int] = None,
         max_attempts: Optional[int] = None,
         headers: Optional[Dict[str, str]] = None,
+        retry_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         calls.append({"path": path, "headers": headers})
         return {}

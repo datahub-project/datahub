@@ -67,10 +67,12 @@ _ModelT = TypeVar("_ModelT", bound=BaseModel)
 # credentials or missing objects are not re-hammered max_retries times.
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
-# Modeling-service metric reads return a deterministic 500 for metrics the
-# service cannot model (over a thousand in one retail project), so retrying
-# 500 there only adds backoff; throttling and gateway errors still retry.
-_METRIC_MODEL_RETRYABLE_STATUS_CODES = _RETRYABLE_STATUS_CODES - {500}
+# Modeling-service reads return a deterministic 500 for objects the service
+# cannot model: metrics (over a thousand in one retail project) and documents
+# whose definition holds a form type it cannot serialize ("Unknown value '-1'
+# for class EnumDSSBaseFormType"). Retrying 500 there only adds backoff;
+# throttling and gateway errors still retry.
+_MODEL_READ_RETRYABLE_STATUS_CODES = _RETRYABLE_STATUS_CODES - {500}
 
 # Cap backoff so a hostile Retry-After header or large max_retries cannot
 # stall ingestion for minutes per request.
@@ -450,7 +452,7 @@ class MicroStrategyClient:
             f"/api/model/metrics/{metric_id}",
             project_id=project_id,
             params={"showExpressionAs": "tokens"},
-            retry_statuses=_METRIC_MODEL_RETRYABLE_STATUS_CODES,
+            retry_statuses=_MODEL_READ_RETRYABLE_STATUS_CODES,
             stop=stop,
         )
 
@@ -515,6 +517,7 @@ class MicroStrategyClient:
             f"/api/model/documents/{document_id}",
             project_id=project_id,
             headers=({MSTR_MS_INSTANCE_HEADER: instance_id} if instance_id else None),
+            retry_statuses=_MODEL_READ_RETRYABLE_STATUS_CODES,
         )
 
     def list_model_tables(
@@ -1216,7 +1219,8 @@ class MicroStrategyClient:
                 if response.status_code not in uncounted_statuses:
                     self.report.report_api_error()
                 raise MicroStrategyAPIError(
-                    f"MicroStrategy API request failed: {method} {path}: {error}",
+                    f"MicroStrategy API request failed: {method} {path}: {error}"
+                    f"{self._server_message(response)}",
                     status_code=response.status_code,
                     url=url,
                 ) from error
@@ -1225,6 +1229,18 @@ class MicroStrategyClient:
         raise MicroStrategyAPIError(
             f"MicroStrategy API request failed: {method} {path}: {last_error}"
         )
+
+    @staticmethod
+    def _server_message(response: requests.Response) -> str:
+        # The Modeling service nests the message under "errors"; the REST
+        # server returns it at the top level.
+        try:
+            body = response.json()
+            errors = body.get("errors")
+            message = errors[0].get("message") if errors else body.get("message")
+        except (ValueError, AttributeError, IndexError, TypeError):
+            return ""
+        return f" ({str(message)[:300]})" if message else ""
 
     def _reauthenticate_or_die(
         self,
