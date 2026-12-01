@@ -96,6 +96,22 @@ describe('MermaidDiagram', () => {
         expect(document.querySelectorAll('svg')).toHaveLength(0);
         expect(screen.getByText(SOURCE)).toBeInTheDocument();
     });
+
+    it('stops showing the old diagram as soon as the source changes', async () => {
+        parseMock.mockResolvedValue(true);
+        renderMock.mockResolvedValueOnce({ svg: '<svg><g><text>Old</text></g></svg>' });
+
+        const { container, rerender } = render(wrap(<MermaidDiagram content={SOURCE} />));
+        await waitFor(() => expect(screen.getByText('Old')).toBeInTheDocument());
+
+        // The next render never settles, so only the content check can hide the old svg.
+        renderMock.mockReturnValueOnce(new Promise(() => {}));
+        rerender(wrap(<MermaidDiagram content="graph TD; C-->D" />));
+
+        expect(screen.queryByText('Old')).not.toBeInTheDocument();
+        expect(container.querySelector('svg')).not.toBeInTheDocument();
+        expect(screen.getByText('graph TD; C-->D')).toBeInTheDocument();
+    });
 });
 
 describe('sanitizeMermaidSvg', () => {
