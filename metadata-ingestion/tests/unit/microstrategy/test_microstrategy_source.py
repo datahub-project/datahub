@@ -7801,7 +7801,7 @@ def test_report_sql_is_not_read_when_the_project_has_no_warehouse() -> None:
     )
     dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
 
-    source._enrich_report_dataset_sql_lineage(
+    complete = source._enrich_report_dataset_sql_lineage(
         _PROJECT.id,
         report_object,
         dataset,
@@ -7809,4 +7809,81 @@ def test_report_sql_is_not_read_when_the_project_has_no_warehouse() -> None:
         None,
     )
 
+    assert complete
     assert client.instances_created == 0
+    assert source.report.report_sql_connection_unresolved == 0
+
+
+@pytest.mark.parametrize(
+    "dim_datasource, expected_upstreams",
+    [
+        (
+            "DS-A",
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.finance.orders_fact,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.finance.region_dim,PROD)",
+            ],
+        ),
+        # Tables on two datasources leave the connection unknown.
+        ("DS-B", []),
+    ],
+)
+def test_report_sql_runs_on_its_model_tables_connection_end_to_end(
+    dim_datasource: str, expected_upstreams: List[str]
+) -> None:
+    source = _source({"extract_report_sql_lineage": True})
+    client = _ReportSqlClient()
+    source.client = client  # type: ignore[assignment]
+    datasources = [
+        Datasource.model_validate({"id": "DS-A", "name": "DS-A"}),
+        Datasource.model_validate({"id": "DS-B", "name": "DS-B"}),
+    ]
+    contexts = {
+        "DS-A": WarehouseLineageContext(
+            platform="snowflake", env="PROD", database="sales_db"
+        ),
+        "DS-B": WarehouseLineageContext(platform="oracle", env="PROD"),
+    }
+    tables = [
+        _model_table("ORDERS_FACT", "DS-A"),
+        _model_table("REGION_DIM", dim_datasource),
+        _model_table("UNRELATED", "DS-B"),
+    ]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+    dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
+    lineage = _LazyProjectLineage(source, _PROJECT.id, datasources)
+
+    with (
+        mock.patch.object(
+            _LazyProjectLineage,
+            "contexts",
+            new_callable=mock.PropertyMock,
+            return_value=project_warehouse_contexts(contexts.values()),
+        ),
+        mock.patch.object(
+            _LazyProjectLineage,
+            "model_tables",
+            new_callable=mock.PropertyMock,
+            return_value=tables,
+        ),
+        mock.patch.object(
+            _LazyProjectLineage,
+            "_datasource_context",
+            side_effect=lambda datasource: contexts[datasource.id],
+            autospec=False,
+        ),
+    ):
+        skipped = source._prefetch_report_dataset_enrichment(
+            _PROJECT.id, report_object.id, dataset, lineage
+        )
+        complete = source._enrich_report_dataset_sql_lineage(
+            _PROJECT.id, report_object, dataset, lineage, None
+        )
+
+    assert not skipped
+    assert complete
+    assert client.instances_created == 1
+    assert sorted(dataset.warehouse_upstream_urns) == expected_upstreams
+    assert source.report.report_sql_connection_unresolved == int(not expected_upstreams)
