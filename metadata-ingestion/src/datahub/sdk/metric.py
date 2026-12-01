@@ -76,6 +76,26 @@ UpstreamFieldInputType: TypeAlias = Union[str, SchemaFieldUrn]
 _DERIVED_FROM_HINT = "For metric-to-metric lineage, use derived_from."
 
 
+_UPSTREAM_DATASETS_HINT = "For metric-to-dataset lineage, use upstream_datasets."
+
+
+def _parse_derived_from(value: DerivedFromInputType) -> str:
+    if isinstance(value, MetricUrn):
+        return str(value)
+    try:
+        return str(MetricUrn.from_string(str(value)))
+    except InvalidUrnError as e:
+        hint = ""
+        try:
+            if Urn.from_string(str(value)).entity_type == "dataset":
+                hint = f" {_UPSTREAM_DATASETS_HINT}"
+        except InvalidUrnError:
+            pass
+        raise InvalidUpstreamUrnError(
+            f"derived_from entry is not a metric URN: {str(value)!r}.{hint}"
+        ) from e
+
+
 class _ResolvedUpstreams(NamedTuple):
     datasets: Tuple[str, ...]
     fields: Tuple[str, ...]
@@ -367,19 +387,19 @@ class Metric(
         # Mutate only derivedFrom; leave parentMetric/relatedMetrics untouched.
         # Normalize so a bare URN string isn't iterated character-by-character.
         self._ensure_metric_relationships().derivedFrom = [
-            DerivedMetricInputClass(destinationUrn=str(d))
+            DerivedMetricInputClass(destinationUrn=_parse_derived_from(d))
             for d in as_input_list(derived_from)
         ]
 
     def add_derived_from(self, metric: DerivedFromInputType) -> None:
         rels = self._ensure_metric_relationships()
-        dest = str(metric)
+        dest = _parse_derived_from(metric)
         if all(d.destinationUrn != dest for d in rels.derivedFrom):
             rels.derivedFrom.append(DerivedMetricInputClass(destinationUrn=dest))
 
     def remove_derived_from(self, metric: DerivedFromInputType) -> None:
         rels = self._ensure_metric_relationships()
-        dest = str(metric)
+        dest = _parse_derived_from(metric)
         rels.derivedFrom = [d for d in rels.derivedFrom if d.destinationUrn != dest]
 
     def _ensure_metric_upstreams(self) -> MetricUpstreamsClass:
