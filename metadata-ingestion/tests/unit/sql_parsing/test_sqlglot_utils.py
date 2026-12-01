@@ -672,3 +672,21 @@ def test_sqlglot_warnings_do_not_quote_sql(
 
     assert "sqlglot message hidden" in caplog.text
     assert "jane.doe@example.com" not in caplog.text
+
+
+def test_sqlglot_warning_text_is_kept_at_debug(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.DEBUG, logger=sqlglot_utils.__name__):
+        parse_statement(
+            "CALL my_dataset.proc('debug.only@example.com')", get_dialect("bigquery")
+        )
+
+    debug_text = " ".join(
+        r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG
+    )
+    warning_text = " ".join(
+        r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING
+    )
+    assert "debug.only@example.com" in debug_text
+    assert "debug.only@example.com" not in warning_text

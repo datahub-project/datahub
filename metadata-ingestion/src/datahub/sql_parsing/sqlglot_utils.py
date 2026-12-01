@@ -24,9 +24,11 @@ FORMAT_QUERY_CACHE_SIZE = get_sql_parse_cache_size()
 
 class _HideSqlglotMessages(logging.Filter):
     # sqlglot messages can quote the query, and the run's log, library warnings included,
-    # is uploaded to DataHub with the report. The level and the source line stay.
+    # is uploaded to DataHub with the report. The level and the source line stay. The
+    # original goes to DataHub's own DEBUG log, which only --debug runs show.
     def filter(self, record: logging.LogRecord) -> bool:
         if record.levelno >= logging.WARNING:
+            logger.debug("sqlglot: %s", record.getMessage())
             record.msg = "sqlglot message hidden: it can quote the query"
             record.args = ()
         return True
