@@ -348,6 +348,35 @@ public class SearchTemplateRenderTest {
     assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 10));
   }
 
+  /**
+   * The one-word branch of nameOnly gets the sample's rules across sections too: no rescore with
+   * boost_mode replace or with a sort, and no knn with a sort.
+   */
+  @Test
+  public void testWriteChecksApplyTheCrossSectionRulesToTheOneWordBranch() {
+    String rescore =
+        "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} } } }";
+    String oneWordSort = "[ {{#nameOnly}}{ \"_score\": { \"order\": \"desc\" } }{{/nameOnly}} ]";
+    SearchTemplateProperties replace = template("NameOnlyReplace", "{ \"match_all\": {} }");
+    replace.setFunctionScore(
+        "{ \"functions\": [], \"boost_mode\":"
+            + " {{#nameOnly}}\"replace\"{{/nameOnly}}{{^nameOnly}}\"multiply\"{{/nameOnly}} }");
+    replace.setRescore(rescore);
+    SearchTemplateProperties sortedRescore =
+        template("NameOnlyRescoreSort", "{ \"match_all\": {} }");
+    sortedRescore.setRescore(rescore);
+    sortedRescore.setSort(oneWordSort);
+    SearchTemplateProperties sortedKnn = template("NameOnlyKnnSort", "{ \"match_all\": {} }");
+    sortedKnn.setKnn("{ \"field\": \"embeddings.vector\", \"k\": 10 }");
+    sortedKnn.setSort(oneWordSort);
+    for (SearchTemplateProperties properties : List.of(replace, sortedRescore, sortedKnn)) {
+      assertThrows(
+          properties.getName(),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(properties, 10));
+    }
+  }
+
   /** The one-word branch of nameOnly in aggregations and sort is parsed too. */
   @Test
   public void testWriteChecksRejectAMalformedOneWordBranchOfAggregationsAndSort() {
