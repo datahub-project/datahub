@@ -193,7 +193,7 @@ describe('EntitySidebarSections', () => {
     it.each([
         ['search-result preview', TabContextType.SEARCH_SIDEBAR],
         ['lineage drawer', TabContextType.LINEAGE_SIDEBAR],
-    ])('keeps placed sections out of the %s, which shares this sidebar', async (_name, contextType) => {
+    ])('shows placed sections in the %s, like the host sections around them', async (_name, contextType) => {
         mountResolves();
         await act(async () => {
             render(
@@ -202,9 +202,10 @@ describe('EntitySidebarSections', () => {
                 ]),
             );
         });
-        expect(screen.getByTestId('host-notes')).toBeInTheDocument();
-        expect(screen.queryByTestId('mfe-slot-container')).toBeNull();
-        expect(getRemoteMock).not.toHaveBeenCalled();
+        const order = Array.from(
+            document.querySelectorAll('[data-testid^="host-"], [data-testid="mfe-slot-container"]'),
+        ).map((el) => el.getAttribute('data-testid'));
+        expect(order).toEqual(['host-notes', 'mfe-slot-container']);
     });
 
     it('still renders placed sections when the entity defines no sidebar sections', async () => {

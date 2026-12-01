@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
-import { EntitySidebarSection, TabContextType } from '@app/entityV2/shared/types';
+import { EntitySidebarSection } from '@app/entityV2/shared/types';
 import { MFEConfig } from '@app/mfeframework/mfeConfigLoader';
 import { RegionEntry } from '@app/mfeframework/slots/MFEEntityRegion';
 import { insertAtAnchors } from '@app/mfeframework/slots/insertAtAnchors';
@@ -16,11 +16,10 @@ export function mfeConfigToSidebarSection(config: MFEConfig, entityType: string)
         key: `mfe-${config.id}`,
         component,
         display: {
-            // EntitySidebarSections also renders the search-result preview and the lineage drawer; a placed
-            // section belongs to the entity profile's own sidebar only. Then the same two visibility layers as
-            // slot tabs: entityTypes already ran in resolveSlot, visibleWhen here.
-            visible: (entityData, _baseEntity, contextType) =>
-                contextType === TabContextType.PROFILE_SIDEBAR && isSlotMountVisible(config, entityType, entityData),
+            // No contextType check: like the host sections it sits among (e.g. `logical`, which an MFE may replace),
+            // a placed section also shows in the search-result preview and the lineage drawer.
+            // entityTypes already ran in resolveSlot; visibleWhen runs here.
+            visible: (entityData) => isSlotMountVisible(config, entityType, entityData),
         },
     };
 }

@@ -816,15 +816,6 @@ describe('sidebar sections (entity.sidebar.section)', () => {
         expect(gated.display?.visible({ platform: {} } as any, null, profile)).toBe(false);
     });
 
-    it('shows a section only in the entity profile sidebar, not in search previews or the lineage drawer', () => {
-        const [, , , , placed] = renderSections([sidebarEntry('custom')]);
-        const loaded = { platform: {} } as any;
-        expect(placed.display?.visible(loaded, null, TabContextType.PROFILE_SIDEBAR)).toBe(true);
-        expect(placed.display?.visible(loaded, null, TabContextType.SEARCH_SIDEBAR)).toBe(false);
-        expect(placed.display?.visible(loaded, null, TabContextType.LINEAGE_SIDEBAR)).toBe(false);
-        expect(placed.display?.visible(loaded, null, undefined)).toBe(false);
-    });
-
     it('holds back a visibleWhen section until the entity has loaded', () => {
         const [, , , , gated] = renderSections([sidebarEntry('custom', undefined, ['physicalDataset'])]);
         expect(gated.display?.visible(null as any, null, TabContextType.PROFILE_SIDEBAR)).toBe(false);

@@ -257,8 +257,8 @@ Physical Children), `lineage`, `owners`, `domain`, `application`, `dataProducts`
 `siblings`, `viewDefinition`, `queryOperations`, `structuredProperties`, `status`. So `after: notes` puts a
 section directly above the built-in Logical Parent / Physical Children section.
 
-Placed sections appear only in the sidebar of the entity's own page, not in search-result previews or the
-lineage drawer.
+Like the built-in sections, placed sections also appear in the search-result preview and the lineage drawer,
+which reuse the entity's sidebar.
 
 ### Tab position
 
