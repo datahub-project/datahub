@@ -1,7 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,6 +18,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.lucene.analysis.miscellaneous.ASCIIFoldingFilter;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
@@ -58,7 +58,7 @@ public final class SearchTemplateSynonyms {
 
     @Nonnull
     static SynonymGraph of(@Nonnull List<String> lines) {
-      List<String> folded = lines.stream().map(MatchedFields::fold).toList();
+      List<String> folded = lines.stream().map(SearchTemplateSynonyms::fold).toList();
       Map<String, Set<String>> members = new HashMap<>();
       parse(folded).forEach((term, others) -> add(members, term, others));
       for (String line : folded) {
@@ -98,7 +98,7 @@ public final class SearchTemplateSynonyms {
      */
     @Nonnull
     List<String> expand(@Nonnull String query) {
-      List<String> words = words(MatchedFields.fold(query));
+      List<String> words = words(fold(query));
       Set<String> found = new LinkedHashSet<>();
       int start = 0;
       while (start < words.size()) {
@@ -189,6 +189,37 @@ public final class SearchTemplateSynonyms {
   @Nonnull
   private static String wordKey(@Nonnull String text) {
     return String.join(" ", words(text));
+  }
+
+  /**
+   * Folds a word as the analyzers do: ASCII folding, which keeps combining marks, then lower case
+   * one code point at a time.
+   */
+  @Nonnull
+  public static String fold(@Nonnull String word) {
+    return asciiFold(word)
+        .codePoints()
+        .map(Character::toLowerCase)
+        .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
+        .toString();
+  }
+
+  /** ASCII folding alone, which keeps the case, as the analyzers' camel-case filter reads it. */
+  @Nonnull
+  public static String asciiFold(@Nonnull String word) {
+    int ascii = 0;
+    while (ascii < word.length() && word.charAt(ascii) < 0x80) {
+      ascii++;
+    }
+    // ASCII folds to itself, so most words skip the copy
+    if (ascii == word.length()) {
+      return word;
+    }
+    char[] chars = word.toCharArray();
+    // A character folds to at most four
+    char[] folded = new char[chars.length * 4];
+    int length = ASCIIFoldingFilter.foldToASCII(chars, 0, folded, 0, chars.length);
+    return new String(folded, 0, length);
   }
 
   /** The comma-separated terms of one side of a synonym line. */

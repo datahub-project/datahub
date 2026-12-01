@@ -29,7 +29,6 @@ import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.apache.lucene.analysis.en.EnglishAnalyzer;
-import org.apache.lucene.analysis.miscellaneous.ASCIIFoldingFilter;
 import org.tartarus.snowball.ext.EnglishStemmer;
 
 /**
@@ -100,7 +99,7 @@ public final class MatchedFields {
     final List<String> foldedWords = new ArrayList<>();
     final Matcher matcher = WORD.matcher(query);
     while (matcher.find()) {
-      foldedWords.add(fold(matcher.group()));
+      foldedWords.add(SearchTemplateSynonyms.fold(matcher.group()));
       final List<String> wordForms = forms(matcher.group());
       if (!wordForms.isEmpty()) {
         queryWords.add(wordForms);
@@ -472,7 +471,7 @@ public final class MatchedFields {
    */
   @Nonnull
   private List<String> forms(@Nonnull final String word) {
-    final String folded = fold(word);
+    final String folded = SearchTemplateSynonyms.fold(word);
     final List<String> forms = new ArrayList<>();
     if (isKept(folded)) {
       forms.add(folded);
@@ -525,7 +524,7 @@ public final class MatchedFields {
    */
   @Nonnull
   private static List<String> camelParts(@Nonnull final String word) {
-    final String folded = asciiFold(word);
+    final String folded = SearchTemplateSynonyms.asciiFold(word);
     final List<String> parts = new ArrayList<>();
     int start = 0;
     // By UTF-16 unit, as the filter reads a word, so a letter outside the BMP never splits
@@ -541,36 +540,6 @@ public final class MatchedFields {
     }
     parts.add(folded.substring(start));
     return parts;
-  }
-
-  /**
-   * Folds a word as the analyzers do: ASCII folding, which keeps combining marks, then lower case
-   * one code point at a time.
-   */
-  @Nonnull
-  public static String fold(@Nonnull final String word) {
-    return asciiFold(word)
-        .codePoints()
-        .map(Character::toLowerCase)
-        .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
-        .toString();
-  }
-
-  @Nonnull
-  private static String asciiFold(@Nonnull final String word) {
-    int ascii = 0;
-    while (ascii < word.length() && word.charAt(ascii) < 0x80) {
-      ascii++;
-    }
-    // ASCII folds to itself, so most words skip the copy
-    if (ascii == word.length()) {
-      return word;
-    }
-    final char[] chars = word.toCharArray();
-    // A character folds to at most four
-    final char[] folded = new char[chars.length * 4];
-    final int length = ASCIIFoldingFilter.foldToASCII(chars, 0, folded, 0, chars.length);
-    return new String(folded, 0, length);
   }
 
   private boolean isKept(@Nonnull final String word) {

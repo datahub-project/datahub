@@ -8,7 +8,6 @@ import static org.testng.Assert.assertTrue;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchFieldConfig;
-import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
 import com.linkedin.search.template.SearchFieldBoost;
 import com.linkedin.search.template.SearchFieldBoostArray;
 import com.linkedin.search.template.SearchFieldOverrides;
@@ -188,7 +187,7 @@ public class SearchTemplateSynonymTest {
     for (String term : terms) {
       List<String> graph = SearchTemplateSynonyms.matchExpansions(term);
       for (String synonym : SearchTemplateSynonyms.wholeQuery(term)) {
-        assertTrue(graph.contains(MatchedFields.fold(synonym)), term + ": " + synonym);
+        assertTrue(graph.contains(SearchTemplateSynonyms.fold(synonym)), term + ": " + synonym);
       }
     }
   }
