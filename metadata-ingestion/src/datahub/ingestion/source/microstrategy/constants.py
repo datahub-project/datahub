@@ -357,6 +357,12 @@ MSTR_ENGINE_COMMENTARY_RE = re.compile(
 MSTR_SQL_SOURCE_TABLE_RE = re.compile(
     r'(?i)\b(?:from|join)\s+((?:"[^"]+"|[\w$#]+)(?:\s*\.\s*(?:"[^"]+"|[\w$#]+))*)'
 )
+# SQL functions whose arguments use FROM (EXTRACT(YEAR FROM col),
+# TRIM(BOTH ' ' FROM col), ...): what follows that FROM is a column.
+MSTR_SQL_FROM_ARGUMENT_FUNCTIONS = frozenset(
+    {"extract", "overlay", "position", "substr", "substring", "trim"}
+)
+MSTR_SQL_TRAILING_NAME_RE = re.compile(r"([A-Za-z_][\w$#]*)\s*$")
 MSTR_SQL_CREATED_TABLE_RE = re.compile(
     r'(?i)\bcreate\s+(?:\w+\s+)*?table\s+((?:"[^"]+"|[\w$#]+)(?:\.(?:"[^"]+"|[\w$#]+))*)'
 )

@@ -49,9 +49,11 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_CREATED_TABLE_RE,
     MSTR_SQL_EXPRESSION_KEYWORDS,
+    MSTR_SQL_FROM_ARGUMENT_FUNCTIONS,
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_QUOTED_TEXT_RE,
     MSTR_SQL_SOURCE_TABLE_RE,
+    MSTR_SQL_TRAILING_NAME_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_WHITESPACE_RE,
 )
@@ -472,6 +474,7 @@ class MicroStrategyLineageExtractor:
         project_id: str,
         dashboard: DashboardDefinition,
         visualization: Visualization,
+        count_bindings: bool = True,
     ) -> List[str]:
         dataset_by_id = {dataset.id: dataset for dataset in dashboard.datasets}
         # Visualization payloads and the dashboard can differ in GUID case.
@@ -492,14 +495,14 @@ class MicroStrategyLineageExtractor:
         # non-empty tier is exactly what hid the other groups' columns.
         if visualization.column_sets:
             binding = bind_visualization_column_sets(dashboard, visualization)
-            if binding.unbound_column_sets:
+            if binding.unbound_column_sets and count_bindings:
                 self.report.report_column_sets_unbound(len(binding.unbound_column_sets))
             column_set_ids = {
                 dataset_id
                 for dataset_id in binding.dataset_ids
                 if dataset_id in dataset_by_id
             }
-            if column_set_ids - bound_ids:
+            if column_set_ids - bound_ids and count_bindings:
                 self.report.report_visualization_bound_by_column_sets()
             bound_ids |= column_set_ids
 
@@ -731,12 +734,13 @@ class MicroStrategyLineageExtractor:
             skipped = set(failed_lookups) | dropped
             for column_lineage in result.column_lineage or []:
                 # Without the upstream schema the column casing is a guess.
-                upstream_urns = [
-                    urn
-                    for ref in column_lineage.upstreams
-                    if ref.table not in skipped and ref.column
-                    if (urn := self._column_urn(ref, context, graph, known(ref.table)))
-                ]
+                upstream_urns: List[str] = []
+                for ref in column_lineage.upstreams:
+                    if ref.table in skipped or not ref.column:
+                        continue
+                    urn = self._column_urn(ref, context, graph, known(ref.table))
+                    if urn:
+                        upstream_urns.append(urn)
                 if upstream_urns:
                     column_upstreams.setdefault(
                         column_lineage.downstream.column.lower(), []
@@ -1194,11 +1198,12 @@ def _detail_for_names(
 def _details_for_names(
     mapping: DatasourcePlatformMapping, *names: Optional[str]
 ) -> List[ConnectionPlatformConfig]:
-    return [
-        detail
-        for name in names
-        if (detail := _detail_for_names(mapping, name)) is not None
-    ]
+    details: List[ConnectionPlatformConfig] = []
+    for name in names:
+        detail = _detail_for_names(mapping, name)
+        if detail is not None:
+            details.append(detail)
+    return details
 
 
 def datasource_for_model_table(
@@ -1856,9 +1861,29 @@ def sql_source_table_leaf_names(sql: str) -> Set[str]:
         for name in MSTR_SQL_CREATED_TABLE_RE.findall(sql)
     }
     return {
-        _leaf_identifier(name.replace(" ", ""))
-        for name in MSTR_SQL_SOURCE_TABLE_RE.findall(sql)
+        _leaf_identifier(match.group(1).replace(" ", ""))
+        for match in MSTR_SQL_SOURCE_TABLE_RE.finditer(sql)
+        if not _is_function_argument_from(sql, match.start())
     } - created
+
+
+def _is_function_argument_from(sql: str, position: int) -> bool:
+    depth = 0
+    for index in range(position - 1, -1, -1):
+        char = sql[index]
+        if char == ")":
+            depth += 1
+        elif char == "(":
+            if depth == 0:
+                function = MSTR_SQL_TRAILING_NAME_RE.search(
+                    sql[max(0, index - 64) : index]
+                )
+                return (
+                    function is not None
+                    and function.group(1).lower() in MSTR_SQL_FROM_ARGUMENT_FUNCTIONS
+                )
+            depth -= 1
+    return False
 
 
 # Public reuse surface for other MicroStrategy modules (the semantic-model

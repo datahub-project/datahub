@@ -27,6 +27,7 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy import spill_cache
+from datahub.ingestion.source.microstrategy.checkpoint_state import CheckpointDraft
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
@@ -35,6 +36,7 @@ from datahub.ingestion.source.microstrategy.client import (
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
     ExecutionOutcome,
+    MicroStrategyReadOutcome,
     ReportObjectLookupKind,
     UsageTargetKind,
 )
@@ -7139,13 +7141,15 @@ def test_cube_entries_sort_before_the_reports_that_read_them() -> None:
 class _CubeSqlClient:
     def __init__(self, fail: bool = False) -> None:
         self.fail = fail
+        self.status_code = 400
         self.calls: List[str] = []
 
     def get_cube_sql_view(self, project_id: str, cube_id: str) -> str:
         self.calls.append(cube_id)
         if self.fail:
             raise MicroStrategyAPIError(
-                "Live Intelligent Cubes cannot be published", status_code=400
+                "Live Intelligent Cubes cannot be published",
+                status_code=self.status_code,
             )
         return "select region, amount from finance.dbo.orders"
 
@@ -7194,6 +7198,51 @@ def test_unmapped_cube_sql_is_not_read() -> None:
 
     assert client.calls == []
     assert dataset.warehouse_upstream_urns == []
+
+
+def test_mapping_wins_over_lineage_a_dossier_already_settled() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    source.client = _CubeSqlClient()  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    dataset.warehouse_upstream_urns = [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,finance.dbo.orders,PROD)"
+    ]
+    entry = _ReportDatasetEntry(dataset=dataset, lineage_resolved=True)
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT, entry)
+
+    assert dataset.warehouse_upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,salon.finance.dbo.orders,PROD)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "status_code, outcome",
+    [
+        (503, MicroStrategyReadOutcome.INCOMPLETE),
+        (400, MicroStrategyReadOutcome.COMPLETE),
+    ],
+)
+def test_transient_cube_sql_failure_leaves_the_checkpoint_incomplete(
+    status_code: int, outcome: MicroStrategyReadOutcome
+) -> None:
+    source = _cube_mapping_source("Orders Cube")
+    client = _CubeSqlClient(fail=True)
+    client.status_code = status_code
+    source.client = client  # type: ignore[assignment]
+    checkpoints = [CheckpointDraft(), CheckpointDraft()]
+
+    for checkpoint in checkpoints:
+        source._attach_cube_sql_lineage(
+            _PROJECT.id,
+            DatasetObject(id="cube-1", name="Orders Cube"),
+            _CUBE_OBJECT,
+            checkpoint=checkpoint,
+        )
+
+    # The second dataset reads the cached failure and is flagged the same way.
+    assert [checkpoint.outcome for checkpoint in checkpoints] == [outcome, outcome]
+    assert client.calls == ["cube-1"]
 
 
 def test_mapped_live_cube_without_sql_is_warned() -> None:
@@ -7279,6 +7328,28 @@ def test_cube_a_dashboard_already_registered_is_not_read_again() -> None:
     assert client.definitions == []
 
 
+def test_cube_definition_read_after_a_failed_one_keeps_its_schema() -> None:
+    source = _per_report_source()
+    failed = DatasetObject(id="cube-1", name="Cube", definition_unread=True)
+
+    class _RacingClient(_CubeDefinitionClient):
+        def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+            # Another view report's failed read registers while this one is in flight.
+            source._report_datasets[_report_dataset_key(project_id, cube_id)] = (
+                _ReportDatasetEntry(dataset=failed)
+            )
+            return super().get_cube_definition(project_id, cube_id)
+
+    source.client = _RacingClient()  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.referenced_by_report
+    assert not entry.dataset.definition_unread
+    assert entry.dataset.object_ids == ["metric-1"]
+
+
 def test_report_sourced_from_another_report_registers_nothing() -> None:
     source = _per_report_source()
     source.client = _CubeDefinitionClient()  # type: ignore[assignment]
@@ -7348,6 +7419,16 @@ def test_engine_sql_source_tables_leave_out_the_ones_it_creates() -> None:
         "orders_fact",
         "region_dim",
     }
+
+
+def test_engine_sql_source_tables_skip_from_inside_functions() -> None:
+    sql = (
+        "select extract(year from a11.ORDER_DATE), trim(both ' ' from a11.NAME), "
+        "substring(a11.CODE from 1 for 2) "
+        "from FINANCE.ORDERS_FACT a11 "
+        "where a11.ID in (select ID from FINANCE.KEEP_IDS)"
+    )
+    assert sql_source_table_leaf_names(sql) == {"orders_fact", "keep_ids"}
 
 
 def _model_table(name: str, datasource_id: str) -> Dict[str, object]:
