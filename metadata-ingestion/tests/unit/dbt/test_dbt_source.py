@@ -5290,6 +5290,22 @@ def test_node_without_upstreams_clears_lineage_only_for_models(
     assert (None if lineage is None else lineage.upstreams) == expected
 
 
+def test_model_whose_upstreams_are_missing_from_manifest_keeps_lineage() -> None:
+    # A ref to another project's model isn't in this manifest. The model still
+    # declares an upstream, so its stored lineage must not be cleared.
+    source = DBTCoreSource(
+        DBTCoreConfig.model_validate(create_base_dbt_config()),
+        PipelineContext(run_id="test-run-id", pipeline_name="dbt-source"),
+    )
+    node = _make_dbt_model_node("pet_order_totals", ["model.petshop_core.pet_orders"])
+
+    lineage = source._create_lineage_aspect_for_dbt_node(
+        node, {"pet_order_totals": node}
+    )
+
+    assert lineage is None
+
+
 def test_skip_missing_upstreams_existence_is_cached():
     """graph.exists() is called only once per unique upstream URN."""
     graph = mock.MagicMock()

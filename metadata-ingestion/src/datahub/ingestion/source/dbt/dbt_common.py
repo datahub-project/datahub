@@ -5782,7 +5782,10 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                     )
                 ]
 
-            declares_no_upstreams = not upstream_urns
+            # From what the model declares, not from upstream_urns: get_upstreams
+            # drops dependencies missing from this manifest (another project's
+            # model, a filtered-out node), and those must not clear lineage.
+            declares_no_upstreams = not node.upstream_nodes
             if self.config.skip_missing_upstreams_in_lineage:
                 upstream_urns = [
                     urn

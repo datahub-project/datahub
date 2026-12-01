@@ -32,6 +32,8 @@ lineage runs through SQLMesh from table to table:
   `target_platform` to the platform your warehouse source plugin emits.
 - Lineage on SQLMesh datasets is restated on each run, as with dbt, so dependencies
   removed from the project drop out, even when a model is left with no upstreams.
+  Seed and external models, and runs with `include_lineage: false`, leave stored
+  lineage as it is.
   SQLMesh dataset URNs don't include the environment, so ingest each environment
   under its own `env` or `platform_instance`.
 
