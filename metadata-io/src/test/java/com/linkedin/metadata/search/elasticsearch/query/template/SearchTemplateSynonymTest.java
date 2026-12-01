@@ -158,6 +158,14 @@ public class SearchTemplateSynonymTest {
     }
   }
 
+  /** A term listed twice on a line is one member, so a template list renders it once. */
+  @Test
+  public void templateListsHoldEachMemberOnce() {
+    assertEquals(
+        SearchTemplateSynonyms.lastLines(List.of("pii, personal data, pii")).get("personal data"),
+        List.of("pii"));
+  }
+
   /**
    * Template lists keep the last line that lists a term, as they always have; the matched-field
    * view takes every line.

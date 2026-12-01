@@ -64,8 +64,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ForkJoinPool;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
@@ -527,7 +525,7 @@ public class SearchTemplateRenderTest {
    * any word can be in or not.
    */
   @Test
-  public void testOneWordWriteContextsHoldTheSectionsOfTheSearchContext() {
+  public void testOneWordWriteContextsHoldTheSectionsOfTheSearchContext() throws Exception {
     List<String> sections =
         List.of(
             SearchTemplateContextVariables.NAME_ONLY,
@@ -584,13 +582,10 @@ public class SearchTemplateRenderTest {
     }
   }
 
-  private static List<String> probes(String rendered) {
+  private static List<String> probes(String rendered) throws Exception {
     List<String> values = new ArrayList<>();
-    Matcher matcher =
-        Pattern.compile("\"probe\"\\s*:\\s*\\{\\s*\"value\"\\s*:\\s*\"([^\"]*)\"")
-            .matcher(rendered);
-    while (matcher.find()) {
-      values.add(matcher.group(1));
+    for (JsonNode probe : SearchTemplateFixtures.JSON.readTree(rendered).findValues("probe")) {
+      values.add(probe.path("value").asText());
     }
     return values;
   }

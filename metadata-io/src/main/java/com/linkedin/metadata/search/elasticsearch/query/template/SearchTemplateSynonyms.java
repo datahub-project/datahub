@@ -296,7 +296,7 @@ public final class SearchTemplateSynonyms {
     Map<String, List<String>> map = new LinkedHashMap<>();
     for (List<String> terms : equivalenceLines(lines)) {
       for (String term : terms) {
-        map.put(term, terms.stream().filter(other -> !other.equals(term)).toList());
+        map.put(term, terms.stream().filter(other -> !other.equals(term)).distinct().toList());
       }
     }
     return Map.copyOf(map);
