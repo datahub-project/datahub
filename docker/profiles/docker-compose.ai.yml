@@ -29,13 +29,12 @@ x-datahub-ai-service-dev: &datahub-ai-service-dev
     - ../../packages/datahub-core-mcp-tools/src:/datahub-ai-src/datahub-core-mcp-tools:ro
 
 services:
-  # Not in the plain `quickstart` profile yet: `datahub docker quickstart` starts that
-  # profile with the latest release's images, and no release has published this image
-  # yet. Add `quickstart` here once one does, and stop docker/build.gradle's
-  # generateQuickstartComposeConfig from removing the frontend's DATAHUB_AI_SERVICE_URL.
+  # `datahub docker quickstart` runs the plain `quickstart` profile with the latest
+  # release's images, so this needs a release that publishes acryldata/datahub-ai-service.
   datahub-ai-service-quickstart:
     <<: *datahub-ai-service
     profiles:
+      - quickstart
       - quickstart-frontend
       - quickstart-opensearch2
       - quickstart-opensearch3
