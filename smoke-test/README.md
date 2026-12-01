@@ -328,14 +328,25 @@ no longer matches a difference. CI runs it in report-only mode in the GMS-lite L
 
 ### The Docker-free pytest lane in CI
 
-`.github/workflows/docker-free-e2e.yml` runs the full pytest suite on the Docker-free stack, in
-9 batches. One job builds the jars, the embedded OpenSearch node and the frontend bundle; each
-batch boots its own stack with the `.github/actions/docker-free-stack` action and runs `smoke.sh`
-with `SMOKE_BACKEND=local`, which deselects the tests marked `requires(...)` for what that stack
-lacks.
+`.github/workflows/docker-free-e2e.yml` runs the pytest suite on the Docker-free stack. One job
+builds the jars, the embedded OpenSearch node and the frontend bundle; each batch boots its own
+stack with the `.github/actions/docker-free-stack` action and runs `smoke.sh` with
+`SMOKE_BACKEND=local`, which deselects the tests marked `requires(...)` for what that stack lacks.
 
-- **When it runs:** on every push to `master`. On a pull request only with the
-  `docker-free:pytests` label. A failing batch fails the run, on pull requests and on `master`.
+`.github/workflows/e2e-tests.yml` (`E2E Tests`) owns the pull request and push triggers. It
+classifies the PR once for smart testing and calls each lane as a reusable workflow, so lane jobs
+show as `docker / …` and `docker-free / …`.
+
+- **When it runs:** on every push to `master`, full suite in 5 batches, and on dispatch. On a pull
+  request it runs only with the `docker-free:pytests` label. Adding the label restarts the PR's
+  `E2E Tests` run with both lanes; other labels start nothing. A labelled PR runs the lane as the
+  Docker lane runs pytest: the same tier and smart-testing tags, with batches planned on
+  `pytest_test_weights_docker_free.json` (at most 5; 2 for the fixed `p0` matrix), and its own
+  sticky comment, "Smart test selection (docker-free lane)". Fork PRs run it on GitHub-hosted
+  runners with no Depot cache, smart testing off and no sticky comment. It will run on every PR
+  once it has a record of stable runs on `master`.
+- **Run a lane alone:** dispatch `docker-free-e2e.yml` (full tier, 5 batches, smart testing off) or
+  `docker-unified.yml` from the Actions tab.
 - **Results:** each batch uploads `Test Results (docker-free smoke tests) pytests <N>` and, on failure,
   `logs-docker-free-pytests-<N>` (launcher, GMS, system-update, frontend and OpenSearch logs). The
   Boot stack step writes the boot timings to the job summary.
