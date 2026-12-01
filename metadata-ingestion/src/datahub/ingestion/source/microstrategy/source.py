@@ -113,6 +113,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_metric_ids_from_model,
     object_id,
     project_warehouse_contexts,
+    qualifies_bare_table_names,
     sql_statement_from_sql_view_entry,
     sql_view_dataset_key,
     sql_view_dataset_name,
@@ -1455,7 +1456,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            if context.database:
+            # Without the connection's database the datasource is skipped,
+            # unless its defaults already give a bare table name every part
+            # its platform's names need (e.g. schema.table platforms).
+            if context.database or qualifies_bare_table_names(context):
                 with self._connection_lock:
                     failed = (
                         project_id,
@@ -1479,6 +1483,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return warehouse_context_with_connection(
             context,
             connection,
+            datasource,
             self.config.datasource_platform_mapping,
         )
 

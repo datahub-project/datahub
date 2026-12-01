@@ -6723,6 +6723,22 @@ def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> N
     assert source.report.datasources_skipped_without_database == 1
 
 
+def test_failed_connection_lookup_keeps_a_default_schema_that_qualifies_names() -> None:
+    source = _source(
+        {
+            "extract_model_lineage": True,
+            "datasource_platform_mapping": {"wh": {"default_schema": "SALES"}},
+        }
+    )
+    install_client(source, ConnectionModelTablesClient([], fail_connection=True))
+    datasource = _warehouse("AAA111", "wh", "oracle", connection_id="conn-1")
+
+    context = source.datasource_warehouse_context("project-1", datasource)
+
+    assert context is not None and context.schema == "SALES"
+    assert source.report.datasources_skipped_without_database == 0
+
+
 class _PromptedReportClient:
     """A report whose SQL view is refused with 406 until its prompts are
     answered."""

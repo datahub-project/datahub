@@ -41,7 +41,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PARSE_LABEL_HASH_CHARS,
     MSTR_PARSE_LABEL_PREFIX,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
-    MSTR_PREFIX_DATABASE_PLATFORMS,
+    MSTR_SCHEMA_QUALIFIED_PLATFORMS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_EXPRESSION_KEYWORDS,
@@ -645,12 +645,13 @@ class MicroStrategyLineageExtractor:
             )
 
         schema_resolver = self._schema_resolver(context, graph) if graph else None
+        default_db, default_schema = _sql_defaults_for_platform(context)
         self.report.report_sql_parse_executed(len(statements))
         try:
             result = create_lineage_from_sql_statements(
                 queries=queries,
-                default_db=context.database,
-                default_schema=context.schema,
+                default_db=default_db,
+                default_schema=default_schema,
                 platform=context.platform,
                 platform_instance=context.platform_instance,
                 env=context.env,
@@ -865,11 +866,8 @@ class MicroStrategyLineageExtractor:
         context: WarehouseLineageContext,
         table_name: str,
     ) -> str:
-        qualified_name = qualify_table_name(
-            table_name,
-            database=context.database,
-            schema=context.schema,
-            name_parts=_platform_name_parts(context.platform),
+        qualified_name = _qualify_for_platform(
+            table_name, context.platform, context.database, context.schema
         )
         return make_dataset_urn_with_platform_instance(
             platform=context.platform,
@@ -1050,6 +1048,17 @@ def _detail_for_names(
     return None
 
 
+def _details_for_names(
+    mapping: DatasourcePlatformMapping, *names: Optional[str]
+) -> List[ConnectionPlatformConfig]:
+    details: List[ConnectionPlatformConfig] = []
+    for name in names:
+        detail = _detail_for_names(mapping, name)
+        if detail is not None:
+            details.append(detail)
+    return details
+
+
 def datasource_for_model_table(
     table: Dict[str, object],
     datasources: List[Datasource],
@@ -1077,23 +1086,51 @@ def matching_datasource(
     return None
 
 
+def _schema_with_default(
+    platform: str,
+    database: Optional[str],
+    named_schema: Optional[str],
+    default_schema: Optional[str],
+) -> Optional[str]:
+    if named_schema:
+        return named_schema
+    if platform == "teradata" and database:
+        # Teradata has one namespace, which _schema_slot_default reads from
+        # the schema before the database: a default schema there would replace
+        # the resolved database (named or a mapping default) instead of
+        # filling a gap.
+        return None
+    return default_schema
+
+
 def warehouse_context_from_datasource(
     datasource: DatasourceReference,
     env: str,
     mapping: DatasourcePlatformMapping = None,
 ) -> Optional[WarehouseLineageContext]:
-    detail = _detail_for_names(mapping, datasource.connection_name, datasource.name)
+    details = _details_for_names(mapping, datasource.connection_name, datasource.name)
+    detail = details[0] if details else None
     platform = (
         detail.platform if detail and detail.platform else None
     ) or datahub_platform_for_datasource(datasource)
     if not platform:
         return None
+    # The connection-keyed entry wins, but a datasource-keyed entry can still
+    # supply defaults the connection entry leaves unset.
+    database = datasource.database_name or next(
+        (d.default_database for d in details if d.default_database), None
+    )
     return WarehouseLineageContext(
         platform=platform,
         env=(detail.env if detail and detail.env else env),
         platform_instance=detail.platform_instance if detail else None,
-        database=datasource.database_name,
-        schema=datasource.schema_name,
+        database=database,
+        schema=_schema_with_default(
+            platform,
+            database,
+            datasource.schema_name,
+            next((d.default_schema for d in details if d.default_schema), None),
+        ),
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase if detail else True
         ),
@@ -1106,13 +1143,28 @@ def warehouse_context_from_datasource(
 def warehouse_context_with_connection(
     context: WarehouseLineageContext,
     connection: DatasourceConnection,
+    datasource: DatasourceReference,
     mapping: DatasourcePlatformMapping = None,
 ) -> WarehouseLineageContext:
     detail = _detail_for_names(mapping, connection.name)
+    # Names MicroStrategy gives win; then the connection-keyed defaults, which
+    # are more specific than the datasource-keyed ones already in the context.
     platform = (
         (detail.platform if detail and detail.platform else None)
         or datahub_platform_for_connection(connection)
         or context.platform
+    )
+    database = (
+        connection.database_name
+        or datasource.database_name
+        or (detail.default_database if detail else None)
+        or context.database
+    )
+    schema = _schema_with_default(
+        platform,
+        database,
+        connection.schema_name or datasource.schema_name,
+        (detail.default_schema if detail else None) or context.schema,
     )
     return WarehouseLineageContext(
         platform=platform,
@@ -1120,8 +1172,8 @@ def warehouse_context_with_connection(
         platform_instance=(
             detail.platform_instance if detail else context.platform_instance
         ),
-        database=connection.database_name or context.database,
-        schema=connection.schema_name or context.schema,
+        database=database,
+        schema=schema,
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase
             if detail
@@ -1235,8 +1287,65 @@ def _platform_name_parts(platform: str) -> int:
     )
 
 
+def _schema_slot_default(
+    platform: str, database: Optional[str], schema: Optional[str]
+) -> Optional[str]:
+    # Teradata's one namespace often arrives as the database (DATABASE= in the
+    # connection string, or default_database); Athena's database is the
+    # catalog, which its native names never carry.
+    if platform == "teradata":
+        return schema or database
+    return schema
+
+
+def _sql_defaults_for_platform(
+    context: WarehouseLineageContext,
+) -> Tuple[Optional[str], Optional[str]]:
+    # Same rule as _qualify_for_platform: on these platforms the table's
+    # database is what MicroStrategy calls its schema. The parser fills the
+    # schema slot of a bare table name and leaves a schema.table name alone.
+    if context.platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
+        return None, _schema_slot_default(
+            context.platform, context.database, context.schema
+        )
+    if _platform_name_parts(context.platform) <= 2:
+        # MySQL-style database.table names have no schema layer, so the
+        # database fills the parser's schema slot, as on the model path.
+        return None, context.database
+    return context.database, context.schema
+
+
+def _qualify_for_platform(
+    table_name: str,
+    platform: str,
+    database: Optional[str],
+    schema: Optional[str],
+) -> str:
+    if platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
+        return qualify_table_name(
+            table_name,
+            database=_schema_slot_default(platform, database, schema),
+            name_parts=2,
+        )
+    return qualify_table_name(
+        table_name,
+        database=database,
+        schema=schema,
+        name_parts=_platform_name_parts(platform),
+    )
+
+
 def _min_name_parts(platform: str) -> int:
     return 3 if platform in MSTR_THREE_PART_NAME_PLATFORMS else 2
+
+
+def qualifies_bare_table_names(context: WarehouseLineageContext) -> bool:
+    """Whether a table name with no database or schema of its own gets a
+    joinable name from this context's defaults."""
+    name = _qualify_for_platform(
+        "t", context.platform, context.database, context.schema
+    )
+    return len(name.split(".")) >= _min_name_parts(context.platform)
 
 
 def _physical_table_name(
@@ -1261,19 +1370,11 @@ def _physical_table_name(
     # MicroStrategy's table "namespace" is a logical namespace (e.g.
     # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
     # the warehouse context supplies one.
-    prefix = _clean_identifier_part(physical_table.get("tablePrefix"))
-    # On Athena and Teradata the table's own prefix is its database (Glue
-    # database, Teradata database), more precise than the connection default.
-    database = (
-        prefix or context.database
-        if context.platform in MSTR_PREFIX_DATABASE_PLATFORMS
-        else context.database
-    )
-    name = qualify_table_name(
+    name = _qualify_for_platform(
         table_name,
-        database=database,
-        schema=prefix or context.schema,
-        name_parts=_platform_name_parts(context.platform),
+        context.platform,
+        context.database,
+        _clean_identifier_part(physical_table.get("tablePrefix")) or context.schema,
     )
     # A name missing a part the platform's native URNs carry (no database on
     # Snowflake, no schema anywhere) would never join. Oracle's are
