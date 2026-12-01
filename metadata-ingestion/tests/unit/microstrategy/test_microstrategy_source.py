@@ -6653,7 +6653,9 @@ def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> N
     install_client(source, ConnectionModelTablesClient([], fail_connection=True))
     datasource = _warehouse("AAA111", "wh", "snow_flake", connection_id="conn-1")
 
-    assert source.datasource_warehouse_context("project-1", datasource) is None
+    # Each table on the datasource looks it up again; it is counted once.
+    for _ in range(3):
+        assert source.datasource_warehouse_context("project-1", datasource) is None
     assert source.report.datasources_skipped_without_database == 1
 
 

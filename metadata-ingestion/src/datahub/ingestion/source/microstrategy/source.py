@@ -434,6 +434,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._metric_search_lock = threading.Lock()
         self._connection_fetches: Dict[Tuple[str, str], threading.Event] = {}
         self._failed_connection_keys: Set[Tuple[str, str]] = set()
+        self._skipped_datasource_keys: Set[Tuple[str, str]] = set()
         self._owner_thread = threading.current_thread()
         self._worker_graphs_lock = threading.Lock()
         self._idle_worker_graphs: List[DataHubGraph] = []
@@ -1338,8 +1339,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 return (
                     replace(context, connection_unavailable=True) if failed else context
                 )
-            # Without a database the table URNs would be guesses.
-            self.report.report_datasource_skipped_without_database()
+            # Without a database the table URNs would be guesses. Every table and
+            # SQL view on the datasource lands here; count the datasource once.
+            skipped = (
+                project_id,
+                normalize_object_id(datasource.id or datasource.name or ""),
+            )
+            with self._connection_lock:
+                first = skipped not in self._skipped_datasource_keys
+                self._skipped_datasource_keys.add(skipped)
+            if first:
+                self.report.report_datasource_skipped_without_database()
             return None
         return warehouse_context_with_connection(
             context,
