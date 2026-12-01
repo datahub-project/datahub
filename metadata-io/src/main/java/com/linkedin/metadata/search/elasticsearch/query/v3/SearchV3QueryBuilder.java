@@ -67,9 +67,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import lombok.extern.slf4j.Slf4j;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.MatchNoneQueryBuilder;
 import org.opensearch.index.query.Operator;
@@ -81,7 +83,9 @@ import org.opensearch.search.rescore.QueryRescorerBuilder;
 import org.opensearch.search.sort.SortBuilder;
 
 /** Builds the Elasticsearch request for a resolved Search V3 template. */
+@Slf4j
 public class SearchV3QueryBuilder {
+  private static final Set<String> UNMATCHABLE_MINIMUM_WARNED = ConcurrentHashMap.newKeySet();
   private final SearchTemplateLoader loader;
   private final SearchConfiguration searchConfiguration;
   private final V3SearchQueryBuilder keywordQueryBuilder;
@@ -212,6 +216,9 @@ public class SearchV3QueryBuilder {
       }
     }
     built = SearchTemplateFieldPruner.prune(built, removed);
+    if (template.getClauses() != null && SearchTemplateJson.minimumUnmatchable(built)) {
+      unmatchableMinimum(opContext, template.getUrn(), built);
+    }
     String functionScore =
         template.getFunctionScore() == null
             ? null
@@ -1062,6 +1069,23 @@ public class SearchV3QueryBuilder {
       return resolved.getPath() + V3SearchFields.STEMMED_SUFFIX;
     }
     return resolved.getPath();
+  }
+
+  /**
+   * The write checks reject a clauses minimum with no should clause to count, but a template stored
+   * before they did, or a should list this query's shape leaves empty, can still compose one. It
+   * matches no document, so it is counted, and logged once per template.
+   */
+  private static void unmatchableMinimum(
+      @Nonnull OperationContext opContext, @Nonnull String urn, @Nonnull QueryBuilder built) {
+    SearchTemplateMetrics.unmatchableMinimum(opContext, urn);
+    if (UNMATCHABLE_MINIMUM_WARNED.add(urn)) {
+      log.warn(
+          "Search template {} sets minimum_should_match {} above its should clause count, so the"
+              + " search matches no document",
+          urn,
+          ((BoolQueryBuilder) built).minimumShouldMatch());
+    }
   }
 
   /**

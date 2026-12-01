@@ -506,6 +506,58 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
     }
   }
 
+  /**
+   * A parent write rechecks only the minimum rule on its children, so a child broken by something
+   * else, such as a deleted structured property, does not block it.
+   */
+  @Test
+  public void testAChildBrokenByOtherDriftDoesNotBlockItsParent() {
+    String parent = "urn:li:searchTemplate:custom";
+    String shouldOnly =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    store(parent, body("Custom", shouldOnly, null));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"{{urn:li:structuredProperty:missing}}\": \"x\" } } ] }");
+    store("urn:li:searchTemplate:child", child);
+
+    assertTrue(
+        validate(
+                templateValidator(),
+                holeContext(),
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", shouldOnly, null)))
+            .isEmpty());
+  }
+
+  /**
+   * A child whose minimum already had no should clause to count under its stored parent does not
+   * block a parent write that does not cause it.
+   */
+  @Test
+  public void testAChildAlreadyLackingAShouldDoesNotBlockItsParent() {
+    String parent = "urn:li:searchTemplate:custom";
+    store(parent, body("Custom", "{ \"match_all\": {} }", null));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    store("urn:li:searchTemplate:child", child);
+
+    assertTrue(
+        validate(
+                templateValidator(),
+                holeContext(),
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", "{ \"match_all\": {} }", null)))
+            .isEmpty());
+  }
+
   @Test
   public void testChildThatSetsQueryStopsTheHoleWalk() {
     String parent = "urn:li:searchTemplate:custom";

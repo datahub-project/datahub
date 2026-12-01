@@ -278,8 +278,8 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
    * inherited {@code combine}, similarity rejects an inherited {@code knn} or {@code next}, and a
    * keyword rung rejects inherited {@code profiles}. Every write, including a new parent or a
    * removed section, runs those rules on every inheriting child, so the parent cannot break a child
-   * that was valid. A child with clauses also takes the full merged check, since a clauses minimum
-   * counts the should clauses of the body it inherits. The hole walk keeps its own stop rule.
+   * that was valid. A child whose clauses set a minimum also has that minimum rechecked against the
+   * body it inherits. The hole walk keeps its own stop rule.
    */
   private void validateInheritedSections(
       OperationFingerprint operationContext,
@@ -320,19 +320,17 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
               overrides);
       try {
         SearchTemplateChecks.checkInheritedSections(merged);
-        // A child's clauses can need should clauses from the body it inherits (a clauses minimum
-        // counts them), so a parent's query can leave it none. A child with clauses takes the full
-        // merged check, which reads the rendered clauses as JSON.
-        if (merged.getClauses() != null) {
-          SearchTemplateChecks.checkMerged(
-              merged,
-              maxLeafClauses,
-              maxRoutes,
-              maxRoutePatternLength,
-              operationContext,
-              retrieverContext.getAspectRetriever(),
-              entitySpecs.isEmpty() ? null : entitySpecs,
-              registry);
+        // A child's clauses minimum counts the should clauses of the body it inherits, so a
+        // parent's
+        // query can leave it none. Only that rule is rechecked, only for a child that inherits its
+        // query or its clauses, and only when this write causes it: a child already broken under
+        // its stored parents, or for any other reason, does not block the parent.
+        if (!(childProperties.hasQuery() && childProperties.hasClauses())
+            && SearchTemplateChecks.clausesMinimumLacksShould(merged)
+            && !lackedShouldBefore(operationContext, child, retrieverContext)) {
+          throw new SearchTemplateException(
+              "its clauses set minimum_should_match, but the query it would inherit has no should"
+                  + " clause, so it would match no document");
         }
       } catch (SearchTemplateException e) {
         throw new SearchTemplateException(
@@ -340,6 +338,22 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       }
       revalidateChildren(
           operationContext, child, overrides, deleted, retrieverContext, visited, depth + 1);
+    }
+  }
+
+  /** Whether the stored child, under its stored parents, already had no should clause to count. */
+  private boolean lackedShouldBefore(
+      OperationFingerprint operationContext, Urn child, RetrieverContext retrieverContext) {
+    SearchTemplateProperties stored = read(operationContext, child, retrieverContext);
+    if (stored == null) {
+      return false;
+    }
+    try {
+      return SearchTemplateChecks.clausesMinimumLacksShould(
+          loader.preview(
+              operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored));
+    } catch (RuntimeException e) {
+      return false;
     }
   }
 

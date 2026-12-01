@@ -564,6 +564,59 @@ public final class SearchTemplateChecks {
     }
   }
 
+  private static boolean lacksShould(@Nonnull QueryBuilder built, @Nonnull String minimum) {
+    return built instanceof BoolQueryBuilder bool
+        && bool.should().isEmpty()
+        && Queries.calculateMinShouldMatch(0, minimum) > 0;
+  }
+
+  /**
+   * Whether a merged template's clauses set a minimum_should_match that needs a should clause while
+   * its composed query has none, rendered with the write-time sample. Property references are left
+   * unresolved, which keeps every clause's shape. A body or clauses that cannot be rendered or
+   * parsed counts as false: its own write check reports that, not a parent's.
+   */
+  public static boolean clausesMinimumLacksShould(@Nonnull MergedSearchTemplate merged) {
+    String clauses = merged.getClauses();
+    if (clauses == null
+        || !SearchTemplateDialect.ELASTICSEARCH.name().equals(merged.getDialect())) {
+      return false;
+    }
+    try {
+      String query = merged.getQuery();
+      Map<String, String> fragments = merged.getQueryFragments();
+      String source =
+          String.join("\n", nullToEmpty(query), clauses, String.join("\n", fragments.values()));
+      Map<String, Object> mustache =
+          new LinkedHashMap<>(SearchTemplateMustache.validationContext(source));
+      mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
+      mustache.put("embeddingField", "embeddings.vector");
+      Map<String, Object> spliced = new LinkedHashMap<>(mustache);
+      for (Map.Entry<String, String> entry : fragments.entrySet()) {
+        String rendered = render(entry.getValue(), mustache);
+        if (rendered != null) {
+          spliced.put(entry.getKey(), rendered);
+        }
+      }
+      String renderedQuery = render(query, spliced);
+      String renderedClauses = render(clauses, mustache);
+      if (renderedClauses == null) {
+        return false;
+      }
+      String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
+      if (minimum == null) {
+        return false;
+      }
+      QueryBuilder built =
+          renderedQuery == null
+              ? QueryBuilders.matchAllQuery()
+              : SearchTemplateJson.parseQuery(renderedQuery);
+      return lacksShould(SearchTemplateJson.mergeClauses(built, renderedClauses), minimum);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   /**
    * A clauses minimum that requires a should clause when the composed bool has none matches no
    * document: the engine does not cap the minimum at the should count. Structured-property clauses
@@ -573,10 +626,7 @@ public final class SearchTemplateChecks {
   private static void rejectMinimumWithoutShould(
       @Nonnull QueryBuilder built, @Nonnull String clauses) {
     String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(clauses));
-    if (minimum != null
-        && built instanceof BoolQueryBuilder bool
-        && bool.should().isEmpty()
-        && Queries.calculateMinShouldMatch(0, minimum) > 0) {
+    if (minimum != null && lacksShould(built, minimum)) {
       throw new SearchTemplateException(
           "Search template clauses set minimum_should_match "
               + minimum

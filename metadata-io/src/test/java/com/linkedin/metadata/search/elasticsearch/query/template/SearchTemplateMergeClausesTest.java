@@ -1,6 +1,7 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
@@ -96,6 +97,19 @@ public class SearchTemplateMergeClausesTest {
               SearchTemplateJson.mergeClauses(
                   shouldOnly(), "{ \"minimum_should_match\": " + invalid + " }"));
     }
+  }
+
+  @Test
+  public void aMinimumAboveTheShouldCountIsUnmatchable() {
+    assertFalse(SearchTemplateJson.minimumUnmatchable(QueryBuilders.matchAllQuery()));
+    assertFalse(SearchTemplateJson.minimumUnmatchable(QueryBuilders.boolQuery()));
+    assertTrue(
+        SearchTemplateJson.minimumUnmatchable(
+            QueryBuilders.boolQuery().must(QueryBuilders.matchAllQuery()).minimumShouldMatch(1)));
+    assertFalse(SearchTemplateJson.minimumUnmatchable(shouldOnly().minimumShouldMatch(2)));
+    assertTrue(SearchTemplateJson.minimumUnmatchable(shouldOnly().minimumShouldMatch(3)));
+    assertFalse(SearchTemplateJson.minimumUnmatchable(shouldOnly().minimumShouldMatch("100%")));
+    assertFalse(SearchTemplateJson.minimumUnmatchable(shouldOnly().minimumShouldMatch("-1")));
   }
 
   private static BoolQueryBuilder shouldOnly() {

@@ -244,6 +244,22 @@ public final class SearchTemplateJson {
     return spec;
   }
 
+  /**
+   * Whether a bool's minimum_should_match asks for more should clauses than it has. Such a bool
+   * matches no document: the engine does not cap the minimum at the should count.
+   */
+  public static boolean minimumUnmatchable(@Nonnull QueryBuilder query) {
+    if (!(query instanceof BoolQueryBuilder bool) || bool.minimumShouldMatch() == null) {
+      return false;
+    }
+    int shoulds = bool.should().size();
+    try {
+      return Queries.calculateMinShouldMatch(shoulds, bool.minimumShouldMatch()) > shoulds;
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
   public record TermsBoost(@Nonnull String field, @Nonnull List<String> values, double weight) {}
 
   /**
