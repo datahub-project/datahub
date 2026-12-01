@@ -4013,6 +4013,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if not dashboard.visualizations:
             return True
         if self._execution_limit_reached(project_id):
+            _mark_details_unread(dashboard)
             return False
         try:
             instance_id = self._dashboard_instance(project_id, dashboard_object)
@@ -4026,6 +4027,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 context=f"project_id={project_id}, dashboard_id={dashboard.id}",
                 exc=error,
             )
+            _mark_details_unread(dashboard)
             return False
 
         complete = True
@@ -4054,7 +4056,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     exc=error,
                 )
-                enriched.append(visualization)
+                enriched.append(_details_unread(visualization))
                 complete = False
                 continue
 
@@ -4085,7 +4087,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     exc=error,
                 )
-                enriched.append(visualization)
+                enriched.append(_details_unread(visualization))
                 complete = False
         dashboard.visualizations = enriched
         return complete
@@ -5298,6 +5300,19 @@ def _recording_urns(
         if checkpoint is not None and workunit.is_primary_source:
             checkpoint.urns.extend(_checkpoint_urns(workunit))
         yield workunit
+
+
+def _details_unread(visualization: Visualization) -> Visualization:
+    return visualization.model_copy(update={"details_unread": True})
+
+
+def _mark_details_unread(dashboard: DashboardDefinition) -> None:
+    dashboard.visualizations = [
+        _details_unread(visualization)
+        if visualization.chapter_key and visualization.native_key
+        else visualization
+        for visualization in dashboard.visualizations
+    ]
 
 
 def _mark_incomplete(checkpoint: Optional[CheckpointDraft]) -> None:

@@ -3221,3 +3221,25 @@ def test_per_report_dashboard_dataset_edges_point_at_the_shared_dataset() -> Non
     assert [edge.destinationUrn for edge in dashboard_info.datasetEdges] == [
         mapper.lineage.report_dataset_urn("project-1", dashboard.datasets[0])
     ]
+
+
+@pytest.mark.parametrize("details_unread", [False, True])
+def test_chart_without_its_runtime_detail_keeps_its_metric_links(
+    details_unread: bool,
+) -> None:
+    mapper = _mapper()
+    mapper.tracks_metric_consumers = True
+    dashboard = _definition()
+    visualization = dashboard.visualizations[0].model_copy(
+        update={"object_ids": ["METRIC-1"], "details_unread": details_unread}
+    )
+
+    list(
+        mapper.gen_chart_workunits(
+            "project-1", dashboard, visualization, mapper.project_key("project-1")
+        )
+    )
+
+    chart_urn = mapper.chart_urn("project-1", dashboard.id, visualization.key)
+    # Not recorded, so the full link write leaves the last run's links alone.
+    assert (chart_urn in mapper.take_metric_consumers()) != details_unread

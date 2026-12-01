@@ -605,6 +605,9 @@ class Visualization(MicroStrategyBaseModel):
     # False when the key was made up from the definition, so the server
     # cannot be asked about this visualization by key.
     native_key: bool = True
+    # The runtime detail could not be read, so object_ids may miss objects it
+    # would have named.
+    details_unread: bool = False
 
     @model_validator(mode="before")
     @classmethod
