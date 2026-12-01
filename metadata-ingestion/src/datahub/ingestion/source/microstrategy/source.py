@@ -366,6 +366,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._fingerprint_objects: SpillCache[_ReportObjectLookup] = SpillCache(
             self._spill_connection, "fingerprint_objects", MSTR_CACHE_MEMORY_ENTRIES
         )
+        # Linked-report lookups refused for good (e.g. a 403 on another user's
+        # personal report), which fail the same way every run.
+        self._refused_linked_report_keys: Set[str] = set()
         # A failed read is cached, so a shared report is not executed again.
         self._report_sql_statements: SpillCache[_ReportSqlOutcome] = SpillCache(
             self._spill_connection,
@@ -674,6 +677,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._report_sql_consumed.clear()
         with self._cache_lock:
             self._report_datasets.clear()
+        self._refused_linked_report_keys.clear()
         self._model_document_slot.key = None
         self._model_document_slot.value = None
 
@@ -1205,6 +1209,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             lineage=self.lineage,
             cached_metric_model=self._cached_metric_model,
             graph=self.ctx.graph,
+            search_metrics=self._semantic_model_metrics,
         )
         yield from semantic_model_mapper.emit(
             project_id=project.id,
@@ -2589,6 +2594,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             return {}
 
+    def _semantic_model_metrics(self, project_id: str) -> List[MicroStrategyObject]:
+        # Change detection may have listed the project's metrics already. A
+        # failed or missing listing is searched again and raises on failure,
+        # which the semantic model reports as a failure rather than a warning.
+        with self._metric_search_lock:
+            metrics = self._changes.metrics
+            if metrics is not None and not self._changes.metric_search_failed:
+                return list(metrics.values())
+        return list(self.client.search_metrics(project_id))
+
     def _metric_dependencies_known(self, project_id: str) -> bool:
         # Without the metric list a fingerprint would leave out the metrics
         # its object uses, so a later metric edit would never be seen.
@@ -2614,6 +2629,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         metric = self._project_metrics(project_id).get(normalize_object_id(object_id))
         if metric is not None:
             return metric
+        if self._changes.metric_search_failed:
+            # The id may be a metric, which a dataset lookup would read with the
+            # wrong type and warn on. Objects with metric dependencies are read
+            # again this run anyway, so the dependency counts as changed.
+            return None
         return self._fingerprint_objects.get_or_load(
             object_cache_key(project_id, object_id),
             lambda: _ReportObjectLookup.from_fetch(
@@ -2975,7 +2995,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             for report_id in sorted(linked_report_ids):
                 report_object = self._linked_report_object(project_id, report_id)
                 if report_object is None:
-                    self._keep_unread_linked_report(project_id, report_id)
+                    if not self._linked_report_refused(project_id, report_id):
+                        self._keep_unread_linked_report(project_id, report_id)
                 else:
                     yield report_object
 
@@ -4546,6 +4567,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             lambda: self._fetch_linked_report_object(project_id, report_id),
         )
 
+    def _linked_report_refused(self, project_id: str, report_id: str) -> bool:
+        # A refusal repeats every run, so like a 403 elsewhere it is not a gap
+        # in this read; only failures that may pass keep the last read.
+        return (
+            object_cache_key(project_id, report_id) in self._refused_linked_report_keys
+        )
+
     def _report_object(
         self,
         project_id: str,
@@ -4578,6 +4606,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAuthError:
             raise
         except Exception as error:
+            if isinstance(error, MicroStrategyAPIError) and not _is_transient_failure(
+                error
+            ):
+                self._refused_linked_report_keys.add(
+                    object_cache_key(project_id, report_id)
+                )
             self.report.warning(
                 title="Failed to Fetch Linked Report",
                 message=(
@@ -4631,10 +4665,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if check_ancestry:
                 report_object = self._linked_report_object(project_id, dependency.id)
                 if report_object is None:
-                    # The lookup failed, so the chart link is missing from
-                    # this read and must not be kept as complete.
-                    if checkpoint is not None:
-                        checkpoint.mark_incomplete()
+                    # A lookup that may pass next run left the chart link out
+                    # of this read, so the read must not be kept as complete.
+                    if not self._linked_report_refused(project_id, dependency.id):
+                        _mark_incomplete(checkpoint)
                     continue
                 if self._report_left_out(project, report_object):
                     continue

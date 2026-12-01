@@ -158,6 +158,7 @@ class MicroStrategySemanticModelMapper:
             Callable[[str, str], Optional[Dict[str, object]]]
         ] = None,
         graph: Optional[DataHubGraph] = None,
+        search_metrics: Optional[Callable[[str], List[MicroStrategyObject]]] = None,
     ) -> None:
         self.config = config
         self.report = report
@@ -167,6 +168,8 @@ class MicroStrategySemanticModelMapper:
         # reported against the metric.
         self.cached_metric_model = cached_metric_model
         self.graph = graph
+        # Shares the source's per-project metric search when it has one.
+        self.search_metrics = search_metrics or client.search_metrics
 
     def emit(
         self,
@@ -738,7 +741,7 @@ class MicroStrategySemanticModelMapper:
 
     def _search_metrics(self, project_id: str) -> Optional[List[MicroStrategyObject]]:
         try:
-            return list(self.client.search_metrics(project_id))
+            return list(self.search_metrics(project_id))
         except MicroStrategyAPIError as error:
             # A warning would let stale removal delete every metric.
             self.report.report_semantic_model_metric_search_api_failure()
