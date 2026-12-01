@@ -2288,6 +2288,24 @@ def test_kept_cube_keeps_a_reader_whose_read_failed() -> None:
     assert plan.kept_reports()["CUBE-1"].reader_report_ids == ["REPORT-FAILED"]
 
 
+def test_cube_whose_reader_failed_is_not_treated_as_unread() -> None:
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={
+            "CUBE-1": ReportDatasetCheckpoint(reader_report_ids=["REPORT-1"]),
+            "REPORT-1": ReportDatasetCheckpoint(from_report_pass=True),
+        },
+        candidates=[],
+        unchanged=set(),
+    )
+    plan.dirty.add("REPORT-1")
+    plan.note_failed_readers({"REPORT-1"})
+
+    plan.mark_cubes_without_readers(registered=set())
+
+    assert "CUBE-1" not in plan.dirty
+
+
 def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
     urns = [
         f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,ds-{index},PROD)"
