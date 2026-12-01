@@ -306,6 +306,10 @@ class ModelLineageIndex:
     fact_upstreams: Dict[str, List[ModelFieldLineage]]
     attribute_upstreams: Dict[str, List[ModelFieldLineage]]
     attribute_form_upstreams: Dict[Tuple[str, str], List[ModelFieldLineage]]
+    # Every table each fact or attribute is on, including tables with no
+    # resolvable warehouse, so a field shared with one of those is not unique.
+    fact_tables: Dict[str, Set[str]] = field(default_factory=dict)
+    attribute_tables: Dict[str, Set[str]] = field(default_factory=dict)
 
     def fact_field_urns(
         self, fact_ids: Iterable[str], unambiguous_only: bool = False
@@ -318,6 +322,7 @@ class ModelLineageIndex:
             for field_urn in _field_urns(
                 self.fact_upstreams.get(normalize_object_id(fact_id), []),
                 unambiguous_only,
+                self.fact_tables.get(normalize_object_id(fact_id), set()),
             )
         )
 
@@ -335,17 +340,22 @@ class ModelLineageIndex:
             )
         if not lineages:
             lineages = self.attribute_upstreams.get(normalized_attribute_id, [])
-        return _field_urns(lineages, unambiguous_only)
+        return _field_urns(
+            lineages,
+            unambiguous_only,
+            self.attribute_tables.get(normalized_attribute_id, set()),
+        )
 
 
 def _field_urns(
-    lineages: Sequence[ModelFieldLineage], unambiguous_only: bool
+    lineages: Sequence[ModelFieldLineage],
+    unambiguous_only: bool,
+    tables: Set[str],
 ) -> List[str]:
     # An attribute or fact mapped in several tables says nothing about which one
     # a report read, so without the report SQL only a single table is trusted.
-    if (
-        unambiguous_only
-        and len({lineage.upstream_dataset_urn for lineage in lineages}) > 1
+    if unambiguous_only and (
+        len({lineage.upstream_dataset_urn for lineage in lineages} | tables) > 1
     ):
         return []
     return _dedupe_sorted(
@@ -801,24 +811,47 @@ class MicroStrategyLineageExtractor:
         fact_upstreams: Dict[str, List[ModelFieldLineage]] = {}
         attribute_upstreams: Dict[str, List[ModelFieldLineage]] = {}
         attribute_form_upstreams: Dict[Tuple[str, str], List[ModelFieldLineage]] = {}
+        fact_tables: Dict[str, Set[str]] = {}
+        attribute_tables: Dict[str, Set[str]] = {}
 
-        for table in model_tables:
+        for index, table in enumerate(model_tables):
             if not isinstance(table, dict):
                 continue
             physical_table = table.get("physicalTable")
-            if not isinstance(physical_table, dict):
-                continue
-            table_context = table_context_resolver(table)
-            if table_context is None:
-                continue
-            physical_table_name = _physical_table_name(physical_table, table_context)
-            if not physical_table_name:
-                self.report.report_model_table_without_schema_skipped()
-                continue
-            upstream_dataset_urn = self.warehouse_dataset_urn(
-                table_context,
-                physical_table_name,
+            table_context = (
+                table_context_resolver(table)
+                if isinstance(physical_table, dict)
+                else None
             )
+            physical_table_name = (
+                _physical_table_name(physical_table, table_context)
+                if isinstance(physical_table, dict) and table_context is not None
+                else None
+            )
+            if table_context is not None and not physical_table_name:
+                self.report.report_model_table_without_schema_skipped()
+            upstream_dataset_urn = (
+                self.warehouse_dataset_urn(table_context, physical_table_name)
+                if table_context is not None and physical_table_name
+                else None
+            )
+            # A table with no warehouse URN still holds its fields, so it is
+            # counted under its own key.
+            table_key = upstream_dataset_urn or f"unresolved-table-{index}"
+            for fact in _coerce_dicts(table.get("facts")):
+                fact_id = _object_id(fact.get("information"))
+                if fact_id:
+                    fact_tables.setdefault(normalize_object_id(fact_id), set()).add(
+                        table_key
+                    )
+            for attribute in _coerce_dicts(table.get("attributes")):
+                attribute_id = _object_id(attribute.get("information"))
+                if attribute_id:
+                    attribute_tables.setdefault(
+                        normalize_object_id(attribute_id), set()
+                    ).add(table_key)
+            if table_context is None or upstream_dataset_urn is None:
+                continue
 
             for fact in _coerce_dicts(table.get("facts")):
                 fact_id = _object_id(fact.get("information"))
@@ -871,6 +904,8 @@ class MicroStrategyLineageExtractor:
             fact_upstreams=fact_upstreams,
             attribute_upstreams=attribute_upstreams,
             attribute_form_upstreams=attribute_form_upstreams,
+            fact_tables=fact_tables,
+            attribute_tables=attribute_tables,
         )
 
     def warehouse_dataset_urn(

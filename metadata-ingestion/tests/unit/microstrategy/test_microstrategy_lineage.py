@@ -2571,3 +2571,47 @@ def test_two_part_platform_table_prefix_is_its_database(
         _physical_table_name({"tableName": "orders", "tablePrefix": "sales"}, context)
         == "sales.orders"
     )
+
+
+def _model_table_with_fact(table_name: str, database: str) -> Dict[str, Any]:
+    return {
+        "physicalTable": {"tableName": table_name},
+        "primaryDataSource": {"objectId": database},
+        "facts": [
+            {
+                "information": {"objectId": "fact-1"},
+                "expression": {"text": "AMOUNT"},
+            }
+        ],
+        "attributes": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "second_table, unique",
+    [
+        # The second table's warehouse is unmapped, so a report may read it.
+        pytest.param(_model_table_with_fact("orders_copy", "UNMAPPED"), False),
+        # Role-playing logical tables over one physical table are one table.
+        pytest.param(_model_table_with_fact("orders", "MAPPED"), True),
+    ],
+)
+def test_field_on_a_table_without_a_warehouse_is_not_unique(
+    second_table: Dict[str, Any], unique: bool
+) -> None:
+    extractor = _extractor()
+    mapped = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="sales_db", schema="public"
+    )
+
+    index = extractor.model_lineage_index_from_tables(
+        [_model_table_with_fact("orders", "MAPPED"), second_table],
+        lambda table: (
+            mapped
+            if table["primaryDataSource"]["objectId"] == "MAPPED"  # type: ignore[index]
+            else None
+        ),
+    )
+
+    assert bool(index.fact_field_urns(["fact-1"], unambiguous_only=True)) == unique
+    assert index.fact_field_urns(["fact-1"])
