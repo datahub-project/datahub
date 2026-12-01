@@ -98,9 +98,9 @@ class _LogicalTable:
     # from the YAML (a subquery or a 1-part name).
     lineage_fallback: List[TableReference] = field(default_factory=list)
     fields: Dict[str, SemanticFieldInput] = field(default_factory=dict)
-    # Field path -> the expression it was declared with, used to match join keys
-    # onto an existing dimension rather than adding a duplicate field.
-    field_exprs: Dict[str, str] = field(default_factory=dict)
+    # Lowercased column name -> the field whose expression is just that column.
+    # Maps a join key or a measure's input column onto the field exposing it.
+    column_fields: Dict[str, str] = field(default_factory=dict)
     lineages: List[FineGrainedLineageClass] = field(default_factory=list)
 
 
@@ -494,8 +494,9 @@ class UnityMetricViewSemanticModelMapper:
             is_time_dimension=native_type.lower().startswith(_TIME_TYPE_PREFIXES),
             ai_context=_ai_context(entry),
         )
-        if expr_str:
-            target.field_exprs[name] = expr_str
+        column = _bare_column(expr_str, key) if expr_str else None
+        if column is not None:
+            target.column_fields.setdefault(column, name)
 
         if self.config.include_column_lineage and expr_str:
             upstream_columns, _ = self._parse_expression_columns(
@@ -642,9 +643,14 @@ class UnityMetricViewSemanticModelMapper:
         dataset_urns: Dict[str, str],
     ) -> str:
         """Field path for a join key, adding the key as a field when no dimension covers it."""
-        existing = _field_for_column(logical_table, column)
+        existing = logical_table.column_fields.get(column.lower())
         if existing is not None:
             return existing
+        # A dimension may already carry the key's name while transforming
+        # another column. Reuse it rather than overwrite it with the raw key.
+        for field_path in logical_table.fields:
+            if field_path.lower() == column.lower():
+                return field_path
 
         # Join keys are columns of the logical table the YAML names in `on` /
         # `using`, but are rarely declared as dimensions. The relationship needs a
@@ -654,7 +660,7 @@ class UnityMetricViewSemanticModelMapper:
             type="",
             semantic_type=SemanticFieldTypeClass.DIMENSION,
         )
-        logical_table.field_exprs[column] = column
+        logical_table.column_fields[column.lower()] = column
         if self.config.include_column_lineage and logical_table.ref is not None:
             self._add_lineage(
                 logical_table,
@@ -731,7 +737,7 @@ class UnityMetricViewSemanticModelMapper:
         fields: Set[str] = set()
         for key, names in columns.items():
             for column in names:
-                field_path = _field_for_column(logical_tables[key], column)
+                field_path = logical_tables[key].column_fields.get(column)
                 if field_path is None:
                     self.report.num_metric_view_measure_columns_without_field += 1
                 else:
@@ -869,21 +875,21 @@ def _column_refs(expr: str) -> Set[Tuple[str, str]]:
     }
 
 
-def _field_for_column(logical_table: _LogicalTable, column: str) -> Optional[str]:
-    """The field a column of a logical table is exposed as, if any.
+def _bare_column(expr: str, table_key: str) -> Optional[str]:
+    """Lowercased column name when `expr` is just a column of the given logical table.
 
-    That is a dimension whose expression is just the column, or failing that a
-    field with the column's name.
+    Parsed rather than compared as text, so quoting and qualifying the column
+    (`order_date`, source.`order_date`) are the same column.
     """
-    column_lower = column.lower()
-    qualified = f"{logical_table.key or SOURCE_ALIAS}.{column_lower}"
-    for field_path, expr in logical_table.field_exprs.items():
-        if expr.strip().lower() in (column_lower, qualified):
-            return field_path
-    for field_path in logical_table.fields:
-        if field_path.lower() == column_lower:
-            return field_path
-    return None
+    try:
+        tree = sqlglot.parse_one(expr, dialect="databricks")
+    except _SQLGLOT_PARSE_ERRORS:
+        return None
+    if not isinstance(tree, sqlglot_exp.Column):
+        return None
+    qualifier = (tree.table or "").lower()
+    key = _SOURCE_KEY if qualifier in (_SOURCE_KEY, SOURCE_ALIAS) else qualifier
+    return tree.name.lower() if key == table_key else None
 
 
 def _description(spec: Dict[str, Any]) -> Optional[str]:

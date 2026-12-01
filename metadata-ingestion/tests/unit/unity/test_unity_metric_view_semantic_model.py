@@ -385,6 +385,42 @@ def test_measures_read_the_logical_fields_their_columns_are_exposed_as(
     assert not _report_titles(source)
 
 
+def test_measure_fields_match_on_the_dimension_expression_not_its_name(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+dimensions:
+  - name: status
+    expr: CASE WHEN is_active THEN 'active' ELSE 'inactive' END
+  - name: shipped_on
+    expr: source.`ship_date`
+measures:
+  - name: open_orders
+    expr: COUNT_IF(status = 'x')
+  - name: last_shipped
+    expr: MAX(ship_date)
+""",
+    )
+    upstreams = _aspects(workunits, MetricUpstreamsClass)
+
+    def field_edges(name: str) -> List[str]:
+        aspect = upstreams[_metric(name)]
+        assert isinstance(aspect, MetricUpstreamsClass)
+        return [edge.destinationUrn for edge in aspect.fieldUpstreams or []]
+
+    # The `status` dimension exposes `is_active`, not the raw `status` column.
+    assert field_edges("open_orders") == []
+    # A quoted, qualified column is still just that column.
+    assert field_edges("last_shipped") == [
+        f"urn:li:schemaField:({_dataset('source')},shipped_on)"
+    ]
+    assert source.report.num_metric_view_measure_columns_without_field == 1
+
+
 def test_view_filter_is_recorded_without_rewriting_the_expression(
     source: UnityCatalogSource,
 ) -> None:
