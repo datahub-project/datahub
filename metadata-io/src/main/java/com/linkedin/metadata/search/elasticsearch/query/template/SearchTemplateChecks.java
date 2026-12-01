@@ -74,6 +74,7 @@ public final class SearchTemplateChecks {
           SearchTemplateContextVariables.RAW,
           SearchTemplateContextVariables.ESCAPED,
           SearchTemplateContextVariables.NORMALIZED,
+          SearchTemplateContextVariables.NORMALIZED_KEYWORD,
           SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
           SearchTemplateContextVariables.UNQUOTED_QUERY,
           SearchTemplateContextVariables.UNQUOTED,

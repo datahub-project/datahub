@@ -586,23 +586,44 @@ public class SearchTemplateRenderTest {
   }
 
   /**
-   * A blank query fills its query-text variables with nothing, as a search does, so the blank
-   * one-word context never renders a section that tests the text beside the blank-query flags.
+   * A blank query fills its query-text variables with nothing, so the blank one-word context holds
+   * each of them as a blank search does and never renders a section that tests the text beside the
+   * blank-query flags.
    */
   @Test
-  public void testTheBlankOneWordContextHasNoQueryText() {
-    Map<String, Object> sample = SearchTemplateMustache.validationContext("{}");
-    Map<String, Object> blank =
-        SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of(""), false);
-    for (String key :
+  public void testTheBlankOneWordContextHasNoQueryText() throws Exception {
+    List<String> keys =
         List.of(
             SearchTemplateContextVariables.QUERY,
             SearchTemplateContextVariables.RAW,
-            SearchTemplateContextVariables.UNQUOTED,
+            SearchTemplateContextVariables.ESCAPED,
             SearchTemplateContextVariables.NORMALIZED,
-            SearchTemplateContextVariables.FUZZY)) {
-      assertEquals(blank.get(key), "", key);
+            SearchTemplateContextVariables.NORMALIZED_KEYWORD,
+            SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+            SearchTemplateContextVariables.UNQUOTED_QUERY,
+            SearchTemplateContextVariables.UNQUOTED,
+            SearchTemplateContextVariables.FUZZY_QUERY,
+            SearchTemplateContextVariables.FUZZY,
+            SearchTemplateContextVariables.BROAD_QUERY,
+            SearchTemplateContextVariables.LIGHT_QUERY_TEXT,
+            SearchTemplateContextVariables.SHORTENED,
+            SearchTemplateContextVariables.LAST_SEGMENT,
+            SearchTemplateContextVariables.NORMALIZED_LAST_SEGMENT);
+    StringBuilder body = new StringBuilder("{ \"bool\": { \"should\": [ { \"match_all\": {} }");
+    for (String key : keys) {
+      body.append(", { \"term\": { \"probe\": \"{{").append(key).append("}}\" } }");
     }
+    body.append(" ] } }");
+    harness.store("urn:li:searchTemplate:textProbe", template("TextProbe", body.toString()));
+    Map<String, Object> sample = SearchTemplateMustache.validationContext(body.toString());
+    Map<String, Object> blank =
+        SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of(""), false);
+    String written =
+        SearchTemplateJson.parseQuery(SearchTemplateMustache.render(body.toString(), blank))
+            .toString();
+    List<String> searched = probes(render("urn:li:searchTemplate:textProbe", "", true));
+    assertEquals(searched, Collections.nCopies(keys.size(), ""));
+    assertEquals(probes(written), searched);
     Map<String, Object> word =
         SearchTemplateChecks.oneWordContext(sample, SearchTemplateQueryShape.of("a"), false);
     assertEquals(
