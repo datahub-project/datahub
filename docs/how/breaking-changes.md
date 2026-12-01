@@ -761,8 +761,9 @@ Requirements:
 - **(MCP / migrating from `mcp-server-datahub`)** DataHub's MCP tools now ship with DataHub (see Other Notable Changes) and differ from the standalone `mcp-server-datahub` in ways an agent or script may notice:
 
   - Write tools are **on by default** (they were off). Each write still runs with the caller's own privileges.
-  - `get_entities` returns a fixed, allowlisted set of fields: the entity's identity always, anything else only when named in `fields`. What it withheld is listed in `omittedFields`.
+  - `get_entities` returns a fixed, allowlisted set of fields: the entity's identity and `properties` by default, anything else only when named in `fields`. What it withheld is listed in `omittedFields`.
   - `search_documents` requires `query`.
+  - `get_lineage` returns each node's identity and description only; name anything else in `fields` (what it withheld is listed per node in `omittedFields`). To page, pass the response's `nextOffset` back as `offset`.
   - `get_lineage_paths_between` reports "no path found" as `pathCount: 0` with `metadata.noPath`, whose `searchComplete` says whether the search was exhaustive.
   - Tool failures are raised as MCP tool errors (`ToolError`, which clients see as a result with `isError: true`).
   - `enhanced_search` is removed; use `search`.

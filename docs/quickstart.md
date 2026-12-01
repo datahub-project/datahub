@@ -334,7 +334,7 @@ This makes it useful for development but is not recommended in a production envi
 
 ### MCP Server
 
-Quickstart serves DataHub's [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-server-usage) at
+When you turn on DataHub's [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-server-usage) (`MCP_SERVER_ENABLED=true`), quickstart serves it at
 `http://localhost:9002/mcp`, with its write tools on by default. Because quickstart runs with
 [Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) off, `/mcp`
 needs no token and every call runs as DataHub's system user. Anyone who can reach port 9002 can read and change all

@@ -25,7 +25,7 @@ The source code is available [here](../../metadata-ingestion/src/datahub/telemet
 
 ## MCP Server Telemetry
 
-The [MCP server](../features/feature-guides/mcp.md#self-hosted-mcp-server-usage) (`datahub-ai-service`, and the `datahub-mcp-stdio` local server) sends one event when it starts and one per tool call, with the tool's name, the MCP client's name and version, timings, the result's size, the error's class when a call fails, and the GMS version. Events never include tool arguments, results, error messages, or who called.
+The [MCP server](../features/feature-guides/mcp.md#self-hosted-mcp-server-usage) (`datahub-ai-service`, and the `datahub-mcp-stdio` local server) sends one event when it starts and one per tool call, with the tool's name, the MCP client's name and version, its HTTP user agent, timings, the result's size, the error's class when a call fails, the GMS version, and which of the two servers sent it. Events never include tool arguments, results, error messages, or who called.
 
 ## Disabling Telemetry
 

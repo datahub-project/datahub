@@ -51,7 +51,7 @@ claude mcp add --transport http \
 
 ### DataHub Core
 
-DataHub Core v1.9.0+ serves MCP at `/mcp` on the same address as the UI. Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart):
+DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI. Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart):
 
 ```bash
 claude mcp add --transport http datahub <your-datahub-url>/mcp \

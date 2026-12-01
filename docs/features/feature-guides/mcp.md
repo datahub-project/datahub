@@ -12,7 +12,7 @@ Want to learn more about the motivation, architecture, and advanced use cases? C
 
 - [Plugins for Claude, ChatGPT, and Codex](../../dev-guides/agent-context/plugins.md) - One-click setup, available on DataHub Cloud v1.0.2+
 - [Managed MCP Server](#managed-mcp-server-usage) - Available on DataHub Cloud v0.3.12+
-- [Self-Hosted MCP Server](#self-hosted-mcp-server-usage) - Built into DataHub Core v1.9.0+ at `/mcp`
+- [Self-Hosted MCP Server](#self-hosted-mcp-server-usage) - Built into DataHub Core v1.10.0+ at `/mcp`
 
 ## Capabilities
 
@@ -76,6 +76,10 @@ Document tools (`search_documents`, `grep_documents`) are automatically hidden i
 
 `grep_documents` — Search within document content using regex patterns. Useful for finding specific information across multiple documents.
 
+`grep_entities` — Search all of one entity's string metadata (descriptions, properties, schema and more) with a regex pattern.
+
+`get_aspect_history` — Retrieve recent versions of an entity's aspects (for example its owners, tags, description or lineage), newest first, to see what changed and when.
+
 `list_lifecycle_stages` — List the lifecycle stages (e.g. proposed, approved, deprecated) configured for glossary terms.
 
 `get_glossary_term_versions` / `compare_glossary_term_versions` — Inspect version history for a glossary term, or diff two versions to see what changed.
@@ -89,9 +93,11 @@ Document tools (`search_documents`, `grep_documents`) are automatically hidden i
 
 `get_dataset_queries` — Fetch real SQL queries referencing a dataset or column—manual or system-generated—to understand usage patterns, joins, filters, and aggregation behavior.
 
-`find_sql_context` — Locate relevant tables, columns, and example queries for drafting SQL grounded in real catalog usage.
+`get_dataset_usage_history` — Retrieve a dataset's query volume over time (day, week, month or quarter) as dated points.
 
-`draft_sql_for_tables` — Draft a SQL query against a specified set of tables using context retrieved from DataHub (schemas, sample queries, lineage).
+`find_sql_context` _(DataHub Cloud only)_ — Locate relevant tables, columns, and example queries for drafting SQL grounded in real catalog usage.
+
+`draft_sql_for_tables` _(DataHub Cloud only)_ — Draft a SQL query against a specified set of tables using context retrieved from DataHub (schemas, sample queries, lineage).
 
 </details>
 
@@ -100,14 +106,14 @@ Document tools (`search_documents`, `grep_documents`) are automatically hidden i
 <details>
   <summary>Tools</summary>
 
-`list_pending_proposals` — List metadata change proposals that are pending review.
+`list_pending_proposals` _(DataHub Cloud only)_ — List metadata change proposals that are pending review.
 
 </details>
 
 ### Mutation Tools
 
 :::info
-Mutation tools are available on DataHub Cloud v0.3.17+ and on DataHub Core v1.9.0+, where they are [on by default](#self-hosted-write-tools). `TOOLS_IS_MUTATION_ENABLED=false` turns them off. Each tool is annotated with `readOnlyHint: false` so MCP clients can require confirmation before invoking them.
+Mutation tools are available on DataHub Cloud v0.3.17+ and on DataHub Core v1.10.0+, where they are [on by default](#self-hosted-write-tools). `TOOLS_IS_MUTATION_ENABLED=false` turns them off. Each tool is annotated with `readOnlyHint: false` so MCP clients can require confirmation before invoking them.
 :::
 
 **Metadata Editing** — Apply tags, glossary terms, ownership, domains, descriptions, and structured properties to entities or individual columns. Also handles entity/term lifecycle stage transitions and document authoring.
@@ -135,6 +141,8 @@ Mutation tools are available on DataHub Cloud v0.3.17+ and on DataHub Core v1.9.
 
 `save_document` — Save standalone documents (insights, decisions, FAQs, notes) to DataHub's knowledge base. Documents are organized under a configurable parent folder.
 
+`update_document` — Edit an existing document by sending only the change: replace text, append to it, or overwrite the body.
+
 </details>
 
 **Glossary Authoring** — Create new glossary terms, version them over time, and link related terms together.
@@ -146,7 +154,7 @@ Mutation tools are available on DataHub Cloud v0.3.17+ and on DataHub Core v1.9.
 
 `create_glossary_term_version` — Create a new version of an existing glossary term to capture changes over time.
 
-`add_related_terms` — Link related glossary terms (e.g. synonyms, contains, inherits-from) to express relationships in the business vocabulary.
+`add_related_terms` — Link related glossary terms to express relationships in the business vocabulary: Inherits and Contains. DataHub Cloud adds more relationship types, such as synonyms.
 
 </details>
 
@@ -155,11 +163,11 @@ Mutation tools are available on DataHub Cloud v0.3.17+ and on DataHub Core v1.9.
 <details>
   <summary>Tools</summary>
 
-`propose_create_glossary_term` — Submit a proposal to create a new glossary term, pending approval.
+`propose_create_glossary_term` _(DataHub Cloud only)_ — Submit a proposal to create a new glossary term, pending approval.
 
-`propose_lifecycle_stage` — Submit a proposal to change an entity's lifecycle stage, pending approval.
+`propose_lifecycle_stage` _(DataHub Cloud only)_ — Submit a proposal to change an entity's lifecycle stage, pending approval.
 
-`accept_or_reject_proposals` — Accept or reject pending metadata change proposals.
+`accept_or_reject_proposals` _(DataHub Cloud only)_ — Accept or reject pending metadata change proposals.
 
 </details>
 
@@ -518,7 +526,7 @@ Combine a service account with a default view to create a tightly-scoped MCP con
 
 ## Self-Hosted MCP Server Usage {#self-hosted-mcp-server-usage}
 
-_Built into DataHub Core v1.9.0+_
+_Built into DataHub Core v1.10.0+_
 
 DataHub Core serves MCP itself. The `datahub-ai-service` container runs the MCP tools, and the DataHub frontend serves them at `/mcp`, on the same host and port as the UI. There is nothing to install for each user: point an MCP client at
 
@@ -540,7 +548,7 @@ The MCP server is off until you turn it on with `MCP_SERVER_ENABLED=true` on GMS
 - **Helm:** add `MCP_SERVER_ENABLED: "true"` to the GMS environment (`datahub-gms.extraEnvs`).
 - **Other deployments:** set the environment variable on the GMS container.
 
-A GMS older than v1.9.0 doesn't have the flag, so `datahub-ai-service` serves MCP whenever it is connected to one.
+A GMS older than v1.10.0 doesn't have the flag, so `datahub-ai-service` serves MCP whenever it is connected to one.
 
 ### Quickstart
 
@@ -985,7 +993,7 @@ A shared `mcp-server-datahub-http` deployment (`http://<host>:8000/mcp`) is repl
 
 | Symptom                                  | Cause and fix                                                                                                                                                                                                                                              |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/mcp` returns 404                       | MCP is off on the settings page (the master switch or the Default row), `DATAHUB_AI_MCP_ENABLED` is `false`, or the frontend has no `DATAHUB_AI_SERVICE_URL`.                                                                                              |
+| `/mcp` returns 404                       | MCP is off: `MCP_SERVER_ENABLED` isn't `true` on GMS (it is off by default), **Enable MCP Server** is off on the settings page, `DATAHUB_AI_MCP_ENABLED` is `false`, or the frontend has no `DATAHUB_AI_SERVICE_URL`.                                      |
 | `/mcp` returns 503                       | `datahub-ai-service` is down or still starting, it can't reach GMS, it can't read the MCP settings, or `DATAHUB_AI_AUTH_MODE=required` while GMS authentication is off. Check the service's logs and `GET /health` on port 9005.                           |
 | 401                                      | GMS authentication is on and the request has no token, or GMS rejected it. Send a valid personal access token in the `Authorization` header.                                                                                                               |
 | 403 `forbidden_host`                     | GMS authentication is off and DataHub was reached at a host name other than `localhost`. Use `localhost`, or add the host to `DATAHUB_AI_ALLOWED_HOSTS` (and its origin to `DATAHUB_AI_ALLOWED_ORIGINS` for browser-based clients) on a network you trust. |
