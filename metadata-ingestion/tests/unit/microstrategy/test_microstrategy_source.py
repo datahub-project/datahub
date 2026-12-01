@@ -26,12 +26,16 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy import spill_cache
+from datahub.ingestion.source.microstrategy.checkpoint_state import ObjectCheckpoint
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
 )
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
-from datahub.ingestion.source.microstrategy.constants import UsageTargetKind
+from datahub.ingestion.source.microstrategy.constants import (
+    MicroStrategyReadOutcome,
+    UsageTargetKind,
+)
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelFieldLineage,
     ModelLineageIndex,
@@ -253,6 +257,30 @@ def test_dashboard_report_chart_edges_are_filtered_by_report_pattern() -> None:
     assert source._dashboard_report_chart_urns(_PROJECT, dashboard) == [
         source.mapper.report_urn("project-1", "report-1")
     ]
+
+
+@pytest.mark.parametrize(
+    "status_code, complete", [(403, True), (404, True), (500, False), (503, False)]
+)
+def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
+    status_code: int, complete: bool
+) -> None:
+    source = _source({"extract_reports": True, "include_personal_folders": False})
+    source.client = mock.MagicMock()
+    source.client.get_report_object.side_effect = MicroStrategyAPIError(
+        "refused", status_code=status_code
+    )
+    dashboard = _dashboard()
+    dashboard.dependencies = [
+        MicroStrategyObject.model_validate(
+            {"id": "report-1", "name": "Sales Report", "type": "3"}
+        )
+    ]
+    checkpoint = ObjectCheckpoint()
+
+    # A 4xx repeats every run; a 5xx may pass next run.
+    assert source._dashboard_report_chart_urns(_PROJECT, dashboard, checkpoint) == []
+    assert (checkpoint.outcome == MicroStrategyReadOutcome.COMPLETE) is complete
 
 
 def test_dashboard_drops_chart_edges_for_reports_the_report_pass_skips() -> None:
@@ -1547,7 +1575,9 @@ def test_failed_cache_release_does_not_stop_later_projects() -> None:
             return [_PROJECT, second]
 
     def content(
-        project: Project, lineage_context: _LazyProjectLineage
+        project: Project,
+        lineage_context: _LazyProjectLineage,
+        source_warehouses: List[Datasource],
     ) -> Iterator[MetadataWorkUnit]:
         processed.append(project.id)
         yield from ()
@@ -1589,7 +1619,9 @@ def test_project_caches_are_reset_when_project_content_raises() -> None:
             return [_PROJECT]
 
     def failing_content(
-        project: Project, lineage_context: _LazyProjectLineage
+        project: Project,
+        lineage_context: _LazyProjectLineage,
+        source_warehouses: List[Datasource],
     ) -> Iterator[MetadataWorkUnit]:
         raise RuntimeError("project failed")
         yield
@@ -6102,6 +6134,7 @@ def test_failed_connection_lookup_keeps_unenriched_context_and_is_cached(
     ]
     assert client.connection_requests == ["conn-ora"]
     assert source.report.warehouse_lineage_api_failures == 1
+    assert lineage_context.model_lineage_degraded
     assert [
         w
         for w in source.report.warnings
@@ -6202,3 +6235,61 @@ def test_embedded_warehouse_reference_resolves_through_the_project_datasource() 
 
     assert context is not None
     assert context.database == "SALES_DB"
+
+
+def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:
+    source = _source({"extract_derived_metrics": True})
+    client = mock.MagicMock()
+    client.create_model_report_instance.return_value = None
+    client.get_model_report.side_effect = MicroStrategyAPIError(
+        "unavailable", status_code=503
+    )
+    client.get_report_definition.return_value = {
+        "definition": {
+            "availableObjects": {
+                "metrics": [
+                    {"id": "D-1", "name": "Plan", "type": "metric", "derived": True}
+                ]
+            }
+        }
+    }
+    source.client = client
+
+    definitions = source._report_derived_metric_definitions("project-1", "report-1")
+
+    client.get_report_definition.assert_called_once_with("project-1", "report-1")
+    assert [definition.id for definition in definitions or []] == ["D-1"]
+    assert source._failed_transiently("project-1", ["report-1"])
+
+
+def test_semantic_model_reuses_the_change_detection_metric_search() -> None:
+    source = _source()
+    source.client = mock.MagicMock()
+    metric = MicroStrategyObject.model_validate(
+        {"id": "metric-1", "name": "Revenue", "type": "4"}
+    )
+    source.client.search_metrics.return_value = [metric]
+
+    source._project_metrics("project-1")
+    shared = source._search_project_metrics("project-1")
+
+    assert shared == [metric]
+    assert source.client.search_metrics.call_count == 1
+
+
+def test_semantic_model_searches_again_after_a_failed_change_detection_search() -> None:
+    source = _source()
+    source.client = mock.MagicMock()
+    metric = MicroStrategyObject.model_validate(
+        {"id": "metric-1", "name": "Revenue", "type": "4"}
+    )
+    source.client.search_metrics.side_effect = [
+        MicroStrategyAPIError("search unavailable"),
+        [metric],
+    ]
+
+    source._project_metrics("project-1")
+
+    assert source._search_project_metrics("project-1") == [metric]
+    # Objects read during the failed search stay unstamped.
+    assert not source._metric_dependencies_known("project-1")
