@@ -191,6 +191,10 @@ class MicroStrategyMapper:
         # Set by the source: with the semantic model on, or to clear the
         # links a previous run wrote once it is turned off.
         self.tracks_metric_consumers = config.emit_semantic_model_entities
+        # An unread object's partial ids would replace its links with a full
+        # write. With the semantic model off every write is empty, so unread
+        # objects are recorded too, or their links outlive the metrics.
+        self.skips_unread_metric_consumers = config.emit_semantic_model_entities
 
     def project_key(self, project_id: str) -> ProjectKey:
         return ProjectKey(
@@ -720,8 +724,11 @@ class MicroStrategyMapper:
         sub_type: str,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_dataset_scanned()
-        # An unread definition would clear the dataset's links with a full write.
-        if dataset.object_ids or not dataset.definition_unread:
+        if (
+            dataset.object_ids
+            or not dataset.definition_unread
+            or not self.skips_unread_metric_consumers
+        ):
             self.record_metric_consumer(dataset_urn, dataset.object_ids)
 
         yield self._platform_instance_workunit(dataset_urn)
@@ -835,6 +842,8 @@ class MicroStrategyMapper:
         # A search-result stand-in for a failed definition read lists no metrics.
         if report_definition is not None and definition_read:
             self.record_metric_consumer(report_urn, report_definition.object_ids)
+        elif not self.skips_unread_metric_consumers:
+            self.record_metric_consumer(report_urn, [])
         input_urn: Optional[str] = None
         if self.config.extract_lineage and source_dataset is not None:
             input_urn = self.lineage.dataset_urn(
@@ -920,8 +929,7 @@ class MicroStrategyMapper:
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_chart_scanned()
         chart_urn = self.chart_urn(project_id, dashboard.id, visualization.key)
-        # Partial ids would clear links the last run wrote with a full write.
-        if not visualization.details_unread:
+        if not visualization.details_unread or not self.skips_unread_metric_consumers:
             self.record_metric_consumer(chart_urn, visualization.object_ids)
         if inputs is None:
             inputs = self.chart_inputs(project_id, dashboard, visualization)

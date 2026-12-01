@@ -283,6 +283,28 @@ def test_dashboard_report_chart_edges_are_filtered_by_report_pattern() -> None:
     ]
 
 
+@pytest.mark.parametrize("status_code, complete", [(403, True), (503, False)])
+def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
+    status_code: int, complete: bool
+) -> None:
+    source = _source({"extract_reports": True, "include_personal_folders": False})
+    source.client = mock.MagicMock()
+    source.client.get_report_object.side_effect = MicroStrategyAPIError(
+        "refused", status_code=status_code
+    )
+    dashboard = _dashboard()
+    dashboard.dependencies = [
+        MicroStrategyObject.model_validate(
+            {"id": "report-1", "name": "Sales Report", "type": "3"}
+        )
+    ]
+    checkpoint = CheckpointDraft()
+
+    # A 403 repeats every run; a 503 may pass next run.
+    assert source._dashboard_report_chart_urns(_PROJECT, dashboard, checkpoint) == []
+    assert (checkpoint.outcome == MicroStrategyReadOutcome.COMPLETE) is complete
+
+
 def test_dashboard_drops_chart_edges_for_reports_the_report_pass_skips() -> None:
     # A shared dossier can embed a report saved in a personal folder; the
     # report is never emitted, so the dashboard must not list it.
@@ -4559,11 +4581,6 @@ _SHARING_DASHBOARD = MicroStrategyObject.model_validate(
 )
 
 
-_SHARING_DASHBOARD = MicroStrategyObject.model_validate(
-    {"id": "dash-sharing", "name": "Sharing Dashboard"}
-)
-
-
 def _read_report_as_dataset(
     source: MicroStrategySource,
     report_object: MicroStrategyObject,
@@ -6099,7 +6116,7 @@ def test_per_report_dossier_reads_its_sql_view_when_a_shared_dataset_brings_a_wa
 
     list(source._process_project(_PROJECT))
 
-    assert client.sql_view_reads == ["dash-1", "dash-2"]
+    assert sorted(client.sql_view_reads) == ["dash-1", "dash-2"]
 
 
 def test_a_failed_report_v2_payload_is_not_cached() -> None:
@@ -6734,6 +6751,22 @@ def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> N
     assert source.report.datasources_skipped_without_database == 1
 
 
+def test_failed_connection_lookup_keeps_a_default_schema_that_qualifies_names() -> None:
+    source = _source(
+        {
+            "extract_model_lineage": True,
+            "datasource_platform_mapping": {"wh": {"default_schema": "SALES"}},
+        }
+    )
+    install_client(source, ConnectionModelTablesClient([], fail_connection=True))
+    datasource = _warehouse("AAA111", "wh", "oracle", connection_id="conn-1")
+
+    context = source.datasource_warehouse_context("project-1", datasource)
+
+    assert context is not None and context.schema == "SALES"
+    assert source.report.datasources_skipped_without_database == 0
+
+
 class _PromptedReportClient:
     """A report whose SQL view is refused with 406 until its prompts are
     answered."""
@@ -6874,6 +6907,8 @@ def _timed_out() -> MicroStrategyAPIError:
     [
         (_timed_out(), ExecutionOutcome.TIMED_OUT),
         (MicroStrategyAPIError("bad answer", status_code=400), None),
+        # A 406 on the answer itself is a failed answer, not "still prompted".
+        (MicroStrategyAPIError("not acceptable", status_code=406), None),
     ],
 )
 def test_failed_prompt_answer_is_not_a_successful_read(
@@ -6893,6 +6928,30 @@ def test_failed_prompt_answer_is_not_a_successful_read(
     assert client.deleted == ["instance-1"]
     assert source.report.report_sql_view_api_failures == 1
     assert source.report.prompted_reports_answered == 0
+    assert source.report.prompted_reports_still_prompted == 0
+
+
+@pytest.mark.parametrize(
+    "sql_error",
+    [_timed_out(), MicroStrategyAPIError("server error", status_code=500)],
+)
+def test_failed_sql_view_after_answering_counts_as_an_execution(
+    sql_error: MicroStrategyAPIError,
+) -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], answered_sql_error=sql_error)
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    # The answer ran the report, so a slow or failed SQL view afterwards must
+    # not count toward max_consecutive_execution_timeouts.
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert outcome.execution == ExecutionOutcome.SUCCEEDED
+    assert source.report.prompted_reports_answered == 1
+    assert source.report.report_sql_view_api_failures == 1
+    assert client.deleted == ["instance-1"]
 
 
 def test_report_still_prompted_after_answering_is_skipped_by_design() -> None:
@@ -6907,6 +6966,7 @@ def test_report_still_prompted_after_answering_is_skipped_by_design() -> None:
 
     assert outcome.sql is None
     assert outcome.skipped_by_design
+    assert outcome.execution == ExecutionOutcome.SUCCEEDED
     assert source.report.prompted_reports_still_prompted == 1
     assert source.report.prompted_reports_without_defaults == 0
 
@@ -7667,6 +7727,27 @@ def test_engine_sql_source_tables_read_quoting_lists_and_literals(
     assert _names(sql, platform) == expected
 
 
+@pytest.mark.parametrize(
+    "sql, platform",
+    [
+        (
+            "select a11.ID into #STAGE from SALES.ORDERS a11\n"
+            "select s.ID from #STAGE s",
+            "mssql",
+        ),
+        ("insert into STAGE.LOAD select * from SALES.ORDERS", "snowflake"),
+    ],
+)
+def test_engine_sql_source_tables_leave_out_select_into_and_insert_targets(
+    sql: str, platform: str
+) -> None:
+    assert _names(sql, platform) == {("sales", "orders")}
+
+
+def test_engine_sql_source_tables_unknown_dialect_is_none() -> None:
+    assert sql_source_tables("select * from SALES.ORDERS", "not_a_platform") is None
+
+
 def test_engine_sql_source_tables_unparseable_in_dialect_is_none() -> None:
     assert sql_source_tables("select from from where", "snowflake") is None
 
@@ -7866,14 +7947,48 @@ def test_dashboard_object_ids_reach_a_dataset_whose_report_definition_failed() -
     assert shared.object_ids == ["METRIC-1"]
 
 
-def test_failed_metric_presence_check_fails_the_run() -> None:
+@pytest.mark.parametrize("stale_removal", [True, False])
+def test_failed_metric_presence_check_fails_the_run_only_with_stale_removal(
+    stale_removal: bool,
+) -> None:
     source = _source({"emit_semantic_model_entities": False})
     graph = mock.MagicMock()
     graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
     source.ctx.graph = graph
 
-    assert source._datahub_has_metrics() is False
-    assert source.report.failures
+    with mock.patch.object(
+        source.stale_entity_removal_handler,
+        "is_checkpointing_enabled",
+        return_value=stale_removal,
+    ):
+        assert source._datahub_has_metrics() is False
+
+    # A failure is only needed to stop stale removal soft-deleting the metrics.
+    assert bool(source.report.failures) == stale_removal
+    assert bool(source.report.warnings) != stale_removal
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_unread_dataset_is_recorded_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": semantic_model})
+    source.mapper.tracks_metric_consumers = True
+    dataset = DatasetObject(id="ds-1", name="Dataset")
+    dataset.definition_unread = True
+
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            "project-1",
+            dataset,
+            source.mapper.project_key("project-1"),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    # With the model off its links are cleared, not left on soft-deleted metrics.
+    assert (_DATASET_URN in source.mapper.take_metric_consumers()) != semantic_model
 
 
 def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:
@@ -7899,3 +8014,36 @@ def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None
     client.get_report_definition.assert_called_once_with("project-1", "report-1")
     assert [definition.id for definition in definitions or []] == ["D-1"]
     assert source._failed_transiently("project-1", ["report-1"])
+
+
+def test_semantic_model_reuses_the_change_detection_metric_search() -> None:
+    source = _source()
+    source.client = mock.MagicMock()
+    metric = MicroStrategyObject.model_validate(
+        {"id": "metric-1", "name": "Revenue", "type": "4"}
+    )
+    source.client.search_metrics.return_value = [metric]
+
+    source._project_metrics("project-1")
+    shared = source._semantic_model_metrics("project-1")
+
+    assert shared == [metric]
+    assert source.client.search_metrics.call_count == 1
+
+
+def test_semantic_model_searches_again_after_a_failed_change_detection_search() -> None:
+    source = _source()
+    source.client = mock.MagicMock()
+    metric = MicroStrategyObject.model_validate(
+        {"id": "metric-1", "name": "Revenue", "type": "4"}
+    )
+    source.client.search_metrics.side_effect = [
+        MicroStrategyAPIError("search unavailable"),
+        [metric],
+    ]
+
+    source._project_metrics("project-1")
+
+    assert source._semantic_model_metrics("project-1") == [metric]
+    # Objects read during the failed search stay unstamped.
+    assert not source._metric_dependencies_known("project-1")

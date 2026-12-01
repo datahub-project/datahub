@@ -3293,12 +3293,21 @@ def test_document_uses_the_chart_inputs_it_is_given() -> None:
     assert not dashboard_info.datasetEdges
 
 
-@pytest.mark.parametrize("details_unread", [False, True])
+@pytest.mark.parametrize(
+    ("details_unread", "semantic_model", "recorded"),
+    [
+        (False, True, True),
+        (True, True, False),
+        # With the model off every write is empty, so the links are cleared.
+        (True, False, True),
+    ],
+)
 def test_chart_without_its_runtime_detail_keeps_its_metric_links(
-    details_unread: bool,
+    details_unread: bool, semantic_model: bool, recorded: bool
 ) -> None:
     mapper = _mapper()
     mapper.tracks_metric_consumers = True
+    mapper.skips_unread_metric_consumers = semantic_model
     dashboard = _definition()
     visualization = dashboard.visualizations[0].model_copy(
         update={"object_ids": ["METRIC-1"], "details_unread": details_unread}
@@ -3311,5 +3320,4 @@ def test_chart_without_its_runtime_detail_keeps_its_metric_links(
     )
 
     chart_urn = mapper.chart_urn("project-1", dashboard.id, visualization.key)
-    # Not recorded, so the full link write leaves the last run's links alone.
-    assert (chart_urn in mapper.take_metric_consumers()) != details_unread
+    assert (chart_urn in mapper.take_metric_consumers()) == recorded
