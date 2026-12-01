@@ -101,6 +101,9 @@ class CatalogScope:
             # exclusion.
             return False
         if schema.lower() in {s.lower() for s in self.schemas}:
+            # A relation quoted in another case (_as_matched) is not the catalog's.
+            if relation.startswith(_OTHER_CASE_MARK):
+                return False
             return relation.lower() not in {r.lower() for r in self.excluded_relations}
         # A non-ASCII part (a catalog part, under a three-part entry) matches nothing.
         lowered = [

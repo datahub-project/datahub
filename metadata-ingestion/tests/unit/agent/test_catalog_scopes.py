@@ -776,6 +776,9 @@ REFUSED_QUOTED_OTHER_CASE: List[Tuple[str, str, str]] = [
     ("snowflake", "snowflake", 'SELECT * FROM "snowflake".account_usage.tables'),
     ("postgres", "postgres", 'SELECT * FROM "INFORMATION_SCHEMA".t'),
     ("postgres", "postgres", 'SELECT relname FROM "PG_CATALOG".pg_class'),
+    # The relation side too, under a schema admitted whole.
+    ("postgres", "postgres", 'SELECT * FROM information_schema."TABLES"'),
+    ("snowflake", "snowflake", 'SELECT * FROM information_schema."tables"'),
     ("redshift", "redshift", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
     ("oracle", "oracle", 'SELECT * FROM "all_tables"'),
     # Python's case mapping is not ASCII-only: the Kelvin sign is its own upper
