@@ -1027,12 +1027,15 @@ class SnowflakeSemanticModelMapper:
         dataset rather than losing the column edge. Unqualified refs in a
         view-scoped metric are metric refs (or ambiguous) and add nothing;
         derivedFrom covers them. A ref that is a fact or dimension of that table
-        also becomes a column edge on the logical dataset's schema field.
+        also becomes a column edge on the logical dataset's schema field. Any
+        other ref reads the table's base-table column directly (Snowflake
+        rejects an expression whose refs resolve nowhere), which has no logical
+        field to point at, so only its dataset edge is kept.
         """
         dataset_urns: Set[str] = set()
         field_urns: Set[str] = set()
         without_dataset: List[str] = []
-        unresolved: List[str] = []
+        base_table_columns: List[str] = []
         if logical_table is not None and logical_table in logical_dataset_urns:
             dataset_urns.add(logical_dataset_urns[logical_table])
         for ref in refs:
@@ -1053,7 +1056,7 @@ class SnowflakeSemanticModelMapper:
                 continue
             dataset_urns.add(dataset_urn)
             if column is None:
-                unresolved.append(ref.display())
+                base_table_columns.append(ref.display())
                 continue
             field_urns.add(
                 SchemaFieldUrn(
@@ -1076,17 +1079,19 @@ class SnowflakeSemanticModelMapper:
                 "those references.",
                 context=f"{context}: {sorted(without_dataset)}",
             )
-        if unresolved:
-            self.report.num_semantic_view_metric_field_refs_unresolved += len(
-                unresolved
+        if base_table_columns:
+            self.report.num_semantic_view_metric_field_refs_to_base_table_columns += (
+                len(base_table_columns)
             )
-            self.report.warning(
-                title="Semantic view metric column refs unresolved",
-                message="A metric expression referenced columns that are neither "
-                "facts, dimensions nor metrics of the referenced logical table, so "
-                "no column lineage was emitted for them. The table-level lineage is "
-                "kept.",
-                context=f"{context}: {sorted(unresolved)}",
+            # Info, not a warning: reading base-table columns directly is valid
+            # Snowflake (e.g. `customer_count AS COUNT(c_custkey)`).
+            self.report.info(
+                title="Semantic view metric reads base-table columns directly",
+                message="A metric expression referenced base-table columns that are "
+                "not facts or dimensions of the logical table. Metric column lineage "
+                "points only at facts and dimensions, so no column edge was emitted "
+                "for them. The table-level lineage is kept.",
+                context=f"{context}: {sorted(base_table_columns)}",
             )
         return MetricUpstreamsClass(
             datasetUpstreams=[

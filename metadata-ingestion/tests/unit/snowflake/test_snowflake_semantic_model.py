@@ -975,7 +975,7 @@ def test_view_scoped_metric_qualified_by_quoted_table_emits_smd_upstream():
     # Unquoted `amount` resolves to AMOUNT, not the fact stored as `amount`, so
     # the table edge stays but no column edge is emitted.
     assert upstreams[0].fieldUpstreams == []
-    assert mapper.report.num_semantic_view_metric_field_refs_unresolved == 1
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 1
 
 
 def test_case_only_metric_pair_stays_one_metric_without_preserve_column_case():
@@ -2934,7 +2934,7 @@ def test_table_bound_metric_emits_field_upstreams_for_its_facts():
             _field_urn(mapper, "ORDERS", "order_id"),
         ]
     )
-    assert mapper.report.num_semantic_view_metric_field_refs_unresolved == 0
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 0
 
 
 def test_table_bound_metric_cross_table_ref_adds_that_tables_dataset():
@@ -3037,16 +3037,53 @@ def test_name_that_is_a_fact_on_one_table_and_a_metric_on_another():
     assert [d.destinationUrn for d in relationships[0].derivedFrom] == [
         returns_revenue_urn
     ]
-    assert mapper.report.num_semantic_view_metric_field_refs_unresolved == 1
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 1
     assert (
         mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 0
     )
 
 
+def test_metric_over_base_table_columns_keeps_dataset_edge_without_warning():
+    # Snowflake metrics may read base-table columns that are no fact or
+    # dimension, qualified or not (`COUNT(c_custkey)`). Valid views must not warn.
+    mapper = _make_mapper()
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "ORDER_VALUE": [
+                _col(
+                    "ORDER_VALUE",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="SUM(amount) + AVG(orders.o_totalprice) "
+                    "+ COUNT(o_custkey)",
+                )
+            ],
+        },
+        logical_to_physical_table={"ORDERS": (_DB, _SCHEMA, "ORDERS")},
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    metric_urn = mapper.identifiers.gen_metric_urn(
+        "ORDER_VALUE", semantic_view.name, _SCHEMA, _DB, logical_table="ORDERS"
+    )
+    datasets, fields = _metric_upstreams(workunits, metric_urn)
+    assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
+    assert fields == [_field_urn(mapper, "ORDERS", "AMOUNT")]
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 2
+    assert not mapper.report.warnings
+    assert len(mapper.report.infos) == 1
+
+
 def test_metric_refs_on_a_table_without_a_dataset_are_counted_not_warned():
-    # "orders" collides with ORDERS on one lowercased URN and gets no dataset.
-    # A ref to its metric is still a metric ref, never a column ref; a ref to its
-    # fact has no dataset to land on. Neither warns here: the collision does.
+    # "orders" collides with ORDERS on one lowercased URN and gets no dataset;
+    # MISSING has no base table at all. A ref to a collided table's metric is
+    # still a metric ref, never a column ref; a ref to a fact of either table has
+    # no dataset to land on. Neither warns here: the collision does.
     mapper = _make_mapper()
     semantic_view = _make_semantic_view(
         column_occurrences={
@@ -3068,7 +3105,8 @@ def test_metric_refs_on_a_table_without_a_dataset_are_counted_not_warned():
                     "DERIVED",
                     "NUMBER",
                     SemanticViewColumnSubtype.METRIC,
-                    expression='"orders".gross + "orders".amount + ORDERS.amount',
+                    expression='"orders".gross + "orders".amount + ORDERS.amount '
+                    "+ MISSING.amount",
                 )
             ],
         },
@@ -3087,9 +3125,10 @@ def test_metric_refs_on_a_table_without_a_dataset_are_counted_not_warned():
     assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
     assert fields == [_field_urn(mapper, "ORDERS", "AMOUNT")]
     assert (
-        mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 1
+        mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 2
     )
-    assert mapper.report.num_semantic_view_metric_field_refs_unresolved == 0
-    assert not any(
-        "without a dataset" in (w.title or "") for w in mapper.report.warnings
-    )
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 0
+    # The one warning is the collision's, raised where the datasets are built;
+    # the refs without a dataset are an info entry.
+    assert len(mapper.report.warnings) == 1
+    assert len(mapper.report.infos) == 1
