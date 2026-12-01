@@ -418,11 +418,14 @@ MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM = {
 
 # Number of parts a warehouse table's fully-qualified name carries on each
 # platform, so model-derived table urns match the native connector's. Most
-# warehouses use database.schema.table (3); MySQL/MariaDB use database.table (2)
-# because they have no schema layer. Platforms absent here default to 3.
+# warehouses use database.schema.table (3); MySQL/MariaDB, Athena and Teradata
+# use database.table (2) because they have no schema layer. Platforms absent
+# here default to 3.
 MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
-    "mysql": 2,
+    "athena": 2,
     "mariadb": 2,
+    "mysql": 2,
+    "teradata": 2,
 }
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
 # Platforms whose native dataset names are always database.schema.table, so a
