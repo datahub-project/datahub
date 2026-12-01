@@ -50,6 +50,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SQL_CREATED_TABLE_RE,
     MSTR_SQL_EXPRESSION_KEYWORDS,
     MSTR_SQL_IDENTIFIER_RE,
+    MSTR_SQL_QUOTED_TEXT_RE,
     MSTR_SQL_SOURCE_TABLE_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_WHITESPACE_RE,
@@ -1470,10 +1471,15 @@ def _model_expression_field_names(item: Dict[str, object]) -> List[str]:
 def extract_field_names_from_expression(expression: str) -> List[str]:
     if not expression.strip():
         return []
+    # Quoted text is a literal or an ApplySimple SQL template (its columns are
+    # passed as the later arguments), and a name followed by "(" is a function
+    # such as ApplySimple or ToNumber, so neither is a column.
+    unquoted = MSTR_SQL_QUOTED_TEXT_RE.sub(" ", expression)
     identifiers = [
-        identifier
-        for identifier in MSTR_SQL_IDENTIFIER_RE.findall(expression)
-        if identifier.lower() not in MSTR_SQL_EXPRESSION_KEYWORDS
+        match.group(0)
+        for match in MSTR_SQL_IDENTIFIER_RE.finditer(unquoted)
+        if match.group(0).lower() not in MSTR_SQL_EXPRESSION_KEYWORDS
+        and not unquoted[match.end() :].lstrip().startswith("(")
     ]
     return _dedupe_sorted(identifiers)
 

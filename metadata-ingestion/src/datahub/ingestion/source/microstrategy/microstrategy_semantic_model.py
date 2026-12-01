@@ -377,11 +377,13 @@ class MicroStrategySemanticModelMapper:
                     field.field_path, seen_field_paths
                 )
                 fields[normalized] = field
-                field_columns[field.field_path] = [
-                    column
-                    for form in coerce_dicts(attribute.get("forms"))
-                    for column in model_expression_field_names(form)
-                ]
+                field_columns[field.field_path] = sorted(
+                    {
+                        column
+                        for form in coerce_dicts(attribute.get("forms"))
+                        for column in model_expression_field_names(form)
+                    }
+                )
                 attribute_table_aliases.setdefault(normalized, set()).add(alias)
 
             if not fields:
