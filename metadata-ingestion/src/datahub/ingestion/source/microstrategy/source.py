@@ -1022,7 +1022,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if (
             previous is None
             and self.config.scopes_semantic_model_metrics
-            and checkpoint.outcome != MicroStrategyReadOutcome.COMPLETE
+            and (
+                checkpoint.outcome == MicroStrategyReadOutcome.FAILED
+                or checkpoint.references_unknown
+            )
         ):
             # Not recorded: a partial reference list saved as the last read would
             # let a later partial read keep only those references. With no record
@@ -2368,7 +2371,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dataset.id
             )
             fingerprinter = self._changes.fingerprinter
-            if cached_only or self._report_dataset_incomplete(entry, previous):
+            if cached_only or (
+                normalize_object_id(entry.dataset.id) in self._changes.failed_reports
+            ):
+                checkpoint.mark_references_unknown()
+            elif self._report_dataset_incomplete(entry, previous):
                 checkpoint.mark_incomplete()
             elif self._skips_unchanged() and fingerprinter is not None:
                 checkpoint.stamped_urn = self.lineage.report_dataset_urn(
@@ -3357,8 +3364,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         report_definition = prefetched.report_definition
         if report_definition is None:
-            if self.config.extract_report_definitions:
-                _mark_incomplete(checkpoint)
+            if self.config.extract_report_definitions and checkpoint is not None:
+                checkpoint.mark_references_unknown()
             report_definition = ReportDefinition.from_search_result(report_object)
         source_dataset = prefetched.source_dataset
         if source_dataset is not None:

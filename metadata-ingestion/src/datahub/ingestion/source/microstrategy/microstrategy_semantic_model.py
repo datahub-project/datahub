@@ -289,7 +289,7 @@ class MicroStrategySemanticModelMapper:
         ]
 
     def _logical_dataset_browse_path(
-        self, project_container_key: ContainerKey, model_urn: str
+        self, project_container_key: ContainerKey
     ) -> BrowsePathsV2Class:
         # Browsed in a folder of their own rather than straight in the project,
         # where they would sit among the report folders. A plain id, not the
@@ -411,11 +411,7 @@ class MicroStrategySemanticModelMapper:
         if table_context is None:
             return []
         if warehouse_name:
-            return [
-                self.lineage.warehouse_dataset_urn(
-                    table_context, warehouse_name, self.graph
-                )
-            ]
+            return [self.lineage.warehouse_dataset_urn(table_context, warehouse_name)]
         # The fallback alias is only a logical identity; a warehouse URN built
         # from it would be a guess that never joins.
         if physical_table.get("type") != MSTR_LOGICAL_VIEW_TABLE_TYPE:
@@ -425,7 +421,12 @@ class MicroStrategySemanticModelMapper:
         if not isinstance(sql, str):
             return []
         return self.lineage.warehouse_lineage_from_sql(
-            sql, table_context, [], self.graph, label=f"logical view {alias}"
+            sql,
+            table_context,
+            [],
+            self.graph,
+            label=f"logical view {alias}",
+            logical_view=True,
         ).upstream_urns
 
     @staticmethod
@@ -522,7 +523,7 @@ class MicroStrategySemanticModelMapper:
                 env=self.config.env,
                 extra_aspects=[
                     *self._container_aspects(project_container_key),
-                    self._logical_dataset_browse_path(project_container_key, model_urn),
+                    self._logical_dataset_browse_path(project_container_key),
                 ],
             )
             # Without a display name the UI shows the urn's dotted name
