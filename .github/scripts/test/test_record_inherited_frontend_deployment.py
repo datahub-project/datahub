@@ -333,6 +333,50 @@ def test_a_failed_compare_moves_on_to_the_next_publish() -> None:
     assert result.source_deployment_id == 2
 
 
+def test_compares_each_published_sha_once() -> None:
+    client = FakeClient()
+    client.deployments = [
+        _deployment(
+            4,
+            "rrrr",
+            environment=inherited.SOURCE_ENVIRONMENTS[0],
+            created_at="2026-10-03T00:00:00Z",
+        ),
+        _deployment(3, "rrrr", created_at="2026-10-03T00:00:00Z"),
+    ]
+    client.statuses = {4: [_success(OLDER_URL)], 3: [_success(OLDER_URL)]}
+    client.changed[("rrrr", "cccc")] = None
+    compares: list[str] = []
+    original = client.changed_paths
+
+    def counting(repo: str, base: str, head: str) -> list[str] | None:
+        compares.append(base)
+        return original(repo, base, head)
+
+    client.changed_paths = counting  # type: ignore[method-assign]
+
+    result = _record(client, "cccc")
+
+    assert result.action == "skipped_no_ancestor_publish"
+    assert compares == ["rrrr"]
+
+
+def test_an_existing_base_is_kept_when_no_ancestor_is_found() -> None:
+    client = FakeClient()
+    client.deployments = [
+        _deployment(9, "cccc", environment=inherited.RECORD_ENVIRONMENT),
+        _deployment(3, "rrrr"),
+    ]
+    client.statuses = {9: [_success(PAGES_URL)], 3: [_success(OLDER_URL)]}
+    client.changed[("rrrr", "cccc")] = None
+
+    result = _record(client, "cccc")
+
+    assert result.action == "already_recorded"
+    assert result.deployment_id == 9
+    assert client.created == []
+
+
 def test_stops_comparing_after_the_limit() -> None:
     client = FakeClient()
     limit = inherited._MAX_COMPARED_PUBLISHES

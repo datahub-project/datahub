@@ -10,7 +10,8 @@ was found".
 
 The frontend bundle is unchanged, so the new Preview deployment reuses the Pages
 URL of a non-transient publish this commit descends from with the same frontend
-files (a master publish, not a pull-request preview or a release tag). It is
+files: in practice a master publish, since pull-request previews are transient
+and release tags are usually not ancestors of master. It is
 non-transient so GitHub keeps it, and ``auto_inactive`` stays false so the
 commit that actually built the bundle keeps its deployment.
 """
@@ -181,10 +182,12 @@ def record_inherited_deployment(
     newest_published: tuple[int, str] | None = None
     source: _Source | None = None
     stale_source: _Source | None = None
-    compared = 0
+    compared_shas: set[str] = set()
     for deployment in candidates:
-        if compared >= _MAX_COMPARED_PUBLISHES:
+        if len(compared_shas) >= _MAX_COMPARED_PUBLISHES:
             break
+        if _sha(deployment) in compared_shas:
+            continue
         deployment_id = _deployment_id(deployment)
         status = latest_success_status(client.list_statuses(repo, deployment_id))
         url = success_environment_url([status] if status is not None else [])
@@ -195,7 +198,7 @@ def record_inherited_deployment(
         # Release publishes are long-lived too, but their tags are usually not
         # ancestors of this commit. Only a publish this commit descends from can
         # stand in for it, so keep looking past ones the compare cannot follow.
-        compared += 1
+        compared_shas.add(_sha(deployment))
         try:
             paths = client.changed_paths(repo, _sha(deployment), sha)
         except GitHubAPIError as error:
@@ -221,6 +224,15 @@ def record_inherited_deployment(
     if source is None:
         source = stale_source
     if source is None:
+        for deployment in existing:
+            deployment_id = _deployment_id(deployment)
+            status = latest_success_status(client.list_statuses(repo, deployment_id))
+            if status is not None:
+                return RecordResult(
+                    action="already_recorded",
+                    deployment_id=deployment_id,
+                    environment_url=str(status.get("environment_url") or "").strip(),
+                )
         return RecordResult(
             action="skipped_no_ancestor_publish",
             environment_url=newest_published[1],
