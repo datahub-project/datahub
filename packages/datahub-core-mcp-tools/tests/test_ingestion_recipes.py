@@ -32,6 +32,8 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
                 "private_key_id": "0123abcd",
                 "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
                 "pin_password": 1234,
+                "sqlalchemy_uri": "postgresql://reader:hunter2@db:5432/app",
+                "connection_string": "postgresql://reader:${PG_PASSWORD}@db:5432/app",
                 "token": "${API_TOKEN}",
                 "private_key_path": "/keys/rsa.p8",
                 "options": {"connect_args": {"client_secret": "s3cret"}},
@@ -45,6 +47,7 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
         "source.config.password",
         "source.config.aws_secret_access_key",
         "source.config.pin_password",
+        "source.config.sqlalchemy_uri",
         "source.config.options.connect_args.client_secret",
         "sink.config.servers[0].api_key",
     ]

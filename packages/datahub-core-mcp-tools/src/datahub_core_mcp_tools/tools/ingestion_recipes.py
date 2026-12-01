@@ -52,6 +52,8 @@ _NON_SECRET_KEY_SUFFIXES = (
     "_type",
 )
 _SECRET_REFERENCE_RE = re.compile(r"^\$\{[^}]+\}$")
+# A URI with a password in it (sqlalchemy_uri, connection_string), whatever its key.
+_URI_PASSWORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/@:\s]*:([^@/\s]+)@")
 # Validation resolves ${...} references to this, never to this server's own
 # environment, which holds its credentials.
 _SECRET_PLACEHOLDER = "secret-reference-placeholder"
@@ -86,7 +88,7 @@ def literal_secret_paths(value: object, path: str = "") -> list[str]:
                 and not (
                     isinstance(child, str) and _SECRET_REFERENCE_RE.match(child.strip())
                 )
-            ):
+            ) or (isinstance(child, str) and _uri_has_literal_password(child)):
                 found.append(child_path)
             else:
                 found.extend(literal_secret_paths(child, child_path))
@@ -94,6 +96,11 @@ def literal_secret_paths(value: object, path: str = "") -> list[str]:
         for i, child in enumerate(value):
             found.extend(literal_secret_paths(child, f"{path}[{i}]"))
     return found
+
+
+def _uri_has_literal_password(value: str) -> bool:
+    match = _URI_PASSWORD_RE.match(value.strip())
+    return match is not None and not _SECRET_REFERENCE_RE.match(match.group(1))
 
 
 def require_secret_references(value: object, what: str) -> None:

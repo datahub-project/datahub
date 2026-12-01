@@ -176,6 +176,38 @@ def test_one_source_has_its_recipe_parsed_and_literal_secrets_masked(
         list_ingestion_sources(source_urn="urn:li:dataset:x")
 
 
+def test_one_source_masks_credentials_in_its_stored_environment(
+    graph: MagicMock, backend: _Sources
+) -> None:
+    source = _stored({"source": {"type": "postgres"}})
+    config = source["config"]
+    assert isinstance(config, dict)
+    config["extraArgs"] = [
+        {"key": "extra_env_vars", "value": '{"PG_PASSWORD": "pw", "REGION": "eu"}'},
+        {"key": "extra_pip_requirements", "value": '["x"]'},
+    ]
+    backend.sources[SOURCE_URN] = source
+
+    args = list_ingestion_sources(source_urn=SOURCE_URN)["config"]["extraArgs"]
+
+    assert json.loads(args[0]["value"]) == {"PG_PASSWORD": "********", "REGION": "eu"}
+    assert args[1] == {"key": "extra_pip_requirements", "value": '["x"]'}
+
+
+def test_update_can_clear_the_schedule(graph: MagicMock, backend: _Sources) -> None:
+    backend.sources[SOURCE_URN] = _stored(
+        {"source": {"type": "postgres"}},
+        schedule={"interval": "0 * * * *", "timezone": "UTC"},
+    )
+    graph.execute_graphql.return_value = {"updateIngestionSource": SOURCE_URN}
+
+    update_ingestion_source(SOURCE_URN, clear_schedule=True)
+
+    assert "schedule" not in _write(graph, "updateIngestionSource")["input"]
+    with pytest.raises(ToolError, match="not both"):
+        update_ingestion_source(SOURCE_URN, schedule="0 6 * * *", clear_schedule=True)
+
+
 def test_update_merges_into_the_stored_recipe_and_keeps_its_settings(
     graph: MagicMock, backend: _Sources
 ) -> None:

@@ -37,6 +37,9 @@ _RUN_OPTIONS_DROPPED = (
     "scheduled run of the source would have applied it."
 )
 _MASKED = "********"
+# `datahub ingest deploy --extra-env` stores the run's environment, which can hold
+# credentials, as a JSON object under this extraArgs key.
+_EXTRA_ENV_ARG = "extra_env_vars"
 _FIND_SOURCES = "Call list_ingestion_sources to find its URN."
 
 
@@ -59,6 +62,36 @@ def masked_secrets(value: JsonValue) -> JsonValue:
         return node
 
     return mask(value, "")
+
+
+def _drop_run_options(recipe: dict, out: dict) -> None:
+    """Remove the run-options key from a recipe about to be saved, saying so in
+    the tool's result: the executor would apply it to every scheduled run."""
+    if recipe.pop(RUN_OPTIONS_RECIPE_KEY, None) is not None:
+        out["dropped_keys"] = [RUN_OPTIONS_RECIPE_KEY]
+        out["message"] = _RUN_OPTIONS_DROPPED
+
+
+def _masked_extra_args(extra_args: JsonValue) -> JsonValue:
+    """extraArgs with literal credentials in the stored environment masked."""
+    if not isinstance(extra_args, list):
+        return extra_args
+    masked: list[JsonValue] = []
+    for arg in extra_args:
+        value = arg.get("value") if isinstance(arg, dict) else None
+        if isinstance(arg, dict) and arg.get("key") == _EXTRA_ENV_ARG:
+            try:
+                env = json.loads(value) if isinstance(value, str) else None
+            except ValueError:
+                env = None
+            arg = {
+                **arg,
+                "value": json.dumps(masked_secrets(env))
+                if isinstance(env, dict)
+                else _MASKED,
+            }
+        masked.append(arg)
+    return masked
 
 
 def existing_source(source_urn: str) -> JsonObject:
@@ -112,6 +145,11 @@ def list_ingestion_sources(
             source["config"] = {
                 **config,
                 "recipe": masked_secrets(stored_recipe(source)),
+                **(
+                    {"extraArgs": _masked_extra_args(config["extraArgs"])}
+                    if "extraArgs" in config
+                    else {}
+                ),
             }
         return source
 
@@ -175,7 +213,8 @@ def create_ingestion_source(
     if not name.strip():
         raise ToolError("`name` must not be empty.")
     parsed = checked_recipe(recipe)
-    dropped = parsed.pop(RUN_OPTIONS_RECIPE_KEY, None) is not None
+    out: dict = {}
+    _drop_run_options(parsed, out)
     source_type = recipe_source_type(parsed)
     source_input: dict = {
         "name": name.strip(),
@@ -200,11 +239,7 @@ def create_ingestion_source(
     urn = result.get("createIngestionSource")
     if not urn:
         raise ToolError("createIngestionSource returned no URN.")
-    out: dict = {"urn": urn, "name": name.strip(), "type": source_type}
-    if dropped:
-        out["dropped_keys"] = [RUN_OPTIONS_RECIPE_KEY]
-        out["message"] = _RUN_OPTIONS_DROPPED
-    return out
+    return {"urn": urn, "name": name.strip(), "type": source_type, **out}
 
 
 def _set_dotted(target: dict, path: str, value: JsonValue) -> None:
@@ -243,6 +278,7 @@ def update_ingestion_source(
     name: Optional[str] = None,
     schedule: Optional[str] = None,
     executor_id: Optional[str] = None,
+    clear_schedule: bool = False,
 ) -> dict:
     """Change named fields of an ingestion source's recipe, keeping every other field.
 
@@ -250,21 +286,32 @@ def update_ingestion_source(
     example {"profiling.enabled": true}. `remove_fields` deletes paths. Do not
     send the whole recipe back: the stored connection details are kept as they
     are. The executor, CLI version pin, extra args and schedule are kept unless
-    you change them; a new `schedule` keeps the stored timezone. Credentials
-    must be ${SECRET_NAME} references.
+    you change them; a new `schedule` keeps the stored timezone, and
+    `clear_schedule` removes the schedule so the source runs only on demand.
+    Credentials must be ${SECRET_NAME} references.
     """
-    if not (config_updates or remove_fields or name or schedule or executor_id):
+    if schedule and clear_schedule:
+        raise ToolError("Pass either `schedule` or `clear_schedule`, not both.")
+    if not (
+        config_updates
+        or remove_fields
+        or name
+        or schedule
+        or executor_id
+        or clear_schedule
+    ):
         raise ToolError(
             "Nothing to change: pass config_updates, remove_fields, "
-            "name, schedule or executor_id."
+            "name, schedule, clear_schedule or executor_id."
         )
     require_secret_references(config_updates or {}, "config_updates")
     source = existing_source(source_urn)
     urn = str(source.get("urn") or source_urn.strip())
     recipe = copy.deepcopy(stored_recipe(source))
-    # A source saved elsewhere may carry it; writing it back would keep every
-    # scheduled run applying it, as create_ingestion_source prevents.
-    dropped = recipe.pop(RUN_OPTIONS_RECIPE_KEY, None) is not None
+    # A source saved elsewhere may carry it, which would keep every scheduled
+    # run applying it.
+    dropped_info: dict = {}
+    _drop_run_options(recipe, dropped_info)
     recipe_source = recipe.setdefault("source", {})
     if not isinstance(recipe_source, dict):
         raise ToolError(f"The stored recipe of {urn} has no `source` mapping.")
@@ -312,7 +359,11 @@ def update_ingestion_source(
         source_input["source"] = {"type": provenance["type"]}
     stored_schedule = source.get("schedule")
     schedule_obj = stored_schedule if isinstance(stored_schedule, dict) else {}
-    interval = (schedule or "").strip() or schedule_obj.get("interval")
+    interval = (
+        None
+        if clear_schedule
+        else ((schedule or "").strip() or schedule_obj.get("interval"))
+    )
     if interval:
         source_input["schedule"] = {
             "interval": interval,
@@ -329,13 +380,10 @@ def update_ingestion_source(
             "whether the change applied; sending the same change again is safe."
         ),
     )
-    out: dict = {
+    return {
         "urn": urn,
         "applied": applied,
         "removed": removed,
         "not_found": not_found,
+        **dropped_info,
     }
-    if dropped:
-        out["dropped_keys"] = [RUN_OPTIONS_RECIPE_KEY]
-        out["message"] = _RUN_OPTIONS_DROPPED
-    return out

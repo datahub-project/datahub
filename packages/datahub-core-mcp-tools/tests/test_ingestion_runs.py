@@ -333,6 +333,18 @@ def test_rollback_defaults_to_a_dry_run_of_the_execution_id(graph: MagicMock) ->
     assert result["reverted_aspects"] == [{"urn": "urn:li:dataset:a"}]
 
 
+def test_a_refused_rollback_is_a_definite_failure(graph: MagicMock) -> None:
+    response = requests.Response()
+    response.status_code = 400
+    graph._post_generic.side_effect = requests.HTTPError(
+        "400 Client Error", response=response
+    )
+
+    with pytest.raises(ToolError, match="failed") as e:
+        rollback_ingestion_run("my-cli-run", dry_run=False)
+    assert "may or may not" not in str(e.value)
+
+
 def test_a_rollback_with_no_reply_says_how_to_check(graph: MagicMock) -> None:
     graph._post_generic.side_effect = requests.ReadTimeout("read timed out")
 
