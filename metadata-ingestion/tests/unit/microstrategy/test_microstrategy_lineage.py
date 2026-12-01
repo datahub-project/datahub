@@ -2359,3 +2359,57 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
     assert [lineage.upstream_dataset_urn for lineage in upstreams] == (
         [expected] if expected else []
     )
+
+
+@pytest.mark.parametrize(
+    "platform, sql, expected",
+    [
+        # A mapped platform with two-part native names keeps schema.table.
+        (
+            "hive",
+            "select * from sales.orders",
+            ["urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)"],
+        ),
+        ("snowflake", "select * from sales.orders", []),
+        ("oracle", "select 1 from dual", []),
+        (
+            "hive",
+            "select * from sales.dual",
+            ["urn:li:dataset:(urn:li:dataPlatform:hive,sales.dual,PROD)"],
+        ),
+    ],
+)
+def test_sql_view_names_need_three_parts_only_on_three_part_platforms(
+    platform: str, sql: str, expected: List[str]
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(platform=platform, env="PROD")
+
+    lineage = extractor.warehouse_lineage_from_sql(sql, context, [])
+
+    assert sorted(lineage.upstream_urns) == expected
+
+
+def test_logical_view_parses_are_counted_apart_from_sql_views() -> None:
+    extractor = _extractor()
+
+    extractor.warehouse_lineage_from_sql(
+        "select * from sales_db.sales.orders", _CONTEXT, [], logical_view=True
+    )
+
+    assert extractor.report.logical_views_parsed == 1
+    assert extractor.report.sql_views_parsed == 0
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_schema_qualified_platforms_never_take_the_default_database(
+    platform: str,
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="awsdatacatalog", schema="sales"
+    )
+
+    assert extractor.warehouse_dataset_urn(context, "orders") == (
+        f"urn:li:dataset:(urn:li:dataPlatform:{platform},sales.orders,PROD)"
+    )
