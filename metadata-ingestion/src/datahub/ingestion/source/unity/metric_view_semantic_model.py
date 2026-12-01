@@ -20,6 +20,8 @@ from datahub.ingestion.source.unity.metric_view_spec import (
     SOURCE_KEY as _SOURCE_KEY,
     MetricViewJoin,
     MetricViewSpec,
+    capped_display_name,
+    capped_synonyms,
 )
 from datahub.ingestion.source.unity.proxy_types import Table, TableReference
 from datahub.ingestion.source.unity.report import UnityCatalogReport
@@ -469,7 +471,7 @@ class UnityMetricViewSemanticModelMapper:
                 else None
             ),
             is_time_dimension=native_type.lower().startswith(_TIME_TYPE_PREFIXES),
-            ai_context=_ai_context(entry),
+            ai_context=_ai_context(entry, self.report),
         )
         if expr_str:
             target.field_exprs[name] = expr_str
@@ -757,18 +759,14 @@ class UnityMetricViewSemanticModelMapper:
                 if not upstream_keys and not measure_refs:
                     upstream_keys = {_SOURCE_KEY}
 
-            display_name = entry.get("display_name")
+            display_name = capped_display_name(entry.get("display_name"), self.report)
             metrics[key] = Metric(
                 platform=PLATFORM,
                 path=metric_path,
                 id=name,
                 semantic_model=model_urn,
                 platform_instance=self.platform_instance,
-                name=(
-                    display_name
-                    if isinstance(display_name, str) and display_name.strip()
-                    else name
-                ),
+                name=display_name or name,
                 description=_entry_description(entry),
                 created=table.created_at,
                 last_modified=table.updated_at,
@@ -783,7 +781,7 @@ class UnityMetricViewSemanticModelMapper:
                     else None
                 ),
                 upstream_datasets=sorted(dataset_urns[k] for k in upstream_keys),
-                ai_context=_ai_context(entry),
+                ai_context=_ai_context(entry, self.report),
                 owners=context.owners,
                 domain=context.domain_urn,
                 extra_aspects=[BrowsePathsV2Class(path=browse_path)],
@@ -834,11 +832,10 @@ def _entry_description(entry: Dict[str, Any]) -> Optional[str]:
     return raw if isinstance(raw, str) and raw.strip() else None
 
 
-def _ai_context(entry: Dict[str, Any]) -> Optional[AiContextInput]:
-    synonyms = entry.get("synonyms")
-    if not isinstance(synonyms, list):
-        return None
-    cleaned = [s.strip() for s in synonyms if isinstance(s, str) and s.strip()]
+def _ai_context(
+    entry: Dict[str, Any], report: UnityCatalogReport
+) -> Optional[AiContextInput]:
+    cleaned = [s.strip() for s in capped_synonyms(entry.get("synonyms"), report)]
     return AiContextInput(synonyms=cleaned) if cleaned else None
 
 

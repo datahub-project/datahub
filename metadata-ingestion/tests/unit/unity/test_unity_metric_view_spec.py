@@ -1,8 +1,18 @@
-from typing import Any, Dict
+import json
+from typing import Any, Dict, Optional
 
 import yaml
 
-from datahub.ingestion.source.unity.metric_view_spec import parse_metric_view_spec
+from datahub.ingestion.source.unity.metric_view_spec import (
+    merge_column_metadata,
+    parse_metric_view_spec,
+)
+from datahub.ingestion.source.unity.proxy_types import (
+    Catalog,
+    Column,
+    Schema,
+    Table,
+)
 
 
 def _parse(body: str) -> Any:
@@ -132,3 +142,134 @@ measures:
     )
     assert spec.unnamed_entries == 1
     assert len(spec.measures) == 0
+
+
+_REGION_TYPE_JSON = json.dumps(
+    {
+        "name": "region",
+        "type": "string",
+        "metadata": {
+            "semantic_metadata": json.dumps(
+                {
+                    "display_name": "Region",
+                    "synonyms": ["area"],
+                    "format": {
+                        "number": {"decimal_places": {"type": "exact", "places": 2}}
+                    },
+                }
+            )
+        },
+    }
+)
+
+
+def _metric_view_table(
+    *,
+    comment: Optional[str] = None,
+    type_json: Optional[str] = None,
+    properties: Optional[Dict[str, str]] = None,
+) -> Table:
+    catalog = Catalog(
+        id="c", name="c", metastore=None, comment=None, owner=None, type=None
+    )
+    schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
+    return Table(
+        id="c.s.revenue",
+        name="revenue",
+        comment=None,
+        schema=schema,
+        columns=[
+            Column(
+                id="c.s.revenue.region",
+                name="region",
+                type_text="string",
+                type_name=None,
+                type_precision=None,
+                type_scale=None,
+                position=None,
+                nullable=True,
+                comment=comment,
+                type_json=type_json,
+            )
+        ],
+        storage_location=None,
+        data_source_format=None,
+        table_type=None,
+        owner=None,
+        generation=None,
+        created_at=None,
+        created_by=None,
+        updated_at=None,
+        updated_by=None,
+        table_id=None,
+        view_definition=None,
+        properties=properties or {},
+    )
+
+
+def _region_spec(**entry: Any) -> Dict[str, Any]:
+    return {
+        "source": "c.s.orders",
+        "fields": [{"name": "region", "expr": "region_cd", **entry}],
+    }
+
+
+def test_column_metadata_fills_what_yaml_lacks() -> None:
+    spec = _region_spec()
+    merge = merge_column_metadata(
+        spec,
+        _metric_view_table(comment="Sales region", type_json=_REGION_TYPE_JSON),
+    )
+    (entry,) = parse_metric_view_spec(merge.spec).dimensions
+    assert entry["comment"] == "Sales region"
+    assert entry["display_name"] == "Region"
+    assert entry["synonyms"] == ["area"]
+    assert entry["format"] == {
+        "type": "number",
+        "decimal_places": {"type": "exact", "places": 2},
+    }
+    assert merge.invalid_columns == []
+    assert "comment" not in spec["fields"][0]
+
+
+def test_column_comment_alone_fills_description() -> None:
+    # The channel that strips field metadata from the YAML keeps only the
+    # column comment, with no semantic_metadata in type_json.
+    merge = merge_column_metadata(
+        _region_spec(),
+        _metric_view_table(
+            comment="Sales region",
+            type_json='{"name":"region","type":"string","metadata":{}}',
+        ),
+    )
+    (entry,) = parse_metric_view_spec(merge.spec).dimensions
+    assert entry["comment"] == "Sales region"
+    assert "display_name" not in entry
+    assert merge.invalid_columns == []
+
+
+def test_yaml_value_wins_over_column() -> None:
+    merge = merge_column_metadata(
+        _region_spec(display_name="R", comment="From YAML"),
+        _metric_view_table(comment="Sales region", type_json=_REGION_TYPE_JSON),
+    )
+    (entry,) = parse_metric_view_spec(merge.spec).dimensions
+    assert entry["display_name"] == "R"
+    assert entry["comment"] == "From YAML"
+    assert entry["synonyms"] == ["area"]
+
+
+def test_malformed_column_type_json_is_counted_not_raised() -> None:
+    spec = _region_spec()
+    merge = merge_column_metadata(spec, _metric_view_table(type_json="not json"))
+    assert merge.invalid_columns == ["region"]
+    assert merge.spec == spec
+
+
+def test_filter_is_read_from_table_property_when_yaml_lacks_it() -> None:
+    spec = _region_spec()
+    merge = merge_column_metadata(
+        spec, _metric_view_table(properties={"metric_view.where": "amount > 0"})
+    )
+    assert parse_metric_view_spec(merge.spec).filter == "amount > 0"
+    assert "filter" not in spec

@@ -109,6 +109,8 @@ Each metric view then becomes:
 
 A join becomes a relationship when its `on` condition compares columns qualified with the two tables' names (for example `source.customer_id = customer.id`) or when it has a `using` list. The join columns are added as fields when no dimension covers them. A join whose condition uses unqualified columns does not say which table each column belongs to, so it is left out of the relationships and reported. The relationship's cardinality comes from the join's `cardinality`: `many_to_one`, or no value (the Databricks default), gives many-to-one, and `one_to_many` gives one-to-many, reading from the parent table to the joined one. Any other value leaves the cardinality unset and is reported.
 
+A field's description (`comment`), display name, synonyms and format are read from the YAML. Unity Catalog can move them out of the YAML it returns and keep them on the metric view's columns instead, in which case they are read from the matching column. A value written in the YAML takes precedence over the column's. The view's `filter` is read the same way. This applies whether metric views are emitted as Semantic Models or as `Metric View` datasets.
+
 In this mode:
 
 - Previously ingested `Metric View` datasets are removed by stateful ingestion. Edits made to them in DataHub are not moved to the new entities.

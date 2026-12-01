@@ -119,6 +119,9 @@ from datahub.ingestion.source.unity.metric_view_semantic_model import (
 )
 from datahub.ingestion.source.unity.metric_view_spec import (
     MetricViewSpec,
+    capped_display_name,
+    capped_synonyms,
+    merge_column_metadata,
     parse_metric_view_spec,
 )
 from datahub.ingestion.source.unity.platform_resource_repository import (
@@ -210,10 +213,6 @@ from datahub.utilities.urns.urn import guess_entity_type
 
 logger: logging.Logger = logging.getLogger(__name__)
 
-
-_DISPLAY_NAME_MAX_LEN = 255
-_SYNONYMS_MAX_COUNT = 10
-_SYNONYM_MAX_LEN = 255
 
 # Databricks external lineage can return object-storage paths with a trailing
 # partition-set component in brace-list syntax, e.g.
@@ -2518,7 +2517,20 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 log=False,
             )
             return None
-        parsed = parse_metric_view_spec(spec)
+        merge = merge_column_metadata(spec, table)
+        if merge.invalid_columns:
+            self.report.num_metric_view_columns_metadata_invalid += len(
+                merge.invalid_columns
+            )
+            self.report.warning(
+                title="Metric view column metadata could not be read",
+                message="Unity Catalog keeps a metric view field's comment, display "
+                "name, synonyms and format on its column. For these columns that "
+                "metadata is not valid JSON, so the fields only carry what the YAML "
+                "declares.",
+                context=f"{table.ref.qualified_table_name}: {merge.invalid_columns}",
+            )
+        parsed = parse_metric_view_spec(merge.spec)
         self._report_skipped_metric_view_entries(table, parsed)
         return parsed
 
@@ -3121,31 +3133,14 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
     def _add_display_name_prop(
         self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
     ) -> None:
-        raw = entry.get("display_name")
-        if not isinstance(raw, str) or not raw.strip():
-            return
-        truncated = raw[:_DISPLAY_NAME_MAX_LEN]
-        if len(raw) > _DISPLAY_NAME_MAX_LEN:
-            self.report.num_metric_view_display_name_truncated += 1
-        props[f"{prefix}.display_name"] = truncated
+        display_name = capped_display_name(entry.get("display_name"), self.report)
+        if display_name is not None:
+            props[f"{prefix}.display_name"] = display_name
 
     def _add_synonyms_props(
         self, entry: Dict[str, Any], prefix: str, props: Dict[str, str]
     ) -> None:
-        synonyms = entry.get("synonyms")
-        if not isinstance(synonyms, list) or not synonyms:
-            return
-        cleaned: List[str] = []
-        for s in synonyms:
-            if not isinstance(s, str) or not s.strip():
-                self.report.num_metric_view_synonyms_dropped_invalid += 1
-                continue
-            if len(s) > _SYNONYM_MAX_LEN:
-                self.report.num_metric_view_synonyms_truncated += 1
-            cleaned.append(s[:_SYNONYM_MAX_LEN])
-        if len(cleaned) > _SYNONYMS_MAX_COUNT:
-            self.report.num_metric_view_synonyms_overflow += 1
-            cleaned = cleaned[:_SYNONYMS_MAX_COUNT]
+        cleaned = capped_synonyms(entry.get("synonyms"), self.report)
         if cleaned:
             props[f"{prefix}.synonyms"] = ",".join(cleaned)
 

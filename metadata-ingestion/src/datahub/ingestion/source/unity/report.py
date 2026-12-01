@@ -113,6 +113,7 @@ class UnityCatalogReport(SQLSourceReport):
     num_metric_view_skipped_dim_measure_entries: int = 0
     num_metric_view_entries_without_name: int = 0
     num_metric_view_duplicate_field_names: int = 0
+    num_metric_view_columns_metadata_invalid: int = 0
     num_metric_view_expr_empty_tree: int = 0
     num_metric_view_unresolved_measure_refs: int = 0
     num_metric_view_display_name_truncated: int = 0

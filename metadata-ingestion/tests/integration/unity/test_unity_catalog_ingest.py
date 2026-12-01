@@ -1,7 +1,9 @@
+import json
 import uuid
 from collections import namedtuple
 from datetime import datetime, timezone
-from typing import Iterable
+from pathlib import Path
+from typing import Any, Dict, Iterable, List
 from unittest import mock
 from unittest.mock import patch
 
@@ -1859,3 +1861,146 @@ def test_metric_view_ingestion_semantic_model(pytestconfig, tmp_path, requests_m
             output_path=f"/{tmp_path}/{output_file_name}",
             golden_path=f"{test_resources_dir}/metric_view_semantic_model_mces_golden.json",
         )
+
+
+def register_metric_view_payload_mock_data(
+    workspace_client: mock.MagicMock, payload: Dict[str, Any]
+) -> None:
+    """Serve one metric view exactly as the tables API returns it."""
+    metastore_id = "22222222-2222-2222-2222-222222222222"
+    workspace_client.metastores.summary.return_value = (
+        GetMetastoreSummaryResponse.from_dict(
+            {
+                "name": "payload_metastore",
+                "metastore_id": metastore_id,
+                "global_metastore_id": f"aws:us-east-1:{metastore_id}",
+                "region": "us-east-1",
+                "cloud": "aws",
+                "owner": "test-user@example.com",
+            }
+        )
+    )
+    catalog_dict = {
+        "name": payload["catalog_name"],
+        "owner": "test-user@example.com",
+        "metastore_id": metastore_id,
+        "catalog_type": "MANAGED_CATALOG",
+    }
+    workspace_client.catalogs.list.return_value = [CatalogInfo.from_dict(catalog_dict)]
+    workspace_client.catalogs.get.return_value = CatalogInfo.from_dict(catalog_dict)
+    workspace_client.schemas.list.return_value = [
+        SchemaInfo.from_dict(
+            {
+                "name": payload["schema_name"],
+                "catalog_name": payload["catalog_name"],
+                "owner": "test-user@example.com",
+                "metastore_id": metastore_id,
+                "full_name": f"{payload['catalog_name']}.{payload['schema_name']}",
+            }
+        )
+    ]
+    workspace_client.tables.list = lambda *args, **kwargs: [
+        databricks.sdk.service.catalog.TableInfo.from_dict(payload)
+    ]
+    workspace_client.tables.get = lambda *args, **kwargs: (
+        databricks.sdk.service.catalog.TableInfo.from_dict(payload)
+    )
+    workspace_client.service_principals.list.return_value = []
+    workspace_client.groups.list.return_value = []
+    workspace_client.workspace.list.return_value = []
+    workspace_client.registered_models.list.return_value = []
+    workspace_client.model_versions.list.return_value = []
+
+
+def _aspects_by_urn(
+    mcps: List[Dict[str, Any]], aspect_name: str
+) -> Dict[str, Dict[str, Any]]:
+    return {
+        m["entityUrn"]: m["aspect"]["json"]
+        for m in mcps
+        if m.get("aspectName") == aspect_name
+    }
+
+
+_SALES_METRICS = "main.metric_view_test.sales_metrics"
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+@pytest.mark.parametrize("emit_semantic_model_entities", [True, False])
+def test_metric_view_real_payload_field_metadata(
+    pytestconfig: pytest.Config,
+    tmp_path: Path,
+    requests_mock: Any,
+    emit_semantic_model_entities: bool,
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    # Unity Catalog returns the metric view's YAML without the fields' comment,
+    # display_name, synonyms and format; they are on the columns instead.
+    payload = json.loads(
+        (
+            pytestconfig.rootpath
+            / "tests/integration/unity/sales_metrics_uc_table_api.json"
+        ).read_text()
+    )
+    register_mock_api(request_mock=requests_mock)
+    output_path = tmp_path / "metric_view_real_payload.json"
+    with patch(
+        "datahub.ingestion.source.unity.connection.WorkspaceClient"
+    ) as mock_client:
+        workspace_client: mock.MagicMock = mock.MagicMock()
+        mock_client.return_value = workspace_client
+        register_metric_view_payload_mock_data(workspace_client, payload)
+        pipeline = Pipeline.create(
+            {
+                "run_id": "unity-catalog-metric-view-payload-test",
+                "source": {
+                    "type": "unity-catalog",
+                    "config": {
+                        "workspace_url": "https://dummy.cloud.databricks.com",
+                        "token": "fake",
+                        "include_metric_views": True,
+                        "emit_semantic_model_entities": emit_semantic_model_entities,
+                        "include_hive_metastore": False,
+                        "include_ownership": False,
+                        "include_notebooks": False,
+                        "include_usage_statistics": False,
+                        "include_tags": False,
+                        "include_table_lineage": False,
+                        "include_column_lineage": True,
+                    },
+                },
+                "sink": {"type": "file", "config": {"filename": str(output_path)}},
+            }
+        )
+        pipeline.run()
+        pipeline.raise_from_status()
+    mcps = json.loads(output_path.read_text())
+
+    if not emit_semantic_model_entities:
+        dataset = (
+            f"urn:li:dataset:(urn:li:dataPlatform:databricks,{_SALES_METRICS},PROD)"
+        )
+        props = _aspects_by_urn(mcps, "datasetProperties")[dataset]["customProperties"]
+        assert props["metric_view.field.region.display_name"] == "Customer region"
+        assert props["metric_view.field.region.synonyms"] == "area,territory"
+        assert props["metric_view.field.revenue.format.type"] == "currency"
+        return
+
+    customer = f"urn:li:dataset:(urn:li:dataPlatform:databricks,{_SALES_METRICS}.customer,PROD)"
+    fields = {
+        f["fieldPath"]: f
+        for f in _aspects_by_urn(mcps, "schemaMetadata")[customer]["fields"]
+    }
+    assert fields["region"]["description"] == "Sales region of the customer."
+    revenue = (
+        "urn:li:metric:(urn:li:dataPlatform:databricks,"
+        "main.metric_view_test.sales_metrics,revenue)"
+    )
+    assert _aspects_by_urn(mcps, "metricInfo")[revenue]["name"] == "Revenue (USD)"
+    assert _aspects_by_urn(mcps, "aiContext")[revenue]["synonyms"]
