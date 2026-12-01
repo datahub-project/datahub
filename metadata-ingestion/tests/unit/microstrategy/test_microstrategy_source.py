@@ -7669,6 +7669,12 @@ def test_model_table_match_respects_a_schema_on_both_sides() -> None:
     assert model_table_read_by_sql(table("FINANCE."), tables)
     assert not model_table_read_by_sql(table("ARCHIVE."), tables)
 
+    qualified = sql_source_tables("select * from DB_A.FINANCE.ORDERS_FACT", "snowflake")
+    assert qualified is not None
+    assert model_table_read_by_sql(table("FINANCE."), qualified, "db_a")
+    assert model_table_read_by_sql(table("FINANCE."), qualified, None)
+    assert not model_table_read_by_sql(table("FINANCE."), qualified, "DB_B")
+
 
 def test_unmapped_intelligent_cube_gets_lineage_through_the_schema() -> None:
     source = _per_report_source({"extract_warehouse_lineage": True})

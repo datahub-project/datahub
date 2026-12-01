@@ -2286,6 +2286,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 self._existing_report_dataset_ids.add(
                     normalize_object_id(entry.dataset.id)
                 )
+                plan.note_registered_readers(
+                    cache_key.report_id, entry.reader_report_ids
+                )
                 continue
             settled.add(cache_key.report_id)
             if plan is not None:
@@ -5584,35 +5587,37 @@ class _LazyProjectLineage:
         tables = self.model_tables
         if not tables:
             return None
-        table_datasources = [
-            (table, datasource_for_model_table(table, self._source_warehouses))
-            for table in tables
-        ]
+        candidates: List[
+            Tuple[
+                Dict[str, object],
+                Optional[Datasource],
+                Optional[WarehouseLineageContext],
+            ]
+        ] = []
+        for table in tables:
+            datasource = datasource_for_model_table(table, self._source_warehouses)
+            context = self._datasource_context(datasource) if datasource else None
+            candidates.append((table, datasource, context))
         # Parse in each candidate connection's dialect, so bracket or backtick
         # quoting only its own platform understands still finds its tables.
-        platforms = set()
-        for _, datasource in table_datasources:
-            context = self._datasource_context(datasource) if datasource else None
-            if context is not None:
-                platforms.add(context.platform)
-        read_tables: List[Dict[str, object]] = []
+        platforms = {context.platform for _, _, context in candidates if context}
+        read_indexes: Set[int] = set()
         parsed_any = False
         for platform in sorted(platforms):
             sql_tables = sql_source_tables(sql, platform)
             if sql_tables is None:
                 continue
             parsed_any = True
-            read_tables.extend(
-                table
-                for table, _ in table_datasources
-                if model_table_read_by_sql(table, sql_tables)
-            )
+            for index, (table, _, context) in enumerate(candidates):
+                if model_table_read_by_sql(
+                    table, sql_tables, context.database if context else None
+                ):
+                    read_indexes.add(index)
         if not parsed_any:
             return None
         datasources: Dict[str, Datasource] = {}
-        for table, datasource in table_datasources:
-            if not any(table is read for read in read_tables):
-                continue
+        for index in sorted(read_indexes):
+            _, datasource, _ = candidates[index]
             if datasource is None:
                 return None
             datasources[normalize_object_id(datasource.id)] = datasource
