@@ -2837,7 +2837,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             entry.reader_report_ids.add(reader_id)
 
     def _failed_reader_ids(self) -> Set[str]:
-        return self._changes.failed_reports | self._changes.unread_report_definitions
+        changes = self._changes
+        return (
+            changes.failed_reports
+            | changes.unread_report_definitions
+            | changes.unread_linked_reports
+        )
 
     def _failed_previous_readers(self, project_id: str, report_id: str) -> Set[str]:
         # A reader that failed this run may still read the cube, so it stays a
