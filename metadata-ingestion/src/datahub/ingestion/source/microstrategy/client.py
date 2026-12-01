@@ -132,6 +132,7 @@ class MicroStrategyClient:
         # Metadata search state lives on the server session, so concurrent
         # searches on one session can 404 or read another search's results.
         self._metadata_search_lock = threading.Lock()
+        self._visualization_limit_rejected = threading.Event()
         # Held across a re-login instead of _auth_lock, so the login's own
         # retries only hold up workers that also need a new session.
         self._relogin_lock = threading.Lock()
@@ -809,21 +810,23 @@ class MicroStrategyClient:
         # Lineage reads only the grid definition. The documented default limit
         # returns up to 1000 result rows, so ask for none; the documented
         # parameter range does not say what 0 returns, so a 400 retries as-is.
-        try:
-            return self._get_json(
-                path,
-                project_id=project_id,
-                params={"limit": MSTR_VISUALIZATION_RESULT_ROW_LIMIT},
-            )
-        except MicroStrategyAPIError as error:
-            if error.status_code != HTTPStatus.BAD_REQUEST:
-                raise
-        # Some server versions reject limit=0. Only a retry that succeeds
-        # without it shows the limit was the cause; then the rest of the run
-        # skips the failing call. A 400 for a bad key fails both ways.
-        payload = self._get_json(path, project_id=project_id)
-        self._visualization_limit_rejected = True
-        return payload
+        if not self._visualization_limit_rejected.is_set():
+            try:
+                return self._get_json(
+                    path,
+                    project_id=project_id,
+                    params={"limit": MSTR_VISUALIZATION_RESULT_ROW_LIMIT},
+                )
+            except MicroStrategyAPIError as error:
+                if error.status_code != HTTPStatus.BAD_REQUEST:
+                    raise
+            # Some server versions reject the limit. Only a retry that succeeds
+            # without it shows the limit was the cause; then the rest of the run
+            # skips the failing call. A 400 for a bad key fails both ways.
+            payload = self._get_json(path, project_id=project_id)
+            self._visualization_limit_rejected.set()
+            return payload
+        return self._get_json(path, project_id=project_id)
 
     def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
         """Raw cube definition JSON with availableObjects (attributes with
