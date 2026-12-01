@@ -2209,11 +2209,27 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._changes.unread_linked_reports.add(normalized)
         if self._changes.report_plan is not None:
             self._changes.report_plan.keep_unread(normalized)
-        if self.config.per_report or not self._object_state.is_checkpointing_enabled():
-            return
-        previous = self._object_state.previous_report(project_id, report_id)
-        if previous is not None:
-            self._keep_report(project_id, report_id, _without_fingerprint(previous))
+        checkpointing = self._object_state.is_checkpointing_enabled()
+        if self.config.per_report:
+            # The dataset's last record is kept with the other unemitted
+            # datasets; only whether one exists matters here.
+            known = checkpointing and (
+                self._object_state.previous_report_dataset(project_id, report_id)
+                is not None
+            )
+        else:
+            previous = (
+                self._object_state.previous_report(project_id, report_id)
+                if checkpointing
+                else None
+            )
+            if previous is not None:
+                self._keep_report(project_id, report_id, _without_fingerprint(previous))
+            known = previous is not None
+        if not known and self.config.scopes_semantic_model_metrics:
+            self._report_unknown_metric_references(
+                f"project_id={project_id}, report_id={report_id}"
+            )
 
     def _keep_unemitted_report_datasets(
         self, project_id: str, plan: Optional[ReportDatasetPlan], settled: Set[str]

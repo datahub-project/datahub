@@ -2465,3 +2465,29 @@ def test_size_probe_counts_escaped_non_ascii(
     stateful.max_checkpoint_state_size = 400_000
 
     assert handler.is_too_large()
+
+
+@pytest.mark.parametrize("identity", ["per_dashboard", "per_report"])
+@pytest.mark.parametrize(
+    "report_id, unknown",
+    [
+        # Read last run: its record keeps the metrics it used.
+        pytest.param("report-1", False, id="recorded"),
+        # Never read: the metrics only it uses are unknown, so all are kept.
+        pytest.param("report-9", True, id="never-read"),
+    ],
+)
+def test_unread_linked_report_without_a_record_keeps_metrics_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    identity: str,
+    report_id: str,
+    unknown: bool,
+) -> None:
+    config = {**_SCOPED_METRICS, "dataset_identity": identity}
+    first = _first_run(mock_datahub_graph, **config)
+    source = _run(mock_datahub_graph, first.server, "run-2", **config).source
+    source._metric_references_unknown = False
+
+    source._keep_unread_linked_report(PROJECT_ID, report_id)
+
+    assert source._metric_references_unknown == unknown
