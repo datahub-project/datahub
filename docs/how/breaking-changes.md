@@ -559,6 +559,17 @@ the write succeeded and left a loop of Data Products with no root. Move the desc
 first, in the same request or an earlier one. Existing products are unaffected unless their parent is
 changed. The same setting as above turns this check off.
 
+### Kafka Connect: conflicting Confluent Cloud settings now fail
+
+A Kafka Connect recipe whose `connect_uri` names a different Confluent Cloud environment or
+cluster than `confluent_cloud_environment_id` and `confluent_cloud_cluster_id` now fails
+validation ([PR #19154](https://github.com/datahub-project/datahub/pull/19154)). Previously
+this only logged a warning and the ids were ignored. DataHub now uses the ids to link each
+connector to its page in the Confluent Cloud console, so a mismatch would produce links to
+the wrong cluster. To fix the recipe, make the ids match `connect_uri`, or remove
+`connect_uri` and let DataHub build it from the ids. A `connect_uri` that does not name an
+environment and cluster, such as a proxy address, is still accepted alongside the ids.
+
 ### A PATCH on a missing entity is authorized as a create ([#21600](https://github.com/datahub-project/datahub/pull/21600))
 
 A PATCH that targets an entity that does not exist yet is now authorized like an UPSERT: it needs the privilege to create that entity. Before, it always needed the privilege to edit it. A PATCH on an existing entity still needs the edit privilege, so create-only principals still can't change existing entities. A PATCH on a schema field always needs the edit privilege, because a column usually isn't stored as its own entity.
