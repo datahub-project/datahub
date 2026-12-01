@@ -30,6 +30,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_formula_references,
     metric_metric_ids_from_model,
     parse_attribute_relationships,
+    physical_table_name,
     project_warehouse_contexts,
     qualify_table_name,
     unique_derived_object_owners,
@@ -2401,6 +2402,7 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
             ["urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)"],
         ),
         ("snowflake", "select * from sales.orders", []),
+        ("db2", "select * from sales.orders", []),
         ("oracle", "select 1 from dual", []),
         (
             "hive",
@@ -2443,3 +2445,28 @@ def test_schema_qualified_platforms_never_take_the_default_database(
     assert extractor.warehouse_dataset_urn(context, "orders") == (
         f"urn:li:dataset:(urn:li:dataPlatform:{platform},sales.orders,PROD)"
     )
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
+    platform: str,
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="awsdatacatalog", schema="sales"
+    )
+    expected = f"urn:li:dataset:(urn:li:dataPlatform:{platform},sales.orders,PROD)"
+
+    sql_lineage = extractor.warehouse_lineage_from_sql(
+        "select * from orders", context, []
+    )
+    model_name = physical_table_name({"tableName": "orders"}, context)
+
+    assert sql_lineage.upstream_urns == [expected]
+    assert model_name is not None
+    assert extractor.warehouse_dataset_urn(context, model_name) == expected
+    # A table prefix is that table's own database there, on both paths.
+    prefixed = physical_table_name(
+        {"tableName": "orders", "tablePrefix": "finance"}, context
+    )
+    assert prefixed == "finance.orders"

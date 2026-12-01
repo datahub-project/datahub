@@ -671,6 +671,21 @@ class MicroStrategyConfig(
         return self
 
     @model_validator(mode="after")
+    def _referenced_metric_scope_requires_semantic_model(
+        self,
+    ) -> "MicroStrategyConfig":
+        if (
+            self.semantic_model_metric_scope == SemanticModelMetricScope.REFERENCED
+            and not self.emit_semantic_model_entities
+        ):
+            raise ValueError(
+                "semantic_model_metric_scope: referenced requires "
+                "emit_semantic_model_entities: without the semantic model no "
+                "metric is emitted, so the scope has nothing to limit."
+            )
+        return self
+
+    @model_validator(mode="after")
     def _referenced_metric_scope_requires_a_source(self) -> "MicroStrategyConfig":
         if self.scopes_semantic_model_metrics and not (
             self.extract_dashboards or self.extract_reports
