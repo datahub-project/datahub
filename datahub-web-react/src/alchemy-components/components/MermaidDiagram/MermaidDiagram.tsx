@@ -47,24 +47,26 @@ type Props = {
 export function MermaidDiagram({ content, fallback, className }: Props) {
     const theme = useTheme();
     const dark = theme?.id === DARK_THEME_ID;
-    const [svg, setSvg] = useState<string | null>(null);
+    // The source each svg was drawn from, so a diagram for old content is never shown for new content.
+    // A theme switch keeps the old svg until the redraw lands, to avoid flashing the fallback.
+    const [diagram, setDiagram] = useState<{ source: string; svg: string } | null>(null);
 
     useEffect(() => {
         let cancelled = false;
         renderMermaidSvg(content, dark, nextMermaidRenderId())
             .then((rendered) => {
-                if (!cancelled) setSvg(sanitizeMermaidSvg(rendered));
+                if (!cancelled) setDiagram({ source: content, svg: sanitizeMermaidSvg(rendered) });
             })
             .catch(() => {
-                if (!cancelled) setSvg(null);
+                if (!cancelled) setDiagram(null);
             });
         return () => {
             cancelled = true;
         };
     }, [content, dark]);
 
-    if (svg) {
-        return <DiagramContainer className={className} dangerouslySetInnerHTML={{ __html: svg }} />;
+    if (diagram?.source === content) {
+        return <DiagramContainer className={className} dangerouslySetInnerHTML={{ __html: diagram.svg }} />;
     }
     return <>{fallback ?? <FallbackPre className={className}>{content}</FallbackPre>}</>;
 }
