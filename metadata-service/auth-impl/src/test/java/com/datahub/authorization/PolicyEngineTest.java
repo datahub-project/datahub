@@ -25,6 +25,7 @@ import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.identity.RoleMembership;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.policy.*;
@@ -3262,6 +3263,75 @@ public class PolicyEngineTest {
         new EnvelopedAspect().setValue(new Aspect(roleMembership.data())));
     entityResponse.setAspects(aspectMap);
     return Collections.singletonMap(groupUrn, entityResponse);
+  }
+
+  @Test
+  public void testOwnerPolicyOnSnapshotFollowsHeadOwners() throws Exception {
+    final Urn headUrn = resourceUrn;
+    final Urn snapshotUrn =
+        Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,SampleHiveDataset~1,PROD)");
+    VersionSnapshotMarkers.clearCache();
+    VersionSnapshotMarkers.remember(snapshotUrn, headUrn);
+    try {
+      final DataHubPolicyInfo ownerPolicy = new DataHubPolicyInfo();
+      ownerPolicy.setType(METADATA_POLICY_TYPE);
+      ownerPolicy.setState(ACTIVE_POLICY_STATE);
+      ownerPolicy.setPrivileges(new StringArray("EDIT_ENTITY_TAGS"));
+      ownerPolicy.setDisplayName("Owner policy");
+      ownerPolicy.setDescription("Owner policy");
+      ownerPolicy.setEditable(true);
+      final DataHubActorFilter actorFilter = new DataHubActorFilter();
+      actorFilter.setResourceOwners(true);
+      actorFilter.setAllUsers(false);
+      actorFilter.setAllGroups(false);
+      ownerPolicy.setActors(actorFilter);
+      final DataHubResourceFilter resourceFilter = new DataHubResourceFilter();
+      resourceFilter.setAllResources(true);
+      resourceFilter.setType("dataset");
+      ownerPolicy.setResources(resourceFilter);
+
+      final ResolvedEntitySpec snapshotSpec =
+          buildEntityResolvers("dataset", snapshotUrn.toString());
+
+      // Frozen snapshot ownership names the user; HEAD no longer does.
+      stubOwnership(snapshotUrn, createOwnershipAspect(true, false));
+      stubOwnership(headUrn, createOwnershipAspect(false, false));
+      assertFalse(evaluateOwnerPolicy(ownerPolicy, snapshotSpec));
+
+      // Current HEAD owner is allowed on the snapshot even though the snapshot has no owners.
+      stubOwnership(snapshotUrn, createOwnershipAspect(false, false));
+      stubOwnership(headUrn, createOwnershipAspect(true, false));
+      assertTrue(evaluateOwnerPolicy(ownerPolicy, snapshotSpec));
+    } finally {
+      VersionSnapshotMarkers.clearCache();
+    }
+  }
+
+  private void stubOwnership(final Urn urn, final Ownership ownership) throws Exception {
+    final EntityResponse response = new EntityResponse();
+    final EnvelopedAspectMap aspectMap = new EnvelopedAspectMap();
+    aspectMap.put(
+        OWNERSHIP_ASPECT_NAME, new EnvelopedAspect().setValue(new Aspect(ownership.data())));
+    response.setAspects(aspectMap);
+    when(_entityClient.getV2(
+            eq(systemOperationContext),
+            eq(urn.getEntityType()),
+            eq(urn),
+            eq(Collections.singleton(Constants.OWNERSHIP_ASPECT_NAME))))
+        .thenReturn(response);
+  }
+
+  private boolean evaluateOwnerPolicy(
+      final DataHubPolicyInfo policy, final ResolvedEntitySpec resourceSpec) {
+    return _policyEngine
+        .evaluatePolicy(
+            systemOperationContext,
+            policy,
+            resolvedAuthorizedUserSpec,
+            "EDIT_ENTITY_TAGS",
+            Optional.of(resourceSpec),
+            Collections.emptyList())
+        .isGranted();
   }
 
   private Ownership createOwnershipAspect(final Boolean addUserOwner, final Boolean addGroupOwner)

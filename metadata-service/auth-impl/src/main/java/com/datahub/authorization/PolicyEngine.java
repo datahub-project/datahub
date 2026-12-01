@@ -603,10 +603,14 @@ public class PolicyEngine {
     // A resource's ownership is actor-independent. Fetch the full owner list once per resource per
     // authorize() call (multiple ownership policies on the same resource reuse the cached fetch),
     // then filter by ownership type in memory.
+    // Snapshots, column copies and version sets are owned by their HEAD, not by their frozen copy.
+    final Urn head =
+        DefaultEntitySpecResolver.versionHeadOf(opContext, _entityClient, resourceSpec.getEntity());
+    final String ownedUrn = head != null ? head.toString() : resourceSpec.getEntity();
     final List<Owner> owners =
         context
             .getResourceOwnersByUrn()
-            .computeIfAbsent(resourceSpec.getEntity(), urn -> fetchOwners(opContext, urn));
+            .computeIfAbsent(ownedUrn, urn -> fetchOwners(opContext, urn));
 
     Stream<Owner> ownersStream = owners.stream();
     if (ownershipTypes != null) {
