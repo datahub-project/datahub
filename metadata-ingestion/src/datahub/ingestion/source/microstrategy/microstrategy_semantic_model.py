@@ -387,7 +387,7 @@ class MicroStrategySemanticModelMapper:
             self.report.report_semantic_model_table_without_warehouse_name()
             return []
         sql = physical_table.get("sqlStatement")
-        if not isinstance(sql, str):
+        if not isinstance(sql, str) or not sql.strip():
             self.report.report_semantic_model_table_without_warehouse_name()
             return []
         return self.lineage.warehouse_lineage_from_sql(

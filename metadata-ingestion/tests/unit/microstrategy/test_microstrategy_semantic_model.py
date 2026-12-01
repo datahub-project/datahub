@@ -1299,3 +1299,30 @@ def test_table_without_a_schema_gets_no_bare_warehouse_upstream() -> None:
     )
     assert aspects[dataset_urn].get("UpstreamLineageClass") is None
     assert mapper.report.semantic_model_tables_without_warehouse_name == 1
+
+
+@pytest.mark.parametrize("sql", [None, "", "   \n"])
+def test_logical_view_without_sql_counts_as_without_warehouse_name(
+    sql: Optional[str],
+) -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    view = _table("Regional Orders", [_attribute("ATTR1", "Region")], [])
+    view["physicalTable"] = {
+        "type": "sql",
+        "sqlStatement": sql,
+        "information": {"objectId": "TBL-VIEW", "name": "Regional Orders"},
+    }
+
+    list(
+        mapper.emit(
+            project_id="project-1",
+            project_name="Project One",
+            model_tables=[view],
+            project_container_key=_project_container_key(),
+            table_context_resolver=lambda table: WarehouseLineageContext(
+                platform="snowflake", env="PROD", database="sales_db", schema="public"
+            ),
+        )
+    )
+
+    assert mapper.report.semantic_model_tables_without_warehouse_name == 1
