@@ -327,7 +327,7 @@ stays off on DataHub Core and on runs with no server connection. When it is on, 
 view's `Metric View` dataset is replaced by a Semantic Model, one logical dataset per table the
 metric view reads, and a Metric per measure. Stateful ingestion removes the old datasets, and
 anything added to them in DataHub, such as owners, documentation or glossary terms, is not
-moved to the new entities. The `Dimension`, `Measure` and `Window Measure` tags this source added to metric view fields are removed with the old datasets, along with their links to any other assets. Usage statistics and profiling are no longer collected for metric
+moved to the new entities. The `Dimension`, `Measure` and `Window Measure` tags this source added to metric view fields are soft-deleted (hidden) along with the old datasets. Other assets that were tagged with them still reference them. Usage statistics and profiling are no longer collected for metric
 views. Lineage from tables, notebooks and Genie agents that read a metric view points at its
 logical datasets, and column-level lineage from a measure is dropped. **Action:** on DataHub Cloud, to keep `Metric View` datasets, set
 `emit_semantic_model_entities: false` in the Databricks recipe.

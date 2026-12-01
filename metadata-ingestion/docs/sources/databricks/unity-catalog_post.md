@@ -78,6 +78,7 @@ The following spec-level properties are surfaced on the metric view dataset so t
 - `metric_view.filter` — the top-level `filter:` expression.
 - `metric_view.joins` — the entire `joins:` hierarchy as a JSON string, preserving `on:` predicates, `using:` shorthand, and any nested joins.
 - `metric_view.materialization.schedule` / `metric_view.materialization.mode` / `metric_view.materialization.materialized_views` — when `materialization:` is a v1.1 object, each subkey lands as a queryable property.
+- `metric_view.join.<join name>.cardinality` and `metric_view.join.<join name>.rely.<key>` — a join's `cardinality` and `rely` settings, for joins that set them. The join name is lowercased.
 
 Per-field agent metadata (Databricks Runtime 17.3+, YAML 1.1) is exposed as dataset-level custom properties keyed `metric_view.field.<name>.*`:
 
@@ -104,19 +105,24 @@ Each metric view then becomes:
 
 - A **Semantic Model** holding the YAML as its definition and the `joins` as relationships.
 - A **logical dataset** (subtype `Semantic Model Dataset`) named `<metric view>.source` for the `source` table, and one named `<metric view>.<join name>` per join, nested joins included. Each has upstream lineage to the table it reads, with column-level lineage when `include_column_lineage` is on. A subquery `source` becomes the logical dataset's view definition. Its upstreams then come from Unity Catalog table lineage, provided it is the only table in the metric view that cannot be read as a table name; otherwise it has no upstreams and the report says so.
-- **Dimensions** as fields on the logical dataset their `expr` reads. Unqualified columns read `source`. A dimension reading columns from several tables is placed on `source`, the grain the metric view is computed at, and the report counts it.
+- **Dimensions** as fields on the logical dataset their `expr` reads. They can be declared under `fields:`, the key Databricks documents, or under its synonym `dimensions:`. Unqualified columns read `source`. A dimension reading columns from several tables is placed on `source`, the grain the metric view is computed at, and the report counts it.
 - A **Metric** per measure, upstream of the logical datasets its `expr` reads (`COUNT(1)` reads `source`). `MEASURE(name)` references become metric-to-metric `derivedFrom` lineage. The view's `filter` and a measure's `window` are kept as trailing comments on the expression, since neither is part of `expr`.
 
-A join becomes a relationship when its `on` condition compares columns qualified with the two tables' names (for example `source.customer_id = customer.id`) or when it has a `using` list. The join columns are added as fields when no dimension covers them. A join whose condition uses unqualified columns does not say which table each column belongs to, so it is left out of the relationships and reported. The relationship's cardinality comes from the join's `cardinality`: `many_to_one`, or no value (the Databricks default), gives many-to-one, and `one_to_many` gives one-to-many, reading from the parent table to the joined one. Any other value leaves the cardinality unset and is reported.
+A join becomes a relationship when its `on` condition compares columns qualified with the two tables' names (for example `source.customer_id = customer.id`) or when it has a `using` list. The join columns are added as fields when no dimension covers them. A join whose condition uses unqualified columns does not say which table each column belongs to, so it is left out of the relationships and reported. The relationship's cardinality comes from the join's `cardinality`: `many_to_one`, or no value (the Databricks default), gives many-to-one, and `one_to_many` gives one-to-many, reading from the parent table to the joined one. Any other value leaves the cardinality unset and is reported. A join whose `on` condition is not valid SQL is also left out of the relationships, and the report includes the parse error.
 
 A field's description (`comment`), display name, synonyms and format are read from the YAML. Unity Catalog can move them out of the YAML it returns and keep them on the metric view's columns instead, in which case they are read from the matching column. A value written in the YAML takes precedence over the column's. The view's `filter` is read the same way. This applies whether metric views are emitted as Semantic Models or as `Metric View` datasets.
 
+On both paths, `fields:` and `dimensions:` are read together, `fields:` first. A name declared twice keeps its first definition, and the report lists the repeated names. Field and measure entries without a name are skipped and counted in the report.
+
+Semantic Models and Metrics have no custom properties, so the `metric_view.*` properties described above go on the logical datasets instead. The view-level properties (filter, spec version, joins, materialization) and each measure's `metric_view.field.<name>.*` properties are on `<metric view>.source`. Each dimension's `metric_view.field.<name>.*` properties are on the logical dataset that holds the dimension. Unity Catalog's own table properties, such as `metric_view.from.name` or `metric_view.where`, are not copied to the logical datasets.
+
 In this mode:
 
-- Previously ingested `Metric View` datasets are removed by stateful ingestion. Edits made to them in DataHub are not moved to the new entities. The `Dimension`, `Measure` and `Window Measure` tags this source added to metric view fields are removed with the old datasets, along with their links to any other assets.
+- Previously ingested `Metric View` datasets are removed by stateful ingestion. Edits made to them in DataHub are not moved to the new entities. The `Dimension`, `Measure` and `Window Measure` tags this source added to metric view fields are soft-deleted (hidden) along with the old datasets. Other assets that were tagged with them still reference them.
 - Usage statistics and profiling are not collected for metric views.
 - Lineage that points at a metric view, from Unity Catalog table lineage, Genie agents and notebooks, points at its logical datasets instead. Column-level lineage from a dimension moves to the dimension's field; column-level lineage from a measure is dropped, since a measure is a Metric rather than a dataset field.
 - A metric view whose YAML cannot be read is still emitted as a `Metric View` dataset, and the report says so.
+- A metric view that cannot be mapped to a Semantic Model is skipped and reported, and the other tables in its schema are still ingested. Entities an earlier run ingested for it are kept rather than removed by stateful ingestion. It is not emitted as a `Metric View` dataset instead, so its entity type does not change between runs.
 
 #### Usage statistics
 
