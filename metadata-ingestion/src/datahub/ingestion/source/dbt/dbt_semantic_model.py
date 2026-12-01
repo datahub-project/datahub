@@ -1,9 +1,12 @@
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from datahub.emitter.mce_builder import make_dataplatform_instance_urn, make_tag_urn
+from datahub.emitter.mce_builder import (
+    make_dataplatform_instance_urn,
+    make_global_tag_aspect_with_tag_list,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import SdkUsageError
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -20,6 +23,7 @@ from datahub.ingestion.source.dbt.dbt_common import (
     DBTSemanticMeasure,
     DBTSemanticModelDefinition,
     DBTSourceReport,
+    meta_mapped_passthrough_aspects,
 )
 from datahub.metadata.schema_classes import (
     AiContextClass,
@@ -29,12 +33,16 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     DialectClass,
     ERModelRelationshipCardinalityClass,
+    GlobalTagsClass,
+    GlossaryTermsClass,
+    OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
     SemanticModelPropertiesClass,
     StatusClass,
     SubTypesClass,
+    _Aspect,
 )
 from datahub.metadata.urns import MetricUrn, SchemaFieldUrn, SemanticModelUrn
 from datahub.sdk.entity import Entity
@@ -46,6 +54,7 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.mapping import Constants, OperationProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +69,9 @@ _TARGET_PLATFORM_TO_DIALECT: Dict[str, str] = {
     "databricks": DialectClass.DATABRICKS,
     "spark": DialectClass.DATABRICKS,
 }
+
+# What write_semantics PATCH merges with the server's copy.
+_SERVER_MERGED_ASPECTS = (OwnershipClass, GlobalTagsClass, GlossaryTermsClass)
 
 _SEMANTIC_MODEL_DEPENDS_ON_PREFIX = "semantic_model."
 _METRIC_DEPENDS_ON_PREFIX = "metric."
@@ -235,8 +247,12 @@ class DbtSemanticModelMapper:
         report: DBTSourceReport,
         project_name: str,
         platform_instance: Optional[str],
+        merge_with_server_aspects: Optional[Callable[[str, List[Any]], None]] = None,
     ) -> None:
         self.config = config
+        # Set under write_semantics PATCH: merges ownership, tags and terms
+        # with the server's in place, as the dbt node path does.
+        self.merge_with_server_aspects = merge_with_server_aspects
         self.report = report
         self.project_name = project_name
         self.platform_instance = platform_instance
@@ -248,6 +264,15 @@ class DbtSemanticModelMapper:
         )
         self.dialect = _TARGET_PLATFORM_TO_DIALECT.get(
             (config.target_platform or "").lower(), DialectClass.ANSI_SQL
+        )
+        # Same settings as the dbt node path, so a rule maps a metric's meta
+        # exactly as it maps a model's.
+        self.meta_processor = OperationProcessor(
+            config.meta_mapping,
+            config.tag_prefix,
+            "SOURCE_CONTROL",
+            config.strip_user_ids_from_email,
+            match_nested_props=True,
         )
 
     @staticmethod
@@ -1088,6 +1113,30 @@ class DbtSemanticModelMapper:
             # dataset upstream, so emit it rather than skipping it.
             self.report.num_metrics_without_upstreams += 1
 
+        meta_aspects = self._metric_meta_aspects(metric_definition)
+        if self.merge_with_server_aspects is not None:
+            try:
+                self.merge_with_server_aspects(
+                    self._metric_urn(metric_definition.name), meta_aspects
+                )
+            except Exception as e:
+                # A server read failing is not a mapper bug, so it must not
+                # cost the whole semantic layer. The unmerged aspects are
+                # dropped rather than emitted: written as they are, they would
+                # overwrite what the server holds.
+                self.report.warning(
+                    title="Could not merge a dbt metric's owners, tags and terms",
+                    message="The metric is emitted without its owners, tags and "
+                    "glossary terms, so the ones already in DataHub are kept.",
+                    context=metric_definition.unique_id,
+                    exc=e,
+                )
+                meta_aspects = [
+                    aspect
+                    for aspect in meta_aspects
+                    if not isinstance(aspect, _SERVER_MERGED_ASPECTS)
+                ]
+
         return Metric(
             platform=DBT_PLATFORM,
             path=self.path,
@@ -1099,12 +1148,53 @@ class DbtSemanticModelMapper:
             expression=self._metric_definition_expression(metric_definition, index),
             upstream_datasets=upstreams,
             derived_from=resolved.metric_urns,
-            tags=[make_tag_urn(tag) for tag in metric_definition.tags] or None,
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(metric_definition.type)]),
                 *self._common_aspects(),
+                *meta_aspects,
             ],
         )
+
+    def _metric_meta_aspects(self, metric_definition: DBTMetric) -> List[_Aspect]:
+        """Tags, plus whatever meta_mapping derives from the metric's meta.
+
+        Gated like the dbt node path (`_generate_base_dbt_aspects`). Built from
+        the processor's aspects rather than the SDK's owners/terms arguments,
+        so owners keep their SOURCE_CONTROL source like every other dbt owner.
+        """
+        meta_aspects: Dict[str, Any] = {}
+        if self.config.enable_meta_mapping and metric_definition.meta:
+            try:
+                meta_aspects = self.meta_processor.process(metric_definition.meta)
+            except Exception as e:
+                self.report.warning(
+                    title="Failed to process metric meta_mapping",
+                    message="The metric is emitted without the metadata its "
+                    "meta_mapping rules would have added.",
+                    context=metric_definition.unique_id,
+                    exc=e,
+                )
+
+        aspects: List[_Aspect] = []
+        tags = set(metric_definition.tags)
+        meta_tags = meta_aspects.get(Constants.ADD_TAG_OPERATION)
+        if meta_tags:
+            tags.update(
+                association.tag[len("urn:li:tag:") :] for association in meta_tags.tags
+            )
+        if tags:
+            aspects.append(make_global_tag_aspect_with_tag_list(sorted(tags)))
+
+        if self.config.enable_owner_extraction and meta_aspects.get(
+            Constants.ADD_OWNER_OPERATION
+        ):
+            aspects.append(meta_aspects[Constants.ADD_OWNER_OPERATION])
+        aspects.extend(
+            meta_mapped_passthrough_aspects(
+                meta_aspects, enable_meta_mapping=self.config.enable_meta_mapping
+            )
+        )
+        return aspects
 
     def _metric_definition_expression(
         self, metric_definition: DBTMetric, index: _MeasureIndex
