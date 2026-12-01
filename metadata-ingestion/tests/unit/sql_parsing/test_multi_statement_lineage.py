@@ -2,6 +2,7 @@ from typing import Callable, Dict, List, Set
 
 import pytest
 
+from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sqlglot_lineage import (
     SqlParsingResult,
     create_lineage_from_sql_statements,
@@ -947,3 +948,72 @@ class TestTsqlProcedureCallsAreNotDatasets:
             [],
             ["my_db.dbo.target"],
         )
+
+
+class TestSnowflakeCopyGrantMultiStatementLineage:
+    _SNOWFLAKE = dict(
+        default_db="db",
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        default_schema="schema",
+    )
+
+    def test_session_delete_copy_commit_reports_target_only(self) -> None:
+        result = _parse(
+            [
+                "ALTER SESSION SET TIMEZONE = 'UTC'",
+                "BEGIN",
+                "DELETE FROM t WHERE id = 1",
+                "COPY INTO t FROM 'gcs://b/p/'",
+                "COMMIT",
+            ],
+            **self._SNOWFLAKE,
+        )
+        assert _table_short_names(result.in_tables) == set()
+        assert _table_short_names(result.out_tables) == {"t"}
+
+    def test_create_view_then_grant_keeps_src_as_upstream(self) -> None:
+        result = _parse(
+            [
+                "CREATE OR REPLACE VIEW v AS SELECT * FROM src",
+                "GRANT SELECT ON v TO ROLE r",
+            ],
+            **self._SNOWFLAKE,
+        )
+        assert _table_short_names(result.in_tables) == {"src"}
+        assert _table_short_names(result.out_tables) == {"v"}
+
+    def test_session_truncate_copy_reports_target_only(self) -> None:
+        result = _parse(
+            [
+                "TRUNCATE TABLE t",
+                "COPY INTO t FROM @stg/p",
+            ],
+            **self._SNOWFLAKE,
+        )
+        assert _table_short_names(result.in_tables) == set()
+        assert _table_short_names(result.out_tables) == {"t"}
+
+
+def test_caller_supplied_schema_resolver_is_used_and_left_open() -> None:
+    resolver = SchemaResolver(platform="postgres", env="PROD")
+    resolver.add_raw_schema_info(
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,dev.public.src,PROD)",
+        {"id": "INTEGER", "name": "VARCHAR"},
+    )
+
+    for _ in range(2):
+        result = _parse(
+            ["CREATE TABLE dev.public.dst AS SELECT * FROM dev.public.src"],
+            schema_resolver=resolver,
+        )
+        assert result.column_lineage is not None
+        assert sorted(c.downstream.column for c in result.column_lineage) == [
+            "id",
+            "name",
+        ]
+
+    assert not resolver.closed
+    assert resolver.schema_count() == 1
+    resolver.close()

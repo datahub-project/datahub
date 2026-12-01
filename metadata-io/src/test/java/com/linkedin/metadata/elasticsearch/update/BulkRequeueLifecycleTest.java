@@ -6,6 +6,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.AbstractBulkProcessorShim;
@@ -19,6 +20,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.opensearch.action.DocWriteRequest;
@@ -70,7 +72,12 @@ public class BulkRequeueLifecycleTest {
       assertEquals(shim.getBulkWriteResultTracker().getPendingItems(), 0);
       assertEquals(shim.drainBulkTransferFailures(), 1L);
     }
-    verify(shim.metrics(), times(2)).increment(BulkListener.class, "bulk_item_transfer_failure", 1);
+    await()
+        .atMost(TIMEOUT)
+        .untilAsserted(
+            () ->
+                verify(shim.metrics(), times(2))
+                    .increment(BulkListener.class, "bulk_item_transfer_failure", 1));
   }
 
   @DataProvider
@@ -128,6 +135,48 @@ public class BulkRequeueLifecycleTest {
     } finally {
       release.countDown();
       closer.join(TIMEOUT.toMillis());
+      shim.closeBulkProcessor();
+    }
+  }
+
+  @Test
+  public void testBoundedCloseSettlesQueuedAndInterruptedRequeues() throws Exception {
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch closed = new CountDownLatch(1);
+    TestShim shim =
+        new TestShim(
+            request -> {
+              entered.countDown();
+              try {
+                release.await();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+              }
+            },
+            closed::countDown);
+    try {
+      assertTrue(shim.claimBulkProcessorClose());
+      // CLOSING must still permit retries while the shutdown flush drains pending writes.
+      shim.getBulkWriteResultTracker().recordEnqueued(2);
+      assertTrue(shim.retry(new IndexRequest("idx").id("a")));
+      assertTrue(entered.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+      assertTrue(shim.retry(new IndexRequest("idx").id("b")));
+
+      assertThrows(TimeoutException.class, () -> shim.closeBulkProcessorWithin(200));
+      assertTrue(closed.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+      shim.getBulkWriteResultTracker().awaitIdle(TIMEOUT);
+      assertEquals(shim.getBulkWriteResultTracker().getPendingItems(), 0);
+      assertEquals(shim.drainBulkTransferFailures(), 2L);
+      await()
+          .atMost(TIMEOUT)
+          .untilAsserted(
+              () ->
+                  verify(shim.metrics(), times(2))
+                      .increment(BulkListener.class, "bulk_item_transfer_failure", 1));
+    } finally {
+      release.countDown();
       shim.closeBulkProcessor();
     }
   }
