@@ -1325,6 +1325,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 )
             if self._changes.report_plan is not None:
                 self._changes.report_plan.mark_reports_left_report_pass()
+                self._changes.report_plan.note_failed_readers(self._failed_reader_ids())
                 self._changes.report_plan.mark_cubes_without_readers(
                     {
                         normalize_object_id(key.report_id)
@@ -2465,10 +2466,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return bool(
             report_id in self._changes.unread_linked_reports
             or self._changes.failed_dashboards.intersection(previous.dashboard_ids)
-            or self._changes.failed_reports.intersection(previous.reader_report_ids)
-            or self._changes.unread_report_definitions.intersection(
-                previous.reader_report_ids
-            )
+            or self._failed_reader_ids().intersection(previous.reader_report_ids)
         )
 
     def _keep_unread_linked_report(self, project_id: str, report_id: str) -> None:

@@ -123,6 +123,8 @@ class ReportDatasetPlan(BaseModel):
                 and report_id not in registered
                 and report_id not in self.reports_in_pass
                 and readers <= self.dirty
+                # A reader whose read failed may still read the cube.
+                and not readers & self._failed_readers
             ):
                 self.dirty.add(report_id)
 
