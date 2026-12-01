@@ -1088,16 +1088,17 @@ def matching_datasource(
 
 def _schema_with_default(
     platform: str,
-    named_database: Optional[str],
+    database: Optional[str],
     named_schema: Optional[str],
     default_schema: Optional[str],
 ) -> Optional[str]:
     if named_schema:
         return named_schema
-    if platform == "teradata" and named_database:
+    if platform == "teradata" and database:
         # Teradata has one namespace, which _schema_slot_default reads from
         # the schema before the database: a default schema there would replace
-        # the database MicroStrategy names instead of filling a gap.
+        # the resolved database (named or a mapping default) instead of
+        # filling a gap.
         return None
     return default_schema
 
@@ -1114,17 +1115,19 @@ def warehouse_context_from_datasource(
     ) or datahub_platform_for_datasource(datasource)
     if not platform:
         return None
+    # The connection-keyed entry wins, but a datasource-keyed entry can still
+    # supply defaults the connection entry leaves unset.
+    database = datasource.database_name or next(
+        (d.default_database for d in details if d.default_database), None
+    )
     return WarehouseLineageContext(
         platform=platform,
         env=(detail.env if detail and detail.env else env),
         platform_instance=detail.platform_instance if detail else None,
-        # The connection-keyed entry wins, but a datasource-keyed entry can
-        # still supply defaults the connection entry leaves unset.
-        database=datasource.database_name
-        or next((d.default_database for d in details if d.default_database), None),
+        database=database,
         schema=_schema_with_default(
             platform,
-            datasource.database_name,
+            database,
             datasource.schema_name,
             next((d.default_schema for d in details if d.default_schema), None),
         ),
@@ -1151,9 +1154,15 @@ def warehouse_context_with_connection(
         or datahub_platform_for_connection(connection)
         or context.platform
     )
+    database = (
+        connection.database_name
+        or datasource.database_name
+        or (detail.default_database if detail else None)
+        or context.database
+    )
     schema = _schema_with_default(
         platform,
-        connection.database_name or datasource.database_name,
+        database,
         connection.schema_name or datasource.schema_name,
         (detail.default_schema if detail else None) or context.schema,
     )
@@ -1163,10 +1172,7 @@ def warehouse_context_with_connection(
         platform_instance=(
             detail.platform_instance if detail else context.platform_instance
         ),
-        database=connection.database_name
-        or datasource.database_name
-        or (detail.default_database if detail else None)
-        or context.database,
+        database=database,
         schema=schema,
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase
