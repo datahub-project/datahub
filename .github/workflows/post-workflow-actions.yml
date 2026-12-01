@@ -206,6 +206,10 @@ jobs:
   # reruns) also notifies, since its failed first attempt did not. Nightly
   # Docker Test's concurrency group cancels its rerun when another nightly run
   # starts. The workflow list must match retry-on-failure's.
+  # retry-on-failure reruns with the GITHUB_TOKEN, so its attempt 2 has
+  # triggering_actor github-actions[bot]. A person's rerun after a failed
+  # rerun request has their login instead: attempt 1 already notified, so
+  # cancelling that rerun stays quiet.
   notify-slack-failure:
     name: Notify Slack on CI failure
     needs: [retry-on-failure]
@@ -217,6 +221,7 @@ jobs:
               && (contains(fromJSON('["failure","timed_out"]'), github.event.workflow_run.conclusion)
                   || (github.event.workflow_run.conclusion == 'cancelled'
                       && github.event.workflow_run.run_attempt == 2
+                      && github.event.workflow_run.triggering_actor.login == 'github-actions[bot]'
                       && contains(fromJSON('["Docker Build, Scan, Test","E2E Tests","metadata-io","Nightly Docker Test"]'), github.event.workflow_run.name)))
               && (contains(fromJSON('["schedule","release"]'), github.event.workflow_run.event)
                   || (github.event.workflow_run.event == 'push'
