@@ -30,7 +30,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_CACHE_MEMORY_ENTRIES,
     MSTR_CREATE_TABLE_NAME_RE,
     MSTR_DEFAULT_QUALIFIED_NAME_PARTS,
-    MSTR_DUMMY_TABLE_NAMES,
+    MSTR_DUMMY_TABLE_PLATFORMS,
     MSTR_HEX_OBJECT_ID_RE,
     MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE,
     MSTR_LINEAGE_STOP_WORDS,
@@ -40,13 +40,13 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_NON_ALNUM_RE,
     MSTR_PARSE_LABEL_HASH_CHARS,
     MSTR_PARSE_LABEL_PREFIX,
-    MSTR_PLATFORM_MIN_NAME_PARTS,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_EXPRESSION_KEYWORDS,
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
+    MSTR_THREE_PART_NAME_PLATFORMS,
     MSTR_WHITESPACE_RE,
 )
 from datahub.ingestion.source.microstrategy.models import (
@@ -525,6 +525,7 @@ class MicroStrategyLineageExtractor:
         dataset_field_paths: Iterable[str],
         graph: Optional[DataHubGraph] = None,
         label: Optional[str] = None,
+        logical_view: bool = False,
     ) -> "SqlViewLineage":
         """Table- and column-level warehouse lineage from a SQL view, in one parse.
 
@@ -549,7 +550,10 @@ class MicroStrategyLineageExtractor:
         )
         if parsed.status == _SqlViewParseStatus.NO_STATEMENTS:
             return SqlViewLineage()
-        self.report.report_sql_view_parsed()
+        if logical_view:
+            self.report.report_logical_view_parsed()
+        else:
+            self.report.report_sql_view_parsed()
         if parsed.status == _SqlViewParseStatus.FAILED:
             return SqlViewLineage()
 
@@ -706,7 +710,9 @@ class MicroStrategyLineageExtractor:
             name = DatasetUrn.from_string(urn).name
             if instance_prefix and name.lower().startswith(instance_prefix):
                 name = name[len(instance_prefix) :]
-            if _leaf_identifier(name) in MSTR_DUMMY_TABLE_NAMES:
+            if context.platform in MSTR_DUMMY_TABLE_PLATFORMS.get(
+                _leaf_identifier(name), frozenset()
+            ):
                 dropped.add(urn)
             elif len(name.split(".")) < min_parts:
                 unqualified.append(urn)
@@ -1253,7 +1259,7 @@ def _platform_name_parts(platform: str) -> int:
 
 
 def _min_name_parts(platform: str) -> int:
-    return MSTR_PLATFORM_MIN_NAME_PARTS.get(platform, _platform_name_parts(platform))
+    return 3 if platform in MSTR_THREE_PART_NAME_PLATFORMS else 2
 
 
 def _physical_table_name(
