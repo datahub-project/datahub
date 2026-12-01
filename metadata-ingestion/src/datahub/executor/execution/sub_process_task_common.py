@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import dataclasses
 import errno
 import importlib.util
 import json
@@ -20,20 +21,284 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, Optional
 
 import pydantic
+import yaml
 
+from datahub.cli import config_utils
+from datahub.cli.cli_utils import is_same_gms_origin
+from datahub.configuration.config_loader import resolve_env_variables
 from datahub.executor.common.config import PermissiveConfigModel
 from datahub.executor.context.execution_context import ExecutionContext
 from datahub.executor.context.executor_context import ExecutorContext
 from datahub.executor.execution import venv_utils
-from datahub.executor.execution.runner import referenced_env_values
+from datahub.executor.execution.runner import (
+    LogHolder,
+    SubprocessRunner,
+    VenvConfig,
+    VenvReference,
+    _expand_pip_req,
+    referenced_env_values,
+    setup_venv,
+)
+from datahub.executor.execution.task import TaskError
 from datahub.masking.bootstrap import initialize_secret_masking
+from datahub.masking.constants import SENTINEL_MESSAGES
+from datahub.masking.masking_filter import SecretMaskingFilter
 from datahub.masking.secret_registry import SecretRegistry
 
 logger = logging.getLogger(__name__)
+
+# Environment variables that decide which DataHub server the executor's own credentials go to,
+# carry those credentials, or route that traffic through a proxy. A run's extra_env_vars must not
+# override them. Compared upper-cased, since requests also honors lower-case proxy variables.
+_PROTECTED_ENV_VARS = frozenset(
+    {
+        "DATAHUB_GMS_URL",
+        "DATAHUB_GMS_HOST",
+        "DATAHUB_GMS_PORT",
+        "DATAHUB_GMS_PROTOCOL",
+        "DATAHUB_GMS_TOKEN",
+        "DATAHUB_SYSTEM_CLIENT_ID",
+        "DATAHUB_SYSTEM_CLIENT_SECRET",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+    }
+)
+# Env-configured OAuth for DataHub clients (DATAHUB_AUTH_TYPE, DATAHUB_AUTH_CLIENT_ID, ...).
+_PROTECTED_ENV_VAR_PREFIX = "DATAHUB_AUTH_"
+
+# ${NAME}, ${NAME:-default} and $NAME references to the executor's DataHub credentials or its
+# env-configured OAuth settings. Recipe placeholders and pip requirement templates are filled
+# from the executor's environment.
+_CREDENTIAL_ENV_REFERENCE = re.compile(
+    r"\$\{?\s*(DATAHUB_SYSTEM_CLIENT_ID|DATAHUB_SYSTEM_CLIENT_SECRET|DATAHUB_GMS_TOKEN"
+    r"|DATAHUB_AUTH_\w+)\b"
+)
+# ${!NAME} expands the variable named by NAME's value, so the text does not show which variable
+# it reads. Recipes have no need for it.
+_INDIRECT_ENV_REFERENCE = re.compile(r"\$\{\s*!")
+
+# Credentials whose values must not appear in a resolved recipe or pip requirement, whatever
+# placeholder syntax produced them. Values shorter than the minimum are not compared, since
+# they would match unrelated text.
+_CREDENTIAL_ENV_VARS = (
+    "DATAHUB_SYSTEM_CLIENT_SECRET",
+    "DATAHUB_GMS_TOKEN",
+    "DATAHUB_AUTH_CLIENT_SECRET",
+    "DATAHUB_AUTH_AZURE_CLIENT_SECRET",
+)
+_MIN_COMPARED_CREDENTIAL_LENGTH = 8
+
+# Recipe keys whose value is a DataHub client config (DatahubClientConfig or a subclass).
+_DATAHUB_CLIENT_CONFIG_KEYS = frozenset({"datahub_api", "datahub", "rest_fallback"})
+
+
+def find_credential_redirects(
+    recipe: dict, args: "SubProcessRecipeTaskArgs", secret_values: dict[str, str]
+) -> list[str]:
+    """Settings in a run that would send the executor's DataHub credentials elsewhere.
+
+    A DataHub client built without a token picks up the executor's credentials from the
+    environment. Newer clients only send them to the env-configured server, but the run may
+    use an older CLI version, so the executor checks before starting it:
+
+    - a DataHub client config in the recipe whose server is not the env-configured one and
+      that has no token of its own;
+    - references to the credential environment variables in the recipe or pip settings,
+      including indirect ${!NAME} references, and credential values in the resolved recipe
+      or pip requirements, except in the token of a client for the configured server;
+    - extra_env_vars that redirect the configured server, replace its credentials or set a
+      proxy.
+
+    This checks configuration only. It is not an isolation boundary: the subprocess still
+    inherits the executor's environment, so a run that installs its own code (pip
+    requirements, plugins, or a CLI version without the client-side check) can read it.
+    """
+    # Check the servers, tokens and values the subprocess will actually see, placeholders
+    # filled in. If resolution fails here, the reference checks below still apply.
+    try:
+        effective_recipe = resolve_env_variables(
+            recipe, environ={**args.get_combined_env_vars(), **secret_values}
+        )
+    except Exception:
+        effective_recipe = recipe
+    env_url = config_utils.get_url_from_env()
+
+    problems = [
+        f"extra_env_vars.{name}"
+        for name in args.extra_env_vars
+        if name.strip().upper() in _PROTECTED_ENV_VARS
+        or name.strip().upper().startswith(_PROTECTED_ENV_VAR_PREFIX)
+    ]
+    # A client config that talks to the configured server may carry the executor's own token
+    # (for example `token: ${DATAHUB_GMS_TOKEN}`), so its `token` field is exempt from the
+    # reference and value checks. Its `auth` block is not: a token provider there can send a
+    # secret to an endpoint of its own, such as an OIDC token endpoint.
+    # Paths come from the resolved recipe and are matched against checks of the raw recipe;
+    # placeholder resolution only changes values, never keys, so the paths line up.
+    own_server_tokens: list[str] = []
+    for path, client_config in _datahub_client_configs(effective_recipe, ""):
+        server = client_config.get("server")
+        if not isinstance(server, str) or not server:
+            continue
+        if env_url is not None and is_same_gms_origin(env_url, server):
+            own_server_tokens.append(f"recipe.{path}.token")
+        elif not client_config.get("token"):
+            # Only a token counts as the client's own credential. An `auth` block does not:
+            # CLI versions that predate it ignore the unknown key and fall back to the
+            # executor's credentials.
+            problems.append(f"{path}.server")
+
+    credential_problems: list[str] = []
+    for label, value in (
+        ("recipe", recipe),
+        ("extra_pip_requirements", args.extra_pip_requirements),
+        ("extra_pip_plugins", args.extra_pip_plugins),
+    ):
+        credential_problems.extend(_credential_references(value, label))
+    credential_values = _credential_values()
+    if credential_values:
+        credential_problems.extend(
+            _paths_containing(effective_recipe, "recipe", credential_values)
+        )
+        credential_problems.extend(
+            _paths_containing(
+                [_expand_pip_req_or_raw(req) for req in args.extra_pip_requirements],
+                "extra_pip_requirements",
+                credential_values,
+            )
+        )
+    problems.extend(
+        problem for problem in credential_problems if problem not in own_server_tokens
+    )
+    # A reference that resolves to a credential is reported once, not per check.
+    return list(dict.fromkeys(problems))
+
+
+def _credential_values() -> list[str]:
+    values = []
+    for name in _CREDENTIAL_ENV_VARS:
+        credential = os.environ.get(name)
+        if not credential:
+            continue
+        if len(credential) < _MIN_COMPARED_CREDENTIAL_LENGTH:
+            logger.debug(
+                "%s is shorter than %d characters; not comparing its value against "
+                "the recipe. References to it by name are still checked.",
+                name,
+                _MIN_COMPARED_CREDENTIAL_LENGTH,
+            )
+            continue
+        values.append(credential)
+    return values
+
+
+def check_credential_redirects(
+    recipe: dict, args: "SubProcessRecipeTaskArgs", secret_values: dict[str, str]
+) -> None:
+    problems = find_credential_redirects(recipe, args, secret_values)
+    if problems:
+        raise TaskError(
+            "This run cannot use "
+            + ", ".join(problems)
+            + ": these settings would send the executor's DataHub credentials to another"
+            " server. Remove them, or give the DataHub connection its own token."
+        )
+
+
+def _references_credential(text: str) -> bool:
+    return bool(
+        _CREDENTIAL_ENV_REFERENCE.search(text) or _INDIRECT_ENV_REFERENCE.search(text)
+    )
+
+
+def _credential_references(value: Any, path: str) -> list[str]:
+    return _matching_paths(value, path, _references_credential)
+
+
+def _paths_containing(value: Any, path: str, needles: list[str]) -> list[str]:
+    return _matching_paths(value, path, lambda text: any(n in text for n in needles))
+
+
+def _matching_paths(value: Any, path: str, matches: Callable[[str], bool]) -> list[str]:
+    """Paths of the strings (dict keys included) in `value` for which `matches` is true."""
+    if isinstance(value, str):
+        return [path] if matches(value) else []
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = f"{path}.{key}"
+            if isinstance(key, str) and matches(key):
+                found.append(child_path)
+            found.extend(_matching_paths(child, child_path, matches))
+    elif isinstance(value, list):
+        for i, child in enumerate(value):
+            found.extend(_matching_paths(child, f"{path}[{i}]", matches))
+    return found
+
+
+def _expand_pip_req_or_raw(req: str) -> str:
+    # setup_venv expands pip requirements the same way and fails the run on a bad template.
+    try:
+        return _expand_pip_req(req)
+    except RuntimeError:
+        return req
+
+
+def _datahub_client_configs(value: Any, path: str) -> list[tuple[str, dict]]:
+    found: list[tuple[str, dict]] = []
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = f"{path}.{key}" if path else str(key)
+            if key in _DATAHUB_CLIENT_CONFIG_KEYS and isinstance(child, dict):
+                found.append((child_path, child))
+            elif (
+                key == "sink"
+                and isinstance(child, dict)
+                and isinstance(child.get("config"), dict)
+            ):
+                found.append((f"{child_path}.config", child["config"]))
+            found.extend(_datahub_client_configs(child, child_path))
+    elif isinstance(value, list):
+        for i, child in enumerate(value):
+            found.extend(_datahub_client_configs(child, f"{path}[{i}]"))
+    return found
+
+
+# Stands in for a structured report that could not be masked. It reaches GMS
+# and is surfaced to operators, so the only safe substitute for "could not
+# mask" is "not shown" -- see masking_filter.py's fail-closed guarantee.
+MASKING_FAILED_REPORT = json.dumps(
+    {
+        "error": (
+            "the task's report could not be masked, so it is withheld rather "
+            "than shown unmasked; see the executor logs for the cause"
+        )
+    }
+)
+
+# The same, for the task's logs, which are rendered in the UI and returned to
+# the agent verbatim.
+MASKING_FAILED_LOGS = (
+    "[logs withheld: they could not be masked, and showing them unmasked could "
+    "leak a credential. See the executor logs for the cause.]"
+)
+
+
+@dataclasses.dataclass
+class PreparedRun:
+    """What `prepare_recipe_run` resolved, ready to spawn a child with."""
+
+    recipe: dict
+    plugin: str
+    venv_ref: VenvReference
+    subprocess_env: dict
+    stdin_envelope: str
 
 
 class SubProcessTaskUtil:
@@ -247,6 +512,315 @@ class SubProcessTaskUtil:
                 errno_name,
                 e.strerror or str(e),
             )
+
+    # ---------------------------------------------------------------- shared
+    # skeleton
+    #
+    # Every recipe task resolves a recipe, builds a venv, composes a subprocess
+    # environment and a stdin envelope, and finalizes a structured report. Each
+    # task had its own copy of those five steps, and the copies had drifted --
+    # one envelope was missing `subprocess_env_secrets`, which is a masking gap
+    # rather than a style problem, and the two finalize paths disagreed about
+    # what to do when masking fails. They live here so the next task inherits
+    # one answer instead of copying whichever neighbour it was written beside.
+
+    @staticmethod
+    async def setup_task_venv(
+        args: "SubProcessRecipeTaskArgs",
+        plugin: str,
+        exec_out_dir: str,
+        *,
+        version: Optional[str] = None,
+        logs: Optional[LogHolder] = None,
+    ) -> VenvReference:
+        """Resolve the venv a recipe task will run in.
+
+        `version` overrides the version on `args`, for a task that has to run
+        in a specific environment -- one needing the connector client libraries
+        of the executor image rather than a per-run install, say.
+
+        `logs` lets a caller surface the setup output; the ingestion task
+        threads its subprocess log holder through so venv progress appears in
+        the run's logs. Callers that pass nothing still get a holder, because a
+        failure reports what it captured either way.
+        """
+        resolved_version = version if version is not None else args.version
+        venv_config = VenvConfig(
+            version=resolved_version,
+            main_plugin=plugin,
+            extra_pip_requirements=args.extra_pip_requirements,
+            extra_pip_plugins=args.extra_pip_plugins,
+            extra_env_vars=args.extra_env_vars,
+        )
+
+        holder = logs if logs is not None else LogHolder()
+        message = (
+            f"Setting up venv for plugin '{plugin}' with version '{resolved_version}'"
+        )
+        logger.info(message)
+        holder.append(f"{message}\n")
+        # resolved_version, not args: `version` overrides args.version, and
+        # consulting args here described the mode the run did not use.
+        if venv_utils.should_use_bundled_venv(resolved_version):
+            holder.append("Using Bundled startup (pre-built) venv\n")
+        else:
+            holder.append("Creating dynamic venv - this may take a few minutes...\n")
+
+        try:
+            venv_ref = await setup_venv(
+                venv_config=venv_config,
+                runner=SubprocessRunner(logs=holder),
+                tmp_dir=Path(exec_out_dir),
+            )
+        except Exception as e:
+            error_msg = SubProcessTaskUtil.format_subprocess_error(e)
+            logger.error(f"Venv setup failed: {error_msg}")
+            holder.append(f"❌ Venv setup failed: {error_msg}\n")
+            raise TaskError(f"Failed to set up virtual environment: {error_msg}") from e
+
+        logger.info(f"Venv ready at: {venv_ref.venv_loc}")
+        holder.append(f"✅ Venv ready at: {venv_ref.venv_loc}\n")
+        return venv_ref
+
+    @staticmethod
+    def build_subprocess_env(
+        args: "SubProcessRecipeTaskArgs",
+        venv_ref: VenvReference,
+        *,
+        extra: Optional[dict] = None,
+    ) -> dict:
+        """The environment every recipe subprocess gets.
+
+        Note what is NOT here: the resolved secrets. They travel in the stdin
+        envelope, so they stay out of /proc/<pid>/environ and `ps e` and are
+        not inherited by everything the child spawns. An env-SOURCED secret is
+        still present, because os.environ is inherited wholesale.
+
+        `venv_ref.extra_envs()` is deliberately not merged in. It returns
+        `extra_env_vars` unfiltered, which would re-add the empty-string values
+        `get_combined_env_vars` strips on purpose -- overriding a real
+        os.environ value with "".
+        """
+        return {
+            **args.get_combined_env_vars(),
+            "VENV_PATH": str(venv_ref.venv_loc),
+            **(extra or {}),
+            # Last, so nothing can turn it off. The child reads this flag to
+            # decide whether to register secrets at all, so a caller passing
+            # DATAHUB_ENABLE_SECRET_MASKING=false in `extra` made every later
+            # mask in that process a no-op. A guarantee that an extension
+            # point can switch off by accident is not one.
+            #
+            # The user's extra_env_vars were never able to reach it -- they
+            # merge first -- so this closes the same door on the internal
+            # extension point. Everything else in `extra` still arrives.
+            "DATAHUB_ENABLE_SECRET_MASKING": "true",
+        }
+
+    @staticmethod
+    def build_stdin_envelope(
+        args: "SubProcessRecipeTaskArgs",
+        recipe: dict,
+        secret_values: dict,
+        *,
+        extra: Optional[dict] = None,
+    ) -> str:
+        """The recipe and its secrets, in the format `datahub ingest -c -` takes.
+
+        Dunder keys distinguish envelope entries from recipe content. Per-run
+        values only, never the whole registry.
+
+        `subprocess_env_secrets` is merged here rather than at each call site
+        because forgetting it is silent: those are env values referenced from
+        `extra_pip_requirements`, which `setup_venv` registers for masking only
+        on the dynamic path -- so a task pinning a static venv covers them by
+        neither mechanism, and a private index URL with an embedded token
+        streams out unmasked. Recipe-resolved values win on a name collision.
+        """
+        # `extra` FIRST, so the two keys that define the envelope cannot be
+        # overridden by it. Merged last, an `extra` carrying
+        # __recipe_yaml__ or __secrets__ silently replaced the real ones --
+        # the recipe the child runs, or every secret it masks against.
+        return json.dumps(
+            {
+                **(extra or {}),
+                "__recipe_yaml__": yaml.dump(recipe),
+                "__secrets__": {
+                    **SubProcessTaskUtil.subprocess_env_secrets(args),
+                    **secret_values,
+                },
+            }
+        )
+
+    @staticmethod
+    def finalize_task_output(
+        report_file: str,
+        exec_out_dir: str,
+        log_lines: Sequence[str],
+        ctx: ExecutionContext,
+        *,
+        masking_filter: Optional[SecretMaskingFilter] = None,
+    ) -> None:
+        """Attach the structured report and logs, then clean up.
+
+        Every step is guarded, including building the masking filter, so this is
+        safe to call from a `finally` block: nothing here can replace the
+        exception a caller is already propagating -- a TaskError, or the
+        CancelledError that is the only thing saying a run was cancelled.
+
+        Masking is fail-closed for BOTH outputs, which is what
+        masking_filter.py documents: "when masking cannot be performed while
+        secrets are registered, output is replaced with a fixed marker, never
+        leaked". Content that cannot be masked is withheld rather than shipped
+        -- the report reaches GMS and the logs are rendered in the UI. The
+        per-task copies shipped both unmasked on a masking failure, which
+        inverts that guarantee exactly where it matters.
+
+        The log text is masked as one buffer rather than per line: a
+        service-account JSON, a key-pair PEM or a private key echoed in a
+        connector traceback spans lines, and a per-line pass cannot match it.
+        """
+        # Constructing the filter can itself fail (an opened circuit breaker, a
+        # registry error). Doing it outside a guard made a masking failure
+        # escape a method whose whole contract is that it does not.
+        filt: Optional[SecretMaskingFilter]
+        try:
+            filt = masking_filter or SecretMaskingFilter()
+        except Exception:
+            logger.exception(
+                "Could not build a masking filter; the report and logs will be "
+                "withheld rather than attached unmasked"
+            )
+            filt = None
+
+        def _masked(text: str) -> Optional[str]:
+            """`text` masked, or None when it could not be.
+
+            The sentinel check is what makes the None branch reachable at all.
+            mask_text does not raise and does not return None: it has a blanket
+            `except` that reports failure by RETURNING one of
+            SENTINEL_MESSAGES -- `[REDACTED: Masking Circuit Open]`,
+            `[MASKING_ERROR - OUTPUT_SUPPRESSED_FOR_SECURITY]`. Those were
+            non-None, so they passed straight through as the value, and the
+            structured report sent to GMS became that bare sentinel instead of
+            MASKING_FAILED_REPORT -- not even valid JSON, for a consumer that
+            parses it. The fail-closed substitution below was unreachable while
+            the thing it substitutes for was being shipped.
+
+            Matched on the whole string, not a substring: a sentinel is the
+            entire return value when masking fails, and a report that merely
+            quotes one is a real report.
+            """
+            if filt is None:
+                return None
+            try:
+                masked = filt.mask_text(text)
+            except Exception:
+                logger.exception("Could not mask task output; withholding it")
+                return None
+            if masked in SENTINEL_MESSAGES:
+                logger.error(
+                    "Masking reported failure via %r; withholding this output",
+                    masked,
+                )
+                return None
+            return masked
+
+        if os.path.exists(report_file):
+            try:
+                with open(report_file) as fp:
+                    report_content = fp.read()
+                # `is None`, not `or`: _masked returns None ONLY when masking
+                # failed, and an empty report is a legitimate result. Joining
+                # them with `or` told an operator their quiet run's report was
+                # "withheld ... could leak a credential", which is both false
+                # and the fastest way to teach them to ignore the message when
+                # it is true.
+                masked_report = _masked(report_content)
+                ctx.get_report().set_structured_report(
+                    MASKING_FAILED_REPORT if masked_report is None else masked_report
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to process structured report from %s", report_file
+                )
+
+        try:
+            log_text = SubProcessTaskUtil._format_log_lines(log_lines)
+            # Same distinction as the report above: a run that printed nothing
+            # is not a run whose logs had to be withheld.
+            masked_logs = _masked(log_text)
+            ctx.get_report().set_logs(
+                MASKING_FAILED_LOGS if masked_logs is None else masked_logs
+            )
+        except Exception:
+            logger.exception("Failed to set logs on execution report")
+
+        # Last, and guarded separately: this directory holds the run's reports,
+        # with real object names in them, so leaving it behind on a failure
+        # further up is the worst outcome available.
+        try:
+            SubProcessTaskUtil._remove_directory(exec_out_dir)
+        except Exception:
+            logger.exception("Failed to remove execution directory %s", exec_out_dir)
+
+    @staticmethod
+    async def prepare_recipe_run(
+        args: "SubProcessRecipeTaskArgs",
+        *,
+        execution_ctx: ExecutionContext,
+        executor_ctx: ExecutorContext,
+        exec_out_dir: str,
+        venv_version: Optional[str] = None,
+        venv_logs: Optional[LogHolder] = None,
+        env_extra: Optional[dict] = None,
+        envelope_extra: Optional[dict] = None,
+    ) -> "PreparedRun":
+        """Everything a recipe task needs before it can spawn its child.
+
+        `exec_out_dir` is taken rather than derived so a caller that also lays
+        out artifact directories under it (the ingestion task) computes it once.
+        """
+        recipe, secret_values = SubProcessTaskUtil._resolve_recipe(
+            args.recipe, execution_ctx=execution_ctx, executor_ctx=executor_ctx
+        )
+        check_credential_redirects(recipe, args, secret_values)
+        plugin = SubProcessTaskUtil._get_plugin_from_recipe(recipe)
+        # Whether THIS call brings the directory into being, which decides
+        # whether it is ours to remove below.
+        ours = not Path(exec_out_dir).exists()
+        Path(exec_out_dir).mkdir(0o755, parents=True, exist_ok=True)
+
+        try:
+            venv_ref = await SubProcessTaskUtil.setup_task_venv(
+                args, plugin, exec_out_dir, version=venv_version, logs=venv_logs
+            )
+        except Exception:
+            # setup_venv writes an EXPANDED requirements file in here -- env-var
+            # templates resolved, so a private index URL carries its token in
+            # clear text on disk. The only caller invokes this outside the try
+            # whose finally calls finalize_task_output, so nothing else was
+            # scheduled to remove it and a failed run left the credential
+            # behind.
+            #
+            # Only what this call created. exec_out_dir may already exist
+            # because a caller laid artifact directories out under it first,
+            # and deleting someone else's directory while unwinding a failure
+            # is a worse bug than the one being fixed.
+            if ours:
+                SubProcessTaskUtil._remove_directory(exec_out_dir)
+            raise
+        return PreparedRun(
+            recipe=recipe,
+            plugin=plugin,
+            venv_ref=venv_ref,
+            subprocess_env=SubProcessTaskUtil.build_subprocess_env(
+                args, venv_ref, extra=env_extra
+            ),
+            stdin_envelope=SubProcessTaskUtil.build_stdin_envelope(
+                args, recipe, secret_values, extra=envelope_extra
+            ),
+        )
 
 
 class SubProcessRecipeTaskArgs(PermissiveConfigModel):
