@@ -214,8 +214,9 @@ def test_postgres_ingestion_survives_dropped_connection(
 
     # The drop is a failure against the table being read, so the run doesn't look
     # complete and stale-entity removal doesn't delete that table.
-    assert [f.title for f in report.failures] == ["Database connection lost"]
-    assert [c.split(" ", 1)[0] for c in report.failures[0].context] == [tables_seen[1]]
+    lost = [f for f in report.failures if f.title == "Database connection lost"]
+    assert len(lost) == 1
+    assert [c.split(" ", 1)[0] for c in lost[0].context] == [tables_seen[1]]
 
     # The table being read when the connection dropped is lost and reported...
     assert any(

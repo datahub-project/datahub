@@ -1401,6 +1401,28 @@ def test_unreachable_database_is_reported_once_and_skipped(
     assert PARENT_URN not in aspects
 
 
+def test_end_of_database_check_does_not_claim_a_skip(
+    sqlite_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # After the last object, the end-of-database check finds a drop it can't recover
+    # from. Nothing is left to read, so the failure must not say anything was skipped.
+    def unreachable(self: Engine) -> Any:
+        raise OperationalError("connect", {}, Exception("database unreachable"))
+
+    source = _sqlite_source(sqlite_db)
+    for inspector in source.get_inspectors():
+        assert isinstance(inspector.bind, Connection)
+        inspector.bind.invalidate()
+        monkeypatch.setattr(Engine, "raw_connection", unreachable)
+        assert not source.recover_lost_connection(
+            inspector, context="testdb", rest_of_database_skipped=False
+        )
+
+    lost = [f for f in source.report.failures if f.title == "Database connection lost"]
+    assert len(lost) == 1
+    assert "skipped" not in lost[0].message
+
+
 def test_recover_lost_connection_leaves_healthy_connection_alone(
     sqlite_db: str,
 ) -> None:

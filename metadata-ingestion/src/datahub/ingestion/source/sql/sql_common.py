@@ -649,7 +649,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             # A drop while reading this database's last object, whose error was
             # handled inside its processing, would otherwise only ever be a
             # warning, and stale-entity removal would delete that object.
-            self.recover_lost_connection(inspector, context=db_name)
+            self.recover_lost_connection(
+                inspector, context=db_name, rest_of_database_skipped=False
+            )
 
         # Generate workunit for aggregated SQL parsing results
         yield from self._generate_aggregator_workunits()
@@ -662,6 +664,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
     ) -> MetadataWorkUnitIterable:
         sql_config = self.config
         for inspector in self.get_inspectors():
+            # As in get_workunits_internal: a drop on this database's first read must
+            # not be reported against the last object of the previous database.
+            self._sql_object_in_progress = None
             profiler = None
             profile_requests: List["ProfilerRequest"] = []
             profiler = self.get_profiler_instance(inspector)
@@ -786,7 +791,12 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
 
         return None
 
-    def recover_lost_connection(self, inspector: Inspector, context: str) -> bool:
+    def recover_lost_connection(
+        self,
+        inspector: Inspector,
+        context: str,
+        rest_of_database_skipped: bool = True,
+    ) -> bool:
         """Re-open the inspector's connection if the database dropped it.
 
         Under SQLAlchemy 2.0 every statement runs inside a transaction the
@@ -806,7 +816,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
 
         Returns False when the connection could not be re-opened; later calls for
         the same connection then return False at once, so callers skip the rest of
-        the database instead of waiting out a connect timeout per object.
+        the database instead of waiting out a connect timeout per object. Pass
+        ``rest_of_database_skipped=False`` when nothing is left to read, so the
+        failure doesn't claim anything was skipped.
         """
         connection = getattr(inspector, "bind", None)
         if not isinstance(connection, Connection):
@@ -823,11 +835,18 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             _ = connection.connection
         except Exception as e:
             self._unreachable_sql_connections.add(connection)
+            message = (
+                "The database connection dropped while this was being read and "
+                "could not be re-opened."
+            )
+            if rest_of_database_skipped:
+                message += (
+                    " The rest of this database was skipped, so it is missing or "
+                    "incomplete in this run."
+                )
             self.report.failure(
                 title="Database connection lost",
-                message="The database connection dropped while this was being read "
-                "and could not be re-opened, so the rest of this database was "
-                "skipped (see objects_skipped_after_connection_loss).",
+                message=message,
                 context=lost_object,
                 exc=e,
             )
@@ -1556,7 +1575,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
             ProfilerRequest,
         )
 
-        if not self.recover_lost_connection(inspector, context=schema):
+        if not self.recover_lost_connection(
+            inspector, context=f"{self.get_db_name(inspector)}.{schema}"
+        ):
             return
         tables_seen: Set[str] = set()
         profile_candidates = None  # Default value if profile candidates not available.
