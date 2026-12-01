@@ -506,11 +506,22 @@ class TestSinkTopicFilter:
             "Sink topics.regex evaluated with Python regex"
         ]
 
-    def test_regex_python_cannot_compile_keeps_runtime_topics(self) -> None:
+    @pytest.mark.parametrize(
+        "java_only_regex",
+        [
+            "orders\\p{Alpha}",
+            # Compiles in Python too, but as a different pattern that matches
+            # neither topic, which would drop live topics.
+            "[a-z&&[^x]]+",
+        ],
+    )
+    def test_java_only_regex_without_java_keeps_runtime_topics(
+        self, java_only_regex: str
+    ) -> None:
         report = KafkaConnectSourceReport()
         with patch.dict(sys.modules, {"java.util.regex": None}):
             topics = SinkTopicFilter(report).filter_stale_topics(
-                ["orders", "users"], {"topics.regex": "orders\\p{Alpha}"}
+                ["orders", "users"], {"topics.regex": java_only_regex}
             )
 
         assert topics == ["orders", "users"]
@@ -540,6 +551,9 @@ class TestSinkTopicFilter:
             ["orders", "orders_v2"]
         ]
         assert source.report.failures == []
+        assert "Sink topics.regex evaluated with Python regex" in {
+            w.title for w in source.report.warnings
+        }
 
     def test_missing_subscription_keeps_runtime_topics(self) -> None:
         runtime = ["orders", "users"]

@@ -1270,6 +1270,11 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
         )
 
 
+# Java regex constructs Python re rejects or reads differently: class intersection
+# (&&), Unicode classes (\p{..}), \Q..\E quoting and possessive quantifiers.
+JAVA_ONLY_REGEX_SYNTAX = re.compile(r"&&|\\[pPQ]|[*+?}]\+")
+
+
 class SinkTopicFilter:
     """Helper class to filter Kafka Connect topics based on configuration."""
 
@@ -1352,15 +1357,20 @@ class SinkTopicFilter:
         self, processed_topics: List[str], regex_pattern: str, exc: ImportError
     ) -> List[str]:
         # No JVM: Python re agrees with Java regex on the patterns topics.regex
-        # usually holds, and a best-effort filter beats failing the whole run.
+        # usually holds, and a best-effort filter beats failing the whole run. Some
+        # Java-only syntax compiles in Python with a different meaning and would drop
+        # live topics, so keep the runtime topics for those instead.
         try:
+            if JAVA_ONLY_REGEX_SYNTAX.search(regex_pattern):
+                raise re.error("uses Java-only regex syntax")
             python_regex = re.compile(regex_pattern)
         except re.error as e:
             if self.report is not None:
                 self.report.warning(
                     title="Sink topics.regex not evaluated",
-                    message="No JVM is available and Python regex cannot compile this "
-                    "topics.regex, so stale runtime topics were kept for the sink.",
+                    message="No JVM is available and this topics.regex cannot be "
+                    "evaluated with Python regex, so stale runtime topics were kept "
+                    "for the sink.",
                     context=f"topics.regex={regex_pattern}",
                     exc=e,
                 )

@@ -194,7 +194,9 @@ class TestRegexRouterPlugin:
 def test_java_pattern_class_tolerates_jvm_start_race() -> None:
     # Another thread can start the JVM between isJVMStarted() and startJVM(),
     # which then raises OSError("JVM is already started"). The JVM is running,
-    # so RegexRouter must still get Java's Pattern rather than be skipped.
+    # so RegexRouter must still get Java's Pattern rather than be skipped. The JVM
+    # really is running here (session fixture in conftest.py), which is what the
+    # second isJVMStarted() answer stands for.
     _java_pattern_class.cache_clear()
     try:
         with (

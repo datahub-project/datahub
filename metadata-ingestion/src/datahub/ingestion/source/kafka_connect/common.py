@@ -657,7 +657,8 @@ class KafkaConnectSourceReport(StaleEntityRemovalSourceReport):
             title="Java regex unavailable",
             message="No JVM is available, so a Java regex from a connector config could "
             "not be evaluated and was treated as matching nothing. Lineage that depends on "
-            "it may be missing; install a JDK on the ingestion host to fix this.",
+            "it may be missing, or include tables an exclude list should drop; install a "
+            "JDK on the ingestion host to fix this.",
             context=f"pattern={pattern}",
         )
 
