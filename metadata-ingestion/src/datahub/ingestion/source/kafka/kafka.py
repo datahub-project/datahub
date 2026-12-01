@@ -1469,13 +1469,14 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
 
         config = self.source_config.confluent_catalog
         # Only a partial read that actually applies replacement metadata can drop a
-        # topic's catalog metadata; stay quiet when none of it is enabled. Owners are
-        # left out: a topic with no catalog owner emits no ownership aspect, so nothing
-        # already ingested is cleared.
+        # topic's catalog metadata; stay quiet when none of it is enabled. Owners count
+        # too: a topic that dropped out still emits any meta_mapping ownership aspect,
+        # now without the catalog owner merged into it.
         if (
             (
                 config.include_tags
                 or config.include_business_metadata
+                or config.include_owners
                 or config.include_descriptions
                 or config.include_timestamps
             )
@@ -1486,8 +1487,8 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             self.report.warning(
                 message="The Confluent Stream Catalog was only partially read, so a topic that "
                 "dropped out of the partial result may have its catalog tags, business metadata, "
-                "description and timestamps removed. Re-run once the catalog is fully readable "
-                "to restore them.",
+                "owners, description and timestamps removed. Re-run once the catalog is fully "
+                "readable to restore them.",
                 context="confluent_catalog",
             )
 
@@ -1514,8 +1515,9 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
                 self.report.catalog_topics_with_business_metadata += 1
 
         if config.include_owners:
-            if catalog_topic.owner_email:
-                owner_id = catalog_topic.owner_email
+            owner_email = (catalog_topic.owner_email or "").strip()
+            if owner_email:
+                owner_id = owner_email
                 if self.source_config.strip_user_ids_from_email:
                     owner_id = owner_id.split("@", 1)[0]
                 result.owners.append(make_user_urn(owner_id))

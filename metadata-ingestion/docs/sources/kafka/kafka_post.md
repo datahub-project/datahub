@@ -106,8 +106,8 @@ All are on by default except `include_owners`: the ownership aspect DataHub emit
 owners added in the DataHub UI, so turn it on only if Confluent is your source of truth for
 topic ownership.
 
-Only fields the Stream Catalog defines on a topic are read - `owner`, `ownerEmail`,
-`description`, `createTime`, `updateTime` and `tags`. Business metadata attributes are
+Beyond tags and business metadata, only fields the Stream Catalog defines on a topic are read:
+`owner`, `ownerEmail`, `description`, `createTime` and `updateTime`. Business metadata attributes are
 organisation-specific, so they continue to arrive as custom properties under whatever names your
 Stream Governance setup uses; nothing here depends on a particular attribute being present.
 
@@ -117,7 +117,9 @@ Two details worth knowing:
   cannot identify a DataHub user. A topic owned by name but with no email recorded is left
   unowned rather than guessed at, and counted in the report as `catalog_owners_without_email`.
   `strip_user_ids_from_email` applies here as it does to `meta_mapping` owners, and both sets of
-  owners are kept when a topic has both.
+  owners are kept when a topic has both. Removing a topic's owner in Confluent clears it in
+  DataHub only when the topic also has `meta_mapping` owners; otherwise no ownership aspect is
+  emitted and the last catalog owner stays until it is changed or removed in DataHub.
 - A description parsed from the Avro schema's `doc` field takes precedence over the catalog's,
   so `include_descriptions` only fills topics that would otherwise have none.
 

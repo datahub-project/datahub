@@ -539,6 +539,35 @@ class TestCatalogMetadataOnTopics:
         ]
         assert len(partial_warnings) == 1
 
+    @pytest.mark.parametrize(
+        "enabled",
+        ["include_owners", "include_descriptions", "include_timestamps"],
+    )
+    def test_partial_catalog_warns_for_each_replacing_toggle(
+        self, mock_kafka: Mock, mock_admin_client: Mock, enabled: str
+    ) -> None:
+        toggles: Dict[str, object] = {
+            "include_tags": False,
+            "include_business_metadata": False,
+            "include_owners": False,
+            "include_descriptions": False,
+            "include_timestamps": False,
+        }
+        toggles[enabled] = True
+        source = build_catalog_source(
+            mock_kafka,
+            [CatalogKafkaTopic(name=TOPIC)],
+            catalog_complete=False,
+            catalog=toggles,
+        )
+
+        list(source.get_workunits())
+
+        assert any(
+            "only partially read" in warning.message
+            for warning in source.report.warnings
+        )
+
     def test_non_confluent_cloud_endpoint_skips_the_catalog(
         self, mock_kafka: Mock, mock_admin_client: Mock
     ) -> None:
@@ -835,6 +864,20 @@ class TestCatalogOwnersAndDescriptions:
             for aspect in ownership
         )
         assert source.report.catalog_topics_with_owners == 1
+
+    def test_blank_owner_email_is_not_an_owner(
+        self, mock_kafka: Mock, mock_admin_client: Mock
+    ) -> None:
+        source = build_catalog_source(
+            mock_kafka,
+            [CatalogKafkaTopic(name=TOPIC, owner="Ada Lovelace", ownerEmail="  ")],
+            catalog={"include_owners": True},
+        )
+
+        workunits = list(source.get_workunits())
+
+        assert not aspects_of(workunits, "ownership")
+        assert source.report.catalog_owners_without_email == 1
 
     def test_owner_without_an_email_is_counted_not_guessed(
         self, mock_kafka: Mock, mock_admin_client: Mock
