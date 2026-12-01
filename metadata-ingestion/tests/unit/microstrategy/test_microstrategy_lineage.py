@@ -2637,3 +2637,142 @@ def test_two_part_platform_table_prefix_is_its_database(
         _physical_table_name({"tableName": "orders", "tablePrefix": "sales"}, context)
         == "sales.orders"
     )
+
+
+def _model_table_with_fact(table_name: str, database: str) -> Dict[str, Any]:
+    return {
+        "physicalTable": {"tableName": table_name},
+        "primaryDataSource": {"objectId": database},
+        "facts": [
+            {
+                "information": {"objectId": "fact-1"},
+                "expression": {"text": "AMOUNT"},
+            }
+        ],
+        "attributes": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "second_table, unique",
+    [
+        # The second table's warehouse is unmapped, so a report may read it.
+        pytest.param(_model_table_with_fact("orders_copy", "UNMAPPED"), False),
+        # Role-playing logical tables over one physical table are one table.
+        pytest.param(_model_table_with_fact("orders", "MAPPED"), True),
+    ],
+)
+def test_field_on_a_table_without_a_warehouse_is_not_unique(
+    second_table: Dict[str, Any], unique: bool
+) -> None:
+    extractor = _extractor()
+    mapped = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="sales_db", schema="public"
+    )
+
+    index = extractor.model_lineage_index_from_tables(
+        [_model_table_with_fact("orders", "MAPPED"), second_table],
+        lambda table: (
+            mapped
+            if table["primaryDataSource"]["objectId"] == "MAPPED"  # type: ignore[index]
+            else None
+        ),
+    )
+
+    assert bool(index.fact_field_urns(["fact-1"], unambiguous_only=True)) == unique
+    assert index.fact_field_urns(["fact-1"])
+
+
+def test_attribute_form_uniqueness_counts_only_tables_with_that_form() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="sales_db", schema="public"
+    )
+
+    def table(name: str, forms: List[str]) -> Dict[str, Any]:
+        return {
+            "physicalTable": {"tableName": name},
+            "facts": [],
+            "attributes": [
+                {
+                    "information": {"objectId": "attr-customer"},
+                    "forms": [
+                        {"name": form, "expression": {"text": f"CUSTOMER_{form}"}}
+                        for form in forms
+                    ],
+                }
+            ],
+        }
+
+    index = extractor.model_lineage_index_from_tables(
+        [table("orders", ["ID"]), table("customers", ["ID", "DESC"])],
+        lambda _: context,
+    )
+
+    # The ID form is on two tables, so it is ambiguous; DESC is only on one.
+    assert (
+        index.attribute_field_urns("attr-customer", "ID", unambiguous_only=True) == []
+    )
+    assert index.attribute_field_urns("attr-customer", "DESC", unambiguous_only=True)
+
+
+@pytest.mark.parametrize("platform", ["mysql", "mariadb"])
+@pytest.mark.parametrize("schema", [None, "public"])
+def test_two_part_database_platforms_parse_sql_like_their_model_tables(
+    platform: str, schema: Optional[str]
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="sales_db", schema=schema
+    )
+
+    def names(sql: str) -> List[str]:
+        return [
+            urn.split(",")[1]
+            for urn in extractor.warehouse_lineage_from_sql(
+                sql, context, []
+            ).upstream_urns
+        ]
+
+    assert physical_table_name({"tableName": "orders"}, context) == "sales_db.orders"
+    assert names("select * from orders") == ["sales_db.orders"]
+    assert names("select * from other_db.orders") == ["other_db.orders"]
+
+
+def test_teradata_named_database_wins_over_a_default_schema() -> None:
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Teradata Sales", "database": {"type": "teradata"}}
+    )
+    mapping = {"Teradata Conn": ConnectionPlatformConfig(default_schema="DEFAULTS")}
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {
+            "id": "conn-1",
+            "name": "Teradata Conn",
+            "driverType": "odbc",
+            "databaseName": "SALES_DB",
+        }
+    )
+
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
+
+    assert physical_table_name({"tableName": "ORDERS"}, result) == "SALES_DB.ORDERS"
+
+
+def test_teradata_datasource_database_wins_over_a_default_schema_without_connection() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {
+            "id": "source-1",
+            "name": "Teradata Sales",
+            "database": {"type": "teradata", "name": "SALES_DB"},
+        }
+    )
+    mapping = {"Teradata Sales": ConnectionPlatformConfig(default_schema="DEFAULTS")}
+
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+
+    assert context is not None
+    assert physical_table_name({"tableName": "ORDERS"}, context) == "SALES_DB.ORDERS"
