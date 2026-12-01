@@ -2434,6 +2434,13 @@ def test_logical_view_parses_are_counted_apart_from_sql_views() -> None:
     assert extractor.report.sql_views_parsed == 0
 
 
+@pytest.mark.parametrize("table_name", ["sales..orders", "db..orders"])
+def test_table_name_with_an_empty_part_gets_no_lineage(table_name: str) -> None:
+    context = WarehouseLineageContext(platform="snowflake", env="PROD")
+
+    assert _physical_table_name({"tableName": table_name}, context) is None
+
+
 @pytest.mark.parametrize("platform", ["athena", "teradata"])
 def test_schema_qualified_platforms_never_take_the_default_database(
     platform: str,
