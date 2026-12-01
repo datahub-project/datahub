@@ -185,7 +185,7 @@ You can enable notifications in the following scenarios:
 - You are assigned to a new change proposal
 - A proposal you are assigned to is approved or denied
 
-Via **Slack** and **Email**.
+Via **Slack**, **Microsoft Teams** and **Email**.
 
 To enable notifications, navigate to **Settings > My Notifications**.
 
