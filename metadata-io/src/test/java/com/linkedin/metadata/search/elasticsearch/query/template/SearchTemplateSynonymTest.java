@@ -90,6 +90,21 @@ public class SearchTemplateSynonymTest {
   }
 
   /**
+   * The analyzers parse a rule through ASCII folding and lower case, and the scan folds the query,
+   * so an accented rule term is found by its folded words, and its members come back folded.
+   */
+  @Test
+  public void matchExpansionsFoldAccentedRuleTerms() {
+    SearchTemplateSynonyms.SynonymGraph graph =
+        SearchTemplateSynonyms.SynonymGraph.of(
+            List.of("Café Crème, coffee shop, espresso", "Naïve => simple"));
+    assertEquals(graph.expand("cafe creme"), List.of("coffee shop", "espresso"));
+    assertEquals(graph.expand("Café Crème"), List.of("coffee shop", "espresso"));
+    assertEquals(graph.expand("espresso"), List.of("cafe creme", "coffee shop"));
+    assertEquals(graph.expand("naive"), List.of("simple"));
+  }
+
+  /**
    * Template lists compare words, as the analyzers split them, so a phrase is found whatever
    * separates its words, in the whole query and in each of its tokens.
    */

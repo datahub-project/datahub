@@ -1,6 +1,7 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -48,17 +49,20 @@ public final class SearchTemplateSynonyms {
    * The synonym map the analyzers build from the files. {@code members} holds, for every input, the
    * other members of each equivalence line that lists it and the outputs of each explicit rule it
    * starts. It is keyed by the input's words, so {@code multi-factor authentication} is found as
-   * {@code multi factor authentication}. {@code longest} is the most words in one input.
+   * {@code multi factor authentication}. {@code longest} is the most words in one input. Its terms
+   * are folded as the scan folds the query, since the analyzers parse each rule through ASCII
+   * folding and lower case.
    */
   @VisibleForTesting
   record SynonymGraph(@Nonnull Map<String, List<String>> members, int longest) {
 
     @Nonnull
     static SynonymGraph of(@Nonnull List<String> lines) {
+      List<String> folded = lines.stream().map(MatchedFields::fold).toList();
       Map<String, Set<String>> members = new HashMap<>();
-      parse(lines).forEach((term, others) -> add(members, term, others));
-      for (String line : lines) {
-        String trimmed = line.trim().toLowerCase(Locale.ROOT);
+      parse(folded).forEach((term, others) -> add(members, term, others));
+      for (String line : folded) {
+        String trimmed = line.trim();
         int arrow = trimmed.indexOf("=>");
         if (arrow < 0 || trimmed.startsWith("#")) {
           continue;
@@ -94,7 +98,7 @@ public final class SearchTemplateSynonyms {
      */
     @Nonnull
     List<String> expand(@Nonnull String query) {
-      List<String> words = words(query.toLowerCase(Locale.ROOT));
+      List<String> words = words(MatchedFields.fold(query));
       Set<String> found = new LinkedHashSet<>();
       int start = 0;
       while (start < words.size()) {

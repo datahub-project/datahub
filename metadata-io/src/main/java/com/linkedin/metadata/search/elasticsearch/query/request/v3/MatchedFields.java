@@ -527,7 +527,7 @@ public final class MatchedFields {
    * one code point at a time.
    */
   @Nonnull
-  private static String fold(@Nonnull final String word) {
+  public static String fold(@Nonnull final String word) {
     return asciiFold(word)
         .codePoints()
         .map(Character::toLowerCase)
