@@ -100,12 +100,16 @@ class CheckpointDraft(BaseModel):
         self.references_unknown = True
         self.mark_incomplete()
 
+    def _recorded_references(self) -> Optional[List[str]]:
+        # A partial list saved as the last read would look complete next run.
+        return None if self.references_unknown else self.referenced_object_ids
+
     def to_object_checkpoint(self) -> ObjectCheckpoint:
         return ObjectCheckpoint(
             fingerprint=self.fingerprint,
             urns=self.urns,
             usage_targets=self.usage_targets,
-            referenced_object_ids=self.referenced_object_ids,
+            referenced_object_ids=self._recorded_references(),
             dependency_ids=self.dependency_ids,
             linked_report_ids=self.linked_report_ids,
         )
@@ -116,7 +120,7 @@ class CheckpointDraft(BaseModel):
             stamped_urn=self.stamped_urn,
             urns=self.urns,
             usage_targets=self.usage_targets,
-            referenced_object_ids=self.referenced_object_ids,
+            referenced_object_ids=self._recorded_references(),
             dashboard_ids=self.dashboard_ids,
             from_report_pass=self.from_report_pass,
             reader_report_ids=self.reader_report_ids,

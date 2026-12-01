@@ -906,7 +906,9 @@ class MicroStrategyMapper:
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_chart_scanned()
         chart_urn = self.chart_urn(project_id, dashboard.id, visualization.key)
-        self.record_metric_consumer(chart_urn, visualization.object_ids)
+        # Partial ids would clear links the last run wrote with a full write.
+        if not visualization.details_unread:
+            self.record_metric_consumer(chart_urn, visualization.object_ids)
         inputs = (
             self.lineage.visualization_inputs(project_id, dashboard, visualization)
             if self.config.extract_lineage
