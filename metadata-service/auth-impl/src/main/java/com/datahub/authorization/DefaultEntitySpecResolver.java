@@ -6,13 +6,13 @@ import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.entity.EntityResponse;
-import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.util.Pair;
 import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,12 +57,19 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
   @Nonnull
   public ResolvedEntitySpec resolve(
       @Nonnull EntitySpec entitySpec, @Nonnull OperationContext opContext) {
-    final Urn head = versionHeadOf(opContext, entityClient, entitySpec.getEntity());
-    if (head == null) {
+    final VersionLookup lookup = lookupVersion(opContext, entitySpec.getEntity());
+    if (lookup == VersionLookup.NOT_VERSIONED) {
       return new ResolvedEntitySpec(entitySpec, getFieldResolvers(opContext, entitySpec));
+    }
+    if (lookup == VersionLookup.UNRESOLVABLE) {
+      // Fail closed: no field resolvers, so only policies that apply to every resource can match.
+      return new VersionedResolvedEntitySpec(entitySpec, Map.of(), null);
     }
     // Version snapshots, their column copies and version sets are authorized as their HEAD: every
     // field resolver reads HEAD, while URN-based policies match on both the original and HEAD URN.
+    // HEAD is taken as recorded and never chased further, so a snapshot cannot grant more than the
+    // entity it points at.
+    final Urn head = lookup.head;
     final EntitySpec headSpec = new EntitySpec(head.getEntityType(), head.toString());
     final Map<EntityFieldType, FieldResolver> resolvers =
         new HashMap<>(getFieldResolvers(opContext, headSpec));
@@ -70,30 +77,57 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
         FieldResolver.getResolverFromValues(Set.of(entitySpec.getEntity(), head.toString()));
     resolvers.put(EntityFieldType.URN, bothUrns);
     resolvers.put(EntityFieldType.RESOURCE_URN, bothUrns);
-    return new ResolvedEntitySpec(entitySpec, resolvers);
+    return new VersionedResolvedEntitySpec(entitySpec, resolvers, head);
   }
 
-  /** HEAD urn when the spec is a snapshot, a snapshot column copy or a version set; else null. */
-  @Nullable
-  static Urn versionHeadOf(
-      @Nonnull OperationContext opContext,
-      @Nonnull EntityClient entityClient,
-      @Nonnull String raw) {
+  /** Outcome of looking up whether a spec is a snapshot, a column copy or a version set. */
+  private static final class VersionLookup {
+    static final VersionLookup NOT_VERSIONED = new VersionLookup(null);
+    static final VersionLookup UNRESOLVABLE = new VersionLookup(null);
+
+    @Nullable final Urn head;
+
+    VersionLookup(@Nullable Urn head) {
+      this.head = head;
+    }
+  }
+
+  /**
+   * Looks up the HEAD of a snapshot, snapshot column copy or version set. Snapshots are only
+   * written server-side (the write validator keeps {@code versionSnapshot} and {@code
+   * versionSnapshotHead} server-only on every API path), so a marked row's head pointer is trusted.
+   * A marked row with a missing or unparseable head, or a failed lookup, is {@code UNRESOLVABLE}
+   * and denied rather than authorized as itself.
+   *
+   * <p>A version set is authorized as its current head. Changing the head requires edit access on
+   * the set itself.
+   */
+  private VersionLookup lookupVersion(@Nonnull OperationContext opContext, @Nonnull String raw) {
+    if (raw.isEmpty()) {
+      return VersionLookup.NOT_VERSIONED;
+    }
+    final boolean isVersionSet =
+        raw.startsWith("urn:li:" + Constants.VERSION_SET_ENTITY_NAME + ":");
+    if (!isVersionSet && !raw.contains("~")) {
+      return VersionLookup.NOT_VERSIONED;
+    }
+    final Urn urn;
     try {
-      if (raw.isEmpty()) {
-        return null;
-      }
-      if (raw.startsWith("urn:li:" + Constants.VERSION_SET_ENTITY_NAME + ":")) {
-        final Urn setUrn = UrnUtils.getUrn(raw);
+      urn = UrnUtils.getUrn(raw);
+    } catch (RuntimeException e) {
+      return VersionLookup.NOT_VERSIONED;
+    }
+    try {
+      if (isVersionSet) {
         final EntityResponse response =
             entityClient.getV2(
-                opContext,
-                setUrn.getEntityType(),
-                setUrn,
+                opContext.withReadPreference(ReadPreference.PRIMARY),
+                urn.getEntityType(),
+                urn,
                 Set.of(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME));
         if (response == null
             || !response.getAspects().containsKey(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)) {
-          return null;
+          return VersionLookup.NOT_VERSIONED;
         }
         final VersionSetProperties props =
             new VersionSetProperties(
@@ -102,15 +136,17 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
                     .get(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)
                     .getValue()
                     .data());
-        return props.hasHead() ? props.getHead() : null;
+        return props.hasHead() ? new VersionLookup(props.getHead()) : VersionLookup.NOT_VERSIONED;
       }
-      if (!raw.contains("~")) {
-        return null;
+      if (!VersionSnapshotMarkers.isSnapshot(opContext, urn)) {
+        return VersionLookup.NOT_VERSIONED;
       }
-      return VersionSnapshotMarkers.headOf(opContext, UrnUtils.getUrn(raw)).orElse(null);
+      return VersionSnapshotMarkers.headOf(opContext, urn)
+          .map(VersionLookup::new)
+          .orElse(VersionLookup.UNRESOLVABLE);
     } catch (Exception e) {
-      log.error("Failed to resolve HEAD for {}, authorizing it directly", raw, e);
-      return null;
+      log.warn("Failed to resolve HEAD for {}, denying: {}", raw, e.toString());
+      return VersionLookup.UNRESOLVABLE;
     }
   }
 

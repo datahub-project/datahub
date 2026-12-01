@@ -77,8 +77,10 @@ public class ESAccessControlUtil {
   }
 
   /**
-   * A snapshot is authorized as its HEAD, which an index-level access filter cannot express, so it
-   * is checked per hit here. Non-snapshot hits are untouched.
+   * A snapshot is authorized as its HEAD, so each snapshot hit is checked individually here.
+   * Non-snapshot hits are untouched. Dropping hits after the search has run means a page can come
+   * back shorter than requested and totals or facet counts can include snapshots the caller cannot
+   * see. In restricted-search mode snapshots are masked like any other hit, not dropped.
    */
   private static Collection<SearchEntity> dropUnviewableSnapshots(
       @Nonnull OperationContext opContext, @Nonnull Collection<SearchEntity> searchEntities) {

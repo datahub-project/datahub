@@ -594,9 +594,10 @@ public class PolicyEngine {
 
   private Set<String> getOwnersForType(
       @Nonnull OperationContext opContext,
-      @Nonnull EntitySpec resourceSpec,
+      @Nonnull ResolvedEntitySpec resolvedResource,
       @Nonnull List<Urn> ownershipTypes,
       @Nonnull PolicyEvaluationContext context) {
+    final EntitySpec resourceSpec = resolvedResource.getSpec();
     if (resourceSpec.getEntity().isEmpty()) {
       return Set.of();
     }
@@ -604,9 +605,14 @@ public class PolicyEngine {
     // authorize() call (multiple ownership policies on the same resource reuse the cached fetch),
     // then filter by ownership type in memory.
     // Snapshots, column copies and version sets are owned by their HEAD, not by their frozen copy.
-    final Urn head =
-        DefaultEntitySpecResolver.versionHeadOf(opContext, _entityClient, resourceSpec.getEntity());
-    final String ownedUrn = head != null ? head.toString() : resourceSpec.getEntity();
+    // A spec whose HEAD could not be resolved has no owners.
+    String ownedUrn = resourceSpec.getEntity();
+    if (resolvedResource instanceof VersionedResolvedEntitySpec versioned) {
+      if (versioned.isUnresolvable()) {
+        return Set.of();
+      }
+      ownedUrn = versioned.getVersionHead().toString();
+    }
     final List<Owner> owners =
         context
             .getResourceOwnersByUrn()
@@ -646,8 +652,7 @@ public class PolicyEngine {
       ResolvedEntitySpec resourceSpec,
       List<Urn> ownershipTypes,
       PolicyEvaluationContext context) {
-    Set<String> owners =
-        this.getOwnersForType(opContext, resourceSpec.getSpec(), ownershipTypes, context);
+    Set<String> owners = this.getOwnersForType(opContext, resourceSpec, ownershipTypes, context);
     if (isUserOwner(resolvedActorSpec, owners)) {
       return true;
     }

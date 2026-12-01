@@ -225,7 +225,9 @@ public class DataHubAuthorizer
     final Map<EntityFieldType, FieldResolver> merged = new EnumMap<>(EntityFieldType.class);
     merged.putAll(resolved.getFieldResolvers());
     merged.putAll(overrides);
-    return new ResolvedEntitySpec(spec, merged);
+    return resolved instanceof VersionedResolvedEntitySpec versioned
+        ? new VersionedResolvedEntitySpec(spec, merged, versioned.getVersionHead())
+        : new ResolvedEntitySpec(spec, merged);
   }
 
   /**

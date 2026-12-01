@@ -7,6 +7,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertTrue;
 
 import com.datahub.authentication.group.GroupService;
 import com.linkedin.common.Owner;
@@ -61,7 +62,9 @@ public class DefaultEntitySpecResolverTest {
     final EntityRegistry registry = mock(EntityRegistry.class);
     final EntitySpec datasetSpec = mock(EntitySpec.class);
     when(datasetSpec.hasAspect("versionProperties")).thenReturn(true);
+    when(datasetSpec.getKeyAspectName()).thenReturn("datasetKey");
     when(registry.findEntitySpec("dataset")).thenReturn(Optional.of(datasetSpec));
+    when(registry.getEntitySpec("dataset")).thenReturn(datasetSpec);
     when(opContext.getEntityRegistry()).thenReturn(registry);
     when(opContext.withReadPreference(ReadPreference.PRIMARY)).thenReturn(opContext);
     when(opContext.getAspectRetriever()).thenReturn(aspectRetriever);
@@ -146,6 +149,7 @@ public class DefaultEntitySpecResolverTest {
 
     final ResolvedEntitySpec resolved = resolve(VERSION_SET);
 
+    verify(opContext).withReadPreference(ReadPreference.PRIMARY);
     assertEquals(resolved.getOwners(), Set.of(HEAD_OWNER));
     assertEquals(
         resolved.getFieldValues(EntityFieldType.URN),
@@ -153,13 +157,55 @@ public class DefaultEntitySpecResolverTest {
   }
 
   @Test
-  public void testMarkedSnapshotWithoutHeadFallsBackToOwnSpec() {
+  public void testMarkedSnapshotWithoutHeadIsDenied() {
     VersionSnapshotMarkers.remember(SNAPSHOT, null);
 
     final ResolvedEntitySpec resolved = resolve(SNAPSHOT);
 
-    assertEquals(resolved.getOwners(), Set.of(SNAPSHOT_OWNER));
-    assertEquals(resolved.getFieldValues(EntityFieldType.URN), Set.of(SNAPSHOT.toString()));
+    assertTrue(resolved.getOwners().isEmpty());
+    assertTrue(resolved.getFieldValues(EntityFieldType.URN).isEmpty());
+  }
+
+  @Test
+  public void testSnapshotLookupFailureIsDenied() {
+    when(aspectRetriever.getLatestSystemAspects(any(), any()))
+        .thenThrow(new RuntimeException("storage unavailable"));
+
+    final ResolvedEntitySpec resolved = resolve(SNAPSHOT);
+
+    assertTrue(resolved.getOwners().isEmpty());
+    assertTrue(resolved.getFieldValues(EntityFieldType.URN).isEmpty());
+  }
+
+  @Test
+  public void testVersionSetLookupFailureIsDenied() throws Exception {
+    when(entityClient.getV2(
+            any(),
+            eq("versionSet"),
+            eq(VERSION_SET),
+            eq(Set.of(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME))))
+        .thenThrow(new RuntimeException("storage unavailable"));
+
+    final ResolvedEntitySpec resolved = resolve(VERSION_SET);
+
+    assertTrue(resolved.getOwners().isEmpty());
+    assertTrue(resolved.getFieldValues(EntityFieldType.URN).isEmpty());
+  }
+
+  @Test
+  public void testHeadPointingAtAnotherSnapshotIsNotChased() throws Exception {
+    final Urn otherSnapshot =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~2,PROD)");
+    stubOwner(otherSnapshot, "urn:li:corpuser:other_snapshot_owner");
+    VersionSnapshotMarkers.remember(otherSnapshot, HEAD);
+    VersionSnapshotMarkers.remember(SNAPSHOT, otherSnapshot);
+
+    final ResolvedEntitySpec resolved = resolve(SNAPSHOT);
+
+    assertEquals(resolved.getOwners(), Set.of("urn:li:corpuser:other_snapshot_owner"));
+    assertEquals(
+        resolved.getFieldValues(EntityFieldType.URN),
+        Set.of(SNAPSHOT.toString(), otherSnapshot.toString()));
   }
 
   @Test

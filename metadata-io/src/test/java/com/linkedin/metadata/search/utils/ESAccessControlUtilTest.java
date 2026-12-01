@@ -129,6 +129,9 @@ public class ESAccessControlUtilTest {
   private static final Urn PREFIX_NO_MATCH_URN =
       UrnUtils.getUrn(
           "urn:li:dataset:(urn:li:dataPlatform:snowflake,long_tail_companions.adoption.meta_humans,PROD)");
+  private static final Urn RESTRICTED_PREFIX_MATCH_URN =
+      UrnUtils.getUrn(
+          "urn:li:restricted:(urn:li:dataPlatform:snowflake,long_tail_companions.adoption.humans,PROD)");
   private static final Urn RESTRICTED_PREFIX_NO_MATCH_URN =
       UrnUtils.getUrn(
           "urn:li:restricted:(urn:li:dataPlatform:snowflake,long_tail_companions.adoption.meta_humans,PROD)");
@@ -590,6 +593,30 @@ public class ESAccessControlUtilTest {
           List.of(PREFIX_MATCH_URN),
           "A snapshot is dropped when HEAD is not viewable; other hits are left to the index"
               + " filter");
+    } finally {
+      VersionSnapshotMarkers.clearCache();
+    }
+  }
+
+  @Test
+  public void testRestrictedSearchMasksUnviewableSnapshotInsteadOfDropping()
+      throws RemoteInvocationException, URISyntaxException {
+    final Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,snapshot_of_humans~1,PROD)");
+    VersionSnapshotMarkers.clearCache();
+    VersionSnapshotMarkers.remember(snapshotUrn, PREFIX_MATCH_URN);
+    try {
+      final SearchResult result = snapshotAndHeadResult(snapshotUrn);
+      ESAccessControlUtil.restrictSearchResult(
+          sessionWithUserAGroupAandC(List.of(TEST_POLICIES.get("domainA")))
+              .withSearchFlags(flags -> flags.setIncludeRestricted(true)),
+          result);
+      assertEquals(
+          urnsOf(result),
+          List.of(
+              UrnUtils.getUrn(
+                  snapshotUrn.toString().replace("urn:li:dataset", "urn:li:restricted")),
+              RESTRICTED_PREFIX_MATCH_URN));
     } finally {
       VersionSnapshotMarkers.clearCache();
     }
