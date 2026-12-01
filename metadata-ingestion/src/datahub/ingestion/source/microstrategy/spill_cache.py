@@ -29,8 +29,9 @@ class SpillConnection(Closeable):
 
     def release(self, store: FileBackedDict[Any]) -> None:
         with self.lock:
-            if store in self._stores:
-                self._stores.remove(store)
+            # By identity: FileBackedDict compares as a Mapping, which reads
+            # every entry and fails on a closed store.
+            self._stores = [other for other in self._stores if other is not store]
             store.close()
 
     def close(self) -> None:
