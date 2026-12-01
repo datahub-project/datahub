@@ -181,8 +181,7 @@ microFrontends:
 ```
 
 `path` and `navIcon` are only required for `nav.page` entries, and `flags.showInNav` is nav-only. A slot
-entry never gets a `/mfe` route or a navigation item. The remote bundle is loaded the first time the tab
-is opened.
+entry never gets a `/mfe` route or a navigation item.
 
 The left-navigation item is not the slot — `nav.page` means "a standalone page at `/mfe<path>`", and the
 sidebar entry is an optional way to reach it, controlled by `flags.showInNav`. Set it to `false` and the
@@ -197,9 +196,8 @@ existing deep link.
 
 ### Visibility — two layers, both host-side
 
-A slot's visibility is resolved by the host **before the MFE mounts**, so a slot hidden on the loaded entity
-never costs a module-federation fetch. An MFE cannot remove its own tab, which is why this lives in config, not
-in the remote.
+Whether a slot shows is decided by DataHub from the entry's config, not by the MFE. An MFE cannot hide its
+own tab.
 
 | Layer                     | Driven by               | Sees              | Default when omitted                  |
 | ------------------------- | ----------------------- | ----------------- | ------------------------------------- |
@@ -222,13 +220,9 @@ Features that are meaningless without a real, physical asset behind the dataset 
 with `visibleWhen: [physicalDataset]`. Features that only make sense on the model itself, such as listing
 the physical instances linked to it, use `visibleWhen: [logicalDataset]`.
 
-While the page's entity is still loading, `physicalDataset` matches (the tab may show for a moment and then
-hide) and `logicalDataset` does not (the tab appears once the platform is known), so neither predicate
-shows a tab on the wrong kind of dataset once the page has loaded. A tab's remote is only fetched when the
-tab is opened, so that moment costs nothing. The inline slots (Summary regions, sidebar sections and column
-drawer sections) mount their remote as soon as they render, so an inline entry that sets `visibleWhen` waits
-until the entity has loaded and is never fetched on an entity it excludes. An inline entry without
-`visibleWhen` renders straight away.
+While the page is loading, a `physicalDataset` tab can show briefly on a logical model before it hides, and
+a `logicalDataset` tab appears once the page has loaded. Summary regions, sidebar sections and column drawer
+sections that set `visibleWhen` appear once the page has loaded.
 
 ### Summary tab regions
 
@@ -263,9 +257,8 @@ Physical Children), `lineage`, `owners`, `domain`, `application`, `dataProducts`
 `siblings`, `viewDefinition`, `queryOperations`, `structuredProperties`, `status`. So `after: notes` puts a
 section directly above the built-in Logical Parent / Physical Children section.
 
-Placed sections appear only in the sidebar of the entity's own page. The search-result preview and the lineage
-drawer reuse the same sidebar component, but placed sections are left out of both, so a remote is not fetched
-for every result or node a user previews.
+Placed sections appear only in the sidebar of the entity's own page, not in search-result previews or the
+lineage drawer.
 
 ### Tab position
 
@@ -318,8 +311,8 @@ on the per-slot type (`EntityDetailTabContext`, `NavPageContext`).
 `placement.contractVersion` is how an entry tells the host which context shape it expects, and it is
 **required whenever `placement` is present**. It is checked at config load and fails closed: a
 `placement` with a missing or blank `contractVersion`, or one naming a version the host has no builder
-for, is rejected and the entry is dropped. It never appears in the sidebar, as a route or as a tab, and
-its remote is never fetched. The only signal is a `console.error`.
+for, is rejected and the entry is dropped. It never appears in the sidebar, as a route or as a tab. The
+only signal is a `console.error`.
 
 An entity tab also mounts only once the page has resolved the entity's URN and type; the host never hands
 an MFE a placeholder identity.
