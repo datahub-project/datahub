@@ -166,9 +166,10 @@ class _MetricComputation:
 
 @dataclass(frozen=True)
 class _MeasureLocation:
-    """Where a measure lives, and how it aggregates."""
+    """Where a measure lives, its column there, and how it aggregates."""
 
     dataset_urn: str
+    field_path: str
     expression: Optional[str]
 
 
@@ -867,6 +868,7 @@ class DbtSemanticModelMapper:
                 key = measure.name.casefold()
                 location = _MeasureLocation(
                     dataset_urn=dataset_urn,
+                    field_path=self._column_path(measure.name),
                     expression=self._measure_expression(measure, prepared.alias),
                 )
                 index.by_model.setdefault(prepared.node.dbt_name, {})[key] = location
@@ -1038,6 +1040,11 @@ class DbtSemanticModelMapper:
             description=measure.description or None,
             expression=expression,
             upstream_datasets=[dataset_urn],
+            # The measure's own column, which the dbt path already emitted on
+            # this dataset: `measure` comes from `_AnnotatedFields.measures`.
+            upstream_fields=[
+                SchemaFieldUrn(dataset_urn, self._column_path(measure.name))
+            ],
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(METRIC_TYPE_SIMPLE)]),
                 *self._common_aspects(),
@@ -1056,10 +1063,11 @@ class DbtSemanticModelMapper:
         )
 
         upstreams: List[str] = []
-        measure_names = [
+        upstream_fields: List[SchemaFieldUrn] = []
+        declared_measure_names = [
             measure_input.name for measure_input in metric_definition.measures
         ]
-        measure_names.extend(resolved.measure_names)
+        measure_names = [*declared_measure_names, *resolved.measure_names]
         # A ratio's sides usually name other metrics, so they become derivedFrom
         # edges rather than measure references - but `_ratio_side` still renders
         # each side as `agg(alias.measure)` whenever the name also resolves to a
@@ -1075,8 +1083,20 @@ class DbtSemanticModelMapper:
         )
         for measure_name in measure_names:
             located = self._locate_measure(metric_definition, index, measure_name)
-            if located and located.dataset_urn not in upstreams:
+            if located is None:
+                # Only a name dbt declares as a measure was expected to resolve:
+                # a ratio side that matches no measure names another metric,
+                # and is already a derivedFrom edge.
+                if measure_name in declared_measure_names:
+                    self.report.num_metric_upstream_fields_unresolved += 1
+                continue
+            if located.dataset_urn not in upstreams:
                 upstreams.append(located.dataset_urn)
+            # Built from the field set the dataset annotation uses, so the
+            # column is one the dataset's schema carries.
+            field_urn = SchemaFieldUrn(located.dataset_urn, located.field_path)
+            if field_urn not in upstream_fields:
+                upstream_fields.append(field_urn)
         for dbt_name in metric_definition.depends_on:
             if not dbt_name.startswith(_SEMANTIC_MODEL_DEPENDS_ON_PREFIX):
                 continue
@@ -1098,6 +1118,7 @@ class DbtSemanticModelMapper:
             description=metric_definition.description or None,
             expression=self._metric_definition_expression(metric_definition, index),
             upstream_datasets=upstreams,
+            upstream_fields=upstream_fields,
             derived_from=resolved.metric_urns,
             tags=[make_tag_urn(tag) for tag in metric_definition.tags] or None,
             extra_aspects=[

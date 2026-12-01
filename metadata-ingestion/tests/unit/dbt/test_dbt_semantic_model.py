@@ -856,6 +856,123 @@ def test_a_ratio_keeps_lineage_to_the_dataset_its_expression_reads():
     ]
 
 
+# --- metric column-level lineage --------------------------------------------
+
+
+def _field_upstreams(workunits: List[MetadataWorkUnit]) -> Dict[str, List[str]]:
+    return {
+        urn: _destinations(aspect.fieldUpstreams)
+        for urn, aspect in _aspects(workunits, MetricUpstreamsClass)
+    }
+
+
+def _field(node: DBTNode, field_path: str) -> str:
+    return f"urn:li:schemaField:({node.get_urn('dbt', 'PROD', None)},{field_path})"
+
+
+def test_a_create_metric_measure_reads_its_own_column():
+    node = _sm_node("orders", _ORDERS)
+    workunits = _emit(_mapper(), [node])
+
+    assert _field_upstreams(workunits) == {
+        "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_total)": [
+            _field(node, "order_total")
+        ]
+    }
+
+
+def test_metric_columns_follow_the_column_lowercase_rule():
+    # The schemaField has to be the one the dbt path emitted, which is
+    # lowercased under convert_column_urns_to_lowercase.
+    node = _sm_node("orders", {"measures": [{"name": "Order_Total", "agg": "sum"}]})
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "Order_Total"}},
+            }
+        }
+    )
+    workunits = _emit(_mapper(convert_column_urns_to_lowercase=True), [node], metrics)
+
+    revenue = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue)"
+    assert _field_upstreams(workunits)[revenue] == [_field(node, "order_total")]
+
+
+def test_a_ratio_over_measures_reads_a_column_on_each_side():
+    orders = _sm_node("orders", _ORDERS)
+    customers = _sm_node("customers", _CUSTOMERS)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.ltv_per_order": {
+                "name": "ltv_per_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "customer_ltv"},
+                    "denominator": {"name": "order_count"},
+                },
+            }
+        }
+    )
+    workunits = _emit(_mapper(), [orders, customers], metrics)
+
+    metric = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,ltv_per_order)"
+    assert _field_upstreams(workunits)[metric] == [
+        _field(customers, "customer_ltv"),
+        _field(orders, "order_count"),
+    ]
+    upstreams = {
+        urn: aspect for urn, aspect in _aspects(workunits, MetricUpstreamsClass)
+    }
+    assert _destinations(upstreams[metric].datasetUpstreams) == [
+        customers.get_urn("dbt", "PROD", None),
+        orders.get_urn("dbt", "PROD", None),
+    ]
+
+
+def test_a_metric_over_other_metrics_reads_no_column_directly():
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.base": {
+                "name": "base",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+            },
+            "metric.jaffle_shop.discounted": {
+                "name": "discounted",
+                "type": "derived",
+                "type_params": {"expr": "base * 0.9", "metrics": [{"name": "base"}]},
+            },
+        }
+    )
+    mapper = _mapper()
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    discounted = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,discounted)"
+    assert _field_upstreams(workunits)[discounted] == []
+    assert mapper.report.num_metric_upstream_fields_unresolved == 0
+
+
+def test_an_unresolvable_measure_is_counted_not_referenced():
+    # A schemaField urn for a column the dataset does not have would dangle.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "nowhere"}},
+            }
+        }
+    )
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    revenue = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue)"
+    assert _field_upstreams(workunits)[revenue] == []
+    assert mapper.report.num_metric_upstream_fields_unresolved == 1
+
+
 def test_unresolvable_metric_reference_is_dropped_with_a_warning():
     # derivedFrom is indexed as lineage, so a wrong edge is worse than none.
     mapper = _mapper()

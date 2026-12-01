@@ -7994,7 +7994,14 @@
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
                 }
             ],
-            "fieldUpstreams": []
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD),payment_amount)"
+                },
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD),payment_count)"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -8262,7 +8269,11 @@
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
                 }
             ],
-            "fieldUpstreams": []
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD),payment_amount)"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -8396,7 +8407,11 @@
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
                 }
             ],
-            "fieldUpstreams": []
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD),payment_amount)"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -8530,7 +8545,11 @@
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD)"
                 }
             ],
-            "fieldUpstreams": []
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,semantic_model.sample_dbt.payments,PROD),payment_count)"
+                }
+            ]
         }
     },
     "systemMetadata": {

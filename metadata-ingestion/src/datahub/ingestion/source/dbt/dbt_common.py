@@ -485,6 +485,9 @@ class DBTSourceReport(StaleEntityRemovalSourceReport):
     num_metrics_from_measures: int = 0
     num_metrics_from_manifest: int = 0
     num_metrics_without_upstreams: int = 0
+    # Measures a metric declares that resolve to no annotated measure column,
+    # so the metric carries no column-level lineage for them.
+    num_metric_upstream_fields_unresolved: int = 0
     # Built but not emitted, because the SDK could not represent the entity.
     # num_metrics_from_measures + num_metrics_from_manifest ==
     #   num_metrics_emitted + num_metrics_dropped.
