@@ -38,6 +38,7 @@ import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.identity.GroupMembership;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.search.MatchedFieldArray;
@@ -565,6 +566,48 @@ public class ESAccessControlUtilTest {
 
     OperationContext deniedContext = sessionWithUserBNoGroup(List.of(TEST_POLICIES.get("domainA")));
     assertTrue(ESAccessControlUtil.restrictUrn(deniedContext, SCHEMA_FIELD_RESULT_URN));
+  }
+
+  @Test
+  public void testSnapshotHitsAreKeptOnlyWhenHeadIsViewable()
+      throws RemoteInvocationException, URISyntaxException {
+    // The snapshot's own URN does not match the policy prefix; only HEAD's URN does.
+    final Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,snapshot_of_humans~1,PROD)");
+    VersionSnapshotMarkers.clearCache();
+    VersionSnapshotMarkers.remember(snapshotUrn, PREFIX_MATCH_URN);
+    try {
+      final SearchResult allowed = snapshotAndHeadResult(snapshotUrn);
+      ESAccessControlUtil.restrictSearchResult(
+          sessionWithUserAGroupAandC(List.of(TEST_POLICIES.get("urnPrefixAllUsers"))), allowed);
+      assertEquals(urnsOf(allowed), List.of(snapshotUrn, PREFIX_MATCH_URN));
+
+      final SearchResult denied = snapshotAndHeadResult(snapshotUrn);
+      ESAccessControlUtil.restrictSearchResult(
+          sessionWithUserAGroupAandC(List.of(TEST_POLICIES.get("domainA"))), denied);
+      assertEquals(
+          urnsOf(denied),
+          List.of(PREFIX_MATCH_URN),
+          "A snapshot is dropped when HEAD is not viewable; other hits are left to the index"
+              + " filter");
+    } finally {
+      VersionSnapshotMarkers.clearCache();
+    }
+  }
+
+  private static List<Urn> urnsOf(SearchResult result) {
+    return result.getEntities().stream().map(SearchEntity::getEntity).collect(Collectors.toList());
+  }
+
+  private static SearchResult snapshotAndHeadResult(Urn snapshotUrn) {
+    final SearchResult result = mockSearchResult();
+    result.setEntities(
+        new SearchEntityArray(
+            new SearchEntity().setEntity(snapshotUrn).setMatchedFields(new MatchedFieldArray()),
+            new SearchEntity()
+                .setEntity(PREFIX_MATCH_URN)
+                .setMatchedFields(new MatchedFieldArray())));
+    return result;
   }
 
   private static RestrictedService mockRestrictedService() {
