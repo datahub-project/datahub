@@ -812,6 +812,57 @@ def test_odbc_query_database_table_platform_maps_one_part_value_to_database(
 
 
 @pytest.mark.parametrize(
+    "driver, expected_urn",
+    [
+        pytest.param(
+            "MySQL ODBC 9.2 Unicode Driver",
+            "urn:li:dataset:(urn:li:dataPlatform:mysql,employees.transactions,PROD)",
+            id="mysql-uses-database-part",
+        ),
+        pytest.param(
+            "Teradata Database ODBC Driver 17.20",
+            "urn:li:dataset:(urn:li:dataPlatform:teradata,employees.transactions,PROD)",
+            id="teradata-uses-database-part",
+        ),
+        pytest.param(
+            "Cloudera ODBC Driver for Apache Hive",
+            "urn:li:dataset:(urn:li:dataPlatform:hive,hr.transactions,PROD)",
+            id="hive-uses-schema-part",
+        ),
+    ],
+)
+def test_odbc_query_database_table_platform_two_part_value_matches_navigation(
+    driver: str, expected_urn: str
+) -> None:
+    """A two-part dsn_to_database_schema value gives unqualified Odbc.Query SQL the
+    same part navigation uses, not a three-part name these platforms never emit."""
+    table = powerbi_data_classes.Table(
+        columns=[],
+        measures=[],
+        expression=(
+            f'let\n    Source = Odbc.Query("driver={{{driver}}};dsn=testdb01", '
+            f'"SELECT * FROM transactions")\nin\n    Source'
+        ),
+        name="transactions",
+        full_name="employees.transactions",
+    )
+    reporter = PowerBiDashboardSourceReport()
+    ctx, config, platform_instance_resolver = get_default_instances(
+        {"dsn_to_database_schema": {"testdb01": "employees.hr"}}
+    )
+
+    lineages = parser.get_upstream_tables(
+        table,
+        reporter,
+        ctx=ctx,
+        config=config,
+        platform_instance_resolver=platform_instance_resolver,
+    )
+
+    assert [t.urn for t in combine_upstreams_from_lineage(lineages)] == [expected_urn]
+
+
+@pytest.mark.parametrize(
     "sql, metastore, expected_name",
     [
         pytest.param(

@@ -776,8 +776,9 @@ class PowerBiDashboardSourceConfig(
         "database (one-part value included) wins over default_database, so a one-part "
         "schema name here would become the database. Oracle ODBC SQL queries fall back "
         "to default_schema when this mapping gives no schema. For MySQL, Teradata and "
-        "Hive ODBC SQL queries, a one-part value fills only unqualified table names, "
-        "as it does for navigation. The other per-platform rules apply to hierarchical "
+        "Hive ODBC SQL queries, the part navigation uses (the database for MySQL and "
+        "Teradata, the schema or a one-part value for Hive) fills only unqualified "
+        "table names. The other per-platform rules apply to hierarchical "
         "navigation only: for other ODBC SQL queries the value is passed to the SQL "
         "parser as the default database and schema unchanged.",
     )

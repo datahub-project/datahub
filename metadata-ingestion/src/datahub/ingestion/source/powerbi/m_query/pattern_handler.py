@@ -2420,10 +2420,15 @@ class OdbcLineage(AbstractLineage):
             ODBC_DATABASE_TABLE_PLATFORMS | {HIVE_PLATFORM}
         ):
             # These platforms name tables database.table, which sqlglot reads as
-            # schema.table, so a one-part mapping value is the default schema. As
-            # the default database it would also prefix database-qualified SQL.
-            if schema is None:
-                database, schema = None, database
+            # schema.table, so the level navigation uses becomes the default
+            # schema: the database part for MySQL/Teradata, the schema (or a
+            # one-part value) for Hive. As the default database it would also
+            # prefix database-qualified SQL or add a third level.
+            if platform_pair.datahub_data_platform_name == HIVE_PLATFORM:
+                schema = schema or database
+            else:
+                schema = database
+            database = None
 
         logger.debug(f"ODBC query processing: dsn={dsn} mapped to {dsn_levels}")
         result = self.parse_custom_sql(
