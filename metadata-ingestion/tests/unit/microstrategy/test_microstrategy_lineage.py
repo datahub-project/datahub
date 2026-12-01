@@ -37,6 +37,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     qualify_table_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
+    warehouse_context_from_mapping,
     warehouse_context_with_connection,
 )
 from datahub.ingestion.source.microstrategy.models import (
@@ -2797,3 +2798,26 @@ def test_teradata_connection_default_database_wins_over_a_datasource_default_sch
     result = warehouse_context_with_connection(context, connection, datasource, mapping)
 
     assert physical_table_name({"tableName": "ORDERS"}, result) == "SALES_DB.ORDERS"
+
+
+def test_cube_mapping_on_teradata_keeps_the_database_over_a_default_schema() -> None:
+    context = warehouse_context_from_mapping(
+        ConnectionPlatformConfig(
+            platform="teradata", default_database="sales_db", default_schema="stage"
+        ),
+        "PROD",
+    )
+
+    assert context is not None
+    assert (context.database, context.schema) == ("sales_db", None)
+
+
+def test_cube_mapping_with_a_blank_platform_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        MicroStrategyConfig.model_validate(
+            {
+                "base_url": "https://mstr.example.com/MicroStrategyLibrary",
+                "extract_warehouse_lineage": True,
+                "cube_platform_mapping": {"Orders Cube": {"platform": "  "}},
+            }
+        )
