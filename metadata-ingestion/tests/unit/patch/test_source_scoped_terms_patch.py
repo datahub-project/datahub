@@ -140,6 +140,11 @@ def test_rejects_invalid_urns(terms: List[str], source: str) -> None:
         _build(DATASET, terms, source)
 
 
+def test_rejects_an_actor_that_is_not_a_urn() -> None:
+    with pytest.raises(ValueError):
+        _build(DATASET, [TERM_A], SOURCE, actor="datahub")
+
+
 def test_accepts_urn_objects() -> None:
     mcp = _build(
         ContainerUrn("0123456789abcdef"),
