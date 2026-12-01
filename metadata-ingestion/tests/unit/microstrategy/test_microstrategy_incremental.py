@@ -1,7 +1,7 @@
 import random
 from contextlib import AbstractContextManager, ExitStack
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, Type
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -270,6 +270,7 @@ class _MicroStrategy:
         self.failing_visualizations: Set[str] = set()
         self.malformed_visualizations: Set[str] = set()
         self.failing_report_api: Set[str] = set()
+        self.report_api_status: Optional[int] = None
         self.failing_dependencies = False
         self.failing_model_tables = False
         self.report_source_id: Optional[str] = None
@@ -482,7 +483,9 @@ class _MicroStrategy:
         if report_id in self.failing_report_definitions:
             raise RuntimeError("unexpected report definition")
         if report_id in self.failing_report_api:
-            raise MicroStrategyAPIError("report definition unavailable")
+            raise MicroStrategyAPIError(
+                "report definition unavailable", status_code=self.report_api_status
+            )
         definition: Dict[str, object] = {
             "id": report_id,
             "name": "Orders Report",
@@ -1904,13 +1907,22 @@ def test_cube_no_report_reads_any_more_is_not_kept(
 
 
 @pytest.mark.parametrize(
-    "failure", ["failing_report_definitions", "failing_report_api"]
+    "failure, status",
+    [
+        ("failing_report_definitions", None),
+        ("failing_report_api", None),
+        # A refused read repeats every run, but the cube's reader is still unknown.
+        ("failing_report_api", 403),
+        ("failing_report_api", 500),
+    ],
 )
 def test_cube_whose_only_reader_failed_is_kept(
     mock_datahub_graph: MagicMock,  # noqa: F811
     failure: str,
+    status: Optional[int],
 ) -> None:
     server = _store_cube_server()
+    server.report_api_status = status
     datahub = _DataHub(mock_datahub_graph)
     datahub.write(
         _run(
@@ -2620,6 +2632,25 @@ def test_cube_the_report_pass_lists_is_kept_when_its_reader_leaves(
     assert STORE_CUBE_URN in _stale_urns(second.source)
 
 
+def test_cube_dropped_from_the_search_is_kept_while_an_unchanged_report_reads_it(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    server.searched_report_ids = ["report-1", "ds-3"]
+    datahub = _DataHub(mock_datahub_graph)
+    options: Dict[str, object] = {
+        "dataset_identity": "per_report",
+        "extract_independent_reports": True,
+    }
+    datahub.write(_run(mock_datahub_graph, server, "run-1", **options).workunits)
+    server.searched_report_ids = ["report-1"]
+
+    second = _run(mock_datahub_graph, server, "run-2", **options)
+
+    assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
+    assert STORE_CUBE_URN in _stale_urns(second.source)
+
+
 def test_cube_whose_definition_read_timed_out_is_read_again(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
@@ -2644,3 +2675,39 @@ def test_cube_whose_definition_read_timed_out_is_read_again(
 
     # Nothing changed since, so only a read left incomplete is read again.
     assert server.cube_definition_reads == ["ds-3"]
+
+
+@pytest.mark.parametrize("identity", ["per_dashboard", "per_report"])
+@pytest.mark.parametrize(
+    "first_run_records, kept",
+    [
+        # Read last run: its record keeps the metrics it used.
+        pytest.param(True, False, id="recorded"),
+        # Never recorded: the metrics only it uses are unknown, so the
+        # project's metrics from the last run are all kept.
+        pytest.param(False, True, id="unrecorded"),
+    ],
+)
+def test_unread_linked_report_without_a_record_keeps_metrics_when_scoped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    identity: str,
+    first_run_records: bool,
+    kept: bool,
+) -> None:
+    config = {
+        **_SCOPED_METRICS,
+        "dataset_identity": identity,
+        "include_personal_folders": False,
+    }
+    first = _first_run(
+        mock_datahub_graph, **config, skip_unchanged_objects=first_run_records
+    )
+    first.server.bump("dash-1")
+
+    with (
+        patch.object(MicroStrategySource, "_linked_report_object", return_value=None),
+        patch.object(MicroStrategySource, "_keep_previous_metrics") as keep,
+    ):
+        _run(mock_datahub_graph, first.server, "run-2", **config)
+
+    assert (call(PROJECT_ID) in keep.call_args_list) == kept

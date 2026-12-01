@@ -27,7 +27,10 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy import spill_cache
-from datahub.ingestion.source.microstrategy.checkpoint_state import CheckpointDraft
+from datahub.ingestion.source.microstrategy.checkpoint_state import (
+    CheckpointDraft,
+    ObjectCheckpoint,
+)
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
@@ -283,7 +286,9 @@ def test_dashboard_report_chart_edges_are_filtered_by_report_pattern() -> None:
     ]
 
 
-@pytest.mark.parametrize("status_code, complete", [(403, True), (503, False)])
+@pytest.mark.parametrize(
+    "status_code, complete", [(403, True), (404, True), (500, False), (503, False)]
+)
 def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
     status_code: int, complete: bool
 ) -> None:
@@ -300,7 +305,7 @@ def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
     ]
     checkpoint = CheckpointDraft()
 
-    # A 403 repeats every run; a 503 may pass next run.
+    # A 4xx repeats every run; a 5xx may pass next run.
     assert source._dashboard_report_chart_urns(_PROJECT, dashboard, checkpoint) == []
     assert (checkpoint.outcome == MicroStrategyReadOutcome.COMPLETE) is complete
 
@@ -1655,6 +1660,50 @@ def test_a_failing_cache_reset_does_not_skip_the_others() -> None:
     # Closing the project's spill file also empties the cache whose reset failed.
     _assert_project_caches_empty(source)
     assert source.report.cache_project_resets == 1
+
+
+def test_failed_cache_release_does_not_stop_later_projects() -> None:
+    source = _source(
+        {"extract_source_warehouses": False, "emit_semantic_model_entities": False}
+    )
+    second = Project.model_validate({"id": "project-2", "name": "Project Two"})
+    processed: List[str] = []
+
+    class FakeClient:
+        def list_projects(self) -> List[Project]:
+            return [_PROJECT, second]
+
+    def content(
+        project: Project, lineage_context: _LazyProjectLineage
+    ) -> Iterator[MetadataWorkUnit]:
+        processed.append(project.id)
+        yield from ()
+
+    source.client = FakeClient()  # type: ignore[assignment]
+    source._process_project_content = content  # type: ignore[method-assign]
+    lineage_resets: List[int] = []
+    with (
+        mock.patch.object(
+            source._spill_connection,
+            "close",
+            side_effect=[OSError("temp dir busy"), None],
+        ),
+        mock.patch.object(
+            source.lineage,
+            "reset_project_caches",
+            side_effect=lambda: lineage_resets.append(len(processed)),
+        ),
+    ):
+        list(source._process_projects())
+
+    assert processed == [_PROJECT.id, "project-2"]
+    # The other releases still ran for the project whose close failed, as
+    # often as for the project whose close succeeded.
+    assert lineage_resets.count(1) == lineage_resets.count(2) >= 1
+    assert any(
+        warning.title == "Failed to Release MicroStrategy Project Caches"
+        for warning in source.report.warnings
+    )
 
 
 def test_report_caches_are_released_when_project_content_raises() -> None:
@@ -6747,7 +6796,9 @@ def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> N
     install_client(source, ConnectionModelTablesClient([], fail_connection=True))
     datasource = _warehouse("AAA111", "wh", "snow_flake", connection_id="conn-1")
 
-    assert source.datasource_warehouse_context("project-1", datasource) is None
+    # Each table on the datasource looks it up again; it is counted once.
+    for _ in range(3):
+        assert source.datasource_warehouse_context("project-1", datasource) is None
     assert source.report.datasources_skipped_without_database == 1
 
 
@@ -7592,7 +7643,7 @@ def test_cube_definition_read_after_a_failed_one_keeps_its_schema() -> None:
         def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
             # Another view report's failed read registers while this one is in flight.
             source._report_datasets[_report_dataset_key(project_id, cube_id)] = (
-                _ReportDatasetEntry(dataset=failed)
+                _ReportDatasetEntry(dataset=failed, cube_definition_retryable=True)
             )
             return super().get_cube_definition(project_id, cube_id)
 
@@ -7604,6 +7655,77 @@ def test_cube_definition_read_after_a_failed_one_keeps_its_schema() -> None:
     assert entry is not None and entry.referenced_by_report
     assert not entry.dataset.definition_unread
     assert entry.dataset.object_ids == ["metric-1"]
+    # The schema arrived, so the cube is no longer read again next run.
+    assert not entry.cube_definition_retryable
+
+
+class _FlakyCubeDefinitionClient(_CubeDefinitionClient):
+    def __init__(self, error: MicroStrategyAPIError) -> None:
+        super().__init__()
+        self._error: Optional[MicroStrategyAPIError] = error
+
+    def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+        error, self._error = self._error, None
+        if error is not None:
+            self.definitions.append(cube_id)
+            raise error
+        return super().get_cube_definition(project_id, cube_id)
+
+
+def test_cube_schema_a_timeout_left_out_is_read_by_a_later_reader() -> None:
+    source = _per_report_source()
+    client = _FlakyCubeDefinitionClient(MicroStrategyAPIError("timed out"))
+    source.client = client  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None
+    assert client.definitions == ["cube-1", "cube-1"]
+    assert entry.dataset.object_ids == ["metric-1"]
+    assert not entry.cube_definition_retryable
+
+
+def test_cube_schema_refused_for_good_is_not_read_again() -> None:
+    source = _per_report_source()
+    client = _FlakyCubeDefinitionClient(
+        MicroStrategyAPIError("forbidden", status_code=403)
+    )
+    source.client = client  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.dataset.definition_unread
+    assert client.definitions == ["cube-1"]
+
+
+def test_cube_retry_refused_for_good_stops_later_retries() -> None:
+    source = _per_report_source()
+    errors = [
+        MicroStrategyAPIError("timed out"),
+        MicroStrategyAPIError("forbidden", status_code=403),
+    ]
+
+    class _TimeoutThenRefusedClient(_CubeDefinitionClient):
+        def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+            self.definitions.append(cube_id)
+            if errors:
+                raise errors.pop(0)
+            return super().get_cube_definition(project_id, cube_id)
+
+    client = _TimeoutThenRefusedClient()
+    source.client = client  # type: ignore[assignment]
+
+    for _ in range(3):
+        _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.dataset.definition_unread
+    assert not entry.cube_definition_retryable
+    assert client.definitions == ["cube-1", "cube-1"]
 
 
 def test_report_sourced_from_another_report_registers_nothing() -> None:
@@ -7742,6 +7864,16 @@ def test_engine_sql_source_tables_leave_out_select_into_and_insert_targets(
     sql: str, platform: str
 ) -> None:
     assert _names(sql, platform) == {("sales", "orders")}
+
+
+def test_engine_sql_source_tables_keep_a_table_sharing_a_created_leaf_name() -> None:
+    # The temp table is STAGE.ORDERS; the real SALES.ORDERS is still read.
+    sql = (
+        "select a11.ID into STAGE.ORDERS from SALES.ORDERS a11\n"
+        "select s.ID from STAGE.ORDERS s"
+    )
+
+    assert _names(sql, "mssql") == {("sales", "orders")}
 
 
 def test_engine_sql_source_tables_unknown_dialect_is_none() -> None:
@@ -7989,6 +8121,22 @@ def test_unread_dataset_is_recorded_when_the_semantic_model_is_off(
 
     # With the model off its links are cleared, not left on soft-deleted metrics.
     assert (_DATASET_URN in source.mapper.take_metric_consumers()) != semantic_model
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_kept_chart_drops_its_metric_links_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": semantic_model})
+    source.mapper.tracks_metric_consumers = True
+    chart_urn = "urn:li:chart:(microstrategy,project-1.dash-1.viz-1)"
+    dashboard_urn = "urn:li:dashboard:(microstrategy,project-1.dash-1)"
+
+    # A dashboard whose read failed, or that was skipped, keeps its last entities.
+    source._keep_entities(ObjectCheckpoint(urns=[dashboard_urn, chart_urn]))
+
+    consumers = source.mapper.take_metric_consumers()
+    assert consumers == ({} if semantic_model else {chart_urn: set()})
 
 
 def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:

@@ -3293,6 +3293,34 @@ def test_document_uses_the_chart_inputs_it_is_given() -> None:
     assert not dashboard_info.datasetEdges
 
 
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_unread_report_is_recorded_without_metrics_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    mapper = _mapper()
+    mapper.tracks_metric_consumers = True
+    mapper.skips_unread_metric_consumers = semantic_model
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+
+    list(
+        mapper.gen_report_workunits(
+            "project-1",
+            report_object,
+            None,
+            None,
+            mapper.project_key("project-1"),
+            definition_read=False,
+        )
+    )
+
+    consumers = mapper.take_metric_consumers()
+    report_urn = mapper.report_urn("project-1", "report-1")
+    # With the model on the unread report keeps its links; off, they are cleared.
+    assert consumers == ({} if semantic_model else {report_urn: set()})
+
+
 @pytest.mark.parametrize(
     ("details_unread", "semantic_model", "recorded"),
     [
