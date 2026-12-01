@@ -473,6 +473,7 @@ class MicroStrategyLineageExtractor:
         project_id: str,
         dashboard: DashboardDefinition,
         visualization: Visualization,
+        count_bindings: bool = True,
     ) -> List[str]:
         dataset_by_id = {dataset.id: dataset for dataset in dashboard.datasets}
         # Visualization payloads and the dashboard can differ in GUID case.
@@ -493,14 +494,14 @@ class MicroStrategyLineageExtractor:
         # non-empty tier is exactly what hid the other groups' columns.
         if visualization.column_sets:
             binding = bind_visualization_column_sets(dashboard, visualization)
-            if binding.unbound_column_sets:
+            if binding.unbound_column_sets and count_bindings:
                 self.report.report_column_sets_unbound(len(binding.unbound_column_sets))
             column_set_ids = {
                 dataset_id
                 for dataset_id in binding.dataset_ids
                 if dataset_id in dataset_by_id
             }
-            if column_set_ids - bound_ids:
+            if column_set_ids - bound_ids and count_bindings:
                 self.report.report_visualization_bound_by_column_sets()
             bound_ids |= column_set_ids
 
