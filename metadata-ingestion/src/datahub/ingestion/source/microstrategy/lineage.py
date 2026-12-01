@@ -1233,14 +1233,17 @@ def warehouse_context_from_datasource(
 def warehouse_context_from_mapping(
     detail: ConnectionPlatformConfig, env: str
 ) -> Optional[WarehouseLineageContext]:
-    if not detail.platform:
+    platform = detail.platform
+    if not platform or not platform.strip():
         return None
     return WarehouseLineageContext(
-        platform=detail.platform,
+        platform=platform,
         env=detail.env or env,
         platform_instance=detail.platform_instance,
         database=detail.default_database,
-        schema=detail.default_schema,
+        schema=_schema_with_default(
+            platform, detail.default_database, None, detail.default_schema
+        ),
         convert_urns_to_lowercase=detail.convert_urns_to_lowercase,
         convert_column_urns_to_lowercase=detail.convert_column_urns_to_lowercase,
     )

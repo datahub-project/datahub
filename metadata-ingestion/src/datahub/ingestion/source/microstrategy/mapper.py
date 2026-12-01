@@ -575,7 +575,7 @@ class MicroStrategyMapper:
         parent_url = f"{self.config.base_url}/app/{project_id}"
         if parent_id:
             parent_url = f"{parent_url}/{parent_id}"
-        if dataset_object is None or _is_cube_object(dataset_object):
+        if dataset_object is None or is_cube_object(dataset_object):
             return parent_url
         return f"{self.config.base_url}/app/{project_id}/{dataset.id}"
 
@@ -586,7 +586,7 @@ class MicroStrategyMapper:
         report used as a dataset, and for a dataset whose object info was
         unavailable, since without the subtype a cube and a report cannot be
         told apart."""
-        if dataset_object is not None and _is_cube_object(dataset_object):
+        if dataset_object is not None and is_cube_object(dataset_object):
             return DatasetSubTypes.CUBE
         return DatasetSubTypes.MICROSTRATEGY_DATASET
 
@@ -2052,7 +2052,7 @@ def _resolve_folder_name(
     return part.name
 
 
-def _is_cube_object(dataset_object: MicroStrategyObject) -> bool:
+def is_cube_object(dataset_object: MicroStrategyObject) -> bool:
     """Intelligent or super cube, by object subtype (see MSTR_CUBE_SUBTYPES)."""
     return (dataset_object.subtype or "").strip() in MSTR_CUBE_SUBTYPES
 
