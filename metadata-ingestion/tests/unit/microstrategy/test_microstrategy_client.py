@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from unittest import mock
 
 import pytest
@@ -1234,6 +1234,7 @@ def test_get_dossier_visualization_requests_no_result_rows(
         path: str,
         project_id: Optional[str] = None,
         params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         captured.update(path=path, project_id=project_id, params=params)
         return {"definition": {}}
@@ -1258,6 +1259,7 @@ def test_get_dossier_visualization_retries_without_limit_on_http_400(
         path: str,
         project_id: Optional[str] = None,
         params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         calls.append(params)
         if params:
@@ -1284,6 +1286,7 @@ def test_get_dossier_visualization_keeps_the_limit_when_the_retry_also_fails(
         path: str,
         project_id: Optional[str] = None,
         params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         calls.append(params)
         if path.endswith("/BAD"):

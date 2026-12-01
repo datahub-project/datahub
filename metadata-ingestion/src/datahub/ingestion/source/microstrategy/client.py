@@ -709,7 +709,12 @@ class MicroStrategyClient:
             return self._get_json(path, project_id=project_id)
         # Without a limit the response carries result rows lineage never reads.
         try:
-            return self._get_json(path, project_id=project_id, params={"limit": 0})
+            return self._get_json(
+                path,
+                project_id=project_id,
+                params={"limit": 0},
+                uncounted_statuses={400},
+            )
         except MicroStrategyAPIError as error:
             if error.status_code != 400:
                 raise
@@ -941,6 +946,7 @@ class MicroStrategyClient:
         max_attempts: Optional[int] = None,
         headers: Optional[Dict[str, str]] = None,
         retry_statuses: Optional[Set[int]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         response = self._request(
             method,
@@ -951,6 +957,7 @@ class MicroStrategyClient:
             timeout_seconds=timeout_seconds,
             max_attempts=max_attempts,
             retry_statuses=retry_statuses,
+            uncounted_statuses=uncounted_statuses,
             headers=dict(headers) if headers else {},
         )
         if not response.content:
@@ -1001,6 +1008,8 @@ class MicroStrategyClient:
         timeout_seconds = kwargs.pop("timeout_seconds", None)
         max_attempts = kwargs.pop("max_attempts", None)
         retry_statuses = kwargs.pop("retry_statuses", None)
+        # Statuses the caller recovers from, so they are not API errors.
+        uncounted_statuses = kwargs.pop("uncounted_statuses", None) or set()
         if retry_statuses is None:
             retry_statuses = _RETRYABLE_STATUS_CODES
 
@@ -1053,7 +1062,8 @@ class MicroStrategyClient:
             try:
                 response.raise_for_status()
             except requests.HTTPError as error:
-                self.report.report_api_error()
+                if response.status_code not in uncounted_statuses:
+                    self.report.report_api_error()
                 raise MicroStrategyAPIError(
                     f"MicroStrategy API request failed: {method} {path}: {error}",
                     status_code=response.status_code,
