@@ -336,6 +336,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._project_datasources: List[Datasource] = []
         # Project id -> its metrics by normalized id, for change detection.
         self._project_metric_objects: Dict[str, Dict[str, MicroStrategyObject]] = {}
+        self._metric_search_failed: Set[str] = set()
+        # Normalized ids of linked reports whose lookup failed this project.
+        self._unread_linked_reports: Set[str] = set()
         # Owned here so entities of objects skipped as unchanged stay in state.
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
@@ -538,6 +541,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._spill_connection.close()
         self.report.cache_project_resets += 1
         self._project_metric_objects.clear()
+        self._metric_search_failed.clear()
 
     def _emit_chapter_page_structured_property_definitions(
         self,
@@ -682,6 +686,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if (
             not self._skips_unchanged()
             or checkpoint.outcome != MicroStrategyReadOutcome.COMPLETE
+            or not self._metric_dependencies_known(project.id)
         ):
             return None
         return self._change_detector.object_fingerprint(
@@ -767,6 +772,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         checkpoint.fingerprint = None
         if previous is not None:
             checkpoint.urns.extend(previous.urns)
+            # Stale removal must see them too, or it soft-deletes what this
+            # read missed.
+            self._keep_entities(previous.urns, previous.usage_targets)
 
     def _keep_report(
         self, project_id: str, report_id: str, previous: ObjectCheckpoint
@@ -907,6 +915,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._read_dashboards = set()
         self._dashboard_fingerprints = {}
         self._failed_dashboards = set()
+        self._unread_linked_reports = set()
         self._report_plan = None
         source_warehouses = self._get_project_source_warehouses(project.id)
         self._project_datasources = source_warehouses
@@ -1836,11 +1845,25 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 if (
                     report_id not in settled
                     and report_id not in kept
-                    and self._failed_dashboards.intersection(previous.dashboard_ids)
+                    and (
+                        report_id in self._unread_linked_reports
+                        or self._failed_dashboards.intersection(previous.dashboard_ids)
+                    )
                 ):
                     self._keep_report_dataset(
                         project_id, report_id, _without_fingerprint(previous)
                     )
+
+    def _keep_unread_linked_report(self, project_id: str, report_id: str) -> None:
+        normalized = normalize_object_id(report_id)
+        self._unread_linked_reports.add(normalized)
+        if self._report_plan is not None:
+            self._report_plan.keep_unread(normalized)
+        if self.config.per_report or not self._records_checkpoints():
+            return
+        previous = self._object_state.previous_report(project_id, report_id)
+        if previous is not None:
+            self._keep_report(project_id, report_id, _without_fingerprint(previous))
 
     def _keep_failed_report_dataset(self, project_id: str, report_id: str) -> None:
         # A per_report report read records nothing itself: its dataset is built
@@ -1938,9 +1961,19 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     checkpoint,
                     self._object_state.previous_report_dataset(project_id, dataset.id),
                 )
-            elif self._skips_unchanged():
+            elif self._skips_unchanged() and self._metric_dependencies_known(
+                project_id
+            ):
                 checkpoint.stamped_urn = self.lineage.report_dataset_urn(
                     project_id, dataset
+                )
+                checkpoint.dependency_ids = _unique_object_ids(
+                    (
+                        [entry.report_definition.source_id]
+                        if entry.report_definition and entry.report_definition.source_id
+                        else []
+                    )
+                    + self._metric_dependency_ids(project_id, [dataset])
                 )
                 checkpoint.fingerprint = (
                     self._change_detector.report_dataset_fingerprint(
@@ -1951,6 +1984,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                             for dashboard_id in checkpoint.dashboard_ids
                         },
                         entry.from_report_pass,
+                        checkpoint.dependency_ids,
+                        self._change_lookup,
                     )
                 )
         yield from _recording_urns(
@@ -2137,6 +2172,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 # Recorded metric dependencies then look changed, so their
                 # dashboards and reports are read again rather than skipped.
                 metrics = {}
+                self._metric_search_failed.add(project_id)
                 self.report.warning(
                     title="Metric search failed for change detection",
                     message=(
@@ -2148,6 +2184,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 )
             self._project_metric_objects[project_id] = metrics
         return metrics
+
+    def _metric_dependencies_known(self, project_id: str) -> bool:
+        # Without the metric list a fingerprint would leave out the metrics
+        # its object uses, so a later metric edit would never be seen.
+        self._project_metrics(project_id)
+        return project_id not in self._metric_search_failed
 
     def _metric_dependency_ids(
         self, project_id: str, datasets: Sequence[DatasetObject]
@@ -2519,6 +2561,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         for report_id in sorted(linked_report_ids):
             report_object = self._linked_report_object(project_id, report_id)
             if report_object is None:
+                self._keep_unread_linked_report(project_id, report_id)
                 continue
             if not self.config.report_pattern.allowed(report_object.name):
                 self.report.filtered_reports.append(report_object.name)

@@ -6133,9 +6133,19 @@ def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None
     client.get_model_report.side_effect = MicroStrategyAPIError(
         "unavailable", status_code=503
     )
-    client.get_report_definition.return_value = {}
+    client.get_report_definition.return_value = {
+        "definition": {
+            "availableObjects": {
+                "metrics": [
+                    {"id": "D-1", "name": "Plan", "type": "metric", "derived": True}
+                ]
+            }
+        }
+    }
     source.client = client
 
-    source._report_derived_metric_definitions("project-1", "report-1")
+    definitions = source._report_derived_metric_definitions("project-1", "report-1")
 
+    client.get_report_definition.assert_called_once_with("project-1", "report-1")
+    assert [definition.id for definition in definitions or []] == ["D-1"]
     assert source._failed_transiently("project-1", ["report-1"])

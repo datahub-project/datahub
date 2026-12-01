@@ -1,3 +1,4 @@
+import random
 from contextlib import AbstractContextManager, ExitStack
 from typing import Dict, List, Optional, Set, Tuple, Type
 from unittest.mock import MagicMock, patch
@@ -12,6 +13,7 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy.checkpoint_state import (
     MicroStrategyCheckpointState,
     MicroStrategyStateHandler,
+    ObjectCheckpoint,
 )
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
@@ -220,6 +222,7 @@ class _MicroStrategy:
         self.dependencies: Dict[str, List[str]] = {"dash-1": ["report-1"]}
         self.dependency_status: Optional[int] = None
         self.failing_search = False
+        self.failing_metric_search = False
         self.failing_report_definitions: Set[str] = set()
         self.warehouses: List[Dict[str, object]] = [WAREHOUSE]
         self.model_tables: List[Dict[str, object]] = [
@@ -313,6 +316,8 @@ class _MicroStrategy:
     def search_metrics(
         self, _client: MicroStrategyClient, project_id: str
     ) -> List[MicroStrategyObject]:
+        if self.failing_metric_search:
+            raise MicroStrategyAPIError("metric search unavailable")
         return [
             MicroStrategyObject.model_validate(obj) for obj in self.metrics.values()
         ]
@@ -736,12 +741,21 @@ def test_recipe_change_reads_everything(
     assert second.source.report.dashboards_skipped_unchanged == 0
 
 
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"timeout_seconds": 45},
+        {"warehouse_lineage_sql_timeout_seconds": 45},
+        {"usage_query_timeout_seconds": 45},
+    ],
+)
 def test_runtime_only_option_change_still_skips(
     mock_datahub_graph: MagicMock,  # noqa: F811
+    option: Dict[str, object],
 ) -> None:
     first = _first_run(mock_datahub_graph)
 
-    _run(mock_datahub_graph, first.server, "run-2", timeout_seconds=45)
+    _run(mock_datahub_graph, first.server, "run-2", **option)
 
     assert first.server.definition_reads == []
 
@@ -1292,3 +1306,82 @@ def test_entities_found_live_are_not_checked_again() -> None:
         urn for call in graph.get_entities.call_args_list for urn in call.args[1]
     ]
     assert checked.count(folder_urn) == 1
+
+
+def test_per_report_dataset_is_read_again_when_its_metric_changes(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    options: Dict[str, object] = {
+        "dataset_identity": "per_report",
+        "extract_dashboards": False,
+    }
+    first = _first_run(mock_datahub_graph, **options)
+    # Editing a metric does not change the report's own version.
+    first.server.bump("metric-1")
+
+    second = _run(mock_datahub_graph, first.server, "run-2", **options)
+
+    assert set(first.server.report_definition_reads) == {"report-1"}
+    assert second.source.report.report_datasets_skipped_unchanged == 0
+
+
+def test_failed_metric_search_stamps_nothing(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    server.failing_metric_search = True
+
+    first = _run(mock_datahub_graph, server, "run-1")
+
+    assert _stamped_urns(first.workunits) == []
+
+
+@pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
+def test_failed_linked_report_lookup_keeps_its_last_read(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    dataset_identity: str,
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity=dataset_identity)
+
+    with patch.object(MicroStrategySource, "_linked_report_object", return_value=None):
+        second = _run(
+            mock_datahub_graph,
+            first.server,
+            "run-2",
+            dataset_identity=dataset_identity,
+        )
+
+    assert _soft_deleted_urns(second.workunits) == set()
+    assert _stale_urns(second.source) == _stale_urns(first.source)
+
+
+def test_urns_kept_for_a_partial_read_reach_stale_removal(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    kept_urn = "urn:li:chart:(microstrategy,prod.project-1.kept)"
+
+    first.source._keep_previous_urns(
+        ObjectCheckpoint(), ObjectCheckpoint(urns=[kept_urn])
+    )
+
+    assert kept_urn in _stale_urns(first.source)
+
+
+def test_size_probe_counts_escaped_non_ascii(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    handler = first.source._object_state
+    current = handler._current()
+    assert current is not None
+    # Varied CJK text: json.dumps writes each character as a six-byte escape
+    # that bz2 cannot fold away, unlike the one-character model_dump_json view.
+    rng = random.Random(0)
+    names = "".join(chr(rng.randint(0x4E00, 0x9FFF)) for _ in range(200_000))
+    current.state.dashboards["project-1:big"] = ObjectCheckpoint(urns=[names])
+    stateful = handler.state_provider.stateful_ingestion_config
+    assert stateful is not None
+    stateful.max_checkpoint_state_size = 400_000
+
+    assert handler.is_too_large()

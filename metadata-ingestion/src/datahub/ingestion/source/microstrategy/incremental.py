@@ -112,6 +112,10 @@ class ReportDatasetPlan(BaseModel):
         self.dirty.add(report_id)
         return True
 
+    def keep_unread(self, report_id: str) -> None:
+        # A failed lookup does not mean the report left the pass.
+        self.reports_in_pass.add(report_id)
+
     def mark_reports_left_report_pass(self) -> None:
         for report_id, previous in self.previous_reports.items():
             if previous.from_report_pass and report_id not in self.reports_in_pass:
@@ -323,6 +327,8 @@ class MicroStrategyChangeDetector:
         report_object: Optional[MicroStrategyObject],
         dashboard_fingerprints: Mapping[str, Optional[str]],
         from_report_pass: bool,
+        dependency_ids: Sequence[str],
+        lookup: ObjectLookup,
     ) -> str:
         return self._fingerprint(
             project_id,
@@ -330,6 +336,13 @@ class MicroStrategyChangeDetector:
                 "report": object_signature(report_object),
                 "dashboards": sorted(dashboard_fingerprints.items()),
                 "from_report_pass": from_report_pass,
+                "dependencies": [
+                    [
+                        normalize_object_id(dep),
+                        object_signature(lookup(project_id, dep)),
+                    ]
+                    for dep in sorted(dependency_ids, key=normalize_object_id)
+                ],
             },
         )
 
@@ -396,6 +409,8 @@ class MicroStrategyChangeDetector:
                 lookup_report_object(project_id, report_id),
                 dashboard_fingerprints,
                 previous.from_report_pass,
+                previous.dependency_ids,
+                lookup_report_object,
             )
             return fingerprint == previous_fingerprint and stamped_and_present(
                 graph,
