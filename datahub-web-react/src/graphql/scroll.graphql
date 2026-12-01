@@ -59,6 +59,13 @@ fragment downloadDomainFields on DomainAssociation {
     }
 }
 
+fragment downloadContainerFields on Container {
+    urn
+    properties {
+        name
+    }
+}
+
 fragment downloadSearchResults on Entity {
     urn
     type
@@ -130,6 +137,9 @@ fragment downloadSearchResults on Entity {
         globalTags {
             ...downloadGlobalTagsFields
         }
+        container {
+            ...downloadContainerFields
+        }
     }
     ... on CorpUser {
         username
@@ -177,6 +187,9 @@ fragment downloadSearchResults on Entity {
         globalTags {
             ...downloadGlobalTagsFields
         }
+        container {
+            ...downloadContainerFields
+        }
     }
     ... on Chart {
         chartId
@@ -196,6 +209,9 @@ fragment downloadSearchResults on Entity {
         globalTags {
             ...downloadGlobalTagsFields
         }
+        container {
+            ...downloadContainerFields
+        }
     }
     ... on DataFlow {
         flowId
@@ -208,6 +224,9 @@ fragment downloadSearchResults on Entity {
         }
         globalTags {
             ...downloadGlobalTagsFields
+        }
+        container {
+            ...downloadContainerFields
         }
     }
     ... on DataJob {
@@ -222,6 +241,9 @@ fragment downloadSearchResults on Entity {
         }
         globalTags {
             ...downloadGlobalTagsFields
+        }
+        container {
+            ...downloadContainerFields
         }
     }
     ... on GlossaryTerm {
@@ -261,6 +283,9 @@ fragment downloadSearchResults on Entity {
             name
             description
             externalUrl
+        }
+        container {
+            ...downloadContainerFields
         }
     }
     ... on MLFeatureTable {
