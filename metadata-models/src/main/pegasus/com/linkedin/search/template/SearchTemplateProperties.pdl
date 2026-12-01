@@ -121,10 +121,7 @@ record SearchTemplateProperties {
 
   /**
    * Mustache JSON object with {@code must}, {@code must_not}, {@code filter}, and {@code should}
-   * arrays. Merged into the resolved query after parent inheritance. It may also set {@code
-   * minimum_should_match} for the bool the clauses merge into, which replaces that bool's (the
-   * body's, or the structured-property wrapper's 1 when those clauses run); without it, the body's
-   * value stays.
+   * arrays. Merged into the resolved query after parent inheritance.
    */
   clauses: optional string
 
