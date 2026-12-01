@@ -5,6 +5,7 @@ import co.elastic.clients.elasticsearch._types.ErrorCause;
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
 import com.linkedin.metadata.search.elasticsearch.update.BulkItemFailureClassifier;
 import com.linkedin.metadata.search.elasticsearch.update.BulkItemRequeueSupport;
+import com.linkedin.metadata.search.elasticsearch.update.BulkItemRequeueSupport.RequeueResult;
 import com.linkedin.metadata.search.elasticsearch.update.BulkListener;
 import com.linkedin.metadata.search.elasticsearch.update.BulkProcessorCompletionTracker;
 import com.linkedin.metadata.search.elasticsearch.update.BulkResponseClassifier;
@@ -246,15 +247,16 @@ public class Es8BulkListener
           !BulkItemFailureClassifier.isCreateConflict(writeRequest, status, failureMessage)
               && BulkItemFailureClassifier.isRetriableFailure(status, failureMessage);
 
-      if (retriable
-          && !drainWillRedeliver
-          && requeueSupport != null
-          && requeueSupport.tryRequeue(writeRequest)) {
+      RequeueResult requeueResult =
+          retriable && !drainWillRedeliver && requeueSupport != null
+              ? requeueSupport.tryRequeueResult(writeRequest)
+              : RequeueResult.DECLINED;
+      if (requeueResult == RequeueResult.ACCEPTED) {
         incrementMetric(METRIC_ITEM_REQUEUE);
         continue;
       }
 
-      if (versionConflict) {
+      if (versionConflict && requeueResult != RequeueResult.REJECTED) {
         if (requeueSupport != null && writeRequest != null) {
           requeueSupport.clearAttempts(writeRequest);
         }

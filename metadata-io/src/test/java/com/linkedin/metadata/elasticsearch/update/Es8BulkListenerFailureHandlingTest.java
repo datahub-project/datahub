@@ -19,12 +19,14 @@ import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
 import co.elastic.clients.elasticsearch.core.bulk.OperationType;
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.v8.Es8BulkListener;
 import com.linkedin.metadata.search.elasticsearch.update.BulkItemRequeueSupport;
+import com.linkedin.metadata.search.elasticsearch.update.BulkListener;
 import com.linkedin.metadata.search.elasticsearch.update.BulkProcessorCompletionTracker;
 import com.linkedin.metadata.search.elasticsearch.update.BulkWriteResultTracker;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.index.IndexRequest;
@@ -151,6 +153,39 @@ public class Es8BulkListenerFailureHandlingTest {
     verify(requeue, never()).accept(any());
     assertEquals(tracker.getPendingItems(), 0);
     assertEquals(tracker.getUnrecoveredTransferFailures(), 0);
+  }
+
+  @Test
+  public void testRejectedConflictIsTransferFailureNotLww() {
+    BulkWriteResultTracker tracker = new BulkWriteResultTracker();
+    tracker.recordEnqueued(1);
+    MetricUtils metrics = mock(MetricUtils.class);
+    BulkItemRequeueSupport support =
+        new BulkItemRequeueSupport(
+            true,
+            1,
+            req -> {
+              throw new RejectedExecutionException("queue full");
+            });
+    Es8BulkListener listener = new Es8BulkListener(metrics, tracker, support);
+
+    IndexRequest indexRequest = new IndexRequest("idx").id("1").source(Collections.emptyMap());
+    BulkResponse response =
+        new BulkResponse.Builder()
+            .errors(true)
+            .took(1L)
+            .items(
+                failureItem(
+                    "idx", "1", 409, "version_conflict_engine_exception", "version conflict"))
+            .build();
+
+    listener.afterBulk(1L, emptyBulkRequest(), List.of(indexRequest), response);
+
+    assertEquals(tracker.getPendingItems(), 0);
+    assertEquals(tracker.getUnrecoveredTransferFailures(), 1);
+    verify(metrics).increment(BulkListener.class, "bulk_item_transfer_failure", 1);
+    verify(metrics, never()).increment(BulkListener.class, "bulk_item_requeue", 1);
+    verify(metrics, never()).increment(BulkListener.class, "bulk_item_lww_exhausted", 1);
   }
 
   @Test

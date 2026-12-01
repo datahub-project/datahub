@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.update;
 
+import com.linkedin.metadata.search.elasticsearch.update.BulkItemRequeueSupport.RequeueResult;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -289,16 +290,17 @@ public class BulkListener implements BulkProcessor.Listener {
           !BulkItemFailureClassifier.isCreateConflict(writeRequest, status, failureMessage)
               && BulkItemFailureClassifier.isRetriableFailure(status, failureMessage);
 
-      if (retriable
-          && !drainWillRedeliver
-          && requeueSupport != null
-          && requeueSupport.tryRequeue(writeRequest)) {
+      RequeueResult requeueResult =
+          retriable && !drainWillRedeliver && requeueSupport != null
+              ? requeueSupport.tryRequeueResult(writeRequest)
+              : RequeueResult.DECLINED;
+      if (requeueResult == RequeueResult.ACCEPTED) {
         incrementMetric(METRIC_ITEM_REQUEUE);
         // still pending — do not recordCompleted
         continue;
       }
 
-      if (versionConflict) {
+      if (versionConflict && requeueResult != RequeueResult.REJECTED) {
         if (requeueSupport != null && writeRequest != null) {
           requeueSupport.clearAttempts(writeRequest);
         }

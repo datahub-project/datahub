@@ -2,15 +2,22 @@ package com.linkedin.metadata.search.elasticsearch.client.shim.impl;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.metadata.search.elasticsearch.update.BulkItemRequeueSupport;
+import com.linkedin.metadata.search.elasticsearch.update.BulkListener;
 import com.linkedin.metadata.search.elasticsearch.update.BulkProcessorCompletionTracker;
 import com.linkedin.metadata.search.elasticsearch.update.BulkWriteResultTracker;
 import com.linkedin.metadata.utils.elasticsearch.BulkProcessorFlushResult;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import javax.annotation.Nonnull;
@@ -26,6 +33,13 @@ import org.opensearch.action.DocWriteRequest;
  */
 @Slf4j
 public abstract class AbstractBulkProcessorShim<T> {
+
+  private static final AtomicInteger REQUEUE_THREAD_ID = new AtomicInteger();
+  private static final int DEFAULT_REQUEUE_QUEUE_CAPACITY = 10_000;
+  private static final long DEFAULT_REQUEUE_DRAIN_TIMEOUT_MILLIS = 30_000;
+
+  @Nullable private ExecutorService requeueExecutor;
+  @Nullable protected MetricUtils metricUtils;
 
   protected int threadCount = 1;
   protected T[] bulkProcessors;
@@ -57,6 +71,22 @@ public abstract class AbstractBulkProcessorShim<T> {
   protected void initBulkProcessors(
       int threadCount, Function<BulkProcessorCompletionTracker, T> processorFactory) {
     this.threadCount = threadCount;
+    // A listener still owns the native in-flight permit. Never run a retry on that thread,
+    // including when the queue is full. Fail closed rather than growing the heap without bound.
+    this.requeueExecutor =
+        new ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(requeueQueueCapacity()),
+            task -> {
+              Thread thread =
+                  new Thread(task, "bulk-requeue-" + REQUEUE_THREAD_ID.incrementAndGet());
+              thread.setDaemon(true);
+              return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
     this.bulkItemRequeueSupport =
         new BulkItemRequeueSupport(
             itemRequeueEnabled, itemRequeueMaxAttempts, this::requeueFailedRequest);
@@ -71,6 +101,14 @@ public abstract class AbstractBulkProcessorShim<T> {
     this.bulkProcessors = processors;
     this.completionTrackers = trackers;
     lifecycle.set(Lifecycle.OPEN);
+  }
+
+  protected int requeueQueueCapacity() {
+    return DEFAULT_REQUEUE_QUEUE_CAPACITY;
+  }
+
+  protected long requeueDrainTimeoutMillis() {
+    return DEFAULT_REQUEUE_DRAIN_TIMEOUT_MILLIS;
   }
 
   public void configureBulkProcessorWriteOptions(
@@ -213,7 +251,9 @@ public abstract class AbstractBulkProcessorShim<T> {
    */
   public void closeBulkProcessor() {
     lifecycle.set(Lifecycle.CLOSED);
-    closeNativeProcessors();
+    long deadlineNanos =
+        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(requeueDrainTimeoutMillis());
+    closeRequeuesAndNativeWithin(deadlineNanos);
   }
 
   /**
@@ -250,7 +290,9 @@ public abstract class AbstractBulkProcessorShim<T> {
     try {
       closed =
           runWithin(
-              "bulk-processor-close", this::closeNativeProcessors, millisUntil(deadlineNanos));
+              "bulk-processor-close",
+              () -> closeRequeuesAndNativeWithin(deadlineNanos),
+              millisUntil(deadlineNanos));
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       closed = false;
@@ -260,6 +302,43 @@ public abstract class AbstractBulkProcessorShim<T> {
           "Bulk processor close did not finish within the shutdown budget; closing the client will"
               + " abort {} in-flight item(s)",
           bulkWriteResultTracker.getPendingItems());
+    }
+  }
+
+  private void closeRequeuesAndNativeWithin(long deadlineNanos) {
+    boolean interrupted = false;
+    try {
+      if (requeueExecutor != null) {
+        requeueExecutor.shutdown();
+        while (!requeueExecutor.isTerminated()) {
+          long remainingNanos = deadlineNanos - System.nanoTime();
+          if (remainingNanos <= 0) {
+            break;
+          }
+          try {
+            requeueExecutor.awaitTermination(remainingNanos, TimeUnit.NANOSECONDS);
+          } catch (InterruptedException e) {
+            interrupted = true;
+          }
+        }
+        if (!requeueExecutor.isTerminated()) {
+          // The same shutdown budget applies to requeues. Tasks that never started will not
+          // receive native callbacks; settle them here. A running native add may still need the
+          // upstream client close to unblock it.
+          for (Runnable abandoned : requeueExecutor.shutdownNow()) {
+            ((AbandonableRequeue) abandoned)
+                .fail(new RejectedExecutionException("Bulk processor shutdown budget exhausted"));
+          }
+        }
+      }
+    } finally {
+      try {
+        closeNativeProcessors();
+      } finally {
+        if (interrupted) {
+          Thread.currentThread().interrupt();
+        }
+      }
     }
   }
 
@@ -314,22 +393,65 @@ public abstract class AbstractBulkProcessorShim<T> {
 
   /**
    * Requeue without {@code recordEnqueued}: the item is already pending from the original add.
-   * Throws when the item cannot be resubmitted; the listener then records it as unrecovered, so it
-   * must not be recorded here as well.
+   * Rejection before acceptance is reported to the listener, which settles the item. Once the shim
+   * accepts a retry, only the shim settles an asynchronous submission failure.
    */
   protected void requeueFailedRequest(@Nonnull DocWriteRequest<?> writeRequest) {
-    if (lifecycle.get() == Lifecycle.CLOSED) {
-      throw new IllegalStateException("Cannot requeue bulk item; bulk processors are closed");
+    if (lifecycle.get() == Lifecycle.CLOSED
+        || requeueExecutor == null
+        || bulkProcessors == null
+        || bulkProcessors.length == 0
+        || completionTrackers == null) {
+      throw new RejectedExecutionException("Bulk processors closed or not initialized");
     }
-    if (bulkProcessors == null || bulkProcessors.length == 0 || completionTrackers == null) {
-      throw new IllegalStateException("Cannot requeue bulk item; processors not initialized");
+    requeueExecutor.execute(new RequeueTask(writeRequest));
+  }
+
+  private interface AbandonableRequeue extends Runnable {
+    void fail(Throwable failure);
+  }
+
+  private final class RequeueTask implements AbandonableRequeue {
+    private final DocWriteRequest<?> request;
+
+    private RequeueTask(DocWriteRequest<?> request) {
+      this.request = request;
     }
-    String routingKey =
-        writeRequest.id() != null
-            ? writeRequest.id()
-            : String.valueOf(writeRequest.index()) + ":" + System.identityHashCode(writeRequest);
-    int index = Math.floorMod(routingKey.hashCode(), threadCount);
-    trackAndSubmit(index, writeRequest);
+
+    @Override
+    public void run() {
+      try {
+        String routingKey =
+            request.id() != null
+                ? request.id()
+                : String.valueOf(request.index()) + ":" + System.identityHashCode(request);
+        int index = Math.floorMod(routingKey.hashCode(), threadCount);
+        trackAndSubmit(index, request);
+      } catch (RuntimeException e) {
+        fail(e);
+      } catch (Error e) {
+        fail(e);
+        throw e;
+      }
+    }
+
+    @Override
+    public void fail(Throwable failure) {
+      log.warn(
+          "Failed to requeue bulk item index [{}] id [{}]", request.index(), request.id(), failure);
+      if (bulkItemRequeueSupport != null) {
+        bulkItemRequeueSupport.clearAttempts(request);
+      }
+      bulkWriteResultTracker.recordUnrecoveredTransferFailure(1);
+      if (metricUtils != null) {
+        try {
+          metricUtils.increment(BulkListener.class, "bulk_item_transfer_failure", 1);
+        } catch (RuntimeException e) {
+          // A metrics failure must not prevent other abandoned retries from being settled.
+          log.warn("Failed to record bulk requeue transfer failure metric", e);
+        }
+      }
+    }
   }
 
   private void trackAndSubmit(int index, @Nonnull DocWriteRequest<?> writeRequest) {
