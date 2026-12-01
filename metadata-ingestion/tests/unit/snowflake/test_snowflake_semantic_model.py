@@ -54,6 +54,7 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
     UpstreamLineageClass,
 )
+from datahub.metadata.urns import SchemaFieldUrn
 
 _DB = "TEST_DB"
 _SCHEMA = "PUBLIC"
@@ -971,6 +972,10 @@ def test_view_scoped_metric_qualified_by_quoted_table_emits_smd_upstream():
     assert len(upstreams) == 1
     assert upstreams[0].datasetUpstreams is not None
     assert [e.destinationUrn for e in upstreams[0].datasetUpstreams] == [orders_urn]
+    # Unquoted `amount` resolves to AMOUNT, not the fact stored as `amount`, so
+    # the table edge stays but no column edge is emitted.
+    assert upstreams[0].fieldUpstreams == []
+    assert mapper.report.num_semantic_view_metric_field_refs_unresolved == 1
 
 
 def test_case_only_metric_pair_stays_one_metric_without_preserve_column_case():
@@ -2849,3 +2854,242 @@ def test_no_ai_context_emitted_when_synonyms_absent():
     assert not _aspects_for(workunits, orders_urn, AiContextClass)
     # And no datasetProperties MCP is emitted when there are no table synonyms.
     assert not _aspects_for(workunits, orders_urn, DatasetPropertiesClass)
+
+
+def _gen(
+    mapper: SnowflakeSemanticModelMapper, semantic_view: SnowflakeSemanticView
+) -> List[MetadataWorkUnit]:
+    return list(
+        mapper.gen_workunits(
+            semantic_view=semantic_view,
+            schema_name=_SCHEMA,
+            db_name=_DB,
+            fine_grained_lineages=[],
+        )
+    )
+
+
+def _field_urn(
+    mapper: SnowflakeSemanticModelMapper, logical_table: str, column: str
+) -> str:
+    return make_schema_field_urn(
+        _logical_dataset_urn(mapper, logical_table),
+        mapper.identifiers.logical_dataset_field_path(column),
+    )
+
+
+def _metric_upstreams(
+    workunits: List[MetadataWorkUnit], metric_urn: str
+) -> Tuple[List[str], List[str]]:
+    aspects = _aspects_for(workunits, metric_urn, MetricUpstreamsClass)
+    assert len(aspects) == 1
+    # Both lists are always written so re-ingestion clears stale edges.
+    assert aspects[0].datasetUpstreams is not None
+    assert aspects[0].fieldUpstreams is not None
+    datasets = [e.destinationUrn for e in aspects[0].datasetUpstreams]
+    fields = [e.destinationUrn for e in aspects[0].fieldUpstreams]
+    # MetricUpstreamsValidator: every field's parent is a dataset upstream.
+    for field in fields:
+        assert SchemaFieldUrn.from_string(field).parent in datasets
+    return datasets, fields
+
+
+def test_table_bound_metric_emits_field_upstreams_for_its_facts():
+    mapper = _make_mapper()
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("amount", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "ORDER_ID": [
+                _col(
+                    "order_id", "NUMBER", SemanticViewColumnSubtype.DIMENSION, "ORDERS"
+                )
+            ],
+            "AVG_AMOUNT": [
+                _col(
+                    "avg_amount",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    # The same ref twice, spelled differently, is one edge.
+                    expression="SUM(orders.amount) / COUNT(ORDERS.AMOUNT) "
+                    "+ COUNT(DISTINCT order_id)",
+                )
+            ],
+        },
+        logical_to_physical_table={"ORDERS": (_DB, _SCHEMA, "ORDERS")},
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    metric_urn = mapper.identifiers.gen_metric_urn(
+        "avg_amount", semantic_view.name, _SCHEMA, _DB, logical_table="ORDERS"
+    )
+    datasets, fields = _metric_upstreams(workunits, metric_urn)
+    assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
+    assert fields == sorted(
+        [
+            _field_urn(mapper, "ORDERS", "amount"),
+            _field_urn(mapper, "ORDERS", "order_id"),
+        ]
+    )
+    assert mapper.report.num_semantic_view_metric_field_refs_unresolved == 0
+
+
+def test_table_bound_metric_cross_table_ref_adds_that_tables_dataset():
+    # A table-bound metric may aggregate a fact of a related table. Its dataset
+    # is added to datasetUpstreams so the column edge is kept rather than dropped.
+    mapper = _make_mapper()
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("amount", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "DISCOUNT": [
+                _col("discount", "NUMBER", SemanticViewColumnSubtype.FACT, "CUSTOMERS")
+            ],
+            "NET_AMOUNT": [
+                _col(
+                    "net_amount",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="SUM(orders.amount) - SUM(customers.discount)",
+                )
+            ],
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    metric_urn = mapper.identifiers.gen_metric_urn(
+        "net_amount", semantic_view.name, _SCHEMA, _DB, logical_table="ORDERS"
+    )
+    datasets, fields = _metric_upstreams(workunits, metric_urn)
+    assert datasets == sorted(
+        [
+            _logical_dataset_urn(mapper, "ORDERS"),
+            _logical_dataset_urn(mapper, "CUSTOMERS"),
+        ]
+    )
+    assert fields == sorted(
+        [
+            _field_urn(mapper, "ORDERS", "amount"),
+            _field_urn(mapper, "CUSTOMERS", "discount"),
+        ]
+    )
+    assert not mapper.report.warnings
+
+
+def test_name_that_is_a_fact_on_one_table_and_a_metric_on_another():
+    # REVENUE is a fact on ORDERS and a metric on RETURNS; AMOUNT is nothing on
+    # RETURNS. Refs are resolved per table, so only ORDERS.REVENUE is a column.
+    mapper = _make_mapper()
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "REVENUE": [
+                _col("revenue", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS"),
+                _col(
+                    "revenue",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="RETURNS",
+                    expression="SUM(returns.refund)",
+                ),
+            ],
+            "REFUND": [
+                _col("refund", "NUMBER", SemanticViewColumnSubtype.FACT, "RETURNS")
+            ],
+            "TOTAL": [
+                _col(
+                    "total",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    expression="orders.revenue + returns.revenue + returns.amount",
+                )
+            ],
+        },
+        logical_to_physical_table={
+            "ORDERS": (_DB, _SCHEMA, "ORDERS"),
+            "RETURNS": (_DB, _SCHEMA, "RETURNS"),
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    total_urn = mapper.identifiers.gen_metric_urn(
+        "total", semantic_view.name, _SCHEMA, _DB
+    )
+    returns_revenue_urn = mapper.identifiers.gen_metric_urn(
+        "revenue", semantic_view.name, _SCHEMA, _DB, logical_table="RETURNS"
+    )
+    datasets, fields = _metric_upstreams(workunits, total_urn)
+    assert fields == [_field_urn(mapper, "ORDERS", "revenue")]
+    # RETURNS is read through returns.amount, even though that ref has no field.
+    assert datasets == sorted(
+        [
+            _logical_dataset_urn(mapper, "ORDERS"),
+            _logical_dataset_urn(mapper, "RETURNS"),
+        ]
+    )
+    relationships = _aspects_for(workunits, total_urn, MetricRelationshipsClass)
+    assert [d.destinationUrn for d in relationships[0].derivedFrom] == [
+        returns_revenue_urn
+    ]
+    assert mapper.report.num_semantic_view_metric_field_refs_unresolved == 1
+    assert (
+        mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 0
+    )
+
+
+def test_metric_refs_on_a_table_without_a_dataset_are_counted_not_warned():
+    # "orders" collides with ORDERS on one lowercased URN and gets no dataset.
+    # A ref to its metric is still a metric ref, never a column ref; a ref to its
+    # fact has no dataset to land on. Neither warns here: the collision does.
+    mapper = _make_mapper()
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS"),
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "orders"),
+            ],
+            "GROSS": [
+                _col(
+                    "GROSS",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="orders",
+                    expression='SUM("orders".amount)',
+                )
+            ],
+            "DERIVED": [
+                _col(
+                    "DERIVED",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    expression='"orders".gross + "orders".amount + ORDERS.amount',
+                )
+            ],
+        },
+        logical_to_physical_table={
+            "ORDERS": (_DB, _SCHEMA, "ORDERS"),
+            "orders": (_DB, _SCHEMA, "ORDERS_LOWER"),
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    derived_urn = mapper.identifiers.gen_metric_urn(
+        "DERIVED", semantic_view.name, _SCHEMA, _DB
+    )
+    datasets, fields = _metric_upstreams(workunits, derived_urn)
+    assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
+    assert fields == [_field_urn(mapper, "ORDERS", "AMOUNT")]
+    assert (
+        mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 1
+    )
+    assert mapper.report.num_semantic_view_metric_field_refs_unresolved == 0
+    assert not any(
+        "without a dataset" in (w.title or "") for w in mapper.report.warnings
+    )

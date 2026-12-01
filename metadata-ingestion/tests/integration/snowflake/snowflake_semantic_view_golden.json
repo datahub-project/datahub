@@ -4146,6 +4146,11 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,PROD)"
                 }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,PROD),AMOUNT)"
+                }
             ]
         }
     },
@@ -4265,7 +4270,8 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,PROD)"
                 }
-            ]
+            ],
+            "fieldUpstreams": []
         }
     },
     "systemMetadata": {

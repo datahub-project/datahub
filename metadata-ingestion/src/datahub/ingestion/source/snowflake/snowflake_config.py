@@ -150,7 +150,8 @@ class SemanticViewsConfig(ConfigModel):
 
     column_lineage: bool = Field(
         default=False,
-        description="If enabled, column-level lineage will be generated for semantic views, mapping dimensions, facts, and metrics to their source columns in base tables. Only applicable when enabled is True.",
+        description="If enabled, column-level lineage will be generated for semantic views, mapping dimensions, facts, and metrics to their source columns in base tables. Only applicable when enabled is True. "
+        "When semantic views are emitted as semantic model entities, column lineage from each metric to the facts and dimensions it reads is emitted regardless of this setting.",
     )
 
     include_usage: bool = Field(
