@@ -188,7 +188,9 @@ reported success. These now fail with an error that names the write and the reas
   applies to an `ingestProposalBatch` call in which every write is rejected, and to a batch sent to
   the OpenAPI v1 `/entities` endpoint in which every write is rejected.
 - A batch in which only some writes are rejected still saves the others. The Rest.li response lists
-  the rejected ones after `success`.
+  the rejected ones after `success`. The OpenAPI v1 `/entities` response does not: it returns only
+  the URNs it saved, so a client cannot tell a rejected write from one that changed nothing. Use
+  Rest.li or the OpenAPI v3 endpoint, which rejects the whole batch, when you need to know.
 - UI and GraphQL edits, such as adding an owner, a tag or a description, moving a glossary term, or
   changing embeds or user settings, now show an error instead of appearing to succeed. The
   `patchEntity` mutation already reported such a write as failed; its error now gives the reason.
