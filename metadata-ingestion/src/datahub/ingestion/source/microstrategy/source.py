@@ -723,8 +723,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.report.report_chapter_page_structured_property_definition_emitted()
 
     def _warn_if_every_sql_view_failed(self) -> None:
-        parsed = self.report.sql_views_parsed
-        # Cache hits count in sql_views_parsed; a failure counts once, plus its reuses.
+        # Cache hits count as parsed; a failure counts once, plus its reuses.
+        # Logical views share the failure counters, so they count here too.
+        parsed = self.report.sql_views_parsed + self.report.logical_views_parsed
         failed = (
             self.report.sql_parse_failure_count
             + self.report.sql_parse_failure_cache_hits
@@ -4030,7 +4031,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         complete = True
         enriched = []
         for visualization in dashboard.visualizations:
-            if not visualization.chapter_key:
+            if not visualization.chapter_key or not visualization.native_key:
                 enriched.append(visualization)
                 continue
             try:

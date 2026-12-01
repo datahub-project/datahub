@@ -64,6 +64,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_OBJECT_SUBTYPE_DOCUMENT,
     MSTR_OBJECT_TYPES,
     MSTR_SCHEMA_PARAM_RE,
+    MSTR_SYNTHESIZED_KEY_MARKER,
     MSTR_VIEW_MEDIA_DOSSIER_FLAGS,
     MSTR_VIEW_MEDIA_DOSSIER_MASK,
 )
@@ -601,16 +602,21 @@ class Visualization(MicroStrategyBaseModel):
     # set's units); empty when no runtime grid definition was fetched.
     grid_units: List[GridUnit] = Field(default_factory=list)
     raw: MicroStrategyDict = Field(default_factory=dict)
+    # False when the key was made up from the definition, so the server
+    # cannot be asked about this visualization by key.
+    native_key: bool = True
 
     @model_validator(mode="before")
     @classmethod
     def normalize(cls, data: Any) -> MicroStrategyDict:
         if isinstance(data, dict):
             result = dict(data)
-            key = _first_str(result, MSTR_KEYS_VISUALIZATION_KEY) or (
-                _visualization_fallback_key(data)
-            )
+            native_key = _first_str(result, MSTR_KEYS_VISUALIZATION_KEY)
+            key = native_key or _visualization_fallback_key(data)
             result["key"] = key
+            result["native_key"] = bool(native_key) and not data.get(
+                MSTR_SYNTHESIZED_KEY_MARKER
+            )
             result["name"] = (
                 _first_str(result, MSTR_KEYS_DISPLAY_NAME) or f"Visualization {key}"
             )
@@ -977,6 +983,7 @@ def _page_visualizations(chapters: List[object]) -> List[MicroStrategyDict]:
                 # so a visualization without a native key collapses into one.
                 if not _first_str(annotated, MSTR_KEYS_VISUALIZATION_KEY):
                     annotated["key"] = _visualization_fallback_key(visualization)
+                    annotated[MSTR_SYNTHESIZED_KEY_MARKER] = True
                 if chapter_key:
                     annotated["chapterKey"] = chapter_key
                 if chapter_name:

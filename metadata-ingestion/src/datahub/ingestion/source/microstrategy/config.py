@@ -350,7 +350,8 @@ class MicroStrategyConfig(
             "Whether to execute report SQL-view APIs and emit coarse table-level "
             "lineage from report source datasets to source warehouse datasets. "
             "Disabled by default for the same reason as `extract_warehouse_lineage`. "
-            "Field-level model lineage (`extract_model_lineage`) does not need it: "
+            "Field-level model lineage (`extract_model_lineage` with "
+            "`extract_lineage`) does not need it: "
             "without report SQL, fields the model maps to a single table still get "
             "column lineage; with it, the tables the SQL read narrow the rest."
         ),
@@ -374,7 +375,7 @@ class MicroStrategyConfig(
             "SQL view and are skipped. Requires `extract_warehouse_lineage`. "
             "Off by default: document datasets then get no warehouse lineage from "
             "SQL, but still get model field lineage from `extract_model_lineage` "
-            "for fields the model maps to a single table."
+            "(with `extract_lineage`) for fields the model maps to a single table."
         ),
     )
     resolve_report_metrics_via_instance: bool = Field(
@@ -667,6 +668,21 @@ class MicroStrategyConfig(
                 "dataset_identity: per_report requires extract_reports, or both "
                 "extract_dashboards and extract_cubes: without them no dataset "
                 "is emitted."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _referenced_metric_scope_requires_semantic_model(
+        self,
+    ) -> "MicroStrategyConfig":
+        if (
+            self.semantic_model_metric_scope == SemanticModelMetricScope.REFERENCED
+            and not self.emit_semantic_model_entities
+        ):
+            raise ValueError(
+                "semantic_model_metric_scope: referenced requires "
+                "emit_semantic_model_entities: without the semantic model no "
+                "metric is emitted, so the scope has nothing to limit."
             )
         return self
 

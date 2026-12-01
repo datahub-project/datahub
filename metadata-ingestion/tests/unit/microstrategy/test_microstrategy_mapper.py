@@ -1086,8 +1086,19 @@ def test_dataset_without_sql_context_uses_fields_the_model_maps_to_one_table() -
 
     lineage = _maybe_aspect(workunits, UpstreamLineageClass)
     assert lineage is not None
-    assert [upstream.dataset for upstream in lineage.upstreams] == [
-        "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.orders.fact_orders,PROD)"
+    fact_orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.orders.fact_orders,PROD)"
+    assert [upstream.dataset for upstream in lineage.upstreams] == [fact_orders]
+    assert [
+        (fine_grained.downstreams, fine_grained.upstreams)
+        for fine_grained in lineage.fineGrainedLineages or []
+    ] == [
+        (
+            [
+                "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:"
+                "microstrategy,prod.project-1.dash-1.ds-1,PROD),Revenue)"
+            ],
+            [f"urn:li:schemaField:({fact_orders},net_sales_amt)"],
+        )
     ]
 
 
