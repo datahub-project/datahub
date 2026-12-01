@@ -38,6 +38,8 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # datasource is missing or unmapped get no warehouse lineage.
     model_tables_resolved_by_datasource: int = 0
     model_tables_without_warehouse_context: int = 0
+    # Model tables whose name lacks a part the platform's URNs need.
+    model_tables_without_schema_skipped: int = 0
     model_lineage_edges: int = 0
     warehouse_lineage_sql_views_scanned: int = 0
     warehouse_lineage_edges: int = 0
@@ -344,6 +346,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_model_table_without_warehouse_context(self) -> None:
         with self._lock:
             self.model_tables_without_warehouse_context += 1
+
+    def report_model_table_without_schema_skipped(self) -> None:
+        with self._lock:
+            self.model_tables_without_schema_skipped += 1
 
     def report_model_lineage_api_failure(self) -> None:
         with self._lock:
