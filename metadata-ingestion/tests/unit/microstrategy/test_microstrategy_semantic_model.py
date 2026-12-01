@@ -1041,7 +1041,9 @@ def test_metrics_are_emitted_as_they_are_fetched(
     client = RecordingClient(
         metrics=[_metric_object("METRIC1", "One"), _metric_object("METRIC2", "Two")]
     )
-    mapper = _mapper(client)
+    # One worker, so the fetch order and the count before the first emission
+    # are deterministic.
+    mapper = _mapper(client, max_workers=1)
     model_tables = [_table("SALES", attributes=[], facts=[_fact("FACT1", "Revenue")])]
 
     fetched_at_first_metric: Optional[int] = None
