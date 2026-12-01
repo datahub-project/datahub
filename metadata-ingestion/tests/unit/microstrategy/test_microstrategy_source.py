@@ -27,7 +27,10 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy import spill_cache
-from datahub.ingestion.source.microstrategy.checkpoint_state import CheckpointDraft
+from datahub.ingestion.source.microstrategy.checkpoint_state import (
+    CheckpointDraft,
+    ObjectCheckpoint,
+)
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
@@ -43,7 +46,11 @@ from datahub.ingestion.source.microstrategy.constants import (
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelFieldLineage,
     ModelLineageIndex,
+    SqlViewLineage,
     WarehouseLineageContext,
+)
+from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
+    MicroStrategySemanticModelMapper,
 )
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
@@ -56,6 +63,7 @@ from datahub.ingestion.source.microstrategy.models import (
     PredefinedFolderResolution,
     Project,
     ReportDefinition,
+    ReportDerivedMetric,
     ReportPrompt,
     SqlView,
     object_cache_key,
@@ -82,6 +90,7 @@ from datahub.metadata.schema_classes import (
     StructuredPropertiesClass,
     StructuredPropertyDefinitionClass,
     UpstreamLineageClass,
+    UpstreamMetricsClass,
     _Aspect,
 )
 from datahub.sql_parsing.sqlglot_lineage import create_lineage_from_sql_statements
@@ -1052,9 +1061,27 @@ def test_resolve_visualization_bindings_memoizes_modeling_failure() -> None:
 
 
 @pytest.mark.parametrize(
-    "status, project_wide", [(403, True), (501, True), (404, False), (500, False)]
+    "status, message, project_wide, title",
+    [
+        (403, "failed", True, "Modeling document API unavailable"),
+        (501, "failed", True, "Modeling document API unavailable"),
+        (404, "failed", False, "MicroStrategy dossier model not read"),
+        (500, "failed", False, "MicroStrategy dossier model not read"),
+        (
+            500,
+            "Unknown value '-1' for class 'EnumDSSBaseFormType'.",
+            False,
+            "MicroStrategy dossier model unreadable",
+        ),
+    ],
 )
-def test_model_document_failure_scope(status: int, project_wide: bool) -> None:
+def test_model_document_failure_scope(
+    status: int,
+    message: str,
+    project_wide: bool,
+    title: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     # Missing access applies to the project; the endpoint answers 404 or 500
     # for some documents while others still work.
     source = _source()
@@ -1064,14 +1091,20 @@ def test_model_document_failure_scope(status: int, project_wide: bool) -> None:
             self, project_id: str, document_id: str
         ) -> Dict[str, object]:
             if document_id == "dash-1":
-                raise MicroStrategyAPIError("failed", status_code=status)
+                raise MicroStrategyAPIError(message, status_code=status)
             return {"id": document_id}
 
     source.client = FakeClient()  # type: ignore[assignment]
 
-    assert source._model_document("project-1", "dash-1") is None
-    second = source._model_document("project-1", "dash-2")
+    with caplog.at_level(logging.WARNING):
+        assert source._model_document("project-1", "dash-1", "Sales") is None
+    second = source._model_document("project-1", "dash-2", "Margin")
     assert second == (None if project_wide else {"id": "dash-2"})
+    [warning] = source.report.warnings
+    assert warning.title == title
+    assert any("dashboard_name='Sales'" in context for context in warning.context)
+    # Only the known persistent 500 stays in the report without a log line each.
+    assert bool(caplog.records) == (title != "MicroStrategy dossier model unreadable")
 
 
 @pytest.mark.parametrize(
@@ -1131,9 +1164,9 @@ def test_model_document_is_read_once_per_dashboard() -> None:
     fake_client = FakeClient()
     source.client = fake_client  # type: ignore[assignment]
 
-    assert source._model_document("project-1", "dash-1") == {"id": "dash-1"}
-    assert source._model_document("project-1", "dash-1") == {"id": "dash-1"}
-    assert source._model_document("project-1", "dash-2") == {"id": "dash-2"}
+    assert source._model_document("project-1", "dash-1", "Sales") == {"id": "dash-1"}
+    assert source._model_document("project-1", "dash-1", "Sales") == {"id": "dash-1"}
+    assert source._model_document("project-1", "dash-2", "Margin") == {"id": "dash-2"}
     assert fake_client.calls == ["dash-1", "dash-2"]
 
 
@@ -2401,9 +2434,12 @@ class _ModelEmbeddedClient(_ReportDerivedClient):
     isEmbedded, no expression anywhere; the metric model endpoint can then
     answer (or refuse) for the embedded metric's id."""
 
-    def __init__(self, metric_model_fails: bool = False) -> None:
+    def __init__(
+        self, metric_model_fails: bool = False, metric_model_status: int = 404
+    ) -> None:
         super().__init__()
         self.metric_model_fails = metric_model_fails
+        self.metric_model_status = metric_model_status
         self.metric_model_calls: List[str] = []
 
     def get_model_report(
@@ -2479,7 +2515,11 @@ class _ModelEmbeddedClient(_ReportDerivedClient):
     ) -> Dict[str, Any]:
         self.metric_model_calls.append(metric_id)
         if self.metric_model_fails:
-            raise MicroStrategyAPIError("404 Not Found", status_code=404, url="x")
+            raise MicroStrategyAPIError(
+                "metric model unavailable",
+                status_code=self.metric_model_status,
+                url="x",
+            )
         return {
             "information": {"objectId": metric_id, "name": "New Metric"},
             "expression": {
@@ -2542,7 +2582,7 @@ def test_embedded_report_metric_formula_comes_from_metric_model() -> None:
     assert props["microstrategyObjectName"] == "New Metric"
 
 
-def test_embedded_report_metric_without_model_keeps_name_and_counts_failure() -> None:
+def test_embedded_report_metric_without_model_keeps_name_without_failure() -> None:
     source = _embedded_metric_source()
     client = _ModelEmbeddedClient(metric_model_fails=True)
     install_client(source, client)
@@ -2553,18 +2593,52 @@ def test_embedded_report_metric_without_model_keeps_name_and_counts_failure() ->
         )
     )
 
+    source._report_missing_metric_models(_PROJECT.id)
+
     assert client.metric_model_calls == ["M-NET", "D-SALES"]
     assert source.report.report_derived_metric_models_resolved == 0
-    assert source.report.metric_expression_api_failures == 2
-    assert any(
-        sample.startswith("D-SALES (HTTP 404)")
-        for sample in source.report.failed_metric_model_ids
-    )
+    # The catalog metric's 404 is a failure; the embedded metric's is expected.
+    assert source.report.report_derived_metric_models_absent == 1
+    assert source.report.metric_expression_api_failures == 1
+    assert [
+        sample.split(" ")[0] for sample in source.report.failed_metric_model_ids
+    ] == ["M-NET"]
     rtl = _derived_field(workunits, "SALES PLAN")
     assert rtl is not None
     assert "Formula not present in the Modeling API report definition" in (
         rtl.description or ""
     )
+
+
+def test_embedded_metric_404_is_expected_when_another_path_fetched_it_first() -> None:
+    source = _embedded_metric_source()
+    install_client(source, _ModelEmbeddedClient(metric_model_fails=True))
+
+    assert source._get_metric_model(_PROJECT.id, "d-sales") == {}
+    source._resolve_embedded_metric_formulas(
+        _PROJECT.id, [ReportDerivedMetric(id="D-SALES", name="New Metric")]
+    )
+    source._report_missing_metric_models(_PROJECT.id)
+
+    assert source.report.report_derived_metric_models_absent == 1
+    assert source.report.metric_expression_api_failures == 0
+    assert not source.report.warnings
+
+
+def test_embedded_report_metric_model_server_error_is_a_failure() -> None:
+    source = _embedded_metric_source()
+    install_client(
+        source, _ModelEmbeddedClient(metric_model_fails=True, metric_model_status=500)
+    )
+
+    list(
+        source._process_project_dashboards(
+            _PROJECT, _LazyProjectLineage(source, "project-1", [])
+        )
+    )
+
+    assert source.report.report_derived_metric_models_absent == 0
+    assert source.report.metric_expression_api_failures == 2
 
 
 def test_report_derived_metrics_keep_grid_provenance_when_definitions_fail() -> None:
@@ -6723,6 +6797,22 @@ def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> N
     assert source.report.datasources_skipped_without_database == 1
 
 
+def test_failed_connection_lookup_keeps_a_default_schema_that_qualifies_names() -> None:
+    source = _source(
+        {
+            "extract_model_lineage": True,
+            "datasource_platform_mapping": {"wh": {"default_schema": "SALES"}},
+        }
+    )
+    install_client(source, ConnectionModelTablesClient([], fail_connection=True))
+    datasource = _warehouse("AAA111", "wh", "oracle", connection_id="conn-1")
+
+    context = source.datasource_warehouse_context("project-1", datasource)
+
+    assert context is not None and context.schema == "SALES"
+    assert source.report.datasources_skipped_without_database == 0
+
+
 class _PromptedReportClient:
     """A report whose SQL view is refused with 406 until its prompts are
     answered."""
@@ -6991,6 +7081,351 @@ def test_answering_defaults_sends_use_default_per_prompt() -> None:
             {"useDefault": True, "key": "P1", "id": "prompt-1", "type": "ELEMENTS"}
         ]
     }
+
+
+def test_report_sql_replaces_model_edges_attached_before_it_was_read() -> None:
+    source = _source()
+    dataset = _dashboard().datasets[0]
+    model_field_urn = (
+        "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
+        "db.schema.model_table,PROD),amt)"
+    )
+    dataset.field_warehouse_upstreams = {"Revenue": [model_field_urn]}
+    sql_table_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.sql_table,PROD)"
+    )
+    source.lineage.warehouse_lineage_from_sql = (  # type: ignore[method-assign]
+        lambda *args, **kwargs: SqlViewLineage(
+            upstream_urns=[sql_table_urn], field_upstreams={}
+        )
+    )
+
+    source._attach_sql_view_lineage(
+        "SELECT 1",
+        dataset,
+        WarehouseLineageContext(platform="snowflake", env="PROD"),
+        None,
+    )
+
+    assert dataset.warehouse_upstream_urns == [sql_table_urn]
+    assert dataset.field_warehouse_upstreams == {}
+
+
+_DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.ds-1,PROD)"
+_CHART_URN = "urn:li:chart:(microstrategy,project-1.doc-1.viz-1)"
+_REVENUE_URN = "urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,METRIC-1)"
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_datasets_and_charts_are_linked_to_the_metrics_they_use(
+    complete: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    # METRIC-2 is not a catalog metric (a report-level derived metric), so it
+    # has no entity to link to; the chart uses no metric at all.
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1", "metric-2"])
+    source.mapper.record_metric_consumer(_CHART_URN, ["attribute-1"])
+
+    def fake_emit(
+        mapper: MicroStrategySemanticModelMapper, **_: object
+    ) -> Iterator[MetadataWorkUnit]:
+        mapper.metric_urns["METRIC-1"] = _REVENUE_URN
+        mapper.metrics_complete = complete
+        return iter([])
+
+    with mock.patch.object(
+        MicroStrategySemanticModelMapper, "emit", autospec=True, side_effect=fake_emit
+    ):
+        workunits = list(
+            source._process_project_semantic_model(
+                _PROJECT,
+                _FixedTablesLineage(source, [{"physicalTable": {"tableName": "T1"}}]),
+            )
+        )
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    if not complete:
+        # A partial metric pass must not clear links to metrics it did not reach.
+        assert links == {}
+        return
+    assert {
+        urn: [edge.destinationUrn for edge in aspect.metrics]
+        for urn, aspect in links.items()
+    } == {_DATASET_URN: [_REVENUE_URN], _CHART_URN: []}
+    assert source.report.metric_consumer_edges_emitted == 1
+
+
+def test_metric_links_are_cleared_when_the_project_has_no_model_tables() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+
+    workunits = list(
+        source._process_project_semantic_model(
+            _PROJECT, _FixedTablesLineage(source, [])
+        )
+    )
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    assert {urn: aspect.metrics for urn, aspect in links.items()} == {_DATASET_URN: []}
+
+
+def test_empty_model_keeps_links_while_earlier_metrics_are_kept() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+    source._metric_references_unknown = True
+
+    workunits = list(
+        source._process_project_semantic_model(
+            _PROJECT, _FixedTablesLineage(source, [])
+        )
+    )
+
+    assert _aspects_by_urn(workunits, UpstreamMetricsClass) == {}
+
+
+def test_object_without_a_read_definition_keeps_its_metric_links() -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Report"}
+    )
+
+    list(
+        source.mapper.gen_report_workunits(
+            "project-1",
+            report_object,
+            ReportDefinition.from_search_result(report_object),
+            None,
+            source.mapper.project_key("project-1"),
+            definition_read=False,
+        )
+    )
+
+    assert source.mapper.take_metric_consumers() == {}
+
+
+@pytest.mark.parametrize("definition_unread", [True, False])
+def test_dataset_without_objects_clears_links_only_when_its_definition_was_read(
+    definition_unread: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": True})
+    dataset = DatasetObject(id="ds-1", name="Dataset")
+    dataset.definition_unread = definition_unread
+
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            "project-1",
+            dataset,
+            source.mapper.project_key("project-1"),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    consumers = source.mapper.take_metric_consumers()
+    # A read definition with no objects is recorded, so its links are cleared.
+    assert consumers == ({} if definition_unread else {_DATASET_URN: set()})
+
+
+def test_metric_consumers_are_not_recorded_without_semantic_model_entities() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+
+    source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+
+    assert source.mapper.take_metric_consumers() == {}
+
+
+@pytest.mark.parametrize("metrics_in_datahub", [True, False])
+def test_turning_the_semantic_model_off_clears_metric_links(
+    metrics_in_datahub: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.return_value = iter(
+        [_REVENUE_URN] if metrics_in_datahub else []
+    )
+    source.ctx.graph = graph
+
+    def read_project(*_: object) -> Iterator[MetadataWorkUnit]:
+        source.mapper.record_metric_consumer(_DATASET_URN, ["metric-1"])
+        return iter([])
+
+    with (
+        mock.patch.object(source, "_get_project_source_warehouses", return_value=[]),
+        mock.patch.object(source.mapper, "gen_project_container", return_value=[]),
+        mock.patch.object(source, "_process_project_content", side_effect=read_project),
+    ):
+        workunits = list(source._process_project(_PROJECT))
+
+    links = _aspects_by_urn(workunits, UpstreamMetricsClass)
+    if metrics_in_datahub:
+        assert {urn: aspect.metrics for urn, aspect in links.items()} == {
+            _DATASET_URN: []
+        }
+    else:
+        assert links == {}
+
+
+def test_derived_metric_with_an_expression_still_404s_quietly() -> None:
+    # Fetched by another path first (dataset enrichment), but known to be a
+    # report-level derived metric, so its 404 is expected.
+    source = _embedded_metric_source()
+    install_client(source, _ModelEmbeddedClient(metric_model_fails=True))
+
+    assert source._get_metric_model(_PROJECT.id, "d-sales") == {}
+    source._resolve_embedded_metric_formulas(
+        _PROJECT.id,
+        [
+            ReportDerivedMetric(
+                id="D-SALES", name="New Metric", expression_text="[Sales] - 1"
+            )
+        ],
+    )
+    source._report_missing_metric_models(_PROJECT.id)
+
+    assert source.report.report_derived_metric_models_absent == 1
+    assert source.report.metric_expression_api_failures == 0
+
+
+def test_failed_report_definition_marks_a_dashboard_registered_dataset_unread() -> None:
+    source = _per_report_source({"emit_semantic_model_entities": True})
+    source._shared_report_dataset(
+        "project-1",
+        _SHARING_DASHBOARD,
+        DatasetObject.model_validate({"id": "report-1", "name": "Sales"}),
+    )
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales", "type": "3"}
+    )
+
+    entry = source._register_report_dataset("project-1", report_object, None)
+
+    # No object ids and an unread definition: the previous links are kept.
+    assert entry.dataset.definition_unread
+
+
+def test_dashboard_object_ids_reach_a_dataset_whose_report_definition_failed() -> None:
+    source = _per_report_source({"emit_semantic_model_entities": True})
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales", "type": "3"}
+    )
+    source._register_report_dataset("project-1", report_object, None)
+    dashboard_dataset = DatasetObject.model_validate(
+        {"id": "report-1", "name": "Sales"}
+    )
+    dashboard_dataset.object_ids = ["METRIC-1"]
+
+    shared = source._shared_report_dataset(
+        "project-1", _SHARING_DASHBOARD, dashboard_dataset
+    )
+
+    assert shared.object_ids == ["METRIC-1"]
+
+
+@pytest.mark.parametrize(
+    ("stale_removal", "last_urns", "fails"),
+    [
+        (
+            True,
+            ["urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-1)"],
+            True,
+        ),
+        (True, ["urn:li:dataset:(urn:li:dataPlatform:microstrategy,x.y,PROD)"], False),
+        (True, None, False),
+        (
+            False,
+            ["urn:li:metric:(urn:li:dataPlatform:microstrategy,project-1,M-1)"],
+            False,
+        ),
+    ],
+)
+def test_failed_metric_presence_check_fails_the_run_only_when_metrics_could_go(
+    stale_removal: bool, last_urns: Optional[List[str]], fails: bool
+) -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
+    source.ctx.graph = graph
+    handler = source.stale_entity_removal_handler
+    last = None
+    if last_urns is not None:
+        last = mock.MagicMock()
+        last.state.urns = last_urns
+
+    with (
+        mock.patch.object(
+            handler, "is_checkpointing_enabled", return_value=stale_removal
+        ),
+        mock.patch.object(
+            handler.state_provider, "get_last_checkpoint", return_value=last
+        ),
+    ):
+        assert source._datahub_has_metrics() is False
+
+    # A failure is only needed when stale removal could soft-delete metrics
+    # the last run recorded.
+    assert bool(source.report.failures) == fails
+    assert bool(source.report.warnings) != fails
+
+
+def test_unreadable_checkpoint_during_metric_check_skips_stale_removal() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
+    source.ctx.graph = graph
+    handler = source.stale_entity_removal_handler
+
+    with (
+        mock.patch.object(handler, "is_checkpointing_enabled", return_value=True),
+        mock.patch.object(
+            handler.state_provider,
+            "get_last_checkpoint",
+            side_effect=ConnectionError("gms unavailable"),
+        ),
+    ):
+        assert source._datahub_has_metrics() is False
+
+    # The second error is absorbed, and an unknown checkpoint is treated as one
+    # that may hold metrics.
+    assert source.report.failures
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_unread_dataset_is_recorded_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": semantic_model})
+    source.mapper.tracks_metric_consumers = True
+    dataset = DatasetObject(id="ds-1", name="Dataset")
+    dataset.definition_unread = True
+
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            "project-1",
+            dataset,
+            source.mapper.project_key("project-1"),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    # With the model off its links are cleared, not left on soft-deleted metrics.
+    assert (_DATASET_URN in source.mapper.take_metric_consumers()) != semantic_model
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_kept_chart_drops_its_metric_links_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": semantic_model})
+    source.mapper.tracks_metric_consumers = True
+    chart_urn = "urn:li:chart:(microstrategy,project-1.dash-1.viz-1)"
+    dashboard_urn = "urn:li:dashboard:(microstrategy,project-1.dash-1)"
+
+    # A dashboard whose read failed, or that was skipped, keeps its last entities.
+    source._keep_entities(ObjectCheckpoint(urns=[dashboard_urn, chart_urn]))
+
+    consumers = source.mapper.take_metric_consumers()
+    assert consumers == ({} if semantic_model else {chart_urn: set()})
 
 
 def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:

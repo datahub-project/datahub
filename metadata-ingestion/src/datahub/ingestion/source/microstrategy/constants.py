@@ -341,6 +341,20 @@ MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE = re.compile(
     r"^\s*(drop\s|\[|with\s+parameters\s*:)",
     re.IGNORECASE,
 )
+# The same commentary glued to the end of the last SQL pass (the statement
+# splitter only breaks before a new SQL keyword), where it makes sqlglot read
+# the whole statement as unparseable and return no tables. The block is the
+# trailer: numbered step lines, closed by "]" after the last step or on its own
+# line, at the end of the text or before the "with parameters:" trailer that
+# can follow it. A step naming a bracketed object does not end it early, and a
+# truncated block followed by SQL is left alone.
+MSTR_ENGINE_COMMENTARY_RE = re.compile(
+    r"^[ \t]*\[Analytical engine calculation steps:[ \t]*(?:\r\n|\r|\n)"
+    r"(?:[ \t]*\d+\.[^\r\n]*(?:\r\n|\r|\n))*"
+    r"(?:[ \t]*\d+\.[^\r\n]*)?\][ \t]*\s*"
+    r"(?:with[ \t]+parameters[ \t]*:[\s\S]*)?\Z",
+    re.IGNORECASE | re.MULTILINE,
+)
 # Captures the target name of a CREATE ... TABLE statement, tolerating any
 # modifiers between CREATE and TABLE (VOLATILE, MULTISET, SET, GLOBAL TEMPORARY,
 # TEMP, ...). Group 1 is the (optionally dotted/quoted) created table name; its
@@ -428,8 +442,12 @@ MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
     "teradata": 2,
 }
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
-# Two-part platforms whose MicroStrategy table prefix names the database.
-MSTR_PREFIX_DATABASE_PLATFORMS = frozenset({"athena", "teradata"})
+# Browse folder that holds a project's semantic model logical datasets.
+MSTR_SEMANTIC_MODEL_BROWSE_FOLDER = "Semantic Model"
+# Platforms whose native names are always <database>.table, where that database
+# (an Athena/Glue database, a Teradata database) is what MicroStrategy calls the
+# table's schema or prefix. A configured database is never part of the name.
+MSTR_SCHEMA_QUALIFIED_PLATFORMS = frozenset({"athena", "teradata"})
 # Platforms whose native dataset names are always database.schema.table, so a
 # two-part name parsed from SQL can never join. Any other platform, including
 # free-text ones from datasource_platform_mapping (hive, clickhouse), may use
@@ -713,5 +731,8 @@ MSTR_SQLGLOT_WARNINGS_TOP_K = 10
 
 MSTR_REASON_NO_GRAPH = "no DataHub connection"
 MSTR_REASON_PRESENCE_CHECK_FAILED = "DataHub lookup failed"
+# Text of the Modeling service 500 that one malformed derived attribute form
+# causes; it repeats on every read until the dossier is fixed and re-saved.
+MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE = "EnumDSSBaseFormType"
 # Set on a visualization copy whose key was made up from its definition.
 MSTR_SYNTHESIZED_KEY_MARKER = "_datahubSynthesizedKey"

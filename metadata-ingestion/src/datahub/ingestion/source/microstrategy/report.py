@@ -89,6 +89,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # Report-level derived metrics whose formula the report definition did not
     # carry but GET /api/model/metrics/{id} did.
     report_derived_metric_models_resolved: int = 0
+    report_derived_metric_models_absent: int = 0
     # Modeling-service report instances opened so the Modeling definition
     # could be read against them (resolve_report_metrics_via_instance).
     report_model_instances_created: int = 0
@@ -199,6 +200,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # Upstream warehouse schema lookups that raised. The lookup is retried on the
     # next use, and column lineage for that table is skipped meanwhile.
     warehouse_schema_lookup_failures: int = 0
+    # Datasets and charts linked to the metrics they use, and those links.
+    metric_consumers_linked: int = 0
+    metric_consumer_edges_emitted: int = 0
     # Parsed upstream tables without the database/schema their platform's
     # names need (the SQL named them bare and the datasource gave no default),
     # and semantic-model tables whose warehouse name could not be qualified.
@@ -450,6 +454,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_report_derived_metric_model_resolved(self) -> None:
         with self._lock:
             self.report_derived_metric_models_resolved += 1
+
+    def report_report_derived_metric_model_absent(self) -> None:
+        with self._lock:
+            self.report_derived_metric_models_absent += 1
 
     def report_report_model_instance_created(self) -> None:
         with self._lock:
@@ -726,6 +734,11 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.sql_parse_cache_hits += 1
             self.sql_parse_failure_cache_hits += 1
+
+    def report_metric_consumer_edges(self, count: int) -> None:
+        with self._lock:
+            self.metric_consumers_linked += 1 if count else 0
+            self.metric_consumer_edges_emitted += count
 
     def report_warehouse_schema_lookup_failures(self, count: int) -> None:
         with self._lock:

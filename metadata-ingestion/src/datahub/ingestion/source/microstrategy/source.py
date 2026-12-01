@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from datahub.configuration.common import AllowDenyPattern, ConfigurationError
 from datahub.emitter.emit_mode import EmitMode
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
@@ -85,6 +86,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PREDEFINED_HIDDEN_FOLDER_TYPES,
     MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS,
     MSTR_UNKNOWN_DATASOURCE_TYPE,
+    MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE,
     MSTR_UNRESOLVED_FOLDER_LABEL,
     SHARED_REFERENCE_ENTITY_TYPES,
     ExecutionOutcome,
@@ -113,6 +115,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_metric_ids_from_model,
     object_id,
     project_warehouse_contexts,
+    qualifies_bare_table_names,
     sql_statement_from_sql_view_entry,
     sql_view_dataset_key,
     sql_view_dataset_name,
@@ -182,7 +185,12 @@ from datahub.ingestion.source_report.ingestion_stage import METADATA_EXTRACTION
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
     AutoStaleEntityRemovalProcessor,
 )
-from datahub.metadata.schema_classes import ChartInfoClass, DashboardInfoClass
+from datahub.metadata.schema_classes import (
+    ChartInfoClass,
+    DashboardInfoClass,
+    EdgeClass,
+    UpstreamMetricsClass,
+)
 from datahub.metadata.urns import MetricUrn
 from datahub.utilities.sentinels import Unset, unset
 from datahub.utilities.urns.urn import guess_entity_type
@@ -339,6 +347,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self.report = MicroStrategyReport()
         self.client = MicroStrategyClient(config, self.report)
         self._spill_connection = SpillConnection()
+        self._metric_links_checked = False
         self.mapper = MicroStrategyMapper(config, self.report, self._spill_connection)
         self.lineage = self.mapper.lineage
         self._cache_lock = threading.RLock()
@@ -356,6 +365,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             compress=True,
         )
         self._model_document_unavailable_projects: Set[str] = set()
+        self._metric_model_lock = threading.Lock()
+        # Upper-cased id to the id as fetched, for metric models that 404'd.
+        self._metric_models_not_found: Dict[str, str] = {}
+        self._embedded_metric_ids: Set[str] = set()
         self._model_tables_non_retryable_projects: Set[str] = set()
         self._model_document_slot = _ModelDocumentSlot()
         self._prefetch_execution_slot = _PrefetchExecutionSlot()
@@ -593,6 +606,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     exc=error,
                 )
             finally:
+                self._report_missing_metric_models(project.id)
                 try:
                     self._reset_project_caches()
                 except Exception as error:
@@ -919,10 +933,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _keep_entities(
         self, previous: CheckpointRecord, keep_references: bool = True
     ) -> None:
+        # With the semantic model turned off its metrics are soft-deleted, so a
+        # kept chart or dataset (skipped, or its read failed) drops its links too.
+        clears_links = (
+            self.mapper.tracks_metric_consumers
+            and not self.config.emit_semantic_model_entities
+        )
         for urn in previous.urns:
-            self.stale_entity_removal_handler.add_entity_to_state(
-                guess_entity_type(urn), urn
-            )
+            entity_type = guess_entity_type(urn)
+            self.stale_entity_removal_handler.add_entity_to_state(entity_type, urn)
+            if clears_links and entity_type in ("chart", "dataset"):
+                self.mapper.record_metric_consumer(urn, [])
         for target in previous.usage_targets:
             self._register_usage_target(target.object_id, target.kind, target.urn)
         if not self.config.scopes_semantic_model_metrics or not keep_references:
@@ -1199,6 +1220,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
     def _process_project(self, project: Project) -> Iterable[MetadataWorkUnit]:
         self._changes = _ProjectChangeState()
+        if self._metric_links_checked is False:
+            self._metric_links_checked = True
+            self.mapper.tracks_metric_consumers = (
+                self.config.emit_semantic_model_entities or self._datahub_has_metrics()
+            )
+        # A project that failed before its semantic model leaves its consumers.
+        self.mapper.take_metric_consumers()
         source_warehouses = self._get_project_source_warehouses(project.id)
         self._project_datasources = source_warehouses
         # Warehouse/model-table lookups are deferred until an allowed dashboard/report
@@ -1214,6 +1242,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._release_report_caches()
         if self.config.emit_semantic_model_entities:
             yield from self._process_project_semantic_model(project, lineage_context)
+        elif self.mapper.tracks_metric_consumers:
+            # Semantic model turned off: its metrics are soft-deleted, so the
+            # datasets and charts this run read drop their links to them.
+            yield from self._gen_metric_consumer_workunits(
+                self.mapper.take_metric_consumers(), {}
+            )
 
     def _start_change_tracking(
         self,
@@ -1298,6 +1332,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         # The metric model cache is kept so the semantic model reuses what the dashboards fetched.
         self._release_report_caches()
+        metric_consumers = self.mapper.take_metric_consumers()
         if self._metric_references_unknown:
             self._keep_previous_metrics(project.id)
         model_tables = lineage_context.model_tables_retrying_failure()
@@ -1322,6 +1357,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 ),
                 context=f"project_id={project.id}",
             )
+            # The project has no metrics now, so links to earlier ones are
+            # cleared, unless earlier metrics are kept for unknown references.
+            if not self._metric_references_unknown:
+                yield from self._gen_metric_consumer_workunits(metric_consumers, {})
             return
         semantic_model_mapper = MicroStrategySemanticModelMapper(
             config=self.config,
@@ -1344,6 +1383,97 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 else None
             ),
         )
+        # Metrics kept for unknown references are not in metric_urns, so a full
+        # write would drop links to them.
+        if (
+            semantic_model_mapper.metrics_complete
+            and not self._metric_references_unknown
+        ):
+            yield from self._gen_metric_consumer_workunits(
+                metric_consumers, semantic_model_mapper.metric_urns
+            )
+
+    def _datahub_has_metrics(self) -> bool:
+        # Links a run with the semantic model on wrote point at this instance's
+        # metrics; once none are left there is nothing to clear.
+        graph = self.ctx.graph
+        if graph is None:
+            return False
+        try:
+            return (
+                next(
+                    iter(
+                        graph.get_urns_by_filter(
+                            entity_types=[MetricUrn.ENTITY_TYPE],
+                            platform=MICROSTRATEGY_PLATFORM,
+                            platform_instance=self.config.platform_instance,
+                            batch_size=1,
+                        )
+                    ),
+                    None,
+                )
+                is not None
+            )
+        except Exception as error:
+            title = "Could not check DataHub for MicroStrategy metrics"
+            if self._last_run_recorded_metrics():
+                # A failure, so stale removal is skipped and does not soft-delete
+                # metrics whose links this run cannot clear.
+                self.report.failure(
+                    title=title,
+                    message=(
+                        "Links from datasets and charts to metrics a previous "
+                        "run emitted are not cleared this run, and stale-entity "
+                        "removal is skipped."
+                    ),
+                    exc=error,
+                )
+            else:
+                self.report.warning(
+                    title=title,
+                    message=(
+                        "Links from datasets and charts to metrics a previous "
+                        "run emitted are not cleared this run."
+                    ),
+                    exc=error,
+                )
+            return False
+
+    def _last_run_recorded_metrics(self) -> bool:
+        # Stale removal can only soft-delete metrics the last checkpoint holds.
+        handler = self.stale_entity_removal_handler
+        if not handler.is_checkpointing_enabled():
+            return False
+        try:
+            last = handler.state_provider.get_last_checkpoint(
+                handler.job_id, GenericCheckpointState
+            )
+        except Exception:
+            # Unknown, so treated as holding metrics: the run then skips stale
+            # removal rather than risk soft-deleting metrics still linked.
+            return True
+        return last is not None and any(
+            guess_entity_type(urn) == MetricUrn.ENTITY_TYPE for urn in last.state.urns
+        )
+
+    def _gen_metric_consumer_workunits(
+        self, consumers: Dict[str, Set[str]], metric_urns: Dict[str, str]
+    ) -> Iterable[MetadataWorkUnit]:
+        # The full set on every read, so an empty list clears a metric the
+        # dataset or chart no longer uses. Only metrics DataHub has are linked.
+        for consumer_urn, object_ids in consumers.items():
+            linked = sorted(
+                metric_urns[object_id]
+                for object_id in object_ids
+                if object_id in metric_urns
+            )
+            yield MetadataChangeProposalWrapper(
+                entityUrn=consumer_urn,
+                aspect=UpstreamMetricsClass(
+                    metrics=[EdgeClass(destinationUrn=urn) for urn in linked]
+                ),
+            ).as_workunit()
+            self.report.report_metric_consumer_edges(len(linked))
 
     def _get_project_source_warehouses(self, project_id: str) -> List[Datasource]:
         if not self.config.extract_source_warehouses:
@@ -1455,7 +1585,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            if context.database:
+            # Without the connection's database the datasource is skipped,
+            # unless its defaults already give a bare table name every part
+            # its platform's names need (e.g. schema.table platforms).
+            if context.database or qualifies_bare_table_names(context):
                 with self._connection_lock:
                     failed = (
                         project_id,
@@ -1479,6 +1612,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return warehouse_context_with_connection(
             context,
             connection,
+            datasource,
             self.config.datasource_platform_mapping,
         )
 
@@ -2032,8 +2166,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if entry is None:
                 entry = _ReportDatasetEntry(dataset=dataset)
                 self._report_datasets[cache_key] = entry
-            elif entry.dataset.source_warehouse is None:
-                entry.dataset.source_warehouse = dataset.source_warehouse
+            else:
+                if entry.dataset.source_warehouse is None:
+                    entry.dataset.source_warehouse = dataset.source_warehouse
+                # A report whose definition failed left no object ids; the
+                # dashboard read them, so its metric links are written.
+                if dataset.object_ids:
+                    entry.dataset.object_ids = sorted(
+                        {*entry.dataset.object_ids, *dataset.object_ids}
+                    )
             # Set before the dashboard's charts are emitted, so a dashboard that fails
             # part-way cannot leave charts pointing at a dataset that is never emitted.
             entry.referenced_by_dashboard = True
@@ -2083,6 +2224,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         fresh = DatasetObject.from_available_objects(
             report_object.id, report_object.name, description, available_objects
         )
+        fresh.definition_unread = report_definition is None
         with self._cache_lock:
             entry = self._report_datasets.get(cache_key)
             if entry is None:
@@ -2101,6 +2243,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         entry.lineage_resolved = False
                 if description:
                     entry.dataset.description = description
+                entry.dataset.definition_unread = (
+                    entry.dataset.definition_unread or fresh.definition_unread
+                )
             entry.report_object = report_object
             entry.report_definition = report_definition
             return entry
@@ -2539,7 +2684,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         self.config.resolve_report_metrics_via_instance
                         and dashboard.datasets
                     ):
-                        self._model_document(project_id, dashboard.id)
+                        self._model_document(project_id, dashboard.id, dashboard.name)
                 if (
                     self.config.extract_reports
                     and not self.config.per_report
@@ -2906,11 +3051,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
         if not dashboard.datasets:
             return
-        model_document = self._model_document(project_id, dashboard.id)
+        model_document = self._model_document(project_id, dashboard.id, dashboard.name)
         if model_document is None:
             return
 
         by_dataset = extract_document_derived_metric_definitions(model_document)
+        for dataset_definitions in by_dataset.values():
+            self._note_embedded_metrics(dataset_definitions)
         found = sum(len(definitions) for definitions in by_dataset.values())
         with_expression = sum(
             1
@@ -3033,6 +3180,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         exactly as catalog metrics are enriched; the fetch is cached per
         metric and a refusal is aggregated into the existing metric-model
         warning and failed_metric_model_ids, never fatal."""
+        self._note_embedded_metrics(definitions)
         for definition in definitions:
             if definition.has_expression:
                 continue
@@ -3263,6 +3411,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 None,
                 report_definition.available_objects if report_definition else {},
             )
+            preview_dataset.definition_unread = report_definition is None
             sql_fetch_skipped = self._prefetch_report_dataset_enrichment(
                 project_id, report_object.id, preview_dataset, lineage_context
             )
@@ -3282,6 +3431,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             report_object,
             report_definition or ReportDefinition.from_search_result(report_object),
         )
+        if source_dataset is not None:
+            source_dataset.definition_unread = report_definition is None
         dataset_object: Optional[MicroStrategyObject] = None
         sql_fetch_skipped = False
         if source_dataset is not None:
@@ -3477,6 +3628,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             source_dataset,
             parent_key,
             fingerprint=checkpoint.fingerprint if checkpoint is not None else None,
+            definition_read=prefetched.report_definition is not None,
         )
 
     def _process_report_as_dataset(
@@ -3668,7 +3820,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return dashboard
 
     def _model_document(
-        self, project_id: str, dashboard_id: str
+        self, project_id: str, dashboard_id: str, dashboard_name: str
     ) -> Optional[Dict[str, object]]:
         """GET /api/model/documents/{id}, read at most once per dashboard. None
         once it has failed in the project: Modeling access is project-scoped,
@@ -3702,16 +3854,61 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         project_id not in self._model_document_unavailable_projects
                     )
                     self._model_document_unavailable_projects.add(project_id)
-            if not project_wide or first_in_project:
+            context = (
+                f"project_id={project_id}, dashboard_id={dashboard_id}, "
+                f"dashboard_name={dashboard_name!r}"
+            )
+            if project_wide and first_in_project:
                 self.report.warning(
                     title="Modeling document API unavailable",
                     message=(
-                        "GET /api/model/documents/{id} failed, so visualizations are "
-                        "bound to datasets by object and name inference only, and "
-                        "document-level derived metrics are not read"
-                        + (" for the rest of this project." if project_wide else ".")
+                        "GET /api/model/documents/{id} is not available to the "
+                        "ingestion user in this project (no Modeling access, or the "
+                        "server does not support it). For the rest of the project, "
+                        "visualizations are matched to datasets by object and name, "
+                        "and document-level derived metrics are not read."
                     ),
-                    context=f"project_id={project_id}, dashboard_id={dashboard_id}",
+                    context=context,
+                    exc=error,
+                )
+            elif (
+                isinstance(error, MicroStrategyAPIError)
+                and error.status_code == 500
+                and MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE in str(error)
+            ):
+                # Repeats for the same dossiers every run, so the report lists
+                # them under one title without a log line each.
+                self.report.warning(
+                    title="MicroStrategy dossier model unreadable",
+                    message=(
+                        "Strategy's Modeling service returned an error for this "
+                        "dossier or document (a 500 'Unknown value -1 for "
+                        "EnumDSSBaseFormType', usually from one derived attribute "
+                        "form). It is still ingested from its definition, "
+                        "but its document-level derived metrics and derived "
+                        "attributes are missing, and its visualizations are matched "
+                        "to datasets by object and name. The error is on the "
+                        "Strategy server and repeats every run until the dossier "
+                        "is fixed: raise it with Strategy support, or fix and "
+                        "re-save the dossier's derived attributes."
+                    ),
+                    context=context,
+                    exc=error,
+                    log=False,
+                )
+            elif not project_wide:
+                # A 404, another 500, an exhausted retry or a timeout: not the
+                # known persistent error above, and a transient one is retried
+                # next run.
+                self.report.warning(
+                    title="MicroStrategy dossier model not read",
+                    message=(
+                        "GET /api/model/documents/{id} failed for this dossier or "
+                        "document, so its document-level derived metrics and "
+                        "derived attributes are missing this run, and its "
+                        "visualizations are matched to datasets by object and name."
+                    ),
+                    context=context,
                     exc=error,
                 )
         slot.key = key
@@ -3743,7 +3940,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         ]
         if len(dashboard.datasets) < 2 or not unbound:
             return
-        model_document = self._model_document(project_id, dashboard.id)
+        model_document = self._model_document(project_id, dashboard.id, dashboard.name)
         if model_document is None:
             return
 
@@ -3999,38 +4196,76 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _fetch_metric_model(
         self, project_id: str, metric_id: str
     ) -> Optional[Dict[str, object]]:
-        # None marks a failed fetch, already warned and counted.
+        # None marks a failed fetch. A 404 is reported when the project ends,
+        # once it is known whether the id is a report-level derived metric.
         try:
             model = self.client.get_metric_model(project_id, metric_id)
         except MicroStrategyAPIError as error:
-            self._note_failure(project_id, metric_id, error)
-            self.report.report_metric_expression_api_failure()
-            self.report.report_failed_metric_model(
-                f"{metric_id} (HTTP {getattr(error, 'status_code', None)})"
-            )
-            # Aggregated under one title (log=False avoids one line per metric) so
-            # operators see that some metric models were skipped -- most often
-            # because the metric lives in another project or the principal lacks
-            # modeling access to it.
-            self.report.warning(
-                title="MicroStrategy metric model unavailable",
-                message=(
-                    "Could not fetch a metric model, so expression metadata and "
-                    "fact-based lineage were skipped for it. The metric may belong "
-                    "to another project or the ingestion principal may lack "
-                    "modeling access."
-                ),
-                context=f"project={project_id}, metric={metric_id}",
-                log=False,
-            )
-            logger.debug(
-                "Failed to fetch MicroStrategy metric model %s",
-                metric_id,
-                exc_info=True,
-            )
+            if error.status_code == 404:
+                with self._metric_model_lock:
+                    self._metric_models_not_found[metric_id.upper()] = metric_id
+                return None
+            self._report_metric_model_failure(project_id, metric_id, error)
             return None
         self.report.report_metric_expression_scanned()
         return model
+
+    def _note_embedded_metrics(
+        self, definitions: Iterable[ReportDerivedMetric]
+    ) -> None:
+        # Every report or document derived metric, with or without an
+        # expression: none has a standalone model, whichever path asks for it.
+        with self._metric_model_lock:
+            self._embedded_metric_ids.update(
+                definition.id.upper() for definition in definitions
+            )
+
+    def _report_missing_metric_models(self, project_id: str) -> None:
+        # Most report-level derived metrics have no standalone model object,
+        # so their 404 is the normal answer, not a failure.
+        with self._metric_model_lock:
+            not_found = dict(self._metric_models_not_found)
+            embedded = set(self._embedded_metric_ids)
+            self._metric_models_not_found.clear()
+            self._embedded_metric_ids.clear()
+        for key, metric_id in not_found.items():
+            if key in embedded:
+                self.report.report_report_derived_metric_model_absent()
+            else:
+                self._report_metric_model_failure(project_id, metric_id, None)
+
+    def _report_metric_model_failure(
+        self,
+        project_id: str,
+        metric_id: str,
+        error: Optional[MicroStrategyAPIError],
+    ) -> None:
+        # error is None for a deferred 404.
+        status = error.status_code if error is not None else 404
+        if error is not None:
+            self._note_failure(project_id, metric_id, error)
+        self.report.report_metric_expression_api_failure()
+        self.report.report_failed_metric_model(f"{metric_id} (HTTP {status})")
+        # Aggregated under one title (log=False avoids one line per metric) so
+        # operators see that some metric models were skipped -- most often
+        # because the metric lives in another project or the principal lacks
+        # modeling access to it.
+        self.report.warning(
+            title="MicroStrategy metric model unavailable",
+            message=(
+                "Could not fetch a metric model, so expression metadata and "
+                "fact-based lineage were skipped for it. The metric may belong "
+                "to another project or the ingestion principal may lack "
+                "modeling access."
+            ),
+            context=f"project={project_id}, metric={metric_id}",
+            log=False,
+        )
+        logger.debug(
+            "Failed to fetch MicroStrategy metric model %s",
+            metric_id,
+            exc_info=error,
+        )
 
     def _metric_model_fact_ids(
         self,
@@ -4064,6 +4299,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if not dashboard.visualizations:
             return True
         if self._execution_limit_reached(project_id):
+            _mark_details_unread(dashboard)
             return False
         try:
             instance_id = self._dashboard_instance(project_id, dashboard_object)
@@ -4077,6 +4313,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 context=f"project_id={project_id}, dashboard_id={dashboard.id}",
                 exc=error,
             )
+            _mark_details_unread(dashboard)
             return False
 
         complete = True
@@ -4105,7 +4342,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     exc=error,
                 )
-                enriched.append(visualization)
+                enriched.append(_details_unread(visualization))
                 complete = False
                 continue
 
@@ -4136,7 +4373,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     ),
                     exc=error,
                 )
-                enriched.append(visualization)
+                enriched.append(_details_unread(visualization))
                 complete = False
         dashboard.visualizations = enriched
         return complete
@@ -4461,11 +4698,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         if result.upstream_urns:
             dataset.warehouse_upstream_urns = result.upstream_urns
+            # Replaces model-only edges from an earlier pass that had no SQL; the
+            # model is attached again afterwards, narrowed to these tables.
+            dataset.field_warehouse_upstreams = result.field_upstreams
             if entry is not None:
                 with self._cache_lock:
                     entry.lineage_resolved = True
-        if result.field_upstreams:
-            dataset.field_warehouse_upstreams = result.field_upstreams
         return result
 
     def _enrich_report_sql_lineage(
@@ -5410,6 +5648,19 @@ def _recording_urns(
         if checkpoint is not None and workunit.is_primary_source:
             checkpoint.urns.extend(_checkpoint_urns(workunit))
         yield workunit
+
+
+def _details_unread(visualization: Visualization) -> Visualization:
+    return visualization.model_copy(update={"details_unread": True})
+
+
+def _mark_details_unread(dashboard: DashboardDefinition) -> None:
+    dashboard.visualizations = [
+        _details_unread(visualization)
+        if visualization.chapter_key and visualization.native_key
+        else visualization
+        for visualization in dashboard.visualizations
+    ]
 
 
 def _mark_incomplete(checkpoint: Optional[CheckpointDraft]) -> None:

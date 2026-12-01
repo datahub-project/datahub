@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
+
+**Affected config:** MicroStrategy recipes with `extract_lineage` and `extract_model_lineage` on (both default) whose
+dossier, document or report datasets have no SQL lineage: document datasets when
+`extract_document_dataset_sql_lineage` is off, report datasets when `extract_report_sql_lineage` is off, and any
+dataset whose SQL view could not be read.
+
+**Now:** those datasets get warehouse table and column upstreams from the logical tables that hold their attributes and
+facts. When an attribute or fact is in more than one table, no upstream is guessed for it.
+
+**Action:** none. Expect new upstream edges on MicroStrategy datasets after upgrading. To keep the previous output, set
+`extract_model_lineage: false`, which also turns off logical table lineage.
+
 ### MicroStrategy: projects with an unmapped datasource no longer get project-level warehouse lineage ([#21694](https://github.com/datahub-project/datahub/pull/21694))
 
 **Affected config:** MicroStrategy projects whose datasources include one that the connector does not recognize and that `datasource_platform_mapping` does not map, alongside a supported warehouse.
@@ -700,6 +713,28 @@ Requirements:
 - Helm Chart: (TBD)
 
 ### Breaking Changes
+
+- [#18670](https://github.com/datahub-project/datahub/pull/18670) **(Ingestion / Power BI)** ODBC lineage now uses the table names each platform's own DataHub source produces. Some upstream links change, some are now skipped with a warning, and some platforms get ODBC lineage for the first time. The full rules are in [ODBC hierarchical navigation](https://docs.datahub.com/docs/generated/ingestion/sources/powerbi#odbc-hierarchical-navigation).
+
+  - **BigQuery, Snowflake, Postgres, MSSQL, Redshift, Databricks, Db2, Informix:** a table missing its schema level is skipped with a warning instead of getting an incomplete name. Databricks no longer emits `spark.<schema>.<table>` for the Simba Spark driver, and a configured `metastore` now prefixes the catalog.
+  - **Oracle:** `schema.table`, or `database.schema.table` when `default_database` is set. In navigation, a table missing its schema is skipped with a warning. A one-part `dsn_to_database_schema` value is now a database, never the schema, so an unqualified table in an `Odbc.Query` on that DSN loses it (`sales.orders` becomes `orders`) and gets a warning, as native Oracle queries do.
+  - **Athena:** `database.table` instead of `catalog.database.table`, keeping the server's `platform_instance`.
+  - **Athena overrides:** `athena_table_platform_override` now applies to navigation too, matches names regardless of case, and also applies when the Athena server has a `platform_instance`, which the target URN does not keep. New `platform_instance` and `env` fields name the target's instance and environment. Overridden lineage is kept only if the target platform is in `dataset_type_mapping`, and overrides that never match are reported once per run.
+  - **MySQL, Teradata:** `database.table`. A table whose navigation shows a different schema level is skipped with a warning, and `Schema + Table` navigation, previously skipped, now emits `schema.table`.
+  - **ODBC SQL queries:** Oracle, MySQL, Teradata and Hive queries now follow the same rules, so for example `employees.bank.transactions` becomes `bank.transactions`. `Odbc.Query` is always parsed as SQL, so `UNION` queries get lineage for every side, and SQL that resolves no tables gets a "No upstream tables found in native SQL" warning.
+  - **Newly emitted:** ODBC lineage to MSSQL through its own `Sql` entry of `dataset_type_mapping`, to Informix, Teradata and Db2 (Db2 through navigation only) through the `Odbc` entry, and navigation that was skipped for a missing level that `dsn_to_database_schema` can now supply.
+  - **Config:** DSN names match regardless of case, and `dsn={My DSN}` matches the key `My DSN` as well as `{My DSN}`. Keys that differ only in case or braces but map to different values, and empty `dsn_to_database_schema` parts such as `project.`, now fail validation.
+  - **Other platforms:** unchanged.
+
+  Lineage written by earlier runs is not removed: a table that is now skipped keeps its old upstream links, and with `incremental_lineage: true` a table whose upstream name changed keeps both links.
+
+  **Action:**
+
+  - For each DSN named in a "Can not determine qualified table name", "Cannot build two-tier ODBC table name" or "Cannot map Spark ODBC catalog to Databricks" warning, add the missing level with `dsn_to_database_schema`, for example `my_dsn: analytics.public`.
+  - For each DSN named in an "Oracle ODBC query lineage missing schema" warning, write its `dsn_to_database_schema` value as `<database>.<schema>` or set `default_schema` under `server_to_platform_instance`.
+  - Fix mapping keys or empty values that now fail validation.
+  - If an Athena override's target is ingested under a `platform_instance` or another `env`, set them on the override. With a custom `dataset_type_mapping`, include the target platform.
+  - To drop outdated upstream links, remove the lineage of the affected Power BI tables, then re-run ingestion.
 
 - [#21648](https://github.com/datahub-project/datahub/pull/21648) **(Ingestion / Omni)** Owners of Omni dashboards and charts are now DataHub users named by the owner's lowercased email address (for example `urn:li:corpuser:jane.doe@example.com`) instead of Omni's internal user ID, so they match users provisioned through SSO. The source looks up emails once per run through the Omni users API, which accepts only Organization API keys. If the key may not read users, as with a personal access token, owners stay as Omni user IDs. If the lookup fails for another reason, that run leaves ownership unchanged. The rest of ingestion is unaffected either way. The previous ID-based user entities stay in DataHub but are no longer referenced. **Action:** ingest with an Organization API key to get email-based owners. Set `lowercase_owner_emails: false` if your DataHub user IDs keep the email's original case, or `resolve_owner_emails: false` to keep the previous behaviour.
 - [#21608](https://github.com/datahub-project/datahub/pull/21608) **(Ingestion / Qlik Sense)** The `type` property of Qlik space and stream containers now holds the space type, such as `managed`, `shared` or `stream`, instead of the Python enum name, such as `SpaceType.MANAGED`. URNs and other metadata are unchanged. **Action:** after the next Qlik Sense run, update any saved search or filter that matches the old `SpaceType.<TYPE>` values.

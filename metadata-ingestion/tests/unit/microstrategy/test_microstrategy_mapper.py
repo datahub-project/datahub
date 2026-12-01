@@ -1039,28 +1039,14 @@ def test_dataset_workunits_include_model_fine_grained_lineage() -> None:
     )
 
 
-def test_dataset_workunits_skip_model_lineage_without_dataset_sql_context() -> None:
+def _model_lineage_workunits(tables: List[Dict[str, object]]) -> List[MetadataWorkUnit]:
     mapper = _mapper()
     dashboard = _definition()
     dashboard.datasets[0].metric_enrichments["METRIC-1"] = MetricEnrichment(
         fact_ids=["fact-1"]
     )
     index = mapper.lineage.model_lineage_index_from_tables(
-        [
-            {
-                "physicalTable": {
-                    "namespace": "SALES_DB",
-                    "tablePrefix": "ORDERS",
-                    "tableName": "fact_orders",
-                },
-                "facts": [
-                    {
-                        "information": {"objectId": "fact-1"},
-                        "expression": {"text": "net_sales_amt"},
-                    }
-                ],
-            }
-        ],
+        tables,
         lambda _: WarehouseLineageContext(
             platform="snowflake",
             env="PROD",
@@ -1069,14 +1055,58 @@ def test_dataset_workunits_skip_model_lineage_without_dataset_sql_context() -> N
         ),
     )
     mapper.attach_model_lineage(dashboard, index)
-
-    workunits = list(
+    return list(
         mapper.gen_dataset_workunits(
             "project-1",
             dashboard,
             dashboard.datasets[0],
             mapper.project_key("project-1"),
         )
+    )
+
+
+def _fact_table(table_name: str) -> Dict[str, object]:
+    return {
+        "physicalTable": {
+            "namespace": "SALES_DB",
+            "tablePrefix": "ORDERS",
+            "tableName": table_name,
+        },
+        "facts": [
+            {
+                "information": {"objectId": "fact-1"},
+                "expression": {"text": "net_sales_amt"},
+            }
+        ],
+    }
+
+
+def test_dataset_without_sql_context_uses_fields_the_model_maps_to_one_table() -> None:
+    workunits = _model_lineage_workunits([_fact_table("fact_orders")])
+
+    lineage = _maybe_aspect(workunits, UpstreamLineageClass)
+    assert lineage is not None
+    fact_orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.orders.fact_orders,PROD)"
+    assert [upstream.dataset for upstream in lineage.upstreams] == [fact_orders]
+    assert [
+        (fine_grained.downstreams, fine_grained.upstreams)
+        for fine_grained in lineage.fineGrainedLineages or []
+    ] == [
+        (
+            [
+                "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:"
+                "microstrategy,prod.project-1.dash-1.ds-1,PROD),Revenue)"
+            ],
+            [f"urn:li:schemaField:({fact_orders},net_sales_amt)"],
+        )
+    ]
+
+
+def test_dataset_without_sql_context_skips_fields_the_model_maps_to_several_tables() -> (
+    None
+):
+    workunits = _model_lineage_workunits(
+        [_fact_table("fact_orders"), _fact_table("fact_orders_agg")]
     )
 
     assert _maybe_aspect(workunits, UpstreamLineageClass) is None
@@ -3191,3 +3221,61 @@ def test_per_report_dashboard_dataset_edges_point_at_the_shared_dataset() -> Non
     assert [edge.destinationUrn for edge in dashboard_info.datasetEdges] == [
         mapper.lineage.report_dataset_urn("project-1", dashboard.datasets[0])
     ]
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_unread_report_is_recorded_without_metrics_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    mapper = _mapper()
+    mapper.tracks_metric_consumers = True
+    mapper.skips_unread_metric_consumers = semantic_model
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+
+    list(
+        mapper.gen_report_workunits(
+            "project-1",
+            report_object,
+            None,
+            None,
+            mapper.project_key("project-1"),
+            definition_read=False,
+        )
+    )
+
+    consumers = mapper.take_metric_consumers()
+    report_urn = mapper.report_urn("project-1", "report-1")
+    # With the model on the unread report keeps its links; off, they are cleared.
+    assert consumers == ({} if semantic_model else {report_urn: set()})
+
+
+@pytest.mark.parametrize(
+    ("details_unread", "semantic_model", "recorded"),
+    [
+        (False, True, True),
+        (True, True, False),
+        # With the model off every write is empty, so the links are cleared.
+        (True, False, True),
+    ],
+)
+def test_chart_without_its_runtime_detail_keeps_its_metric_links(
+    details_unread: bool, semantic_model: bool, recorded: bool
+) -> None:
+    mapper = _mapper()
+    mapper.tracks_metric_consumers = True
+    mapper.skips_unread_metric_consumers = semantic_model
+    dashboard = _definition()
+    visualization = dashboard.visualizations[0].model_copy(
+        update={"object_ids": ["METRIC-1"], "details_unread": details_unread}
+    )
+
+    list(
+        mapper.gen_chart_workunits(
+            "project-1", dashboard, visualization, mapper.project_key("project-1")
+        )
+    )
+
+    chart_urn = mapper.chart_urn("project-1", dashboard.id, visualization.key)
+    assert (chart_urn in mapper.take_metric_consumers()) == recorded

@@ -73,6 +73,19 @@ class ConnectionPlatformConfig(ConfigModel):
         "no schema for the warehouse table; when it has one, its column casing is used. "
         "Defaults to `convert_urns_to_lowercase`.",
     )
+    default_database: Optional[str] = Field(
+        default=None,
+        description="Database to qualify table names with when neither the MicroStrategy "
+        "connection nor the datasource names one. On platforms whose names are "
+        "database.schema.table, such as Snowflake, logical table lineage needs one. "
+        "Ignored for Athena, whose names are schema.table. On Teradata it "
+        "qualifies bare table names when no schema is set.",
+    )
+    default_schema: Optional[str] = Field(
+        default=None,
+        description="Schema to qualify table names with when neither the MicroStrategy "
+        "connection nor the datasource names one.",
+    )
 
 
 class MicroStrategyConfig(
@@ -338,9 +351,10 @@ class MicroStrategyConfig(
             "Whether to execute report SQL-view APIs and emit coarse table-level "
             "lineage from report source datasets to source warehouse datasets. "
             "Disabled by default for the same reason as `extract_warehouse_lineage`. "
-            "Field-level model lineage for report source datasets also requires "
-            "this flag, because model lineage only attaches to datasets with "
-            "known warehouse upstreams."
+            "Field-level model lineage (`extract_model_lineage` with "
+            "`extract_lineage`) does not need it: "
+            "without report SQL, fields the model maps to a single table still get "
+            "column lineage; with it, the tables the SQL read narrow the rest."
         ),
     )
     extract_document_dataset_sql_lineage: bool = Field(
@@ -360,8 +374,9 @@ class MicroStrategyConfig(
             "`warehouse_lineage_sql_timeout_seconds` and "
             "`max_consecutive_execution_timeouts`. Cube datasets have no report "
             "SQL view and are skipped. Requires `extract_warehouse_lineage`. "
-            "Off by default, so documents keep their previous behaviour: "
-            "datasets emitted without warehouse lineage."
+            "Off by default: document datasets then get no warehouse lineage from "
+            "SQL, but still get model field lineage from `extract_model_lineage` "
+            "(with `extract_lineage`) for fields the model maps to a single table."
         ),
     )
     resolve_report_metrics_via_instance: bool = Field(
@@ -393,14 +408,11 @@ class MicroStrategyConfig(
     answer_report_prompts_with_defaults: bool = Field(
         default=False,
         description=(
-            "Whether to answer a prompted report's prompts with their default "
-            "answers when its SQL view is refused (HTTP 406) because prompts "
-            "are unanswered, then read the SQL view again. Without it a "
-            "prompted report's dataset gets no warehouse lineage. A report "
-            "with a required prompt that has no default is still skipped. Off "
-            "by default: Strategy does not document whether answering the last "
-            "prompt of a report instance starts the report's execution against "
-            "the warehouse."
+            "Answer a prompted report's prompts with their default answers when "
+            "its SQL view is refused (HTTP 406) for unanswered prompts, so the "
+            "report gets warehouse lineage. Reports with a required prompt that "
+            "has no default are still skipped. Off by default because answering "
+            "prompts may start the report's execution against the warehouse."
         ),
     )
     dashboard_instance_resolve_only: bool = Field(
@@ -580,8 +592,10 @@ class MicroStrategyConfig(
             "warehouse platform (for example a prod and a dev Snowflake account), so "
             "keying by connection name lets each resolve to the right instance. Entries "
             "are matched against the datasource's connection name first, then its "
-            "datasource name. Datasources with no entry auto-detect their platform and "
-            "use this connector's `env`, no platform instance, and lowercase URNs."
+            "datasource name. `default_database` and `default_schema` fill in names that "
+            "MicroStrategy leaves out. Datasources with no entry auto-detect their "
+            "platform and use this connector's `env`, no platform instance, and "
+            "lowercase URNs."
         ),
     )
 

@@ -28,9 +28,11 @@ from datahub.ingestion.source.microstrategy.models import MicroStrategyObject
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.spill_cache import SpillConnection
 from datahub.metadata.schema_classes import (
+    BrowsePathEntryClass,
     BrowsePathsV2Class,
     ContainerClass,
     DataPlatformInstanceClass,
+    DatasetPropertiesClass,
     DerivedMetricInputClass,
     ERModelRelationshipCardinalityClass,
     MetricInfoClass,
@@ -232,6 +234,16 @@ def test_table_becomes_semantic_model_dataset_with_dimension_and_measure_fields(
     assert isinstance(props, SemanticModelPropertiesClass)
     assert props.alias == "SALES"
     assert props.semanticModel == model_urn
+    dataset_props = aspects[dataset_urn]["DatasetPropertiesClass"]
+    assert isinstance(dataset_props, DatasetPropertiesClass)
+    assert dataset_props.name == "SALES"
+    browse_path = aspects[dataset_urn]["BrowsePathsV2Class"]
+    assert isinstance(browse_path, BrowsePathsV2Class)
+    # A named folder, not the semanticModel urn the UI cannot name.
+    assert browse_path.path[-1] == BrowsePathEntryClass(id="Semantic Model")
+    model_browse_path = aspects[model_urn]["BrowsePathsV2Class"]
+    assert isinstance(model_browse_path, BrowsePathsV2Class)
+    assert browse_path.path[:-1] == model_browse_path.path
 
     schema_meta = aspects[dataset_urn]["SchemaMetadataClass"]
     assert isinstance(schema_meta, SchemaMetadataClass)
@@ -349,6 +361,9 @@ def test_table_with_no_usable_fields_is_skipped_with_warning() -> None:
 
     assert workunits == []
     assert mapper.report.warnings
+    # No metric is emitted, so links to earlier ones may be cleared.
+    assert mapper.metrics_complete
+    assert mapper.metric_urns == {}
 
 
 def test_role_playing_logical_tables_get_distinct_dataset_identities() -> None:
@@ -1478,6 +1493,28 @@ def test_metric_failures_trip_the_breaker_across_waves() -> None:
     assert "MicroStrategy Metric Models Unavailable" in {
         failure.title for failure in mapper.report.failures
     }
+
+
+@pytest.mark.parametrize(
+    "graph_exists, complete",
+    [(True, True), (False, True), (RuntimeError("graph down"), False)],
+    ids=["kept", "absent", "unknown"],
+)
+def test_metric_links_are_only_rewritten_when_every_metric_is_accounted_for(
+    graph_exists: object, complete: bool
+) -> None:
+    graph = mock.Mock()
+    if isinstance(graph_exists, Exception):
+        graph.exists.side_effect = graph_exists
+    else:
+        graph.exists.return_value = graph_exists
+    mapper = _failing_metric_mapper(graph=graph)
+
+    _emit_metrics(mapper)
+
+    # An unknown metric may still be linked, so links are not rewritten.
+    assert mapper.metrics_complete is complete
+    assert (_BROKEN_METRIC_URN in mapper.metric_urns.values()) is complete
 
 
 @pytest.mark.parametrize("sql", [None, "", "   \n"])

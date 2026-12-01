@@ -11,10 +11,13 @@ from datahub.ingestion.source.microstrategy.config import (
     MicroStrategyConfig,
 )
 from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_ENGINE_COMMENTARY_RE,
     MSTR_SQLGLOT_SUPPRESSED_PREFIXES,
 )
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
+    ModelFieldLineage,
+    ModelLineageIndex,
     WarehouseLineageContext,
     _physical_table_name,
     bind_visualization_column_sets,
@@ -29,14 +32,17 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_formula_references,
     metric_metric_ids_from_model,
     parse_attribute_relationships,
+    physical_table_name,
     project_warehouse_contexts,
     qualify_table_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
+    warehouse_context_with_connection,
 )
 from datahub.ingestion.source.microstrategy.models import (
     DashboardDefinition,
     Datasource,
+    DatasourceConnection,
     DatasourceReference,
     Visualization,
 )
@@ -196,6 +202,112 @@ def test_datasource_platform_mapping_unmapped_uses_defaults() -> None:
     assert context.platform_instance is None
     assert context.env == "PROD"
     assert context.convert_urns_to_lowercase is True
+
+
+def test_datasource_platform_mapping_defaults_fill_unnamed_database_and_schema() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
+    )
+    mapping = {
+        "Oracle Finance": ConnectionPlatformConfig(
+            default_database="FINDB",
+            default_schema="FINANCE",
+            convert_urns_to_lowercase=False,
+        )
+    }
+
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+
+    assert context is not None
+    assert context.database == "FINDB"
+    assert context.schema == "FINANCE"
+    assert context.convert_urns_to_lowercase is False
+
+
+def test_datasource_platform_mapping_defaults_yield_to_named_schema() -> None:
+    context = warehouse_context_from_datasource(
+        _snowflake_datasource(),
+        "PROD",
+        {
+            "Sales Warehouse": ConnectionPlatformConfig(
+                default_database="OTHER_DB", default_schema="OTHER"
+            )
+        },
+    )
+
+    assert context is not None
+    assert context.database == "SALES_DB"
+    assert context.schema == "SALES"
+
+
+def test_connection_platform_mapping_default_schema_fills_connection_gap() -> None:
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
+    )
+    mapping = {
+        "Oracle Finance Connection": ConnectionPlatformConfig(default_schema="FINANCE")
+    }
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Oracle Finance Connection", "driverType": "odbc"}
+    )
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
+
+    assert result.schema == "FINANCE"
+    assert result.database is None
+
+
+def test_connection_platform_mapping_defaults_beat_datasource_mapping_defaults() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Oracle Finance", "database": {"type": "oracle"}}
+    )
+    mapping = {
+        "Oracle Finance": ConnectionPlatformConfig(
+            default_database="DS_DB", default_schema="DS_SCHEMA"
+        ),
+        "Oracle Finance Connection": ConnectionPlatformConfig(
+            platform_instance="finance",
+            default_database="CONN_DB",
+            default_schema="CONN_SCHEMA",
+        ),
+    }
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Oracle Finance Connection", "driverType": "odbc"}
+    )
+
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
+
+    assert (result.platform_instance, result.database, result.schema) == (
+        "finance",
+        "CONN_DB",
+        "CONN_SCHEMA",
+    )
+
+
+def test_connection_platform_mapping_default_yields_to_datasource_schema() -> None:
+    mapping = {"Sales Connection": ConnectionPlatformConfig(default_schema="OTHER")}
+    context = warehouse_context_from_datasource(
+        _snowflake_datasource(), "PROD", mapping
+    )
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Sales Connection", "driverType": "odbc"}
+    )
+
+    result = warehouse_context_with_connection(
+        context, connection, _snowflake_datasource(), mapping
+    )
+
+    assert result.schema == "SALES"
+    assert result.database == "SALES_DB"
 
 
 def test_datasource_platform_mapping_column_lowercase_is_independent_of_table() -> None:
@@ -382,6 +494,33 @@ def test_warehouse_lineage_reports_error_carried_in_parse_result() -> None:
 
     assert upstreams == []
     assert len(extractor.report.sql_parse_failures) == 1
+
+
+@pytest.mark.parametrize(
+    "closer",
+    [
+        "\t1.  Perform cross-tabbing\n]\n",
+        "\t1.  Perform cross-tabbing]\n",
+        "\t1.  Perform cross-tabbing\r\n]\r\n",
+        "\t1.  Perform cross-tabbing]\r",
+    ],
+    ids=["own_line", "after_last_step", "crlf", "cr"],
+)
+def test_engine_commentary_after_the_last_pass_does_not_hide_its_tables(
+    closer: str,
+) -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n"
+        "ORDER BY 1\n\n"
+        "[Analytical engine calculation steps:\n" + closer
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
+    assert result.field_upstreams["Region"] == [
+        f"urn:li:schemaField:({_FACT_SALES},region_number)"
+    ]
 
 
 def test_warehouse_upstream_urns_from_multipass_sql_excludes_intermediates() -> None:
@@ -2184,6 +2323,34 @@ def test_each_warehouse_gets_its_own_schema_resolver_closed_on_reset() -> None:
     assert all(resolver.closed for resolver in resolvers)
 
 
+def test_fact_uniqueness_is_checked_per_fact() -> None:
+    orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.orders,PROD)"
+    returns = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.returns,PROD)"
+    index = ModelLineageIndex(
+        fact_upstreams={
+            "FACT-SALES": [
+                ModelFieldLineage(orders, [f"urn:li:schemaField:({orders},amount)"])
+            ],
+            "FACT-RETURNS": [
+                ModelFieldLineage(returns, [f"urn:li:schemaField:({returns},amount)"])
+            ],
+            "FACT-SHARED": [
+                ModelFieldLineage(orders, [f"urn:li:schemaField:({orders},qty)"]),
+                ModelFieldLineage(returns, [f"urn:li:schemaField:({returns},qty)"]),
+            ],
+        },
+        attribute_upstreams={},
+        attribute_form_upstreams={},
+    )
+
+    assert index.fact_field_urns(
+        ["fact-sales", "fact-returns", "fact-shared"], unambiguous_only=True
+    ) == [
+        f"urn:li:schemaField:({orders},amount)",
+        f"urn:li:schemaField:({returns},amount)",
+    ]
+
+
 def test_model_lineage_skips_a_table_with_a_database_but_no_schema() -> None:
     extractor = _extractor()
     context = WarehouseLineageContext(platform="snowflake", env="PROD", database="DB")
@@ -2198,6 +2365,36 @@ def test_model_lineage_skips_a_table_with_a_database_but_no_schema() -> None:
     index = extractor.model_lineage_index_from_tables([table], lambda _: context)
 
     assert index.fact_field_urns(["fact-1"]) == []
+
+
+def test_datasource_mapping_defaults_apply_alongside_a_connection_entry() -> None:
+    datasource = DatasourceReference.model_validate(
+        {
+            "id": "source-1",
+            "name": "Oracle Finance",
+            "database": {
+                "type": "oracle",
+                "connection": {"id": "conn-1", "name": "Oracle Finance Connection"},
+            },
+        }
+    )
+    mapping = {
+        "Oracle Finance": ConnectionPlatformConfig(
+            default_database="FINDB", default_schema="FINANCE"
+        ),
+        "Oracle Finance Connection": ConnectionPlatformConfig(
+            platform_instance="finance"
+        ),
+    }
+
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+
+    assert context is not None
+    assert (context.platform_instance, context.database, context.schema) == (
+        "finance",
+        "FINDB",
+        "FINANCE",
+    )
 
 
 @pytest.mark.parametrize(
@@ -2303,10 +2500,130 @@ def test_model_table_without_a_full_name_is_counted() -> None:
 
 
 @pytest.mark.parametrize("platform", ["athena", "teradata"])
-def test_two_part_platform_table_takes_its_database(platform: str) -> None:
-    context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")
+def test_schema_qualified_platforms_never_take_the_default_database(
+    platform: str,
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="awsdatacatalog", schema="sales"
+    )
+
+    assert extractor.warehouse_dataset_urn(context, "orders") == (
+        f"urn:li:dataset:(urn:li:dataPlatform:{platform},sales.orders,PROD)"
+    )
+
+
+def test_engine_commentary_naming_a_bracketed_object_is_removed_whole() -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate metric: [Revenue]\n"
+        "\t2.  Perform cross-tabbing\n"
+        "]\n"
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
+
+
+def test_truncated_engine_commentary_never_removes_tsql_brackets() -> None:
+    sql = (
+        "select a.region from [sales_db].[dbo].[fact_sales] a\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate WJXBFS1\n"
+        "select b.region from [sales_db].[dbo].[region_dim]"
+    )
+
+    assert MSTR_ENGINE_COMMENTARY_RE.sub("", sql) == sql
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
+    platform: str,
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="awsdatacatalog", schema="sales"
+    )
+    expected = f"urn:li:dataset:(urn:li:dataPlatform:{platform},sales.orders,PROD)"
+
+    sql_lineage = extractor.warehouse_lineage_from_sql(
+        "select * from orders", context, []
+    )
+    qualified_sql_lineage = extractor.warehouse_lineage_from_sql(
+        "select * from sales.orders join finance.ledger on 1 = 1", context, []
+    )
+    model_name = physical_table_name({"tableName": "orders"}, context)
+
+    assert sql_lineage.upstream_urns == [expected]
+    assert sorted(qualified_sql_lineage.upstream_urns) == [
+        f"urn:li:dataset:(urn:li:dataPlatform:{platform},finance.ledger,PROD)",
+        expected,
+    ]
+    assert model_name is not None
+    assert extractor.warehouse_dataset_urn(context, model_name) == expected
+    # A table prefix is that table's own database there, on both paths.
+    prefixed = physical_table_name(
+        {"tableName": "orders", "tablePrefix": "finance"}, context
+    )
+    assert prefixed == "finance.orders"
+
+
+def test_engine_commentary_before_the_parameters_trailer_is_removed() -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate WJXBFS1]\n\n"
+        "with parameters:\n\t1"
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_two_part_platform_table_takes_its_schema_as_the_database(
+    platform: str,
+) -> None:
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="catalog", schema="sales"
+    )
 
     assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"
+
+
+def test_teradata_takes_its_default_database_when_no_schema_is_set() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="teradata", env="PROD", database="SALES_DB"
+    )
+    expected = "urn:li:dataset:(urn:li:dataPlatform:teradata,sales_db.orders,PROD)"
+
+    model_name = physical_table_name({"tableName": "ORDERS"}, context)
+    sql_lineage = extractor.warehouse_lineage_from_sql(
+        "select * from ORDERS", context, []
+    )
+
+    assert model_name is not None
+    assert extractor.warehouse_dataset_urn(context, model_name) == expected
+    assert sql_lineage.upstream_urns == [expected]
+
+
+def test_athena_never_takes_its_catalog_as_the_table_database() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="athena", env="PROD", database="awsdatacatalog"
+    )
+
+    assert physical_table_name({"tableName": "orders"}, context) is None
+    assert (
+        extractor.warehouse_lineage_from_sql(
+            "select * from orders", context, []
+        ).upstream_urns
+        == []
+    )
 
 
 @pytest.mark.parametrize("platform", ["athena", "teradata"])
@@ -2320,3 +2637,163 @@ def test_two_part_platform_table_prefix_is_its_database(
         _physical_table_name({"tableName": "orders", "tablePrefix": "sales"}, context)
         == "sales.orders"
     )
+
+
+def _model_table_with_fact(table_name: str, database: str) -> Dict[str, Any]:
+    return {
+        "physicalTable": {"tableName": table_name},
+        "primaryDataSource": {"objectId": database},
+        "facts": [
+            {
+                "information": {"objectId": "fact-1"},
+                "expression": {"text": "AMOUNT"},
+            }
+        ],
+        "attributes": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "second_table, unique",
+    [
+        # The second table's warehouse is unmapped, so a report may read it.
+        pytest.param(_model_table_with_fact("orders_copy", "UNMAPPED"), False),
+        # Role-playing logical tables over one physical table are one table.
+        pytest.param(_model_table_with_fact("orders", "MAPPED"), True),
+    ],
+)
+def test_field_on_a_table_without_a_warehouse_is_not_unique(
+    second_table: Dict[str, Any], unique: bool
+) -> None:
+    extractor = _extractor()
+    mapped = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="sales_db", schema="public"
+    )
+
+    index = extractor.model_lineage_index_from_tables(
+        [_model_table_with_fact("orders", "MAPPED"), second_table],
+        lambda table: (
+            mapped
+            if table["primaryDataSource"]["objectId"] == "MAPPED"  # type: ignore[index]
+            else None
+        ),
+    )
+
+    assert bool(index.fact_field_urns(["fact-1"], unambiguous_only=True)) == unique
+    assert index.fact_field_urns(["fact-1"])
+
+
+def test_attribute_form_uniqueness_counts_only_tables_with_that_form() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="sales_db", schema="public"
+    )
+
+    def table(name: str, forms: List[str]) -> Dict[str, Any]:
+        return {
+            "physicalTable": {"tableName": name},
+            "facts": [],
+            "attributes": [
+                {
+                    "information": {"objectId": "attr-customer"},
+                    "forms": [
+                        {"name": form, "expression": {"text": f"CUSTOMER_{form}"}}
+                        for form in forms
+                    ],
+                }
+            ],
+        }
+
+    index = extractor.model_lineage_index_from_tables(
+        [table("orders", ["ID"]), table("customers", ["ID", "DESC"])],
+        lambda _: context,
+    )
+
+    # The ID form is on two tables, so it is ambiguous; DESC is only on one.
+    assert (
+        index.attribute_field_urns("attr-customer", "ID", unambiguous_only=True) == []
+    )
+    assert index.attribute_field_urns("attr-customer", "DESC", unambiguous_only=True)
+
+
+@pytest.mark.parametrize("platform", ["mysql", "mariadb"])
+@pytest.mark.parametrize("schema", [None, "public"])
+def test_two_part_database_platforms_parse_sql_like_their_model_tables(
+    platform: str, schema: Optional[str]
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="sales_db", schema=schema
+    )
+
+    def names(sql: str) -> List[str]:
+        return [
+            urn.split(",")[1]
+            for urn in extractor.warehouse_lineage_from_sql(
+                sql, context, []
+            ).upstream_urns
+        ]
+
+    assert physical_table_name({"tableName": "orders"}, context) == "sales_db.orders"
+    assert names("select * from orders") == ["sales_db.orders"]
+    assert names("select * from other_db.orders") == ["other_db.orders"]
+
+
+def test_teradata_named_database_wins_over_a_default_schema() -> None:
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Teradata Sales", "database": {"type": "teradata"}}
+    )
+    mapping = {"Teradata Conn": ConnectionPlatformConfig(default_schema="DEFAULTS")}
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {
+            "id": "conn-1",
+            "name": "Teradata Conn",
+            "driverType": "odbc",
+            "databaseName": "SALES_DB",
+        }
+    )
+
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
+
+    assert physical_table_name({"tableName": "ORDERS"}, result) == "SALES_DB.ORDERS"
+
+
+def test_teradata_datasource_database_wins_over_a_default_schema_without_connection() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {
+            "id": "source-1",
+            "name": "Teradata Sales",
+            "database": {"type": "teradata", "name": "SALES_DB"},
+        }
+    )
+    mapping = {"Teradata Sales": ConnectionPlatformConfig(default_schema="DEFAULTS")}
+
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+
+    assert context is not None
+    assert physical_table_name({"tableName": "ORDERS"}, context) == "SALES_DB.ORDERS"
+
+
+def test_teradata_connection_default_database_wins_over_a_datasource_default_schema() -> (
+    None
+):
+    datasource = DatasourceReference.model_validate(
+        {"id": "source-1", "name": "Teradata Sales", "database": {"type": "teradata"}}
+    )
+    mapping = {
+        "Teradata Sales": ConnectionPlatformConfig(default_schema="DEFAULTS"),
+        "Teradata Conn": ConnectionPlatformConfig(default_database="SALES_DB"),
+    }
+    context = warehouse_context_from_datasource(datasource, "PROD", mapping)
+    assert context is not None
+    connection = DatasourceConnection.model_validate(
+        {"id": "conn-1", "name": "Teradata Conn", "driverType": "odbc"}
+    )
+
+    result = warehouse_context_with_connection(context, connection, datasource, mapping)
+
+    assert physical_table_name({"tableName": "ORDERS"}, result) == "SALES_DB.ORDERS"
