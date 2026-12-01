@@ -85,7 +85,15 @@ function RowLayout({ rowIndex, modulePositions, shouldDisableDropZones, isSmallR
 
     return (
         <RowWrapper $isHidden={isRowHidden} data-testid={`template-row-${rowIndex}`}>
-            {showAddButtons && <AddModuleButton orientation="vertical" rowIndex={rowIndex} rowSide="left" />}
+            {showAddButtons && (
+                // After any hidden modules at the start, like the first drop zone.
+                <AddModuleButton
+                    orientation="vertical"
+                    rowIndex={rowIndex}
+                    rowSide="left"
+                    moduleIndex={visibleIndices[0] ?? 0}
+                />
+            )}
 
             {/* Drop zone at the beginning of the row */}
             <ModuleDropZone

@@ -8,8 +8,10 @@ import RowLayout from '@app/homeV3/templateRow/components/RowLayout';
 
 import { DataHubPageModuleType, EntityType, PageModuleScope, PageTemplateSurfaceType } from '@types';
 
+const templateState = vi.hoisted(() => ({ type: undefined as PageTemplateSurfaceType | undefined }));
+
 vi.mock('@app/homeV3/context/PageTemplateContext', () => ({
-    usePageTemplateContext: () => ({ templateType: PageTemplateSurfaceType.AssetSummary }),
+    usePageTemplateContext: () => ({ templateType: templateState.type ?? PageTemplateSurfaceType.AssetSummary }),
 }));
 
 vi.mock('@app/homeV3/templateRow/components/ModuleDropZone', () => ({
@@ -19,7 +21,9 @@ vi.mock('@app/homeV3/templateRow/components/ModuleDropZone', () => ({
 }));
 
 vi.mock('@app/homeV3/template/components/AddModuleButton', () => ({
-    default: () => null,
+    default: ({ rowSide, moduleIndex }: { rowSide: string; moduleIndex?: number }) => (
+        <div data-testid={`add-module-${rowSide}`} data-module-index={moduleIndex} />
+    ),
 }));
 
 // Stands in for the MCP module, which is hidden up front while MCP is off: modules named "skip..."
@@ -118,5 +122,20 @@ describe('RowLayout', () => {
 
         const zones = screen.getAllByTestId('module-drop-zone').map((zone) => zone.dataset.moduleIndex);
         expect(zones).toEqual(['1', '2']);
+    });
+
+    it("adds on the row's left after a hidden first module", () => {
+        templateState.type = PageTemplateSurfaceType.HomePage;
+        render(
+            <RowLayout
+                rowIndex={0}
+                modulePositions={buildModulePositions(['skip-mcp', 'a'])}
+                shouldDisableDropZones={false}
+                isSmallRow={false}
+            />,
+        );
+        templateState.type = undefined;
+
+        expect(screen.getByTestId('add-module-left').dataset.moduleIndex).toBe('1');
     });
 });
