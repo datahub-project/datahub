@@ -640,7 +640,7 @@ public final class SearchTemplateChecks {
       QueryBuilder built =
           renderedQuery == null
               ? QueryBuilders.matchAllQuery()
-              : SearchTemplateJson.parseQuery(renderedQuery);
+              : SearchTemplateJson.parseQueryAsWritten(renderedQuery);
       if (SearchTemplateJson.minimumUnmatchable(
           SearchTemplateJson.mergeClauses(built, renderedClauses))) {
         return "its clauses set minimum_should_match above the should clauses of the query it"
@@ -760,8 +760,14 @@ public final class SearchTemplateChecks {
     if (query == null && clauses == null) {
       return null;
     }
-    QueryBuilder built =
-        query == null ? QueryBuilders.matchAllQuery() : SearchTemplateJson.parseQuery(query);
+    QueryBuilder built;
+    if (query == null) {
+      built = QueryBuilders.matchAllQuery();
+    } else if (clauses != null && SearchTemplateJson.minimumOf(clauses) != null) {
+      built = SearchTemplateJson.parseQueryAsWritten(query);
+    } else {
+      built = SearchTemplateJson.parseQuery(query);
+    }
     return clauses == null ? built : SearchTemplateJson.mergeClauses(built, clauses);
   }
 

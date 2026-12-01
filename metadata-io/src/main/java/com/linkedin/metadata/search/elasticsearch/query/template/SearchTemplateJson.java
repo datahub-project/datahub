@@ -269,6 +269,69 @@ public final class SearchTemplateJson {
   }
 
   /**
+   * A body parsed as its template wrote it, for clauses that set a minimum, which counts the
+   * written should clauses of the body's bool. A case-insensitive wildcard is folded, for text with
+   * an upper-case letter, into its written and lowercase patterns. In that should list the two keep
+   * the wildcard's place as one bool, so the minimum counts it once and the two patterns cannot
+   * meet it together; everywhere else the fold is the one every search uses. A body written as one
+   * query that the fold turns into a bool is wrapped as a must, so the clauses merge into a bool
+   * around it, as they do for any body that is not a bool, instead of replacing the fold's 1.
+   */
+  @Nonnull
+  public static QueryBuilder parseQueryAsWritten(@Nonnull String renderedBody) {
+    String json = renderedBody;
+    JsonNode root = read(renderedBody);
+    boolean writtenBool = root.isObject() && root.size() == 1 && root.get("bool") != null;
+    if (writtenBool
+        && renderedBody.contains("\"case_insensitive\"")
+        && root.get("bool").get("should") instanceof ArrayNode should) {
+      boolean relaxed = false;
+      for (int i = 0; i < should.size(); i++) {
+        List<ObjectNode> folded = new ArrayList<>();
+        if (relaxWildcard(should.get(i), folded)) {
+          relaxed = true;
+          if (!folded.isEmpty()) {
+            should.set(i, boolShould((ObjectNode) should.get(i), folded));
+          }
+        }
+      }
+      if (relaxed) {
+        try {
+          json = SearchTemplateMappers.JSON.writeValueAsString(root);
+        } catch (IOException e) {
+          throw new SearchTemplateException("Search template query is not valid JSON DSL", e);
+        }
+      }
+    }
+    QueryBuilder parsed = parseQuery(json);
+    return !writtenBool && parsed instanceof BoolQueryBuilder
+        ? QueryBuilders.boolQuery().must(parsed)
+        : parsed;
+  }
+
+  /** The minimum rendered clauses set, or null; see {@link #clausesMinimum(JsonNode)}. */
+  @Nullable
+  public static String minimumOf(@Nonnull String clausesJson) {
+    return clausesMinimum(read(clausesJson));
+  }
+
+  /**
+   * Beside structured-property clauses the body is one should of a wrapper that requires one of
+   * them, and a clauses minimum replaces that 1. One stored before the write check, which accepts
+   * only 1 there, that computes to none would make the body and those clauses optional, so the
+   * wrapper keeps requiring one.
+   */
+  @Nonnull
+  public static QueryBuilder keepTheWrapperRequirement(@Nonnull QueryBuilder built) {
+    if (built instanceof BoolQueryBuilder bool
+        && bool.minimumShouldMatch() != null
+        && Queries.calculateMinShouldMatch(bool.should().size(), bool.minimumShouldMatch()) < 1) {
+      bool.minimumShouldMatch(1);
+    }
+    return built;
+  }
+
+  /**
    * How many should clauses a merged bool counts as the template wrote it, before pruning: the
    * body's own, when the body is a bool, and the clauses'.
    */

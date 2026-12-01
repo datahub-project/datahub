@@ -553,6 +553,137 @@ public class SearchTemplateRenderTest {
   }
 
   /**
+   * A body written as one query stays required under a clauses minimum, even when the search folds
+   * it into a bool: a case-insensitive wildcard becomes one for text with an upper-case letter. The
+   * clauses merge into a bool around it, as for any body that is not a bool, so a minimum that
+   * computes to none over their own should clause leaves the wildcard required instead of optional
+   * beside the filter.
+   */
+  @Test
+  public void testAFoldedWildcardBodyStaysRequiredUnderAClausesMinimum() throws Exception {
+    for (String minimum : List.of("0", "\"50%\"", "\"-1\"")) {
+      String name = "foldedWildcard" + Math.abs(minimum.hashCode());
+      SearchTemplateProperties properties =
+          template(
+              name,
+              "{ \"wildcard\": { \"name\": { \"value\": \"{{unquoted}}*\","
+                  + " \"case_insensitive\": true } } }");
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + minimum
+              + ", \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + name, properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + name, "Foo", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNotNull(bool.get("must"), minimum + " " + bool);
+      assertTrue(bool.get("must").toString().contains("wildcard"), minimum + " " + bool);
+      assertEquals(bool.get("should").size(), 1, minimum + " " + bool);
+    }
+  }
+
+  /**
+   * Under a clauses minimum, a case-insensitive wildcard in the body's should list stays one clause
+   * when the search folds it for text with an upper-case letter: the written and lowercase patterns
+   * share its place, so the minimum counts it once and the two patterns cannot meet it together
+   * without the template's other should clauses.
+   */
+  @Test
+  public void testAFoldedWildcardInTheBodysShouldListCountsOnce() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedWildcardShould",
+            "{ \"bool\": { \"should\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } },"
+                + " { \"term\": { \"platform\": \"hive\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:foldedWildcardShould", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedWildcardShould", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "2", bool.toString());
+    assertEquals(bool.get("should").size(), 3, bool.toString());
+    JsonNode folded = bool.get("should").get(0).get("bool");
+    assertNotNull(folded, bool.toString());
+    assertEquals(folded.get("should").size(), 2, bool.toString());
+  }
+
+  /**
+   * Only the body's should list, which the clauses minimum counts, keeps a folded wildcard as one
+   * clause. A must list keeps the fold every search uses, the lowercase pattern beside the written
+   * one, so a clauses minimum changes nothing there.
+   */
+  @Test
+  public void testAFoldedWildcardInTheBodysMustListFoldsAsEverySearchDoes() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedWildcardMust",
+            "{ \"bool\": { \"must\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } } ],"
+                + " \"should\": [ { \"term\": { \"platform\": \"hive\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:foldedWildcardMust", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedWildcardMust", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("must").size(), 2, bool.toString());
+    assertTrue(bool.get("must").get(0).has("wildcard"), bool.toString());
+    assertTrue(bool.get("must").get(1).has("wildcard"), bool.toString());
+    assertEquals(bool.get("should").size(), 2, bool.toString());
+  }
+
+  /**
+   * Beside structured-property clauses a clauses minimum replaces the wrapper's 1, and a write
+   * accepts only 1 there. A minimum stored before that check that computes to none keeps the
+   * wrapper requiring one of its should clauses, so the body and the property clauses do not turn
+   * optional beside the filter.
+   */
+  @Test
+  public void testAPropertyWrapperKeepsRequiringOneUnderAStoredZeroMinimum() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "PropertyZeroMinimum",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 0 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:propertyZeroMinimum", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:propertyZeroMinimum", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1", bool.toString());
+    assertTrue(
+        bool.get("should")
+            .toString()
+            .contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
+  }
+
+  /**
    * An emptied should-only body searches nothing when the clauses have no should clause of their
    * own that can match, or when structured-property clauses wrap it: an empty bool would match
    * every document.

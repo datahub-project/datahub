@@ -212,7 +212,10 @@ public class SearchV3QueryBuilder {
       String prunedQuery = SearchTemplateFieldPruner.pruneRendered(renderedQuery, removed);
       SearchTemplateJson.rejectForbidden(prunedQuery, "query");
       if (prunedQuery != null) {
-        built = SearchTemplateJson.parseQuery(prunedQuery);
+        built =
+            clausesMinimum
+                ? SearchTemplateJson.parseQueryAsWritten(prunedQuery)
+                : SearchTemplateJson.parseQuery(prunedQuery);
       } else {
         built = new MatchNoneQueryBuilder();
         emptiedShouldBody =
@@ -240,15 +243,18 @@ public class SearchV3QueryBuilder {
     built = SearchTemplateFieldPruner.prune(built, removed);
     // Pruning leaves fewer should clauses, but the minimum keeps requiring as many as it required
     // of the query the template wrote. Beside structured-property clauses the body stays one
-    // should, so the count does not change.
-    if (clausesMinimum && !wrapped) {
+    // should, so the count does not change, and the wrapper keeps requiring one of them.
+    if (clausesMinimum) {
       built =
-          SearchTemplateJson.keepTheWrittenRequirement(
-              built, SearchTemplateJson.writtenShouldCount(renderedQuery, renderedClauses));
+          wrapped
+              ? SearchTemplateJson.keepTheWrapperRequirement(built)
+              : SearchTemplateJson.keepTheWrittenRequirement(
+                  built, SearchTemplateJson.writtenShouldCount(renderedQuery, renderedClauses));
     }
     // Only a minimum the clauses set is counted: one the body sets was never a clauses rule.
     if (clausesMinimum && SearchTemplateJson.minimumUnmatchable(built)) {
-      unmatchableMinimum(opContext, template.getUrn(), built);
+      unmatchableMinimum(
+          opContext, template.getUrn(), built, SearchTemplateJson.minimumOf(renderedClauses));
     }
     String functionScore =
         template.getFunctionScore() == null
@@ -1108,14 +1114,20 @@ public class SearchV3QueryBuilder {
    * matches no document, so it is counted, and logged at most once an hour per template.
    */
   private static void unmatchableMinimum(
-      @Nonnull OperationContext opContext, @Nonnull String urn, @Nonnull QueryBuilder built) {
+      @Nonnull OperationContext opContext,
+      @Nonnull String urn,
+      @Nonnull QueryBuilder built,
+      @Nullable String written) {
     SearchTemplateMetrics.unmatchableMinimum(opContext, urn);
     if (UNMATCHABLE_MINIMUM_WARNED.asMap().putIfAbsent(urn, Boolean.TRUE) == null) {
+      BoolQueryBuilder bool = (BoolQueryBuilder) built;
       log.warn(
-          "Search template {} sets minimum_should_match {} above its should clause count, so the"
-              + " search matches no document",
+          "Search template {} sets clauses minimum_should_match {}, which requires {} should"
+              + " clauses, and the search composes {} after pruning, so it matches no document",
           urn,
-          ((BoolQueryBuilder) built).minimumShouldMatch());
+          written,
+          bool.minimumShouldMatch(),
+          bool.should().size());
     }
   }
 
