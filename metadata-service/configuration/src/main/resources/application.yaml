@@ -1154,6 +1154,24 @@ elasticsearch:
           spaceType: cosinesimil
           efConstruction: 128
           m: 16
+      # Which fields make a profile stale (triggers) and which further fields the embedding
+      # reads without making it stale (includes). A model entry selects a binding by name.
+      # An undeclared profile key uses defaultBinding. An external binding is never dirtied
+      # and declares neither. A binding with no triggers must set external: true.
+      # A defaultBinding or model binding that names no configured binding fails startup.
+      profiles:
+        generationEnabled: ${ELASTICSEARCH_SEMANTIC_GENERATION_ENABLED:false}
+        defaultBinding: documentText
+        bindings:
+          documentText:
+            triggers:
+              documentInfo:
+                - contents.text
+              semanticText:
+                - text
+            includes: {}
+          external:
+            external: true
       # Embedding provider configuration for generating query embeddings
       # Supports: "aws-bedrock", "openai", "cohere", "local", "vertex_ai", "onnx", or "classical"
       embeddingProvider:
@@ -1250,6 +1268,8 @@ elasticsearch:
     # When true, MAE UpdateIndices awaits bulk transfer before Kafka/pgQueue ack.
     ackAfterTransfer: ${ES_BULK_ACK_AFTER_TRANSFER:false}
     ackAfterTransferTimeoutSeconds: ${ES_BULK_ACK_AFTER_TRANSFER_TIMEOUT_SECONDS:60}
+    # Shutdown wait for in-flight bulks before the client closes; keep below the termination grace period.
+    closeTimeoutSeconds: ${ES_BULK_CLOSE_TIMEOUT_SECONDS:30}
     # By-query HTTP socket timeout (seconds) for delete/update-by-query RequestOptions (DEFAULT tuning).
     # Distinct from elasticsearch.buildIndices.slowOperationTimeoutSeconds (system-update / ESIndexBuilder jobs).
     slowByQueryOperationTimeoutSeconds: ${ELASTICSEARCH_BULK_BY_QUERY_SLOW_OPERATION_TIMEOUT_SECONDS:180}
@@ -2438,6 +2458,10 @@ graphQL:
     maxParentDepth: ${GRAPHQL_QUERY_MAX_PARENT_DEPTH:50}
     # Relationship resolution cap per request (cycle/unbounded protection)
     maxVisitedUrns: ${GRAPHQL_QUERY_MAX_VISITED_URNS:20000}
+    # Domain and glossary child listing (relationships IsPartOf): page size when the caller omits
+    # count, and the most children one request may return. Each returned child costs a view check.
+    directChildDefaultCount: ${GRAPHQL_QUERY_DIRECT_CHILD_DEFAULT_COUNT:100}
+    directChildMaxCount: ${GRAPHQL_QUERY_DIRECT_CHILD_MAX_COUNT:1000}
     # Max datasets per siblingGroups request; 0 (the default) turns the query off, which hides
     # "Show siblings" in search and keeps the dataset "Composed of" list as before. Each request walks
     # up to 1,000 members per dataset and, with view authorization on, view-checks every member:
