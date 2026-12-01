@@ -1723,7 +1723,8 @@ def _created_table_leaf_names(statements: List[str]) -> Set[str]:
 class SqlSourceTable(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    # Lowercased and unquoted; schema is None when the SQL leaves it implicit.
+    # Lowercased and unquoted; a part the SQL leaves implicit is None.
+    catalog: Optional[str] = None
     schema_name: Optional[str]
     name: str
 
@@ -1756,12 +1757,20 @@ def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
                 continue
             if not table.db and name in cte_names:
                 continue
-            read.add(SqlSourceTable(schema_name=table.db.lower() or None, name=name))
+            read.add(
+                SqlSourceTable(
+                    catalog=table.catalog.lower() or None,
+                    schema_name=table.db.lower() or None,
+                    name=name,
+                )
+            )
     return {table for table in read if table.name not in created}
 
 
 def model_table_read_by_sql(
-    table: Dict[str, object], sql_tables: Set[SqlSourceTable]
+    table: Dict[str, object],
+    sql_tables: Set[SqlSourceTable],
+    database: Optional[str] = None,
 ) -> bool:
     physical = table.get("physicalTable")
     if not isinstance(physical, dict):
@@ -1772,10 +1781,13 @@ def model_table_read_by_sql(
     prefix = _clean_identifier_part(physical.get("tablePrefix"))
     leaf = _leaf_identifier(name)
     schema = _leaf_identifier(prefix) if prefix else None
-    # A schema on both sides must agree; otherwise the leaf name decides.
+    catalog = database.lower() if database else None
+    # A schema or database named on both sides must agree; otherwise the leaf
+    # name decides.
     return any(
         sql_table.name == leaf
         and (schema is None or sql_table.schema_name in (None, schema))
+        and (catalog is None or sql_table.catalog in (None, catalog))
         for sql_table in sql_tables
     )
 
