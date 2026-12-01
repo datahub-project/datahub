@@ -120,6 +120,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     model_table_read_by_sql,
     object_id,
     project_warehouse_contexts,
+    qualifies_bare_table_names,
     sql_source_tables,
     sql_statement_from_sql_view_entry,
     sql_view_dataset_key,
@@ -395,6 +396,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self._fingerprint_objects: SpillCache[_ReportObjectLookup] = SpillCache(
             self._spill_connection, "fingerprint_objects", MSTR_CACHE_MEMORY_ENTRIES
         )
+        # Linked-report lookups refused for good (e.g. a 403 on another user's
+        # personal report), which fail the same way every run.
+        self._refused_linked_report_keys: Set[str] = set()
         # A failed read is cached, so a shared report is not executed again.
         self._report_sql_statements: SpillCache[_ReportSqlOutcome] = SpillCache(
             self._spill_connection,
@@ -708,6 +712,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._report_sql_consumed.clear()
         with self._cache_lock:
             self._report_datasets.clear()
+        self._refused_linked_report_keys.clear()
         self._model_document_slot.key = None
         self._model_document_slot.value = None
 
@@ -1356,6 +1361,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             lineage=self.lineage,
             cached_metric_model=self._cached_metric_model,
             graph=self.ctx.graph,
+            search_metrics=self._semantic_model_metrics,
         )
         yield from semantic_model_mapper.emit(
             project_id=project.id,
@@ -1401,17 +1407,28 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 is not None
             )
         except Exception as error:
-            # A failure, so stale removal is skipped and does not soft-delete
-            # metrics whose links this run cannot clear.
-            self.report.failure(
-                title="Could not check DataHub for MicroStrategy metrics",
-                message=(
-                    "Links from datasets and charts to metrics a previous run "
-                    "emitted are not cleared this run, and stale-entity removal "
-                    "is skipped."
-                ),
-                exc=error,
-            )
+            title = "Could not check DataHub for MicroStrategy metrics"
+            if self.stale_entity_removal_handler.is_checkpointing_enabled():
+                # A failure, so stale removal is skipped and does not soft-delete
+                # metrics whose links this run cannot clear.
+                self.report.failure(
+                    title=title,
+                    message=(
+                        "Links from datasets and charts to metrics a previous "
+                        "run emitted are not cleared this run, and stale-entity "
+                        "removal is skipped."
+                    ),
+                    exc=error,
+                )
+            else:
+                self.report.warning(
+                    title=title,
+                    message=(
+                        "Links from datasets and charts to metrics a previous "
+                        "run emitted are not cleared this run."
+                    ),
+                    exc=error,
+                )
             return False
 
     def _gen_metric_consumer_workunits(
@@ -1543,7 +1560,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return context
         connection = self._datasource_connection(project_id, datasource.connection_id)
         if connection is None:
-            if context.database:
+            # A default schema alone qualifies names on Oracle, Athena and
+            # Teradata, so it is enough there without a database.
+            if context.database or qualifies_bare_table_names(context):
                 with self._connection_lock:
                     failed = (
                         project_id,
@@ -1552,7 +1571,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 return (
                     replace(context, connection_unavailable=True) if failed else context
                 )
-            # Without a database the table URNs would be guesses.
             self.report.report_datasource_skipped_without_database()
             return None
         return warehouse_context_with_connection(
@@ -2485,8 +2503,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 project_id, dataset.id
             )
             fingerprinter = self._changes.fingerprinter
-            if cached_only or (
-                normalize_object_id(entry.dataset.id) in self._changes.failed_reports
+            if (
+                cached_only
+                or entry.references_unknown
+                or normalize_object_id(entry.dataset.id) in self._changes.failed_reports
             ):
                 checkpoint.mark_references_unknown()
             elif self._report_dataset_incomplete(entry, previous):
@@ -2682,6 +2702,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 return
         available_objects: MicroStrategyDict = {}
         definition_failed = False
+        definition_failed_transiently = False
         try:
             available_objects = ReportDefinition.from_api_response(
                 source_id,
@@ -2692,6 +2713,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             raise
         except MicroStrategyAPIError as error:
             definition_failed = True
+            definition_failed_transiently = _is_transient_failure(error)
             self._note_failure(project_id, source_id, error)
             self.report.warning(
                 title="Cube definition unavailable",
@@ -2717,6 +2739,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # failed read that registered first must not hide the schema.
             if entry.dataset.definition_unread and not definition_failed:
                 entry.dataset = dataset
+            elif definition_failed_transiently and entry.dataset.definition_unread:
+                # The schema-less cube must not be stamped, or it stays empty
+                # until the cube changes.
+                entry.incomplete = True
             entry.referenced_by_report = True
             entry.reader_report_ids.add(reader_id)
 
@@ -3122,6 +3148,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             )
             return {}
 
+    def _semantic_model_metrics(self, project_id: str) -> List[MicroStrategyObject]:
+        # Change detection may have listed the project's metrics already. A
+        # failed or missing listing is searched again and raises on failure,
+        # which the semantic model reports as a failure rather than a warning.
+        with self._metric_search_lock:
+            metrics = self._changes.metrics
+            if metrics is not None and not self._changes.metric_search_failed:
+                return list(metrics.values())
+        return list(self.client.search_metrics(project_id))
+
     def _metric_dependencies_known(self, project_id: str) -> bool:
         # Without the metric list a fingerprint would leave out the metrics
         # its object uses, so a later metric edit would never be seen.
@@ -3147,6 +3183,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         metric = self._project_metrics(project_id).get(normalize_object_id(object_id))
         if metric is not None:
             return metric
+        if self._changes.metric_search_failed:
+            # The id may be a metric, which a dataset lookup would read with the
+            # wrong type and warn on. Objects with metric dependencies are read
+            # again this run anyway, so the dependency counts as changed.
+            return None
         return self._fingerprint_objects.get_or_load(
             object_cache_key(project_id, object_id),
             lambda: _ReportObjectLookup.from_fetch(
@@ -3511,7 +3552,8 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             for report_id in sorted(linked_report_ids):
                 report_object = self._linked_report_object(project_id, report_id)
                 if report_object is None:
-                    self._keep_unread_linked_report(project_id, report_id)
+                    if not self._linked_report_refused(project_id, report_id):
+                        self._keep_unread_linked_report(project_id, report_id)
                 else:
                     yield report_object
 
@@ -3855,6 +3897,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         entry = self._register_report_dataset(
             project_id, report_object, report_definition
         )
+        if not complete:
+            with self._cache_lock:
+                entry.references_unknown = True
         if (
             prefetched.source_dataset is not None
             and prefetched.source_dataset.metric_enrichments
@@ -4189,6 +4234,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         try:
             response = self._report_v2_payload(project_id, report_object.id)
         except MicroStrategyAPIError as error:
+            if self.config.per_report and _is_transient_failure(error):
+                # The report may still read a cube it registers; until a read
+                # succeeds it counts as a failed reader, so the cube is kept.
+                self._changes.failed_reports.add(normalize_object_id(report_object.id))
             self.report.report_report_definition_api_failure()
             self.report.warning(
                 title="Failed to Fetch Report Definition",
@@ -5106,24 +5155,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self.client.answer_report_prompts_with_defaults(
                 project_id, report_id, instance_id, defaulted
             )
-            sql_view = self.client.get_report_sql_view(
-                project_id=project_id,
-                report_id=report_id,
-                instance_id=instance_id,
-            )
         except MicroStrategyAPIError as error:
-            if error.status_code == _PROMPTED_SQL_VIEW_STATUS:
-                self.report.report_prompted_report_still_prompted()
-                self.report.warning(
-                    title="Prompted Report Still Prompted After Answering",
-                    message=(
-                        "Skipping warehouse lineage for this report: its SQL "
-                        "view still asks for prompts after their defaults "
-                        "were answered."
-                    ),
-                    context=context,
-                )
-                return _ReportSqlOutcome(skipped_by_design=True)
             self.report.report_report_sql_view_api_failure()
             self.report.warning(
                 title="Failed to Answer Report Prompts",
@@ -5135,7 +5167,30 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # call that executes the report.
             return _ReportSqlOutcome(execution=_execution_outcome(error))
         self.report.report_prompted_report_answered()
-        return sql_view
+        try:
+            return self.client.get_report_sql_view(
+                project_id=project_id,
+                report_id=report_id,
+                instance_id=instance_id,
+            )
+        except MicroStrategyAPIError as error:
+            if error.status_code != _PROMPTED_SQL_VIEW_STATUS:
+                # The answer ran the report; the caller handles a failed SQL
+                # view read after that like any other.
+                raise
+            self.report.report_prompted_report_still_prompted()
+            self.report.warning(
+                title="Prompted Report Still Prompted After Answering",
+                message=(
+                    "Skipping warehouse lineage for this report: its SQL "
+                    "view still asks for prompts after their defaults "
+                    "were answered."
+                ),
+                context=context,
+            )
+            return _ReportSqlOutcome(
+                execution=ExecutionOutcome.SUCCEEDED, skipped_by_design=True
+            )
 
     def _prompted_report_without_defaults(
         self, context: str, reason: str, prompts: List[str]
@@ -5341,6 +5396,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             lambda: self._fetch_linked_report_object(project_id, report_id),
         )
 
+    def _linked_report_refused(self, project_id: str, report_id: str) -> bool:
+        # A refusal repeats every run, so like a 403 elsewhere it is not a gap
+        # in this read; only failures that may pass keep the last read.
+        return (
+            object_cache_key(project_id, report_id) in self._refused_linked_report_keys
+        )
+
     def _report_object(
         self,
         project_id: str,
@@ -5373,6 +5435,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAuthError:
             raise
         except Exception as error:
+            if isinstance(error, MicroStrategyAPIError) and not _is_transient_failure(
+                error
+            ):
+                self._refused_linked_report_keys.add(
+                    object_cache_key(project_id, report_id)
+                )
             self.report.warning(
                 title="Failed to Fetch Linked Report",
                 message=(
@@ -5426,10 +5494,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if check_ancestry:
                 report_object = self._linked_report_object(project_id, dependency.id)
                 if report_object is None:
-                    # The lookup failed, so the chart link is missing from
-                    # this read and must not be kept as complete.
-                    if checkpoint is not None:
-                        checkpoint.mark_incomplete()
+                    # A lookup that may pass next run left the chart link out
+                    # of this read, so the read must not be kept as complete.
+                    if not self._linked_report_refused(project_id, dependency.id):
+                        _mark_incomplete(checkpoint)
                     continue
                 if self._report_left_out(project, report_object):
                     continue
@@ -5543,6 +5611,8 @@ class _ReportDatasetEntry(BaseModel):
     bound_dashboard_ids: Set[str] = Field(default_factory=set)
     # An API failure left part of this run's read out.
     incomplete: bool = False
+    # The report definition was not read, so the metrics it uses are unknown.
+    references_unknown: bool = False
 
     @property
     def from_report_pass(self) -> bool:
