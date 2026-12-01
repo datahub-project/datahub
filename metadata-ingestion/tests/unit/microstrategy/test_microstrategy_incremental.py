@@ -1143,6 +1143,15 @@ def test_lineage_incomplete_first_read_of_a_report_dataset_is_recorded_when_scop
     }
 
 
+def test_read_with_unknown_references_records_none() -> None:
+    draft = CheckpointDraft(referenced_object_ids=["METRIC-1"])
+    draft.mark_references_unknown()
+
+    # A partial list would look complete to the next run.
+    assert draft.to_object_checkpoint().referenced_object_ids is None
+    assert draft.to_report_dataset_checkpoint().referenced_object_ids is None
+
+
 def test_unread_object_without_a_record_is_not_a_failure_when_not_scoped(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:

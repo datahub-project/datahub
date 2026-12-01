@@ -2371,6 +2371,7 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
             ["urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)"],
         ),
         ("snowflake", "select * from sales.orders", []),
+        ("db2", "select * from sales.orders", []),
         ("oracle", "select 1 from dual", []),
         (
             "hive",
