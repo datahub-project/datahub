@@ -7121,14 +7121,48 @@ def test_dashboard_object_ids_reach_a_dataset_whose_report_definition_failed() -
     assert shared.object_ids == ["METRIC-1"]
 
 
-def test_failed_metric_presence_check_fails_the_run() -> None:
+@pytest.mark.parametrize("stale_removal", [True, False])
+def test_failed_metric_presence_check_fails_the_run_only_with_stale_removal(
+    stale_removal: bool,
+) -> None:
     source = _source({"emit_semantic_model_entities": False})
     graph = mock.MagicMock()
     graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
     source.ctx.graph = graph
 
-    assert source._datahub_has_metrics() is False
-    assert source.report.failures
+    with mock.patch.object(
+        source.stale_entity_removal_handler,
+        "is_checkpointing_enabled",
+        return_value=stale_removal,
+    ):
+        assert source._datahub_has_metrics() is False
+
+    # A failure is only needed to stop stale removal soft-deleting the metrics.
+    assert bool(source.report.failures) == stale_removal
+    assert bool(source.report.warnings) != stale_removal
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_unread_dataset_is_recorded_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": semantic_model})
+    source.mapper.tracks_metric_consumers = True
+    dataset = DatasetObject(id="ds-1", name="Dataset")
+    dataset.definition_unread = True
+
+    list(
+        source.mapper.gen_report_dataset_workunits(
+            "project-1",
+            dataset,
+            source.mapper.project_key("project-1"),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    # With the model off its links are cleared, not left on soft-deleted metrics.
+    assert (_DATASET_URN in source.mapper.take_metric_consumers()) != semantic_model
 
 
 def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:

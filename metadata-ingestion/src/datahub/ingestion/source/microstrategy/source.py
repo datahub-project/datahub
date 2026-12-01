@@ -1373,17 +1373,28 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 is not None
             )
         except Exception as error:
-            # A failure, so stale removal is skipped and does not soft-delete
-            # metrics whose links this run cannot clear.
-            self.report.failure(
-                title="Could not check DataHub for MicroStrategy metrics",
-                message=(
-                    "Links from datasets and charts to metrics a previous run "
-                    "emitted are not cleared this run, and stale-entity removal "
-                    "is skipped."
-                ),
-                exc=error,
-            )
+            title = "Could not check DataHub for MicroStrategy metrics"
+            if self.stale_entity_removal_handler.is_checkpointing_enabled():
+                # A failure, so stale removal is skipped and does not soft-delete
+                # metrics whose links this run cannot clear.
+                self.report.failure(
+                    title=title,
+                    message=(
+                        "Links from datasets and charts to metrics a previous "
+                        "run emitted are not cleared this run, and stale-entity "
+                        "removal is skipped."
+                    ),
+                    exc=error,
+                )
+            else:
+                self.report.warning(
+                    title=title,
+                    message=(
+                        "Links from datasets and charts to metrics a previous "
+                        "run emitted are not cleared this run."
+                    ),
+                    exc=error,
+                )
             return False
 
     def _gen_metric_consumer_workunits(
