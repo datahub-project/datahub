@@ -1,6 +1,7 @@
 """Helpers for spinning up Airbyte locally via abctl, seeding sources/destinations,
 and rewriting auto-generated IDs to static values so golden files stay stable."""
 
+import io
 import json
 import os
 import platform
@@ -96,6 +97,19 @@ ABCTL_INSTALL_BUDGET_SECONDS = 1200
 ABCTL_FIRST_INSTALL_TIMEOUT_SECONDS = 750
 ABCTL_MIN_RETRY_SECONDS = 300
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# abctl installs the ingress-nginx chart after Airbyte, fetching it from a GitHub
+# release download that intermittently fails on CI runners (HTTP 618, "jwt:expired").
+# The Helm library inside abctl (v3.16) loads a chart from a local path when the
+# chart name, "nginx/ingress-nginx", exists relative to abctl's working directory,
+# so the test downloads it there first, with retries, and abctl never fetches it.
+# 4.15.1 is the version abctl resolves today; the ingress-nginx project is retired.
+NGINX_CHART_VERSION = "4.15.1"
+NGINX_CHART_URL = (
+    "https://github.com/kubernetes/ingress-nginx/releases/download/"
+    f"helm-chart-{NGINX_CHART_VERSION}/ingress-nginx-{NGINX_CHART_VERSION}.tgz"
+)
+NGINX_CHART_DOWNLOAD_ATTEMPTS = 3
+
 # abctl's spinner redraws its current step many times a second, e.g.
 # "▄  Installing 'airbyte/airbyte' ... (6m2s)". Reduced to the step text, each
 # step is kept once and the real error lines further down are not pushed out.
@@ -1015,6 +1029,27 @@ def _print_install_diagnostics(output: str) -> None:
     )
 
 
+def _prefetch_nginx_chart(test_resources_dir: Path) -> None:
+    """Put the ingress-nginx chart where abctl's Helm finds it locally (see
+    NGINX_CHART_URL). If every download fails, abctl fetches it as before."""
+    chart_path = test_resources_dir / "nginx" / "ingress-nginx"
+    if chart_path.exists():
+        return
+    chart_path.parent.mkdir(exist_ok=True)
+    for attempt in range(1, NGINX_CHART_DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(NGINX_CHART_URL, timeout=60) as response:
+                data = response.read()
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz"):
+                pass
+            chart_path.write_bytes(data)
+            return
+        except (OSError, tarfile.TarError) as e:
+            print(f"ingress-nginx chart download attempt {attempt} failed: {e}")
+            time.sleep(5 * attempt)
+    print("Could not download the ingress-nginx chart; abctl will fetch it")
+
+
 def install_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
     install_cmd = [
         str(abctl_path),
@@ -1027,6 +1062,7 @@ def install_airbyte(abctl_path: Path, test_resources_dir: Path) -> None:
         "--no-browser",
         "--insecure-cookies",
     ]
+    _prefetch_nginx_chart(test_resources_dir)
     deadline = time.monotonic() + ABCTL_INSTALL_BUDGET_SECONDS
     timeout = ABCTL_FIRST_INSTALL_TIMEOUT_SECONDS
     for attempt in (1, 2):
@@ -1072,20 +1108,15 @@ def _remove_persisted_data() -> None:
     if not data_dir.exists():
         return
     try:
+        # By ID: kind pulls its node image by digest, which leaves no usable tag.
         images = subprocess.run(
-            [
-                "docker",
-                "images",
-                "kindest/node",
-                "--format",
-                "{{.Repository}}:{{.Tag}}",
-            ],
+            ["docker", "images", "kindest/node", "--format", "{{.ID}}"],
             capture_output=True,
             text=True,
             timeout=30,
         ).stdout.split()
         if images:
-            subprocess.run(
+            removal = subprocess.run(
                 [
                     "docker",
                     "run",
@@ -1104,6 +1135,8 @@ def _remove_persisted_data() -> None:
                 text=True,
                 timeout=120,
             )
+            if removal.returncode != 0:
+                print(f"Root container could not clear {data_dir}: {removal.stderr}")
         shutil.rmtree(data_dir)
     except (subprocess.SubprocessError, OSError) as e:
         print(f"Could not remove abctl data at {data_dir}: {e}")
