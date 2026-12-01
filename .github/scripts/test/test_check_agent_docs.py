@@ -26,6 +26,9 @@ def _tracked(root: Path) -> list[str]:
 
 
 def _lint(path: Path, root: Path) -> list[linter.Finding]:
+    """Lint one file in a scratch tree; git check-ignore needs a repository there."""
+    if not (root / ".git").exists():
+        _git(root, "init", "-q")
     return linter.lint_file(path, root, linter.TrackedIndex.build(root, _tracked(root)))
 
 
