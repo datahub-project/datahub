@@ -5,8 +5,10 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding.QueryUnderstanding;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -19,6 +21,19 @@ public final class SearchTemplateQueryShape {
       Pattern.compile("^urn:li:[a-z][a-z0-9]*[:()].*", Pattern.CASE_INSENSITIVE);
   private static final Pattern LONG_DIGITS = Pattern.compile("\\d{6,}");
   private static final Pattern DELIMITER = Pattern.compile("[_\\-./:]+");
+
+  private static final List<String> SPACELESS_DOTTED_KEYS =
+      List.of(
+          SearchTemplateContextVariables.SPACELESS_DOTTED,
+          SearchTemplateContextVariables.TERMINAL_SEGMENT,
+          SearchTemplateContextVariables.DOTTED_PATH,
+          SearchTemplateContextVariables.DOTTED_PATH_PREFIX,
+          SearchTemplateContextVariables.DOTTED_PATH_SUFFIX,
+          SearchTemplateContextVariables.DOTTED_PATH_CONTAINS,
+          SearchTemplateContextVariables.QUALIFIER_PATH,
+          SearchTemplateContextVariables.QUALIFIER_PATH_PREFIX,
+          SearchTemplateContextVariables.QUALIFIER_PATH_SUFFIX,
+          SearchTemplateContextVariables.QUALIFIER_PATH_CONTAINS);
 
   public final String raw;
   public final String escaped;
@@ -181,6 +196,130 @@ public final class SearchTemplateQueryShape {
         spacelessDotted
             ? List.copyOf(dottedSegments.subList(0, dottedSegments.size() - 1))
             : List.of());
+  }
+
+  /**
+   * Sets the flags and values a template body branches on in a render context, as a search sets
+   * them for this query, and clears the ones this query does not have, so a context filled for
+   * another query reads as this one. The synonym lists are cut to {@code synonymCap}.
+   */
+  public void putContext(@Nonnull Map<String, Object> context, int synonymCap) {
+    List<String> cappedSynonyms = capped(synonyms, synonymCap);
+    set(
+        context,
+        SearchTemplateContextVariables.SYNONYM_QUERIES,
+        cappedSynonyms.isEmpty() ? null : cappedSynonyms);
+    set(
+        context,
+        SearchTemplateContextVariables.SYNONYMS,
+        cappedSynonyms.isEmpty() ? null : SearchTemplateMustache.synonymElements(cappedSynonyms));
+    List<String> cappedExactSynonyms = capped(exactSynonyms, synonymCap);
+    set(
+        context,
+        SearchTemplateContextVariables.EXACT_SYNONYMS,
+        cappedExactSynonyms.isEmpty()
+            ? null
+            : SearchTemplateMustache.synonymElements(cappedExactSynonyms));
+    set(context, SearchTemplateContextVariables.WILDCARD_TERM, wildcardTerm);
+    flag(context, SearchTemplateContextVariables.NAME_ONLY, nameOnly);
+    flag(context, SearchTemplateContextVariables.MULTI_WORD, multiWord);
+    flag(context, SearchTemplateContextVariables.LONG_QUERY, longQuery);
+    flag(context, SearchTemplateContextVariables.LONG_PHRASE, longQuery);
+    flag(context, SearchTemplateContextVariables.DOTTED_QUERY, dotted);
+    flag(context, SearchTemplateContextVariables.DOTTED, dotted);
+    flag(context, SearchTemplateContextVariables.FULLY_QUALIFIED_NAME, fullyQualifiedName);
+    flag(context, SearchTemplateContextVariables.DEEP_PATH, deepPath);
+    flag(context, SearchTemplateContextVariables.LONG_EXACT_NAME, longExactName);
+    flag(context, SearchTemplateContextVariables.OPERATOR_ESCAPED, operatorEscaped);
+    flag(context, SearchTemplateContextVariables.SPACELESS_IDENTIFIER, stopOnEmptyLight(raw));
+    set(context, SearchTemplateContextVariables.WHOLE_IDENTIFIER, wholeIdentifier);
+    flag(context, SearchTemplateContextVariables.LETTER_DIGIT_PARTS, letterDigitQuery != null);
+    set(context, SearchTemplateContextVariables.LETTER_DIGIT_QUERY, letterDigitQuery);
+    flag(context, SearchTemplateContextVariables.FQN_PARTS, fqnQuery != null);
+    set(context, SearchTemplateContextVariables.FQN_QUERY, fqnQuery);
+    putSpacelessDotted(context);
+  }
+
+  /** The {@code flags} section of a render context. */
+  @Nonnull
+  public Map<String, Object> flags() {
+    Map<String, Object> flags = new LinkedHashMap<>();
+    flags.put(SearchTemplateContextVariables.ALPHANUMERIC_SPLIT, alphanumericSplit);
+    flags.put(SearchTemplateContextVariables.EXACT_NAME_LETTER_DIGIT, exactNameLetterDigit());
+    return flags;
+  }
+
+  @Nonnull
+  public static List<String> capped(@Nonnull List<String> synonyms, int synonymCap) {
+    if (synonymCap >= synonyms.size()) {
+      return synonyms;
+    }
+    return synonymCap <= 0 ? List.of() : synonyms.subList(0, synonymCap);
+  }
+
+  /**
+   * Completeness tiers for a spaceless dotted query. The full path and the qualifier prefix are
+   * each one bounded keyword match, so a deeper name does not add clauses. Patterns treat {@code
+   * *}, {@code ?}, and {@code \} as literals. The name whole-identifier clause uses the full-path
+   * patterns as a filter: the dataset key is indexed on {@code name}, and a shorter key that merely
+   * contains the same tokens would otherwise outrank the bounded path. Patterns keep the written
+   * case. A keyword-root wildcard cannot set {@code case_insensitive}: OpenSearch 3 fails that
+   * shard. {@link SearchTemplateJson#parseQuery} drops the flag and adds the lowercase pattern.
+   */
+  private void putSpacelessDotted(@Nonnull Map<String, Object> context) {
+    if (!spacelessDotted) {
+      SPACELESS_DOTTED_KEYS.forEach(context::remove);
+      return;
+    }
+    List<String> qualifiers = new ArrayList<>(qualifierSegments);
+    List<String> segments = new ArrayList<>(qualifiers);
+    segments.add(terminalSegment);
+    context.put(SearchTemplateContextVariables.SPACELESS_DOTTED, Boolean.TRUE);
+    context.put(SearchTemplateContextVariables.TERMINAL_SEGMENT, terminalSegment);
+    putBoundedPath(
+        context,
+        String.join(".", segments),
+        SearchTemplateContextVariables.DOTTED_PATH,
+        SearchTemplateContextVariables.DOTTED_PATH_PREFIX,
+        SearchTemplateContextVariables.DOTTED_PATH_SUFFIX,
+        SearchTemplateContextVariables.DOTTED_PATH_CONTAINS);
+    // One joined prefix, not one clause set per segment. The query size stays fixed as the path
+    // gets deeper, and a single shared segment is not enough context.
+    putBoundedPath(
+        context,
+        String.join(".", qualifiers),
+        SearchTemplateContextVariables.QUALIFIER_PATH,
+        SearchTemplateContextVariables.QUALIFIER_PATH_PREFIX,
+        SearchTemplateContextVariables.QUALIFIER_PATH_SUFFIX,
+        SearchTemplateContextVariables.QUALIFIER_PATH_CONTAINS);
+  }
+
+  private static void putBoundedPath(
+      @Nonnull Map<String, Object> context,
+      @Nonnull String path,
+      @Nonnull String exact,
+      @Nonnull String prefix,
+      @Nonnull String suffix,
+      @Nonnull String contains) {
+    String literal = wildcardLiteral(path);
+    context.put(exact, path);
+    context.put(prefix, literal + ".*");
+    context.put(suffix, "*." + literal);
+    context.put(contains, "*." + literal + ".*");
+  }
+
+  private static void flag(
+      @Nonnull Map<String, Object> context, @Nonnull String key, boolean value) {
+    set(context, key, value ? Boolean.TRUE : null);
+  }
+
+  private static void set(
+      @Nonnull Map<String, Object> context, @Nonnull String key, @Nullable Object value) {
+    if (value == null) {
+      context.remove(key);
+    } else {
+      context.put(key, value);
+    }
   }
 
   /**
