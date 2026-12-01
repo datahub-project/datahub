@@ -780,6 +780,15 @@ REFUSED_QUOTED_OTHER_CASE: List[Tuple[str, str, str]] = [
     ("postgres", "postgres", 'SELECT * FROM information_schema."TABLES"'),
     ("snowflake", "snowflake", 'SELECT * FROM information_schema."tables"'),
     ("redshift", "redshift", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    # The generic source declares no folding, but the dialect it resolves to
+    # still decides how a quoted name resolves.
+    ("sqlalchemy", "postgres", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    (
+        "sqlalchemy",
+        "postgres",
+        'WITH "EVENTS" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
     ("oracle", "oracle", 'SELECT * FROM "all_tables"'),
     # Python's case mapping is not ASCII-only: the Kelvin sign is its own upper
     # case, but lower-cases to an ASCII "k", so it must not pass as folded.

@@ -10,7 +10,7 @@ The gate bounds which relations a query may name, and the credential's grants
 bound what those relations show. A query that escapes the gate is a security bug.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, FrozenSet, List, Literal, Optional, Set, Tuple
 
 import sqlglot
@@ -81,8 +81,9 @@ class CatalogScope:
     # case-sensitive (Snowflake and Oracle fold to upper, Postgres and Redshift
     # to lower). Quoted in any other case, a name is a different object from the
     # catalog one of that name, so it matches no entry; matching is otherwise
-    # case-insensitive. None where the dialect resolves names case-insensitively
-    # whether quoted or not.
+    # case-insensitive. None leaves it to the query's dialect
+    # (_DIALECT_UNQUOTED_CASE): case-insensitive, quoted or not, unless that
+    # dialect folds.
     unquoted_case: Optional[Literal["upper", "lower"]] = None
 
     def permits_path(self, parts: List[str]) -> bool:
@@ -190,8 +191,8 @@ def check_query_scope(
     `scope` is the connector's declared catalog; absent one, `information_schema`
     only. Every doubt is a refusal, never a warning or a guess.
     """
-    permitted = scope or _DEFAULT_SCOPE
     dialect = _resolve_dialect(platform)
+    permitted = _with_dialect_folding(scope or _DEFAULT_SCOPE, dialect)
     _refuse_comments(sql, dialect)
     statement = _parse_single_statement(sql, dialect, platform)
 
@@ -468,6 +469,28 @@ def _check_server_state(statement: exp.Expr, dialect: sqlglot.Dialect) -> None:
                 f"'{_function_label(func, dialect)}' reads server or session state rather than "
                 f"catalog metadata; only SELECTs over catalog tables are permitted"
             )
+
+
+# How each dialect folds unquoted identifiers, where a quoted one is
+# case-sensitive. The fold belongs to the dialect, not the connector: a scope
+# that declares none (the generic SQLAlchemy source, whatever database it points
+# at) still gets the folding of the dialect its query resolves to.
+_DIALECT_UNQUOTED_CASE: Dict[str, Literal["upper", "lower"]] = {
+    "snowflake": "upper",
+    "oracle": "upper",
+    "postgres": "lower",
+    "redshift": "lower",
+}
+
+
+def _with_dialect_folding(
+    scope: CatalogScope, dialect: sqlglot.Dialect
+) -> CatalogScope:
+    """`scope`, with the dialect's folding when the scope declares none."""
+    if scope.unquoted_case is not None:
+        return scope
+    fold = _DIALECT_UNQUOTED_CASE.get(type(dialect).__name__.lower())
+    return replace(scope, unquoted_case=fold) if fold else scope
 
 
 def _resolve_dialect(platform: str) -> sqlglot.Dialect:
