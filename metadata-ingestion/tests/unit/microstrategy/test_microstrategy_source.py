@@ -1032,10 +1032,26 @@ def test_resolve_visualization_bindings_memoizes_modeling_failure() -> None:
 
 
 @pytest.mark.parametrize(
-    "status, project_wide", [(403, True), (501, True), (404, False), (500, False)]
+    "status, message, project_wide, title",
+    [
+        (403, "failed", True, "Modeling document API unavailable"),
+        (501, "failed", True, "Modeling document API unavailable"),
+        (404, "failed", False, "MicroStrategy dossier model not read"),
+        (500, "failed", False, "MicroStrategy dossier model not read"),
+        (
+            500,
+            "Unknown value '-1' for class 'EnumDSSBaseFormType'.",
+            False,
+            "MicroStrategy dossier model unreadable",
+        ),
+    ],
 )
 def test_model_document_failure_scope(
-    status: int, project_wide: bool, caplog: pytest.LogCaptureFixture
+    status: int,
+    message: str,
+    project_wide: bool,
+    title: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # Missing access applies to the project; the endpoint answers 404 or 500
     # for some documents while others still work.
@@ -1046,26 +1062,20 @@ def test_model_document_failure_scope(
             self, project_id: str, document_id: str
         ) -> Dict[str, object]:
             if document_id == "dash-1":
-                raise MicroStrategyAPIError("failed", status_code=status)
+                raise MicroStrategyAPIError(message, status_code=status)
             return {"id": document_id}
 
     source.client = FakeClient()  # type: ignore[assignment]
 
     with caplog.at_level(logging.WARNING):
         assert source._model_document("project-1", "dash-1", "Sales") is None
-    second = source._model_document("project-1", "dash-2")
+    second = source._model_document("project-1", "dash-2", "Margin")
     assert second == (None if project_wide else {"id": "dash-2"})
     [warning] = source.report.warnings
-    assert warning.title == (
-        "Modeling document API unavailable"
-        if project_wide
-        else "MicroStrategy dossier model unreadable"
-        if status == 500
-        else "MicroStrategy dossier model not read"
-    )
+    assert warning.title == title
     assert any("dashboard_name='Sales'" in context for context in warning.context)
-    # The persistent per-document 500 stays in the report without a log line each.
-    assert bool(caplog.records) == (status != 500)
+    # Only the known persistent 500 stays in the report without a log line each.
+    assert bool(caplog.records) == (title != "MicroStrategy dossier model unreadable")
 
 
 @pytest.mark.parametrize(
@@ -1125,9 +1135,9 @@ def test_model_document_is_read_once_per_dashboard() -> None:
     fake_client = FakeClient()
     source.client = fake_client  # type: ignore[assignment]
 
-    assert source._model_document("project-1", "dash-1") == {"id": "dash-1"}
-    assert source._model_document("project-1", "dash-1") == {"id": "dash-1"}
-    assert source._model_document("project-1", "dash-2") == {"id": "dash-2"}
+    assert source._model_document("project-1", "dash-1", "Sales") == {"id": "dash-1"}
+    assert source._model_document("project-1", "dash-1", "Sales") == {"id": "dash-1"}
+    assert source._model_document("project-1", "dash-2", "Margin") == {"id": "dash-2"}
     assert fake_client.calls == ["dash-1", "dash-2"]
 
 

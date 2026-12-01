@@ -86,6 +86,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PREDEFINED_HIDDEN_FOLDER_TYPES,
     MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS,
     MSTR_UNKNOWN_DATASOURCE_TYPE,
+    MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE,
     MSTR_UNRESOLVED_FOLDER_LABEL,
     SHARED_REFERENCE_ENTITY_TYPES,
     ExecutionOutcome,
@@ -3624,7 +3625,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return dashboard
 
     def _model_document(
-        self, project_id: str, dashboard_id: str, dashboard_name: str = ""
+        self, project_id: str, dashboard_id: str, dashboard_name: str
     ) -> Optional[Dict[str, object]]:
         """GET /api/model/documents/{id}, read at most once per dashboard. None
         once it has failed in the project: Modeling access is project-scoped,
@@ -3675,16 +3676,20 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     context=context,
                     exc=error,
                 )
-            elif isinstance(error, MicroStrategyAPIError) and error.status_code == 500:
+            elif (
+                isinstance(error, MicroStrategyAPIError)
+                and error.status_code == 500
+                and MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE in str(error)
+            ):
                 # Repeats for the same dossiers every run, so the report lists
                 # them under one title without a log line each.
                 self.report.warning(
                     title="MicroStrategy dossier model unreadable",
                     message=(
                         "Strategy's Modeling service returned an error for this "
-                        "dossier or document (for example a 500 'Unknown value -1 "
-                        "for EnumDSSBaseFormType', usually from one derived "
-                        "attribute form). It is still ingested from its definition, "
+                        "dossier or document (a 500 'Unknown value -1 for "
+                        "EnumDSSBaseFormType', usually from one derived attribute "
+                        "form). It is still ingested from its definition, "
                         "but its document-level derived metrics and derived "
                         "attributes are missing, and its visualizations are matched "
                         "to datasets by object and name. The error is on the "
@@ -3697,8 +3702,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     log=False,
                 )
             elif not project_wide:
-                # A 404, an exhausted retry or a timeout: not the persistent
-                # server error above, and a transient one is retried next run.
+                # A 404, another 500, an exhausted retry or a timeout: not the
+                # known persistent error above, and a transient one is retried
+                # next run.
                 self.report.warning(
                     title="MicroStrategy dossier model not read",
                     message=(

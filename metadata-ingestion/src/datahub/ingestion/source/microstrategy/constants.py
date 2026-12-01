@@ -725,3 +725,6 @@ MSTR_SQLGLOT_WARNINGS_TOP_K = 10
 
 MSTR_REASON_NO_GRAPH = "no DataHub connection"
 MSTR_REASON_PRESENCE_CHECK_FAILED = "DataHub lookup failed"
+# Text of the Modeling service 500 that one malformed derived attribute form
+# causes; it repeats on every read until the dossier is fixed and re-saved.
+MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE = "EnumDSSBaseFormType"
