@@ -289,6 +289,22 @@ class SubjectForTopicTest(unittest.TestCase):
             == "orders-io.acryl.Order-value"
         )
 
+    def test_record_name_fallback_is_reported(self):
+        registry = self._registry(["orders-io.acryl.Order-value"])
+        registry._get_subject_for_topic("orders", False)
+        assert [i.title for i in registry.report.infos] == [
+            "Schema subject matched by TopicRecordNameStrategy"
+        ]
+
+    def test_hyphenated_sibling_topic_still_matches_known_limitation(self):
+        # Without knowing record names, "orders-eu-value" (sibling topic "orders-eu")
+        # is indistinguishable from a TopicRecordNameStrategy subject of "orders".
+        # Only reached when "orders" has no subject of its own; it is reported so
+        # the user can pin the right one with topic_subject_map.
+        registry = self._registry(["orders-eu-value", "orders-eu-key"])
+        assert registry._get_subject_for_topic("orders", False) == "orders-eu-value"
+        assert registry._get_subject_for_topic("orders", True) == "orders-eu-key"
+
     def test_key_schemas_resolve_independently(self):
         registry = self._registry(["orders.RETRY-key", "orders-key", "orders-value"])
         assert registry._get_subject_for_topic("orders", True) == "orders-key"
@@ -310,6 +326,13 @@ class SubjectForTopicTest(unittest.TestCase):
             disable_topic_record_naming_strategy=True,
         )
         assert registry._get_subject_for_topic("orders", False) is None
+
+    def test_disable_topic_record_naming_strategy_still_resolves_exact(self):
+        registry = self._registry(
+            ["orders-io.acryl.Order-value", "orders-value"],
+            disable_topic_record_naming_strategy=True,
+        )
+        assert registry._get_subject_for_topic("orders", False) == "orders-value"
 
 
 if __name__ == "__main__":
