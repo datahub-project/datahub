@@ -428,6 +428,8 @@ MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
     "teradata": 2,
 }
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
+# Two-part platforms whose MicroStrategy table prefix names the database.
+MSTR_PREFIX_DATABASE_PLATFORMS = frozenset({"athena", "teradata"})
 # Platforms whose native dataset names are always database.schema.table, so a
 # two-part name parsed from SQL can never join. Any other platform, including
 # free-text ones from datasource_platform_mapping (hive, clickhouse), may use
