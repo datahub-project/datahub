@@ -21,9 +21,11 @@ the one you are on and the one you are moving to, not just the target.
 with a source that adds glossary terms by patch, such as BigID. This covers datasets, and containers for
 `tags_to_term`.
 
-**Before:** for such a dataset or container, the transformer wrote its full list of glossary terms at
-the end of the run, holding only its own terms. That removed the terms the source had just added, and
-terms added in the UI.
+**Before:** with the default `semantics: OVERWRITE`, the transformer wrote the full list of glossary
+terms for such a dataset or container at the end of the run, holding only its own terms. That removed
+the terms the source had just added, and terms added in the UI. With `semantics: PATCH`, it read the
+terms on the server and wrote them back with its own. If that read came before the source's patch was
+applied, it undid the source's changes from that run.
 
 **Now:** for such a dataset or container, the transformer adds its own terms and keeps all others,
 with either `semantics` setting. `replace_existing: true` has no effect on them, so the source's terms
