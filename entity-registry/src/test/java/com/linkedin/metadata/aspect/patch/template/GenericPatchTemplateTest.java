@@ -282,9 +282,9 @@ public class GenericPatchTemplateTest {
     Assert.assertNull(tag.getAttribution());
   }
 
-  // Exact payload built by the Python helper make_source_scoped_terms_patch, with
+  // Exact payload built by the Python HasTermsPatch.set_terms_for_source, with
   // remove_unattributed=True, for a source that reports terms a and b. The ingestion side depends
-  // on the behaviour asserted below.
+  // on the behaviour asserted below, and test_source_scoped_terms_patch.py checks it builds this.
   private static final String SOURCE_SCOPED_TERMS_PATCH =
       """
       {"arrayPrimaryKeys": {"terms": ["attribution\u241fsource", "urn"]}, "patch": [
@@ -337,6 +337,30 @@ public class GenericPatchTemplateTest {
 
     // Applying the same patch again changes nothing, so an unchanged run writes no new version.
     Assert.assertEquals(template.applyPatch(patched), patched);
+  }
+
+  @Test
+  public void testSourceScopedTermsPatchOnEntityWithoutTerms() throws Exception {
+    // A new entity has no unattributed group, so the patch removes entries that do not exist.
+    GlossaryTerms initial = new GlossaryTerms();
+    initial.setAuditStamp(
+        new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:datahub")));
+    initial.setTerms(new GlossaryTermAssociationArray());
+
+    GlossaryTerms patched =
+        GenericPatchTemplate.<GlossaryTerms>builder()
+            .genericJsonPatch(
+                new ObjectMapper().readValue(SOURCE_SCOPED_TERMS_PATCH, GenericJsonPatch.class))
+            .templateType(GlossaryTerms.class)
+            .templateDefault(new GlossaryTerms())
+            .build()
+            .applyPatch(initial);
+
+    Assert.assertEquals(
+        termsBySource(patched),
+        Map.of(
+            "urn:li:glossaryTerm:a", "urn:li:dataPlatform:dremio",
+            "urn:li:glossaryTerm:b", "urn:li:dataPlatform:dremio"));
   }
 
   @Test
