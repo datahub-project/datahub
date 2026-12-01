@@ -115,6 +115,27 @@ describe('MermaidPreviewExtension', () => {
         expect(previews()[0]).toBe(element);
     });
 
+    it('keeps each diagram with its own block when a block is added above it', async () => {
+        const { editorView } = createEditor();
+        await waitFor(() => expect(previews()[0]?.textContent).toBe('v1'));
+        const element = previews()[0];
+
+        let start = -1;
+        editorView.state.doc.descendants((node, pos) => {
+            if (start < 0 && node.type.name === 'codeBlock' && node.attrs.language === 'mermaid') start = pos;
+            return start < 0;
+        });
+        const { schema } = editorView.state;
+        const broken = schema.nodes.codeBlock.create({ language: 'mermaid' }, schema.text('graph TD; Broken-'));
+        editorView.dispatch(editorView.state.tr.insert(start, broken));
+
+        await waitFor(() => expect(previews()).toHaveLength(2));
+        await waitFor(() => expect(parseMock).toHaveBeenCalledWith('graph TD; Broken-'));
+        expect(previews()[0].querySelector('svg')).toBeNull();
+        expect(previews()[1]).toBe(element);
+        expect(previews()[1].textContent).toBe('v1');
+    });
+
     it('fades the last diagram while the source does not parse', async () => {
         const { editorView } = createEditor();
         await waitFor(() => expect(previews()[0]?.textContent).toBe('v1'));
