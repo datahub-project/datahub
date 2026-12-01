@@ -2357,7 +2357,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     message="emit_semantic_model_entities only applies to metric "
                     "views, which are not ingested: include_metric_views is false "
                     "or the installed databricks-sdk does not support metric views.",
-                    log=False,
                 )
             return
 
