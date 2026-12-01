@@ -189,6 +189,9 @@ _MODEL_TABLES_NON_RETRYABLE_STATUSES = frozenset({403, 501})
 # Statuses a later run may not get again; other failures repeat every run.
 _TRANSIENT_FAILURE_STATUSES = frozenset({429, 502, 503, 504})
 
+# Client errors that a later request may not get again.
+_RETRYABLE_CLIENT_STATUSES = frozenset({408, 429})
+
 
 class _ReportObjectUnavailable(Exception):
     pass
@@ -3968,9 +3971,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         except MicroStrategyAuthError:
             raise
         except Exception as error:
-            if isinstance(error, MicroStrategyAPIError) and not _is_transient_failure(
-                error
-            ):
+            if _is_refusal(error):
                 self._refused_linked_report_keys.add(
                     object_cache_key(project_id, report_id)
                 )
@@ -4323,6 +4324,16 @@ def _enrichment_ids(dataset: DatasetObject) -> List[str]:
             for metric in _metric_items(dataset.available_objects)
         ),
     ]
+
+
+def _is_refusal(error: Exception) -> bool:
+    # A 4xx answers the same way every run; a 5xx or timeout may pass later.
+    return (
+        isinstance(error, MicroStrategyAPIError)
+        and error.status_code is not None
+        and 400 <= error.status_code < 500
+        and error.status_code not in _RETRYABLE_CLIENT_STATUSES
+    )
 
 
 def _is_transient_failure(error: Optional[Exception]) -> bool:

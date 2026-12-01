@@ -259,7 +259,9 @@ def test_dashboard_report_chart_edges_are_filtered_by_report_pattern() -> None:
     ]
 
 
-@pytest.mark.parametrize("status_code, complete", [(403, True), (503, False)])
+@pytest.mark.parametrize(
+    "status_code, complete", [(403, True), (404, True), (500, False), (503, False)]
+)
 def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
     status_code: int, complete: bool
 ) -> None:
@@ -276,7 +278,7 @@ def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
     ]
     checkpoint = ObjectCheckpoint()
 
-    # A 403 repeats every run; a 503 may pass next run.
+    # A 4xx repeats every run; a 5xx may pass next run.
     assert source._dashboard_report_chart_urns(_PROJECT, dashboard, checkpoint) == []
     assert (checkpoint.outcome == MicroStrategyReadOutcome.COMPLETE) is complete
 
