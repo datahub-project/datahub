@@ -4,7 +4,7 @@ from typing import Optional
 
 from typing_extensions import LiteralString
 
-from datahub.ingestion.api.source import StructuredLogCategory
+from datahub.ingestion.api.source import StructuredLogCategory, StructuredLogLevel
 from datahub.ingestion.source.microstrategy.constants import (
     MSTR_SQLGLOT_WARNINGS_TOP_K,
 )
@@ -42,6 +42,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     warehouse_lineage_sql_views_scanned: int = 0
     warehouse_lineage_edges: int = 0
     warehouse_lineage_api_failures: int = 0
+    # Datasources whose connection could not be read and that name no database
+    # themselves; they get no warehouse lineage.
+    datasources_skipped_without_database: int = 0
     metric_fields_scanned: int = 0
     attribute_fields_scanned: int = 0
     temporal_fields_scanned: int = 0
@@ -143,7 +146,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     sql_views_parsed: int = 0
     sql_view_rows_unmatched: int = 0
     sql_view_rows_without_context: int = 0
-    model_tables_without_schema_skipped: int = 0
     sql_views_without_statement: int = 0
     # Report Services document datasets read through report instances
     # (extract_document_dataset_sql_lineage): datasets given a SQL view, those
@@ -166,7 +168,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     reports_skipped_unchanged: int = 0
     report_datasets_skipped_unchanged: int = 0
     change_check_failures: int = 0
-    change_check_failure_samples: LossyList[str] = field(default_factory=LossyList)
     failed_metric_model_ids: LossyList[str] = field(default_factory=LossyList)
     metrics_kept_after_model_failure: int = 0
     metrics_skipped_after_model_failure: int = 0
@@ -194,7 +195,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     )
 
     def __post_init__(self) -> None:
-        # Workers report concurrently; counters and the structured logs are not thread-safe.
         self._lock = threading.RLock()
         super().__post_init__()
 
@@ -207,15 +207,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         log: bool = True,
         log_category: Optional[StructuredLogCategory] = None,
     ) -> None:
-        with self._lock:
-            super().warning(
-                message=message,
-                context=context,
-                title=title,
-                exc=exc,
-                log=log,
-                log_category=log_category,
-            )
+        self._report_log(
+            StructuredLogLevel.WARN, message, context, title, exc, log, log_category
+        )
 
     def failure(
         self,
@@ -226,15 +220,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         log: bool = True,
         log_category: Optional[StructuredLogCategory] = None,
     ) -> None:
-        with self._lock:
-            super().failure(
-                message=message,
-                context=context,
-                title=title,
-                exc=exc,
-                log=log,
-                log_category=log_category,
-            )
+        self._report_log(
+            StructuredLogLevel.ERROR, message, context, title, exc, log, log_category
+        )
 
     def info(
         self,
@@ -245,13 +233,31 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         log: bool = True,
         log_category: Optional[StructuredLogCategory] = None,
     ) -> None:
+        self._report_log(
+            StructuredLogLevel.INFO, message, context, title, exc, log, log_category
+        )
+
+    def _report_log(
+        self,
+        level: StructuredLogLevel,
+        message: LiteralString,
+        context: Optional[str],
+        title: Optional[LiteralString],
+        exc: Optional[BaseException],
+        log: bool,
+        log_category: Optional[StructuredLogCategory],
+    ) -> None:
         with self._lock:
-            super().info(
-                message=message,
-                context=context,
-                title=title,
-                exc=exc,
+            # stacklevel 2 skips this helper and the public wrapper, so the
+            # log line names the connector code that reported it.
+            self._structured_logs.report_log(
+                level,
+                message,
+                title,
+                context,
+                exc,
                 log=log,
+                stacklevel=2,
                 log_category=log_category,
             )
 
@@ -338,6 +344,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_warehouse_lineage_api_failure(self) -> None:
         with self._lock:
             self.warehouse_lineage_api_failures += 1
+
+    def report_datasource_skipped_without_database(self) -> None:
+        with self._lock:
+            self.datasources_skipped_without_database += 1
 
     def report_metric_field(self) -> None:
         with self._lock:
@@ -545,18 +555,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.malformed_objects_skipped.append(context)
 
-    def report_filtered_project(self, name: str) -> None:
-        with self._lock:
-            self.filtered_projects.append(name)
-
-    def report_filtered_dashboard(self, name: str) -> None:
-        with self._lock:
-            self.filtered_dashboards.append(name)
-
-    def report_filtered_report(self, name: str) -> None:
-        with self._lock:
-            self.filtered_reports.append(name)
-
     def report_sql_parse_failure(self, context: str) -> None:
         with self._lock:
             self.sql_parse_failures.append(context)
@@ -573,10 +571,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_sql_view_row_without_context(self) -> None:
         with self._lock:
             self.sql_view_rows_without_context += 1
-
-    def report_model_table_without_schema_skipped(self) -> None:
-        with self._lock:
-            self.model_tables_without_schema_skipped += 1
 
     def report_sql_view_without_statement(self) -> None:
         with self._lock:
@@ -626,9 +620,11 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.metrics_skipped_after_model_failure += 1
 
-    def report_metric_presence_check_failure(self) -> None:
+    def report_metric_presence_check_failure(self) -> bool:
+        """Counts the failure; True for the run's first, so it is reported once."""
         with self._lock:
             self.metric_presence_check_failures += 1
+            return self.metric_presence_check_failures == 1
 
     def report_semantic_model_emitted(self) -> None:
         with self._lock:
@@ -658,31 +654,6 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.semantic_model_metric_search_api_failures += 1
 
-    def report_sqlglot_warning_suppressed(self, message: str) -> None:
-        with self._lock:
-            self.sqlglot_warnings_suppressed[message] += 1
-
-    def report_cache_project_reset(self) -> None:
-        with self._lock:
-            self.cache_project_resets += 1
-
-    def report_change_check_failure(self, failure: str) -> None:
-        with self._lock:
-            self.change_check_failures += 1
-            self.change_check_failure_samples.append(failure)
-
-    def report_dashboards_skipped_unchanged(self, delta: int = 1) -> None:
-        with self._lock:
-            self.dashboards_skipped_unchanged += delta
-
-    def report_report_skipped_unchanged(self) -> None:
-        with self._lock:
-            self.reports_skipped_unchanged += 1
-
-    def report_report_dataset_skipped_unchanged(self) -> None:
-        with self._lock:
-            self.report_datasets_skipped_unchanged += 1
-
     def report_sql_parse_executed(self, statements: int) -> None:
         with self._lock:
             self.sql_parses_executed += 1
@@ -705,3 +676,39 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_sql_view_fetched(self) -> None:
         with self._lock:
             self.report_sql_fetched += 1
+
+    def report_filtered_project(self, name: str) -> None:
+        with self._lock:
+            self.filtered_projects.append(name)
+
+    def report_filtered_dashboard(self, name: str) -> None:
+        with self._lock:
+            self.filtered_dashboards.append(name)
+
+    def report_filtered_report(self, name: str) -> None:
+        with self._lock:
+            self.filtered_reports.append(name)
+
+    def report_sqlglot_warning_suppressed(self, message: str) -> None:
+        with self._lock:
+            self.sqlglot_warnings_suppressed[message] += 1
+
+    def report_cache_project_reset(self) -> None:
+        with self._lock:
+            self.cache_project_resets += 1
+
+    def report_change_check_failure(self) -> None:
+        with self._lock:
+            self.change_check_failures += 1
+
+    def report_dashboards_skipped_unchanged(self, delta: int = 1) -> None:
+        with self._lock:
+            self.dashboards_skipped_unchanged += delta
+
+    def report_report_skipped_unchanged(self) -> None:
+        with self._lock:
+            self.reports_skipped_unchanged += 1
+
+    def report_report_dataset_skipped_unchanged(self) -> None:
+        with self._lock:
+            self.report_datasets_skipped_unchanged += 1

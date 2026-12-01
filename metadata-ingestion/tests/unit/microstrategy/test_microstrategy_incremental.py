@@ -1,5 +1,5 @@
 from contextlib import AbstractContextManager, ExitStack
-from typing import Dict, List, Optional, Set, Tuple, Type
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple, Type
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -7,19 +7,30 @@ from pydantic import BaseModel, ConfigDict
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy.checkpoint_state import (
     MicroStrategyCheckpointState,
     MicroStrategyStateHandler,
+    ObjectCheckpoint,
+    ReportDatasetCheckpoint,
 )
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
+    MicroStrategyAuthError,
     MicroStrategyClient,
 )
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
+    ENTITY_CHECK_BATCH_SIZE,
     FINGERPRINT_EXCLUDED_CONFIG_FIELDS,
     MSTR_PROP_FINGERPRINT,
+    MSTR_UNCHANGED_OBJECTS_JOB_ID,
+)
+from datahub.ingestion.source.microstrategy.incremental import (
+    ReportDatasetPlan,
+    _Stamp,
+    stamped_and_present,
 )
 from datahub.ingestion.source.microstrategy.models import (
     Datasource,
@@ -28,11 +39,15 @@ from datahub.ingestion.source.microstrategy.models import (
     ModelTablesResponse,
     Project,
     SqlView,
-    object_cache_key,
+    normalize_object_id,
 )
+from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import MicroStrategySource
+from datahub.ingestion.source.state.checkpoint import Checkpoint, CheckpointStateBase
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
+from datahub.ingestion.source.state.stateful_ingestion_base import StateProviderWrapper
 from datahub.metadata.schema_classes import (
+    ChartInfoClass,
     DashboardInfoClass,
     DatasetPropertiesClass,
     SchemaMetadataClass,
@@ -51,6 +66,12 @@ REPORT_DATASET_1_URN = (
 REPORT_DATASET_2_URN = (
     "urn:li:dataset:(urn:li:dataPlatform:microstrategy,prod.project-1.ds-2,PROD)"
 )
+DASH_2_URN = "urn:li:dashboard:(microstrategy,prod.project-1.dash-2)"
+DASH_1_VIZ_URN = "urn:li:chart:(microstrategy,prod.project-1.dash-1.viz-1)"
+DASH_1_DATASET_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:microstrategy,prod.project-1.dash-1.ds-1,PROD)"
+)
+REPORT_SOURCE_URN = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,prod.project-1.report-1.source,PROD)"
 REPORT_1_DATASET_URN = (
     "urn:li:dataset:(urn:li:dataPlatform:microstrategy,prod.project-1.report-1,PROD)"
 )
@@ -147,6 +168,25 @@ COMPOUND_GRID: Dict[str, object] = {
         }
     },
 }
+MALFORMED_GRID: Dict[str, object] = {
+    "key": "viz-2",
+    "definition": {
+        "grid": {
+            "columnSets": [
+                {
+                    "key": "cs-cost",
+                    "name": "COST",
+                    "columns": [
+                        {
+                            "type": "templateMetrics",
+                            "elements": [{"type": "metric", "id": "m", "derived": [1]}],
+                        }
+                    ],
+                }
+            ]
+        }
+    },
+}
 CONFIG: Dict[str, object] = {
     "base_url": "https://mstr.example.com/MicroStrategyLibrary",
     "platform_instance": "prod",
@@ -215,8 +255,16 @@ class _MicroStrategy:
         ]
         self.failing_definitions: Set[str] = set()
         self.failing_visualizations: Set[str] = set()
+        self.malformed_visualizations: Set[str] = set()
+        self.failing_report_api: Set[str] = set()
+        self.failing_dependencies = False
+        self.failing_model_tables = False
+        self.report_source_id: Optional[str] = None
         self.failing_sql_views = False
+        # Fields only the search result carries, e.g. a date the object endpoint disagrees with.
+        self.search_report_fields: Dict[str, object] = {}
         self.failing_connection = False
+        self.failing_metric_models: Dict[str, int] = {}
         self.definition_reads: List[str] = []
         self.dossier_instances = 0
         self.report_definition_reads: List[str] = []
@@ -254,8 +302,6 @@ class _MicroStrategy:
             fixed("delete_dossier_instance", True),
             fixed("delete_report_instance", True),
             fixed("create_report_instance", "ri-1"),
-            fixed("create_model_report_instance", None),
-            fixed("get_model_report", {}),
             fixed("create_document_instance", "i-1"),
             fixed("delete_document_instance", True),
             faked("search_dashboards"),
@@ -266,8 +312,10 @@ class _MicroStrategy:
             faked("create_dossier_instance"),
             faked("get_dossier_visualization"),
             faked("get_report_definition"),
+            fixed("get_model_report", {}),
             faked("get_report_sql_view"),
             faked("list_model_tables"),
+            faked("get_metric_model"),
             patch.object(
                 MicroStrategyClient,
                 "get_document_definition",
@@ -291,7 +339,8 @@ class _MicroStrategy:
     def search_reports(
         self, _client: MicroStrategyClient, project_id: str
     ) -> List[MicroStrategyObject]:
-        return [MicroStrategyObject.model_validate(self.objects["report-1"])]
+        report = {**self.objects["report-1"], **self.search_report_fields}
+        return [MicroStrategyObject.model_validate(report)]
 
     def get_object_info(
         self,
@@ -310,6 +359,8 @@ class _MicroStrategy:
         object_id: str,
         object_type: str,
     ) -> List[MicroStrategyObject]:
+        if self.failing_dependencies:
+            raise MicroStrategyAPIError("dependencies unavailable")
         if self.dependency_status is not None:
             raise MicroStrategyAPIError(
                 "dependencies unavailable", status_code=self.dependency_status
@@ -366,6 +417,8 @@ class _MicroStrategy:
     ) -> Dict[str, object]:
         if dossier_id in self.failing_visualizations:
             raise MicroStrategyAPIError("visualization unavailable")
+        if dossier_id in self.malformed_visualizations:
+            return MALFORMED_GRID
         if visualization_key == "viz-2":
             return COMPOUND_GRID
         return {"key": visualization_key}
@@ -376,11 +429,16 @@ class _MicroStrategy:
         self.report_definition_reads.append(report_id)
         if report_id in self.failing_report_definitions:
             raise RuntimeError("unexpected report definition")
-        return {
+        if report_id in self.failing_report_api:
+            raise MicroStrategyAPIError("report definition unavailable")
+        definition: Dict[str, object] = {
             "id": report_id,
             "name": "Orders Report",
             "availableObjects": {"metrics": [{"id": "metric-1", "name": "Revenue"}]},
         }
+        if self.report_source_id:
+            definition["sourceId"] = self.report_source_id
+        return definition
 
     def get_report_sql_view(
         self,
@@ -411,9 +469,19 @@ class _MicroStrategy:
     def list_model_tables(
         self, _client: MicroStrategyClient, project_id: str, **_: object
     ) -> ModelTablesResponse:
+        if self.failing_model_tables:
+            raise MicroStrategyAPIError("model tables unavailable")
         return ModelTablesResponse(
             tables=self.model_tables, total=len(self.model_tables)
         )
+
+    def get_metric_model(
+        self, _client: MicroStrategyClient, project_id: str, metric_id: str
+    ) -> Dict[str, object]:
+        status = self.failing_metric_models.get(metric_id)
+        if status is not None:
+            raise MicroStrategyAPIError("metric model unavailable", status_code=status)
+        return {"id": metric_id}
 
     def _request(
         self, _client: MicroStrategyClient, method: str, path: str, **_: object
@@ -439,9 +507,14 @@ class _DataHub:
         return self.aspects.get((urn, aspect_type.ASPECT_NAME))
 
     def get_entities(
-        self, _entity_name: str, urns: List[str], aspects: List[str]
+        self,
+        entity_name: str,
+        urns: List[str],
+        aspects: List[str],
+        with_system_metadata: bool = False,
     ) -> Dict[str, Dict[str, Tuple[_Aspect, None]]]:
-        assert aspects[0] == StatusClass.ASPECT_NAME
+        if aspects[0] != StatusClass.ASPECT_NAME:
+            return {}
         found: Dict[str, Dict[str, Tuple[_Aspect, None]]] = {}
         for urn in urns:
             status = self.aspects.get((urn, StatusClass.ASPECT_NAME))
@@ -515,7 +588,13 @@ def _stale_urns(source: MicroStrategySource) -> Set[str]:
 
 
 def _soft_deleted_urns(workunits: List[MetadataWorkUnit]) -> Set[str]:
-    return {wu.get_urn() for wu in workunits if wu.id.startswith("soft-delete-")}
+    return {
+        wu.get_urn()
+        for wu in workunits
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, StatusClass)
+        and wu.metadata.aspect.removed
+    }
 
 
 def _aspects(
@@ -548,28 +627,6 @@ def _first_run(graph: MagicMock, **overrides: object) -> _FirstRun:
     server.definition_reads.clear()
     server.report_definition_reads.clear()
     return _FirstRun(server=server, datahub=datahub, source=first.source)
-
-
-@pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
-def test_unchanged_reports_are_skipped_without_report_definitions(
-    mock_datahub_graph: MagicMock,  # noqa: F811
-    dataset_identity: str,
-) -> None:
-    options: Dict[str, object] = {
-        "extract_report_definitions": False,
-        "dataset_identity": dataset_identity,
-    }
-    first = _first_run(mock_datahub_graph, **options)
-
-    second = _run(mock_datahub_graph, first.server, "run-2", **options)
-
-    report = second.source.report
-    assert first.server.report_definition_reads == []
-    if dataset_identity == "per_report":
-        assert report.report_datasets_skipped_unchanged > 0
-    else:
-        assert report.reports_skipped_unchanged == 1
-    assert _stale_urns(second.source) == _stale_urns(first.source)
 
 
 def test_unchanged_objects_are_skipped_and_kept(
@@ -696,7 +753,7 @@ def test_model_table_change_reads_everything(
 
     second = _run(mock_datahub_graph, first.server, "run-2", extract_model_lineage=True)
 
-    assert first.server.definition_reads == ["dash-1", "dash-2"]
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
     assert second.source.report.dashboards_skipped_unchanged == 0
 
 
@@ -717,7 +774,16 @@ def test_runtime_only_option_change_still_skips(
 ) -> None:
     first = _first_run(mock_datahub_graph)
 
-    _run(mock_datahub_graph, first.server, "run-2", timeout_seconds=45)
+    _run(
+        mock_datahub_graph,
+        first.server,
+        "run-2",
+        stateful_ingestion={
+            "enabled": True,
+            "remove_stale_metadata": True,
+            "fail_safe_threshold": 50.0,
+        },
+    )
 
     assert first.server.definition_reads == []
 
@@ -741,26 +807,6 @@ def test_untrusted_checkpoint_reads_everything(
     assert third.source.report.dashboards_skipped_unchanged == 0
 
 
-def test_failed_dashboard_keeps_its_last_read(
-    mock_datahub_graph: MagicMock,  # noqa: F811
-) -> None:
-    first = _first_run(mock_datahub_graph)
-    first.server.bump("dash-2")
-    first.server.failing_definitions.add("dash-2")
-
-    second = _run(mock_datahub_graph, first.server, "run-2")
-    first.datahub.write(second.workunits)
-
-    assert _soft_deleted_urns(second.workunits) == set()
-    assert _stale_urns(second.source) == _stale_urns(first.source)
-    first.server.failing_definitions.clear()
-    first.server.definition_reads.clear()
-
-    _run(mock_datahub_graph, first.server, "run-3")
-
-    assert first.server.definition_reads == ["dash-2"]
-
-
 def test_failed_change_check_reads_the_object(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
@@ -769,7 +815,7 @@ def test_failed_change_check_reads_the_object(
 
     second = _run(mock_datahub_graph, first.server, "run-2")
 
-    assert first.server.definition_reads == ["dash-1", "dash-2"]
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
     assert second.source.report.dashboards_skipped_unchanged == 0
     assert second.source.report.change_check_failures > 0
     assert [
@@ -799,7 +845,7 @@ def test_report_read_without_its_sql_view_is_read_again(
         mock_datahub_graph, server, "run-2", dataset_identity=dataset_identity
     )
 
-    assert set(server.report_definition_reads) == {"report-1"}
+    assert server.report_definition_reads == ["report-1"]
     assert server.report_sql_views == 1
     assert second.source.report.reports_skipped_unchanged == 0
     assert _soft_deleted_urns(second.workunits) == set()
@@ -824,7 +870,7 @@ def test_report_read_without_its_connection_is_read_again(
         mock_datahub_graph, server, "run-2", dataset_identity=dataset_identity
     )
 
-    assert set(server.report_definition_reads) == {"report-1"}
+    assert server.report_definition_reads == ["report-1"]
     assert second.source.report.reports_skipped_unchanged == 0
     assert _soft_deleted_urns(second.workunits) == set()
 
@@ -849,6 +895,50 @@ def test_dashboard_read_without_visualization_details_is_read_again(
     _run(mock_datahub_graph, first.server, "run-3")
 
     assert first.server.definition_reads == ["dash-2"]
+
+
+@pytest.mark.parametrize("status, read_again", [(503, True), (500, False)])
+def test_dashboard_with_a_transient_metric_model_failure_is_read_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    status: int,
+    read_again: bool,
+) -> None:
+    first = _first_run(mock_datahub_graph, extract_metric_expressions=True)
+    first.server.bump("dash-2")
+    first.server.failing_metric_models["metric-2"] = status
+
+    second = _run(
+        mock_datahub_graph, first.server, "run-2", extract_metric_expressions=True
+    )
+    first.datahub.write(second.workunits)
+    first.server.failing_metric_models.clear()
+    first.server.definition_reads.clear()
+
+    _run(mock_datahub_graph, first.server, "run-3", extract_metric_expressions=True)
+
+    assert first.server.definition_reads == (["dash-2"] if read_again else [])
+
+
+@pytest.mark.parametrize("status, read_again", [(503, True), (500, False)])
+def test_report_with_a_transient_metric_model_failure_is_read_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    status: int,
+    read_again: bool,
+) -> None:
+    first = _first_run(mock_datahub_graph, extract_metric_expressions=True)
+    first.server.bump("report-1")
+    first.server.failing_metric_models["metric-1"] = status
+
+    second = _run(
+        mock_datahub_graph, first.server, "run-2", extract_metric_expressions=True
+    )
+    first.datahub.write(second.workunits)
+    first.server.failing_metric_models.clear()
+    first.server.report_definition_reads.clear()
+
+    _run(mock_datahub_graph, first.server, "run-3", extract_metric_expressions=True)
+
+    assert first.server.report_definition_reads == (["report-1"] if read_again else [])
 
 
 def test_per_report_shared_report_keeps_every_dashboard(
@@ -948,27 +1038,29 @@ def test_per_report_without_dashboards_skips_unchanged_reports(
 
     first.server.bump("report-1")
     _run(mock_datahub_graph, first.server, "run-3", **options)
-    assert set(first.server.report_definition_reads) == {"report-1"}
+    assert first.server.report_definition_reads == ["report-1"]
 
 
-def test_failed_report_keeps_its_last_read(
+def test_per_report_dataset_skips_when_search_and_object_dates_differ(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
-    first = _first_run(mock_datahub_graph)
-    first.server.bump("report-1")
-    first.server.failing_report_definitions.add("report-1")
+    server = _MicroStrategy()
+    server.objects["report-1"]["dateModified"] = "2026-01-01T00:00:01.000+0000"
+    server.search_report_fields = {"dateModified": "2026-01-01T00:00:00.000+0000"}
+    options: Dict[str, object] = {
+        "dataset_identity": "per_report",
+        "extract_dashboards": False,
+    }
+    datahub = _DataHub(mock_datahub_graph)
+    first = _run(mock_datahub_graph, server, "run-1", **options)
+    datahub.write(first.workunits)
+    assert server.report_definition_reads == ["report-1"]
+    server.report_definition_reads.clear()
 
-    second = _run(mock_datahub_graph, first.server, "run-2")
-    first.datahub.write(second.workunits)
+    second = _run(mock_datahub_graph, server, "run-2", **options)
 
-    assert _soft_deleted_urns(second.workunits) == set()
-    assert _stale_urns(second.source) == _stale_urns(first.source)
-    first.server.failing_report_definitions.clear()
-    first.server.report_definition_reads.clear()
-
-    _run(mock_datahub_graph, first.server, "run-3")
-
-    assert first.server.report_definition_reads == ["report-1"]
+    assert server.report_definition_reads == []
+    assert second.source.report.report_datasets_skipped_unchanged == 1
 
 
 def test_failed_run_keeps_objects_it_did_not_reach(
@@ -1019,7 +1111,7 @@ def test_stale_removal_without_skipping_writes_no_object_state(
     assert _stamped_urns(run.workunits) == []
     assert (
         run.source.state_provider.get_current_checkpoint(
-            run.source._object_state.job_id
+            JobId(MSTR_UNCHANGED_OBJECTS_JOB_ID)
         )
         is None
     )
@@ -1027,6 +1119,685 @@ def test_stale_removal_without_skipping_writes_no_object_state(
 
 def test_fingerprint_excluded_fields_are_config_fields() -> None:
     assert set(MicroStrategyConfig.model_fields) >= FINGERPRINT_EXCLUDED_CONFIG_FIELDS
+
+
+def _break_read(server: _MicroStrategy, failure: str) -> None:
+    if failure == "dashboard":
+        server.bump("dash-2")
+        server.failing_definitions.add("dash-2")
+        return
+    server.bump("report-1")
+    if failure == "report_unexpected":
+        server.failing_report_definitions.add("report-1")
+    else:
+        server.failing_report_api.add("report-1")
+
+
+def _repair_reads(server: _MicroStrategy) -> None:
+    server.failing_definitions.clear()
+    server.failing_report_definitions.clear()
+    server.failing_report_api.clear()
+    server.definition_reads.clear()
+    server.report_definition_reads.clear()
+
+
+@pytest.mark.parametrize("dataset_identity", ["per_dashboard", "per_report"])
+@pytest.mark.parametrize("failure", ["dashboard", "report_unexpected", "report_api"])
+def test_failed_read_keeps_its_last_read_and_is_retried(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    dataset_identity: str,
+    failure: str,
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity=dataset_identity)
+    _break_read(first.server, failure)
+
+    second = _run(
+        mock_datahub_graph, first.server, "run-2", dataset_identity=dataset_identity
+    )
+    first.datahub.write(second.workunits)
+
+    assert _soft_deleted_urns(second.workunits) == set()
+    assert _stale_urns(second.source) == _stale_urns(first.source)
+    _repair_reads(first.server)
+
+    third = _run(
+        mock_datahub_graph, first.server, "run-3", dataset_identity=dataset_identity
+    )
+    full = _run(
+        mock_datahub_graph,
+        first.server,
+        "run-4",
+        dataset_identity=dataset_identity,
+        skip_unchanged_objects=False,
+    )
+
+    if failure == "dashboard":
+        assert "dash-2" in first.server.definition_reads
+    else:
+        assert "report-1" in first.server.report_definition_reads
+    assert _stale_urns(third.source) == _stale_urns(full.source)
+
+
+def _fail_after_emitting(method: str) -> AbstractContextManager[object]:
+    original = getattr(MicroStrategySource, method)
+
+    def failing(*args: object, **kwargs: object) -> Iterator[MetadataWorkUnit]:
+        yield from original(*args, **kwargs)
+        raise RuntimeError("failed after the stamp was written")
+
+    return patch.object(MicroStrategySource, method, failing)
+
+
+@pytest.mark.parametrize("max_workers", [1, 4])
+@pytest.mark.parametrize(
+    "method, urn, aspect_type, reads",
+    [
+        ("_process_dashboard", DASH_1_URN, DashboardInfoClass, "definition_reads"),
+        (
+            "_emit_prefetched_report_object",
+            REPORT_CHART_URN,
+            ChartInfoClass,
+            "report_definition_reads",
+        ),
+    ],
+)
+def test_object_whose_read_failed_after_writing_its_stamp_is_read_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    method: str,
+    urn: str,
+    aspect_type: Type[_Aspect],
+    reads: str,
+    max_workers: int,
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    del first.datahub.aspects[(urn, aspect_type.ASPECT_NAME)]
+
+    with _fail_after_emitting(method):
+        second = _run(
+            mock_datahub_graph, first.server, "run-2", max_workers=max_workers
+        )
+    first.datahub.write(second.workunits)
+
+    assert _soft_deleted_urns(second.workunits) == set()
+    assert _stale_urns(second.source) == _stale_urns(first.source)
+    getattr(first.server, reads).clear()
+
+    third = _run(mock_datahub_graph, first.server, "run-3", max_workers=max_workers)
+
+    assert getattr(first.server, reads)
+    assert not third.source.report.failures
+    assert _stale_urns(third.source) == _stale_urns(first.source)
+
+
+def test_per_report_failed_only_embedder_keeps_the_dataset(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    server.dashboard_datasets["dash-1"] = ["ds-1"]
+    server.dashboard_visualizations["dash-1"] = DASHBOARD_VISUALIZATIONS["dash-1"][:1]
+    datahub = _DataHub(mock_datahub_graph)
+    first = _run(mock_datahub_graph, server, "run-1", dataset_identity="per_report")
+    datahub.write(first.workunits)
+    server.bump("dash-2")
+    server.failing_definitions.add("dash-2")
+
+    second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+
+    assert REPORT_DATASET_2_URN in _stale_urns(first.source)
+    assert _soft_deleted_urns(second.workunits) == set()
+    assert _stale_urns(second.source) == _stale_urns(first.source)
+    assert REPORT_DATASET_2_URN not in _stamped_urns(second.workunits)
+
+
+def test_per_report_dataset_with_a_failed_embedder_is_not_stamped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity="per_report")
+    _break_read(first.server, "dashboard")
+
+    second = _run(
+        mock_datahub_graph, first.server, "run-2", dataset_identity="per_report"
+    )
+
+    assert REPORT_DATASET_2_URN not in _stamped_urns(second.workunits)
+
+
+def test_per_report_enrichment_error_keeps_the_last_read(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity="per_report")
+    first.server.bump("report-1")
+
+    with patch.object(
+        MicroStrategySource, "_enrich_report_dataset", side_effect=RuntimeError("x")
+    ):
+        second = _run(
+            mock_datahub_graph, first.server, "run-2", dataset_identity="per_report"
+        )
+    first.datahub.write(second.workunits)
+
+    assert _soft_deleted_urns(second.workunits) == set()
+    assert _stale_urns(second.source) == _stale_urns(first.source)
+    first.server.report_definition_reads.clear()
+
+    _run(mock_datahub_graph, first.server, "run-3", dataset_identity="per_report")
+
+    assert "report-1" in first.server.report_definition_reads
+
+
+def test_per_report_emit_failure_keeps_the_last_read(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity="per_report")
+    first.server.bump("dash-2")
+
+    with patch.object(
+        MicroStrategySource,
+        "_report_dataset_entry_workunits",
+        side_effect=RuntimeError("emit failed"),
+    ):
+        second = _run(
+            mock_datahub_graph, first.server, "run-2", dataset_identity="per_report"
+        )
+
+    assert second.source.report.failures
+    assert _stale_urns(second.source) == _stale_urns(first.source)
+
+
+@pytest.mark.parametrize("removal", ["deleted", "denied"])
+def test_missing_dashboard_is_soft_deleted_and_the_rest_kept(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    removal: str,
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    overrides: Dict[str, object] = {}
+    if removal == "deleted":
+        del first.server.dashboards["dash-2"]
+    else:
+        overrides["dashboard_pattern"] = {"deny": ["Cost Review"]}
+
+    second = _run(mock_datahub_graph, first.server, "run-2", **overrides)
+
+    soft_deleted = _soft_deleted_urns(second.workunits)
+    assert DASH_2_URN in soft_deleted
+    assert DASH_1_URN not in soft_deleted
+    assert REPORT_CHART_URN not in soft_deleted
+    assert DASH_2_URN not in _stale_urns(second.source)
+    assert DASH_1_URN in _stale_urns(second.source)
+
+
+@pytest.mark.parametrize("change", ["soft_deleted", "no_entry"])
+@pytest.mark.parametrize(
+    ("urn", "reads"),
+    [
+        (DASH_1_VIZ_URN, "dash-1"),
+        (DASH_1_DATASET_URN, "dash-1"),
+        (REPORT_CHART_URN, "report-1"),
+        (REPORT_SOURCE_URN, "report-1"),
+    ],
+)
+def test_object_is_read_again_when_a_tracked_entity_is_gone(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    urn: str,
+    reads: str,
+    change: str,
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    if change == "soft_deleted":
+        first.datahub.soft_deleted.add(urn)
+    else:
+        del first.datahub.aspects[(urn, StatusClass.ASPECT_NAME)]
+
+    _run(mock_datahub_graph, first.server, "run-2")
+
+    if reads == "dash-1":
+        assert first.server.definition_reads == ["dash-1"]
+    else:
+        assert first.server.report_definition_reads == ["report-1"]
+
+
+def test_per_report_dataset_is_read_again_when_its_entity_is_gone(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity="per_report")
+    first.datahub.soft_deleted.add(REPORT_DATASET_1_URN)
+
+    second = _run(
+        mock_datahub_graph, first.server, "run-2", dataset_identity="per_report"
+    )
+
+    assert first.server.definition_reads == ["dash-1"]
+    assert second.source.report.report_datasets_skipped_unchanged == 2
+
+
+def test_ignore_old_state_reads_everything(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+
+    second = _run(
+        mock_datahub_graph,
+        first.server,
+        "run-2",
+        stateful_ingestion={
+            "enabled": True,
+            "remove_stale_metadata": True,
+            "ignore_old_state": True,
+        },
+    )
+
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
+    assert second.source.report.dashboards_skipped_unchanged == 0
+
+
+def test_skipping_works_without_stale_removal(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    options: Dict[str, object] = {
+        "stateful_ingestion": {"enabled": True, "remove_stale_metadata": False}
+    }
+    first = _first_run(mock_datahub_graph, **options)
+
+    second = _run(mock_datahub_graph, first.server, "run-2", **options)
+
+    assert first.server.definition_reads == []
+    assert second.source.report.dashboards_skipped_unchanged == 2
+
+
+def test_run_that_did_not_skip_leaves_nothing_to_skip(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, skip_unchanged_objects=False)
+
+    second = _run(mock_datahub_graph, first.server, "run-2")
+
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
+    assert second.source.report.dashboards_skipped_unchanged == 0
+
+
+def _rename_dash_2(server: _MicroStrategy) -> None:
+    server.dashboards["dash-2"]["name"] = "Renamed Review"
+
+
+def _reown_dash_2(server: _MicroStrategy) -> None:
+    server.dashboards["dash-2"]["owner"] = {"username": "other_owner"}
+
+
+def _certify_dash_2(server: _MicroStrategy) -> None:
+    server.dashboards["dash-2"]["certifiedInfo"] = {"certified": True}
+
+
+def _move_dash_2(server: _MicroStrategy) -> None:
+    server.dashboards["dash-2"]["ancestors"] = [{"id": "folder-9", "name": "Archive"}]
+
+
+@pytest.mark.parametrize(
+    "mutate", [_rename_dash_2, _reown_dash_2, _certify_dash_2, _move_dash_2]
+)
+def test_dashboard_inputs_read_the_dashboard_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    mutate: Callable[[_MicroStrategy], None],
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    mutate(first.server)
+
+    _run(mock_datahub_graph, first.server, "run-2")
+
+    assert first.server.definition_reads == ["dash-2"]
+
+
+def test_moved_dependency_reads_the_dashboard_using_it(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    first.server.objects["report-1"]["ancestors"] = [
+        {"id": "folder-9", "name": "Archive"}
+    ]
+
+    _run(mock_datahub_graph, first.server, "run-2")
+
+    assert first.server.definition_reads == ["dash-1"]
+    assert first.server.report_definition_reads == ["report-1"]
+
+
+def test_warehouse_database_name_change_reads_everything(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    first.server.warehouses = [
+        {**WAREHOUSE, "database": {**WAREHOUSE["database"], "name": "OTHER_DB"}}  # type: ignore[dict-item]
+    ]
+
+    _run(mock_datahub_graph, first.server, "run-2")
+
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
+
+
+def test_connector_version_change_reads_everything(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+
+    with patch(
+        "datahub.ingestion.source.microstrategy.incremental.__version__", "other"
+    ):
+        _run(mock_datahub_graph, first.server, "run-2")
+
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
+
+
+def test_source_cube_of_a_report_reads_the_report_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    server.report_source_id = "ds-1"
+    datahub = _DataHub(mock_datahub_graph)
+    datahub.write(_run(mock_datahub_graph, server, "run-1").workunits)
+    server.report_definition_reads.clear()
+    server.bump("ds-1")
+
+    _run(mock_datahub_graph, server, "run-2")
+    assert server.report_definition_reads == ["report-1"]
+
+    server.report_definition_reads.clear()
+    del server.objects["ds-1"]
+
+    _run(mock_datahub_graph, server, "run-3")
+    assert server.report_definition_reads == ["report-1"]
+
+
+def test_change_check_failures_read_the_objects(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    mock_datahub_graph.get_entities.side_effect = RuntimeError("graph unavailable")
+
+    second = _run(mock_datahub_graph, first.server, "run-2")
+
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
+    assert second.source.report.change_check_failures > 0
+    assert _soft_deleted_urns(second.workunits) == set()
+
+
+def test_report_dataset_check_failure_emits_the_dataset(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, dataset_identity="per_report")
+
+    def fail_for_report_dataset(
+        entity_name: str, urns: List[str], aspects: List[str]
+    ) -> object:
+        if REPORT_DATASET_1_URN in urns:
+            raise RuntimeError("graph unavailable")
+        return first.datahub.get_entities(entity_name, urns, aspects)
+
+    mock_datahub_graph.get_entities.side_effect = fail_for_report_dataset
+
+    second = _run(
+        mock_datahub_graph, first.server, "run-2", dataset_identity="per_report"
+    )
+
+    assert second.source.report.change_check_failures == 1
+    assert _aspects(second.workunits, REPORT_DATASET_1_URN, DatasetPropertiesClass)
+
+
+def test_lost_authentication_during_a_change_check_aborts_the_run(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    mock_datahub_graph.get_entities.side_effect = MicroStrategyAuthError("expired")
+
+    second = _run(mock_datahub_graph, first.server, "run-2")
+
+    assert second.source.report.failures
+    assert first.server.definition_reads == []
+
+
+@pytest.mark.parametrize("skip_unchanged_objects", [True, False])
+def test_oversized_checkpoint_warns(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    skip_unchanged_objects: bool,
+) -> None:
+    _DataHub(mock_datahub_graph)
+
+    with patch.object(MicroStrategyStateHandler, "is_too_large", return_value=True):
+        run = _run(
+            mock_datahub_graph,
+            _MicroStrategy(),
+            "run-1",
+            skip_unchanged_objects=skip_unchanged_objects,
+        )
+
+    assert "Unchanged-object checkpoint too large" in [
+        warning.title for warning in run.source.report.warnings
+    ]
+
+
+@pytest.mark.parametrize(("max_size", "too_large"), [(100, True), (10**6, False)])
+def test_checkpoint_size_limit(max_size: int, too_large: bool) -> None:
+    provider = MagicMock()
+    provider.is_stateful_ingestion_configured.return_value = True
+    provider.stateful_ingestion_config.max_checkpoint_state_size = max_size
+    handler = MicroStrategyStateHandler(
+        provider,
+        MicroStrategyConfig.model_validate(CONFIG),
+        MicroStrategyReport(),
+        "pipeline",
+        "run-1",
+        None,
+    )
+    state = MicroStrategyCheckpointState()
+    for index in range(50):
+        state.dashboards.setdefault("P", {})[f"D-{index}"] = ObjectCheckpoint(
+            fingerprint="f" * 64, urns=[f"urn:li:dashboard:(microstrategy,d-{index})"]
+        )
+    provider.get_current_checkpoint.return_value = Checkpoint(
+        job_name="microstrategy_unchanged_objects",
+        pipeline_name="pipeline",
+        run_id="run-1",
+        state=state,
+    )
+
+    assert handler.is_too_large() is too_large
+
+
+def test_model_tables_unavailable_reads_the_objects_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    server.failing_model_tables = True
+    datahub = _DataHub(mock_datahub_graph)
+    first = _run(mock_datahub_graph, server, "run-1", extract_model_lineage=True)
+    datahub.write(first.workunits)
+    assert _stamped_urns(first.workunits) == []
+    server.failing_model_tables = False
+    server.definition_reads.clear()
+    server.report_definition_reads.clear()
+
+    second = _run(mock_datahub_graph, server, "run-2", extract_model_lineage=True)
+
+    assert sorted(server.definition_reads) == ["dash-1", "dash-2"]
+    assert server.report_definition_reads == ["report-1"]
+    assert second.source.report.dashboards_skipped_unchanged == 0
+
+
+def test_malformed_visualization_detail_reads_the_dashboard_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    server.malformed_visualizations.add("dash-2")
+    datahub = _DataHub(mock_datahub_graph)
+    first = _run(mock_datahub_graph, server, "run-1")
+    datahub.write(first.workunits)
+    assert DASH_2_URN not in _stamped_urns(first.workunits)
+    assert DASH_1_URN in _stamped_urns(first.workunits)
+    server.malformed_visualizations.clear()
+    server.definition_reads.clear()
+
+    _run(mock_datahub_graph, server, "run-2")
+
+    assert server.definition_reads == ["dash-2"]
+
+
+def test_dependencies_unavailable_reads_the_dashboards_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _MicroStrategy()
+    server.failing_dependencies = True
+    datahub = _DataHub(mock_datahub_graph)
+    first = _run(mock_datahub_graph, server, "run-1")
+    datahub.write(first.workunits)
+    assert DASH_1_URN not in _stamped_urns(first.workunits)
+    server.failing_dependencies = False
+    server.definition_reads.clear()
+
+    _run(mock_datahub_graph, server, "run-2")
+
+    assert sorted(server.definition_reads) == ["dash-1", "dash-2"]
+
+
+def test_unreadable_checkpoint_reads_everything_and_warns_once(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    original = StateProviderWrapper.get_last_checkpoint
+
+    def unreadable(
+        self: StateProviderWrapper,
+        job_id: JobId,
+        checkpoint_state_class: Type[CheckpointStateBase],
+    ) -> object:
+        if checkpoint_state_class is MicroStrategyCheckpointState:
+            raise ValueError("saved by another version")
+        return original(self, job_id, checkpoint_state_class)
+
+    with patch.object(StateProviderWrapper, "get_last_checkpoint", unreadable):
+        second = _run(mock_datahub_graph, first.server, "run-2")
+
+    assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
+    assert [warning.title for warning in second.source.report.warnings].count(
+        "Unchanged-object checkpoint unreadable"
+    ) == 1
+    assert _soft_deleted_urns(second.workunits) == set()
+
+
+@pytest.mark.parametrize(
+    ("stale_job", "stale_run_id", "trusted"),
+    [
+        (None, None, True),
+        ("stale", None, False),
+        ("stale", "other-run", False),
+        ("stale", "run-1", True),
+    ],
+)
+def test_saved_state_is_trusted_only_with_matching_stale_state(
+    stale_job: Optional[str], stale_run_id: Optional[str], trusted: bool
+) -> None:
+    handler = MicroStrategyStateHandler(
+        MagicMock(),
+        MicroStrategyConfig.model_validate(CONFIG),
+        MicroStrategyReport(),
+        "pipeline",
+        "run-2",
+        JobId(stale_job) if stale_job else None,
+    )
+    last = MagicMock(run_id="run-1", state=MicroStrategyCheckpointState())
+    stale = MagicMock(run_id=stale_run_id) if stale_run_id else None
+
+    assert (handler._trusted(last, stale) is not None) is trusted
+
+
+def test_checkpoint_state_normalizes_ids_and_urns() -> None:
+    state = MicroStrategyCheckpointState.model_validate(
+        {
+            "dashboards": {
+                "Project-1": {
+                    "Dash-1": {"fingerprint": "f", "urns": ["urn:b", "urn:a", "urn:b"]}
+                }
+            }
+        }
+    )
+
+    record = state.dashboards["PROJECT-1"]["DASH-1"]
+    assert record.urns == ["urn:a", "urn:b"]
+
+
+def test_report_dataset_plan_marks_what_must_be_emitted() -> None:
+    plan = ReportDatasetPlan(
+        previous_dashboards={
+            "DASH-1": ObjectCheckpoint(dependency_ids=["REPORT-1"]),
+            "DASH-2": ObjectCheckpoint(),
+        },
+        previous_reports={
+            "REPORT-1": ReportDatasetCheckpoint(
+                dashboard_ids=["DASH-1", "DASH-2"], from_report_pass=False
+            ),
+            "REPORT-2": ReportDatasetCheckpoint(from_report_pass=True),
+            "REPORT-3": ReportDatasetCheckpoint(dashboard_ids=["DASH-2"]),
+        },
+        candidates=["DASH-1", "DASH-2"],
+        unchanged={"DASH-1"},
+    )
+
+    plan.mark_reports_of_changed_dashboards()
+    assert plan.dirty == {"REPORT-1", "REPORT-3"}
+    assert plan.dashboards_to_read() == {"DASH-1"}
+    assert plan.embedders("REPORT-1") == {"DASH-1", "DASH-2"}
+
+    assert plan.read_in_report_pass("REPORT-2") is False
+    assert plan.read_in_report_pass("REPORT-4") is True
+    plan.mark_reports_left_report_pass()
+    assert "REPORT-2" not in plan.dirty
+    assert plan.emits("REPORT-4")
+    assert not plan.emits("REPORT-2")
+    assert set(plan.kept_reports()) == {"REPORT-2"}
+
+
+def test_report_dataset_plan_drops_a_report_that_left_the_report_pass() -> None:
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={"REPORT-2": ReportDatasetCheckpoint(from_report_pass=True)},
+        candidates=[],
+        unchanged=set(),
+    )
+
+    plan.mark_reports_left_report_pass()
+
+    assert plan.emits("REPORT-2")
+    assert plan.kept_reports() == {}
+
+
+def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
+    urns = [
+        f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,ds-{index},PROD)"
+        for index in range(ENTITY_CHECK_BATCH_SIZE + 5)
+    ]
+    stamp = _Stamp(urn=urns[0], aspect_class=DatasetPropertiesClass, fingerprint="fp")
+    present = {
+        StatusClass.ASPECT_NAME: (StatusClass(removed=False), None),
+        DatasetPropertiesClass.ASPECT_NAME: (
+            DatasetPropertiesClass(customProperties={MSTR_PROP_FINGERPRINT: "fp"}),
+            None,
+        ),
+    }
+    graph = MagicMock()
+    graph.get_entities.side_effect = lambda _type, batch, aspects: {
+        urn: present for urn in batch
+    }
+
+    assert stamped_and_present(graph, [*urns, "urn:li:tag:Measure"], stamp)
+    # The stamp is read with the statuses, not in a request of its own.
+    assert graph.get_entities.call_count == 2
+    graph.get_aspect.assert_not_called()
+
+    last_missing = MagicMock()
+    last_missing.get_entities.side_effect = lambda _type, batch, aspects: {
+        urn: present for urn in batch if urn != urns[-1]
+    }
+    assert not stamped_and_present(last_missing, urns, stamp)
+
+    restamped = stamp.model_copy(update={"fingerprint": "other"})
+    assert not stamped_and_present(graph, urns, restamped)
 
 
 def test_failed_embedders_keep_their_per_report_datasets_unstamped(
@@ -1073,7 +1844,7 @@ def test_failed_model_lineage_index_is_not_stamped(
 
     with patch.object(
         MicroStrategySource,
-        "_get_project_model_lineage_index",
+        "build_project_model_lineage_index",
         side_effect=RuntimeError("index unavailable"),
     ):
         degraded = _run(
@@ -1088,7 +1859,9 @@ def test_failed_model_lineage_index_is_not_stamped(
     assert sorted(first.server.definition_reads) == ["dash-1", "dash-2"]
 
 
-@pytest.mark.parametrize("status, read_again", [(503, True), (403, False)])
+# Missing dependencies leave the linked reports unknown, so any failure reads
+# the dashboard again, not only a transient one.
+@pytest.mark.parametrize("status, read_again", [(503, True), (403, True)])
 def test_transient_enrichment_failure_is_read_again(
     mock_datahub_graph: MagicMock,  # noqa: F811
     status: int,
@@ -1105,7 +1878,6 @@ def test_transient_enrichment_failure_is_read_again(
 
     _run(mock_datahub_graph, first.server, "run-3")
 
-    # A 403 repeats every run, so retrying it would never let dash-1 skip.
     assert ("dash-1" in first.server.definition_reads) is read_again
 
 
@@ -1123,7 +1895,9 @@ def test_failed_read_keeps_its_entities_without_the_fingerprint(
     )
     assert current is not None
     assert isinstance(current.state, MicroStrategyCheckpointState)
-    kept = current.state.dashboards[object_cache_key(PROJECT_ID, "dash-2")]
+    kept = current.state.dashboards[normalize_object_id(PROJECT_ID)][
+        normalize_object_id("dash-2")
+    ]
     # A failed read may already have written a new stamp, so it is never skipped.
     assert kept.fingerprint is None
     assert kept.urns
