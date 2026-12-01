@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 import pytest
 
+from datahub.emitter.mcp_builder import DatabaseKey, SchemaKey
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.metadata.schema_classes import (
     AiContextClass,
@@ -1373,3 +1374,99 @@ def test_hydrated_model_clears_deprecated_datasets_on_emit() -> None:
     assert isinstance(info, SemanticModelInfoClass)
     assert info.datasets == []
     assert hydrated._ensure_model_props().datasets == stale
+
+
+_SM_URN = "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)"
+
+
+def test_semantic_model_external_url_subtype_and_browse_path() -> None:
+    database = DatabaseKey(platform="snowflake", database="analytics")
+    model = SemanticModel(
+        platform="snowflake",
+        path="analytics",
+        id="orders_model",
+        external_url="https://example.com/models/orders",
+        subtype="Semantic View",
+        browse_path=database,
+    )
+    aspects = _aspects_by_name(model)
+    assert aspects["semanticModelInfo"].externalUrl == (
+        "https://example.com/models/orders"
+    )
+    assert aspects["subTypes"].typeNames == ["Semantic View"]
+    assert [e.urn for e in aspects["browsePathsV2"].path] == [database.as_urn()]
+    # Semantic models cannot carry a container aspect; only the browse path is set.
+    assert "container" not in aspects
+
+
+def test_semantic_model_dataset_passes_dataset_arguments_through() -> None:
+    schema = SchemaKey(platform="snowflake", database="analytics", schema="sales")
+    smd = SemanticModelDataset(
+        platform="snowflake",
+        name="analytics.orders_model.orders",
+        semantic_model=_SM_URN,
+        alias="orders",
+        schema=[
+            SemanticFieldInput(
+                field_path="amount",
+                type="NUMBER",
+                semantic_type=SemanticFieldTypeClass.MEASURE,
+            )
+        ],
+        display_name="Orders",
+        qualified_name="analytics.orders_model.orders",
+        external_url="https://example.com/models/orders/orders",
+        custom_properties={"source": "semantic_view"},
+        parent_container=schema,
+    )
+    aspects = _aspects_by_name(smd)
+    props = aspects["datasetProperties"]
+    assert props.name == "Orders"
+    assert props.qualifiedName == "analytics.orders_model.orders"
+    assert props.externalUrl == "https://example.com/models/orders/orders"
+    assert props.customProperties == {"source": "semantic_view"}
+    assert aspects["container"].container == schema.as_urn()
+    assert aspects["subTypes"].typeNames == [DatasetSubTypes.SEMANTIC_MODEL_DATASET]
+
+
+def test_semantic_field_terms_and_structured_properties() -> None:
+    term = "urn:li:glossaryTerm:Revenue"
+    prop = "urn:li:structuredProperty:io.example.pii"
+    smd = SemanticModelDataset(
+        platform="snowflake",
+        name="analytics.orders_model.orders",
+        semantic_model=_SM_URN,
+        alias="orders",
+        schema=[
+            SemanticFieldInput(
+                field_path="amount",
+                type="NUMBER",
+                semantic_type=SemanticFieldTypeClass.MEASURE,
+                terms=[term],
+                structured_properties={prop: ["false"]},
+            ),
+            SemanticFieldInput(
+                field_path="order_id",
+                type="NUMBER",
+                semantic_type=SemanticFieldTypeClass.DIMENSION,
+            ),
+        ],
+    )
+    schema_fields = {
+        f.fieldPath: f for f in _aspects_by_name(smd)["schemaMetadata"].fields
+    }
+    amount_terms = schema_fields["amount"].glossaryTerms
+    assert amount_terms is not None
+    assert [t.urn for t in amount_terms.terms] == [term]
+    assert schema_fields["order_id"].glossaryTerms is None
+
+    by_urn = _mcps_by_urn(smd)
+    amount_aspects = {
+        a.ASPECT_NAME: a for a in by_urn[str(SchemaFieldUrn(smd.urn, "amount"))]
+    }
+    sp = amount_aspects["structuredProperties"]
+    assert [(p.propertyUrn, p.values) for p in sp.properties] == [(prop, ["false"])]
+    order_id_aspects = {
+        a.ASPECT_NAME for a in by_urn[str(SchemaFieldUrn(smd.urn, "order_id"))]
+    }
+    assert "structuredProperties" not in order_id_aspects

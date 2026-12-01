@@ -17,6 +17,7 @@ from datahub.metadata.schema_classes import (
     ChangeTypeClass,
     DimensionClass,
     GlobalTagsClass,
+    GlossaryTermsClass,
     MetricExpressionClass,
     SchemaFieldClass,
     SemanticFieldAnnotationClass,
@@ -25,11 +26,14 @@ from datahub.metadata.schema_classes import (
     SemanticModelPropertiesClass,
     SemanticModelRelationshipClass,
     StatusClass,
+    StructuredPropertiesClass,
+    StructuredPropertyValueAssignmentClass,
 )
 from datahub.metadata.urns import (
     DatasetUrn,
     SchemaFieldUrn,
     SemanticModelUrn,
+    StructuredPropertyUrn,
     Urn,
 )
 from datahub.sdk._semantic_shared import (
@@ -44,21 +48,25 @@ from datahub.sdk._semantic_shared import (
 )
 from datahub.sdk._shared import (
     DomainInputType,
+    HasBrowsePath,
     HasDomain,
     HasInstitutionalMemory,
     HasOwnership,
     HasPlatformInstance,
     HasStructuredProperties,
+    HasSubtype,
     HasTags,
     HasTerms,
     LinksInputType,
     OwnersInputType,
+    ParentContainerInputType,
     StructuredPropertyInputType,
     TagsInputType,
     TermsInputType,
 )
 from datahub.sdk.dataset import Dataset, UpstreamLineageInputType
 from datahub.sdk.entity import Entity, ExtraAspectsType
+from datahub.utilities.sentinels import Unset, unset
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +106,10 @@ class SemanticFieldInput:
     ``expression`` is required on the emitted ``semanticFieldAnnotation``; when
     omitted it is auto-synthesized as ``f"{alias}.{field_path}"`` so the field
     references its own logical dataset by alias.
+
+    ``terms`` are stored on the schema field. ``structured_properties`` are
+    emitted on the field's ``schemaField`` entity and, like the annotation,
+    are create-only (see :class:`SemanticModelDataset`).
     """
 
     field_path: str
@@ -111,6 +123,8 @@ class SemanticFieldInput:
     aggregation_function: Optional[str] = None
     is_time_dimension: bool = False
     ai_context: Optional[AiContextInput] = None
+    terms: Optional[TermsInputType] = None
+    structured_properties: Optional[StructuredPropertyInputType] = None
 
 
 SemanticModelDatasetInputType: TypeAlias = "SemanticModelDataset"
@@ -122,10 +136,13 @@ class _FieldAnnotation:
 
     annotation: SemanticFieldAnnotationClass
     ai_context: Optional[AiContextClass] = None
+    structured_properties: Optional[StructuredPropertiesClass] = None
 
 
 class SemanticModel(
     HasPlatformInstance,
+    HasSubtype,
+    HasBrowsePath,
     HasOwnership,
     HasInstitutionalMemory,
     HasTags,
@@ -150,6 +167,9 @@ class SemanticModel(
     expressed by ``metricUpstreams.datasetUpstreams`` (Metric → SMD) and each
     logical dataset's own ``upstreamLineage`` (SMD → Physical).
 
+    Semantic models cannot have a ``container`` aspect; use ``browse_path``
+    to place the model in the browse tree.
+
     Server compatibility: requires a server build that includes the
     semanticModel/metric model (operator's responsibility — no automatic
     check). See :func:`datahub.sdk.require_metrics_support` for an opt-in
@@ -171,12 +191,15 @@ class SemanticModel(
         platform_instance: Optional[str] = None,
         name: Optional[str] = None,
         description: Optional[str] = None,
+        external_url: Optional[str] = None,
         created: Optional[datetime] = None,
         last_modified: Optional[datetime] = None,
         native_definition: Optional[str] = None,
         datasets: Optional[Sequence[SemanticModelDatasetInputType]] = None,
         relationships: Optional[Sequence[SemanticModelRelationshipInput]] = None,
         ai_context: Optional[AiContextInput] = None,
+        subtype: Optional[str] = None,
+        browse_path: Optional[ParentContainerInputType] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -198,10 +221,16 @@ class SemanticModel(
             self.set_name(name)
         if description is not None:
             self.set_description(description)
+        if external_url is not None:
+            self.set_external_url(external_url)
         if created is not None:
             self.set_created(created)
         if last_modified is not None:
             self.set_last_modified(last_modified)
+        if subtype is not None:
+            self.set_subtype(subtype)
+        if browse_path is not None:
+            self.set_browse_path(browse_path)
         if native_definition is not None:
             self.set_native_definition(native_definition)
         if relationships is not None:
@@ -219,8 +248,7 @@ class SemanticModel(
         if domain is not None:
             self.set_domain(domain)
         if structured_properties is not None:
-            for key, value in structured_properties.items():
-                self.set_structured_property(property_urn=key, values=value)
+            self._set_structured_properties_input(structured_properties)
         # datasets last so add_dataset can reconcile back-refs against the
         # already-populated alias on each SemanticModelDataset.
         if datasets is not None:
@@ -262,6 +290,13 @@ class SemanticModel(
 
     def set_description(self, description: str) -> None:
         self._ensure_model_props().description = description
+
+    @property
+    def external_url(self) -> Optional[str]:
+        return self._ensure_model_props().externalUrl
+
+    def set_external_url(self, external_url: str) -> None:
+        self._ensure_model_props().externalUrl = external_url
 
     @property
     def created(self) -> Optional[datetime]:
@@ -565,8 +600,15 @@ class SemanticModelDataset(Dataset):
         platform_instance: Optional[str] = None,
         env: str = DEFAULT_ENV,
         description: Optional[str] = None,
+        display_name: Optional[str] = None,
+        qualified_name: Optional[str] = None,
+        external_url: Optional[str] = None,
+        custom_properties: Optional[Dict[str, str]] = None,
+        created: Optional[datetime] = None,
+        last_modified: Optional[datetime] = None,
         view_definition: Optional[str] = None,
         upstreams: Optional[UpstreamLineageInputType] = None,
+        parent_container: ParentContainerInputType | Unset = unset,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -585,8 +627,15 @@ class SemanticModelDataset(Dataset):
             env=env,
             subtype=DatasetSubTypes.SEMANTIC_MODEL_DATASET,
             description=description,
+            display_name=display_name,
+            qualified_name=qualified_name,
+            external_url=external_url,
+            custom_properties=custom_properties,
+            created=created,
+            last_modified=last_modified,
             view_definition=view_definition,
             upstreams=upstreams,
+            parent_container=parent_container,
             owners=owners,
             links=links,
             tags=tags,
@@ -648,6 +697,9 @@ class SemanticModelDataset(Dataset):
             self._semantic_field_annotations[spec.field_path] = _FieldAnnotation(
                 annotation=self._build_field_annotation(spec, alias=alias),
                 ai_context=build_ai_context(spec.ai_context),
+                structured_properties=self._build_field_structured_properties(
+                    spec.structured_properties
+                ),
             )
         # Use the private schema setter so the schema is recorded exactly as
         # we built it (with per-field tags/isPartOfKey preserved).
@@ -672,6 +724,15 @@ class SemanticModelDataset(Dataset):
                 for tag in spec.tags
             ]
             global_tags = GlobalTagsClass(tags=parsed)
+        glossary_terms = None
+        if spec.terms is not None:
+            glossary_terms = GlossaryTermsClass(
+                terms=[
+                    SemanticModelDataset._parse_glossary_term_association_class(term)
+                    for term in spec.terms
+                ],
+                auditStamp=SemanticModelDataset._terms_audit_stamp(),
+            )
         return SchemaFieldClass(
             fieldPath=spec.field_path,
             type=SchemaFieldDataTypeClass(field_type),
@@ -680,6 +741,23 @@ class SemanticModelDataset(Dataset):
             nullable=spec.nullable,
             isPartOfKey=spec.is_part_of_key,
             globalTags=global_tags,
+            glossaryTerms=glossary_terms,
+        )
+
+    @staticmethod
+    def _build_field_structured_properties(
+        structured_properties: Optional[StructuredPropertyInputType],
+    ) -> Optional[StructuredPropertiesClass]:
+        if not structured_properties:
+            return None
+        return StructuredPropertiesClass(
+            properties=[
+                StructuredPropertyValueAssignmentClass(
+                    propertyUrn=str(StructuredPropertyUrn.from_string(str(key))),
+                    values=list(values),
+                )
+                for key, values in structured_properties.items()
+            ]
         )
 
     @staticmethod
@@ -739,6 +817,14 @@ class SemanticModelDataset(Dataset):
                     MetadataChangeProposalWrapper(
                         entityUrn=field_urn,
                         aspect=field_ann.ai_context,
+                        changeType=change_type,
+                    )
+                )
+            if field_ann.structured_properties is not None:
+                mcps.append(
+                    MetadataChangeProposalWrapper(
+                        entityUrn=field_urn,
+                        aspect=field_ann.structured_properties,
                         changeType=change_type,
                     )
                 )
