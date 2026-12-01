@@ -1724,3 +1724,30 @@ def test_failed_lookup_leaves_logical_view_lineage_alone() -> None:
     )
     # No aspect at all, so the field lineage from an earlier run is kept.
     assert "UpstreamLineageClass" not in aspects[dataset_urn]
+
+
+@pytest.mark.parametrize("sql", [None, "", "   \n"])
+def test_logical_view_without_sql_counts_as_without_warehouse_name(
+    sql: Optional[str],
+) -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    view = _table("Regional Orders", [_attribute("ATTR1", "Region")], [])
+    view["physicalTable"] = {
+        "type": "sql",
+        "sqlStatement": sql,
+        "information": {"objectId": "TBL-VIEW", "name": "Regional Orders"},
+    }
+
+    list(
+        mapper.emit(
+            project_id="project-1",
+            project_name="Project One",
+            model_tables=[view],
+            project_container_key=_project_container_key(),
+            table_context_resolver=lambda table: WarehouseLineageContext(
+                platform="snowflake", env="PROD", database="sales_db", schema="public"
+            ),
+        )
+    )
+
+    assert mapper.report.semantic_model_tables_without_warehouse_name == 1
