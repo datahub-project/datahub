@@ -18,6 +18,8 @@ import java.net.URISyntaxException;
 import java.util.List;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Server-set marker that identifies a write as part of a version snapshot.
@@ -28,6 +30,8 @@ import javax.annotation.Nullable;
  * entity), and those items must not be treated as snapshot writes.
  */
 public final class VersionSnapshotMarker {
+
+  private static final Logger log = LoggerFactory.getLogger(VersionSnapshotMarker.class);
 
   public static final String SYSTEM_METADATA_KEY = "versionSnapshot";
 
@@ -226,6 +230,7 @@ public final class VersionSnapshotMarker {
     try {
       return Urn.createFromString(head);
     } catch (URISyntaxException e) {
+      log.warn("Unparseable {} value on a snapshot key row: {}", HEAD_KEY, head);
       return null;
     }
   }
