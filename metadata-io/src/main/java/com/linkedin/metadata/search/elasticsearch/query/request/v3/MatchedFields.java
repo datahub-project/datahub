@@ -43,14 +43,14 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * lower to upper case, as the index analyzers keep them, though a field reports such a part, or a
  * prefix of the glued word, only when none of its values holds a typed word as a word. When no word
  * of the query is long enough for the analyzers, a value instead matches when, folded, it equals
- * the query or starts with it, as the keyword clauses compare them. A one-word synonym of a word or
- * phrase of the query, from an equivalence line or an explicit rule of the synonym files, matches a
- * word with the same stem, but a field reports it only when no typed word matched that field. As in
- * the analyzers' synonym graph, the longest phrase at each word wins, such as {@code data
- * platform}, and its words get no synonyms of their own, unless the query also searched them, as a
- * template body that loops {@code synonyms} does. This is best effort: multi-word synonyms are not
- * applied, words are split on what is not a letter, a digit or an underscore even when a main
- * tokenizer is configured, and as on V2 only the first matching value of a field is reported.
+ * the query, as the keyword clauses compare them. A one-word synonym of a word or phrase of the
+ * query, from an equivalence line or an explicit rule of the synonym files, matches a word with the
+ * same stem, but a field reports it only when no typed word matched that field. As in the
+ * analyzers' synonym graph, the longest phrase at each word wins, such as {@code data platform},
+ * and its words get no synonyms of their own, unless the query also searched them, as a template
+ * body that loops {@code synonyms} does. This is best effort: multi-word synonyms are not applied,
+ * words are split on what is not a letter, a digit or an underscore even when a main tokenizer is
+ * configured, and as on V2 only the first matching value of a field is reported.
  *
  * <p>One instance serves one query, for the hits of one response, from one thread.
  */
@@ -386,10 +386,10 @@ public final class MatchedFields {
   private WordMatch firstMatch(@Nonnull final String text, final int bound) {
     int top = Level.TYPED_WORD.ordinal();
     if (lastQueryForms.isEmpty()) {
-      // No query word is long enough for the analyzers, so a hit matched on a keyword clause: the
-      // whole value, folded, equals the query or starts with it. Only a synonym matches a word.
-      if (!keywordQuery.isEmpty()
-          && ESUtils.keywordNormalize(text.trim()).startsWith(keywordQuery)) {
+      // No query word is long enough for the analyzers, so a hit matched on a keyword clause: a
+      // term on the whole value, folded, which no prefix of it matches. Only a synonym matches a
+      // word.
+      if (!keywordQuery.isEmpty() && ESUtils.keywordNormalize(text.trim()).equals(keywordQuery)) {
         return new WordMatch(Level.TYPED_WORD, 0);
       }
       top = Level.SYNONYM_WORD.ordinal();

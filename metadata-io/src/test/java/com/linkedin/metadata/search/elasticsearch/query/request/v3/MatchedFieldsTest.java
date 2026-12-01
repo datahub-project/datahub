@@ -365,7 +365,8 @@ public class MatchedFieldsTest {
 
   /**
    * When no query word is long enough for the analyzers, the hit matched on a keyword clause, so a
-   * value that equals the query or starts with it matches at the typed level, ahead of a synonym.
+   * value that equals the query matches at the typed level, ahead of a synonym. A value that only
+   * starts with the query matched no clause: the keyword clauses compare whole values.
    */
   @Test
   public void testAShortQueryMatchesTheValuesTheKeywordClausesMatch() {
@@ -379,7 +380,7 @@ public class MatchedFieldsTest {
         names(
             new MatchedFields("s3", 3, List.of())
                 .find(source, List.of("name", "displayName", "qualifiedName", "description"))),
-        List.of("displayName", "qualifiedName", "name"));
+        List.of("displayName", "name"));
   }
 
   /**
