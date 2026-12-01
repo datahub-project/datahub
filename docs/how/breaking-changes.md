@@ -15,6 +15,17 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
+
+**Affected config:** MicroStrategy recipes with `extract_model_lineage` on (the default) whose documents or reports
+have no report SQL lineage, because `extract_report_sql_lineage` is off or the SQL view could not be read.
+
+**Now:** those datasets get warehouse table and column upstreams from the logical tables that hold their attributes and
+facts. When an attribute or fact is in more than one table, no upstream is guessed for it.
+
+**Action:** none. Expect new upstream edges on MicroStrategy datasets after upgrading. To keep the previous output, set
+`extract_model_lineage: false`, which also turns off logical table lineage.
+
 ### Search template `clauses` can set `minimum_should_match` ([PR #21665](https://github.com/datahub-project/datahub/pull/21665))
 
 **Affected config:** custom search templates whose `clauses` set `minimum_should_match`, or add a `must` or `filter` to a body whose bool has only `should` clauses. No shipped template has either shape.
