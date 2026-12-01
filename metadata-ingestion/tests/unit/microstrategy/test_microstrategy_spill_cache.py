@@ -82,7 +82,8 @@ def test_values_spill_to_disk_and_a_stored_none_is_not_a_miss() -> None:
             cache.put(f"key-{index}", _report_object(f"R-{index}"))
         cache.put("failed", None)
         # With one entry kept in memory, the rest must already be in SQLite.
-        rows = cache._connection.get().execute("SELECT COUNT(*) FROM objects")
+        assert cache._store is not None
+        rows = cache._store._conn.execute("SELECT COUNT(*) FROM objects")
         assert rows.fetchone()[0] >= 5
 
         with mock.patch.object(
@@ -309,14 +310,16 @@ def test_close_wakes_a_waiter_and_later_use_raises(
     cache.close()
 
 
-def test_caches_share_one_file_and_reset_drops_only_their_own_table() -> None:
+def test_caches_spill_to_their_own_files_and_reset_drops_only_their_own() -> None:
     connection = SpillConnection()
     reports = SpillCache[str](connection, "reports", 1)
     metrics = SpillCache[str](connection, "metrics", 1)
     for index in range(4):
         reports.put(f"r-{index}", f"report {index}")
         metrics.put(f"m-{index}", f"metric {index}")
-    database_file = connection.get().filename
+    assert metrics._store is not None and reports._store is not None
+    database_file = metrics._store._conn.filename
+    assert database_file != reports._store._conn.filename
 
     reports.reset()
     reports.put("r-0", "again")
@@ -330,7 +333,7 @@ def test_caches_share_one_file_and_reset_drops_only_their_own_table() -> None:
     connection.close()
 
     assert not database_file.exists()
-    # Closing the connection empties the caches; the next write opens a new file.
+    # Closing the group empties the caches; the next write opens a new file.
     assert metrics.get("m-0") is unset
     metrics.put("m-0", "next project")
     assert metrics.get("m-0") == "next project"

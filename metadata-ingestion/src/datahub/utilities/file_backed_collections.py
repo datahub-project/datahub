@@ -498,15 +498,10 @@ class FileBackedDict(MutableMapping[str, _VT], Closeable, Generic[_VT]):
         """
         return self._conn is None
 
-    def close(self, flush: bool = True) -> None:
-        """With ``flush=False`` on a shared connection, in-memory writes not
-        yet in SQLite are discarded, for a caller about to drop the table."""
+    def close(self) -> None:
         if self._conn:
             if self.shared_connection:  # Connection not owned by this object
-                if flush:
-                    self.flush()  # Ensure everything is written out
-                else:
-                    self._active_object_cache.clear()
+                self.flush()  # Ensure everything is written out
             else:
                 self._conn.close()
 

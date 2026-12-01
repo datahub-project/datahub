@@ -459,16 +459,6 @@ def test_closed_when_shared_connection_closed_externally():
     assert cache.closed
 
 
-def test_shared_dict_close_without_flush_discards_unwritten_entries() -> None:
-    with ConnectionWrapper() as conn:
-        cache = FileBackedDict[int](shared_connection=conn, tablename="discard")
-        cache["a"] = 1
-        cache.close(flush=False)
-
-        assert cache.closed
-        assert conn.execute("SELECT COUNT(*) FROM discard").fetchone()[0] == 0
-
-
 def test_file_backed_dict_with_extra_columns_reopens_on_existing_file(
     tmp_path: pathlib.Path,
 ) -> None:
