@@ -27,7 +27,10 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy import spill_cache
-from datahub.ingestion.source.microstrategy.checkpoint_state import CheckpointDraft
+from datahub.ingestion.source.microstrategy.checkpoint_state import (
+    CheckpointDraft,
+    ObjectCheckpoint,
+)
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
@@ -7225,6 +7228,22 @@ def test_unread_dataset_is_recorded_when_the_semantic_model_is_off(
 
     # With the model off its links are cleared, not left on soft-deleted metrics.
     assert (_DATASET_URN in source.mapper.take_metric_consumers()) != semantic_model
+
+
+@pytest.mark.parametrize("semantic_model", [True, False])
+def test_kept_chart_drops_its_metric_links_when_the_semantic_model_is_off(
+    semantic_model: bool,
+) -> None:
+    source = _source({"emit_semantic_model_entities": semantic_model})
+    source.mapper.tracks_metric_consumers = True
+    chart_urn = "urn:li:chart:(microstrategy,project-1.dash-1.viz-1)"
+    dashboard_urn = "urn:li:dashboard:(microstrategy,project-1.dash-1)"
+
+    # A dashboard whose read failed, or that was skipped, keeps its last entities.
+    source._keep_entities(ObjectCheckpoint(urns=[dashboard_urn, chart_urn]))
+
+    consumers = source.mapper.take_metric_consumers()
+    assert consumers == ({} if semantic_model else {chart_urn: set()})
 
 
 def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:

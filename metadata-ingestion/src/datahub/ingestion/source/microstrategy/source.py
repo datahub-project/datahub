@@ -912,10 +912,17 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def _keep_entities(self, previous: CheckpointRecord) -> None:
+        # With the semantic model turned off its metrics are soft-deleted, so a
+        # kept chart or dataset (skipped, or its read failed) drops its links too.
+        clears_links = (
+            self.mapper.tracks_metric_consumers
+            and not self.config.emit_semantic_model_entities
+        )
         for urn in previous.urns:
-            self.stale_entity_removal_handler.add_entity_to_state(
-                guess_entity_type(urn), urn
-            )
+            entity_type = guess_entity_type(urn)
+            self.stale_entity_removal_handler.add_entity_to_state(entity_type, urn)
+            if clears_links and entity_type in ("chart", "dataset"):
+                self.mapper.record_metric_consumer(urn, [])
         for target in previous.usage_targets:
             self._register_usage_target(target.object_id, target.kind, target.urn)
         if not self.config.scopes_semantic_model_metrics:
