@@ -425,9 +425,9 @@ public class SearchTemplateRenderTest {
   }
 
   /**
-   * Under a clauses minimum, a should-only body whose every should clause is pruned stays a bool of
-   * match_none, so the clauses' should clauses can still meet the minimum, as they can beside
-   * structured-property clauses.
+   * Under a clauses minimum, a should-only body whose every should clause is pruned leaves the
+   * count whole when no structured-property clauses wrap it, so the clauses' should clauses alone
+   * meet the minimum.
    */
   @Test
   public void testAPrunedShouldOnlyBodyKeepsTheClausesShouldUnderAMinimum() throws Exception {
@@ -462,34 +462,94 @@ public class SearchTemplateRenderTest {
 
   /**
    * An emptied body is judged as JSON, so a clause left on a blank field name does not fail the
-   * search. Its should clauses leave the count, so a percentage minimum counts only the clauses'
-   * should clauses, and the body's own minimum, which the clauses minimum replaces, does not stop
-   * them from meeting it.
+   * search. The clauses' should clauses must then meet the minimum alone, and the body's own
+   * minimum, which the clauses minimum replaces, does not stop them. The minimum keeps requiring
+   * what it required of the query the template wrote, three clauses here: "100%" of the two that
+   * remain would require only those two, so it requires three and matches nothing, while "50%" of
+   * three requires one, as it did.
    */
   @Test
-  public void testAnEmptiedShouldBodyLeavesThePercentageCount() throws Exception {
-    SearchTemplateProperties properties =
-        template(
-            "EmptiedShouldBody",
-            "{ \"bool\": { \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ],"
-                + " \"minimum_should_match\": 2 } }");
-    properties.setClauses(
-        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": \"100%\","
-            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
-            + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] }");
-    properties.setFunctionScore(
-        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
-    harness.store("urn:li:searchTemplate:emptiedShouldBody", properties);
-    JsonNode bool =
-        SearchTemplateFixtures.JSON
-            .readTree(render("urn:li:searchTemplate:emptiedShouldBody", "orders", true))
-            .get("function_score")
-            .get("query")
-            .get("bool");
-    assertNull(bool.get("must"), bool.toString());
-    assertEquals(bool.get("minimum_should_match").asText(), "100%");
-    assertEquals(bool.get("should").size(), 2, bool.toString());
-    assertFalse(bool.get("should").toString().contains("match_none"), bool.toString());
+  public void testAnEmptiedShouldBodyKeepsTheWrittenRequirement() throws Exception {
+    for (Map.Entry<String, String> minimum : Map.of("\"100%\"", "3", "\"50%\"", "50%").entrySet()) {
+      String name = "emptiedShouldBody" + minimum.getValue().replace("%", "Percent");
+      SearchTemplateProperties properties =
+          template(
+              name,
+              "{ \"bool\": { \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ],"
+                  + " \"minimum_should_match\": 2 } }");
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + minimum.getKey()
+              + ", \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+              + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + name, properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + name, "orders", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNull(bool.get("must"), bool.toString());
+      assertEquals(bool.get("minimum_should_match").asText(), minimum.getValue(), bool.toString());
+      assertEquals(bool.get("should").size(), 2, bool.toString());
+      assertFalse(bool.get("should").toString().contains("match_none"), bool.toString());
+    }
+  }
+
+  /**
+   * Pruning leaves fewer should clauses, and a percentage, negative or conditional minimum computed
+   * over fewer would require fewer, down to none, so the should clauses would turn optional beside
+   * the filter and the search would match every document the filter allows, for any text. The
+   * minimum keeps requiring what it required of the query the template wrote, and one written as
+   * none stays none.
+   */
+  @Test
+  public void testPruningKeepsTheWrittenRequirement() throws Exception {
+    String blank = "{ \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } }";
+    String urn = "{ \"term\": { \"urn\": \"{{unquoted}}\" } }";
+    String emptied = "{ \"bool\": { \"should\": [ " + blank + " ] } }";
+    String partial = "{ \"bool\": { \"should\": [ " + urn + ", " + blank + ", " + blank + " ] } }";
+    String id = "{ \"term\": { \"id\": \"{{unquoted}}\" } }";
+    Map<String, List<String>> cases =
+        Map.of(
+            "emptiedHalf", List.of(emptied, "\"50%\"", urn, "1"),
+            "emptiedLessOne", List.of(emptied, "\"-1\"", urn, "1"),
+            "partialThird", List.of(partial, "\"34%\"", id, "1"),
+            "partialTwoThirds",
+                List.of(
+                    "{ \"bool\": { \"should\": [ " + urn + ", " + blank + " ] } }",
+                    "\"67%\"",
+                    id,
+                    "2"),
+            "emptiedNone", List.of(emptied, "0", urn, "0"),
+            "renderedEmpty", List.of("{ \"bool\": { \"should\": [ ] } }", "1", urn, "1"));
+    for (Map.Entry<String, List<String>> entry : cases.entrySet()) {
+      List<String> c = entry.getValue();
+      SearchTemplateProperties properties = template(entry.getKey(), c.get(0));
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + c.get(1)
+              + ", \"should\": [ "
+              + c.get(2)
+              + " ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + entry.getKey(), properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + entry.getKey(), "orders", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNull(bool.get("must"), entry.getKey() + " " + bool);
+      assertTrue(
+          bool.get("should").toString().contains(c.get(2).contains("urn") ? "urn" : "\"id\""),
+          entry.getKey() + " " + bool);
+      assertEquals(
+          bool.get("minimum_should_match").asText(), c.get(3), entry.getKey() + " " + bool);
+    }
   }
 
   /**

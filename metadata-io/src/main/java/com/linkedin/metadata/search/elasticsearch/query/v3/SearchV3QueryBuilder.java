@@ -224,12 +224,13 @@ public class SearchV3QueryBuilder {
     QueryBuilder composed =
         propertyClauses(
             built, queried, properties, query, template.getStructuredPropertyQuery(), bridge);
-    if (emptiedShouldBody && composed == built) {
-      // A pruned should clause of the body leaves the clauses minimum's count, so a body of should
-      // clauses that pruning emptied adds nothing, and the clauses' own should clauses meet the
-      // minimum. When none of those can match, no clause of the query reads the text, so it still
-      // searches nothing. Beside structured-property clauses the body stays one should that never
-      // matches: an empty bool there would match every document.
+    boolean wrapped = composed != built;
+    if (emptiedShouldBody && !wrapped) {
+      // A body of should clauses that pruning emptied adds no clause, so the clauses' own should
+      // clauses must meet the minimum, which keeps the requirement of the query the template wrote.
+      // When none of those can match, no clause of the query reads the text, so it still searches
+      // nothing. Beside structured-property clauses the body stays one should that never matches:
+      // an empty bool there would match every document.
       composed = QueryBuilders.boolQuery();
     }
     built = composed;
@@ -237,6 +238,14 @@ public class SearchV3QueryBuilder {
       built = SearchTemplateJson.mergeClauses(built, renderedClauses);
     }
     built = SearchTemplateFieldPruner.prune(built, removed);
+    // Pruning leaves fewer should clauses, but the minimum keeps requiring as many as it required
+    // of the query the template wrote. Beside structured-property clauses the body stays one
+    // should, so the count does not change.
+    if (clausesMinimum && !wrapped) {
+      built =
+          SearchTemplateJson.keepTheWrittenRequirement(
+              built, SearchTemplateJson.writtenShouldCount(renderedQuery, renderedClauses));
+    }
     // Only a minimum the clauses set is counted: one the body sets was never a clauses rule.
     if (clausesMinimum && SearchTemplateJson.minimumUnmatchable(built)) {
       unmatchableMinimum(opContext, template.getUrn(), built);

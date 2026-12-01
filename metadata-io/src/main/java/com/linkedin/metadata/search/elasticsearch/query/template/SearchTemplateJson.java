@@ -230,16 +230,19 @@ public final class SearchTemplateJson {
   }
 
   /**
-   * Whether a rendered body is a bool whose only clauses are should clauses. It is read as JSON, so
-   * a body that pruning emptied need not parse: it can still hold a clause on a blank field name.
-   * Its own {@code minimum_should_match} is not read, since a clauses minimum replaces it.
+   * Whether a rendered body is a bool whose only clauses are should clauses, including one whose
+   * should list a Mustache section rendered empty. It is read as JSON, so a body that pruning
+   * emptied need not parse: it can still hold a clause on a blank field name. Its own {@code
+   * minimum_should_match} is not read, since a clauses minimum replaces it.
    */
   public static boolean shouldClausesOnly(@Nonnull String renderedBody) {
     JsonNode root = read(renderedBody);
     JsonNode bool = root.isObject() && root.size() == 1 ? root.get("bool") : null;
+    JsonNode should = bool == null ? null : bool.get("should");
     return bool != null
         && bool.isObject()
-        && holdsClauses(bool.get("should"))
+        && should != null
+        && (should.isObject() || should.isArray())
         && !holdsClauses(bool.get("must"))
         && !holdsClauses(bool.get("filter"))
         && !holdsClauses(bool.get("must_not"));
@@ -263,6 +266,52 @@ public final class SearchTemplateJson {
       }
     }
     return false;
+  }
+
+  /**
+   * How many should clauses a merged bool counts as the template wrote it, before pruning: the
+   * body's own, when the body is a bool, and the clauses'.
+   */
+  public static int writtenShouldCount(
+      @Nullable String renderedBody, @Nonnull String renderedClauses) {
+    int count = clauseCount(read(renderedClauses).get("should"));
+    if (renderedBody != null && !renderedBody.isBlank()) {
+      JsonNode root = read(renderedBody);
+      if (root.isObject() && root.size() == 1 && root.get("bool") != null) {
+        count += clauseCount(root.get("bool").get("should"));
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Keeps a merged bool's clauses minimum requiring as many should clauses as it required of the
+   * should clauses the template wrote. Pruning drops a body should clause on an empty or removed
+   * field, and a percentage, negative or conditional minimum computed over fewer clauses would
+   * require fewer, down to none, so the search would match more than the written query could. When
+   * fewer clauses remain than the minimum requires, the bool matches nothing.
+   */
+  @Nonnull
+  public static QueryBuilder keepTheWrittenRequirement(
+      @Nonnull QueryBuilder built, int writtenShoulds) {
+    if (built instanceof BoolQueryBuilder bool && bool.minimumShouldMatch() != null) {
+      int required = Queries.calculateMinShouldMatch(writtenShoulds, bool.minimumShouldMatch());
+      if (Queries.calculateMinShouldMatch(bool.should().size(), bool.minimumShouldMatch())
+          != required) {
+        bool.minimumShouldMatch(required);
+      }
+    }
+    return built;
+  }
+
+  private static int clauseCount(@Nullable JsonNode clauses) {
+    if (clauses == null) {
+      return 0;
+    }
+    if (clauses.isObject()) {
+      return 1;
+    }
+    return clauses.isArray() ? clauses.size() : 0;
   }
 
   /** A bool clause list written as one object, or an array that holds a clause. */
