@@ -87,12 +87,23 @@ class _AspectKey(BaseModel):
 
 
 def _run_threads(count: int, target: Callable[[int], None]) -> None:
-    threads = [threading.Thread(target=target, args=(idx,)) for idx in range(count)]
+    errors: List[BaseException] = []
+
+    def run(idx: int) -> None:
+        try:
+            target(idx)
+        except BaseException as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=run, args=(idx,)) for idx in range(count)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join(timeout=_WAIT_SECONDS)
         assert not thread.is_alive()
+    # join() does not re-raise a thread's exception.
+    if errors:
+        raise errors[0]
 
 
 def _live_worker_threads() -> List[str]:
@@ -169,18 +180,32 @@ def test_a_task_error_is_isolated_to_its_outcome() -> None:
 def test_close_cancels_work_that_has_not_started() -> None:
     started: List[int] = []
     lock = threading.Lock()
+    release = threading.Event()
 
     def work(item: int) -> int:
         with lock:
             started.append(item)
+        # Item 0 returns at once; the rest hold both workers, so the other
+        # submitted items are still queued when the map closes.
+        if item != 0:
+            assert release.wait(timeout=_WAIT_SECONDS)
         return item
 
     with ordered_parallel_map(
         work, range(50), max_workers=2, max_pending=4
     ) as outcomes:
         assert next(outcomes).unwrap() == 0
+        deadline = time.monotonic() + _WAIT_SECONDS
+        while len(started) < 3:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        # close() cancels the queued items before it waits for the workers,
+        # so they are released only after the close has started.
+        threading.Timer(0.2, release.set).start()
 
-    assert len(started) <= 1 + 4
+    with lock:
+        ran = set(started)
+    assert ran <= {0, 1, 2}
     assert _live_worker_threads() == []
 
 
