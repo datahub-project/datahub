@@ -3724,7 +3724,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         sql_fetch_skipped = False
         if (
             self.config.extract_report_sql_lineage
-            and warehouse_context
+            and (
+                warehouse_context
+                or self._resolves_from_report_sql(
+                    shared.dataset if shared is not None else dataset,
+                    lineage_context,
+                )
+            )
             and not (shared is not None and shared.lineage_resolved)
         ):
             sql_fetch_skipped = (
@@ -4074,16 +4080,40 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         context = self._dataset_warehouse_context(
             project_id, dataset, lineage_context.warehouse_context
         )
-        if not context:
+        if context is None and not self._resolves_from_report_sql(
+            dataset, lineage_context
+        ):
+            if (
+                dataset.source_warehouse is None
+                and lineage_context.contexts.has_several
+            ):
+                # Without model lineage nothing can name this report's
+                # connection, so its SQL lineage is skipped; count it.
+                self.report.report_report_sql_connection_unresolved()
             return True
-        complete = self._enrich_report_sql_lineage(
+        return self._enrich_report_sql_lineage(
             project_id=project_id,
             report_object=report_object,
             dataset=dataset,
             context=context,
             entry=entry,
+            lineage_context=lineage_context,
         )
-        return complete and not context.connection_unavailable
+
+    def _resolves_from_report_sql(
+        self, dataset: DatasetObject, lineage_context: "_LazyProjectLineage"
+    ) -> bool:
+        # In a project with several warehouses a report naming no datasource is
+        # built on the project schema, so the model tables its SQL reads name
+        # the connection it runs on. Without model lineage, or when the model
+        # tables are empty or failed to read, they cannot, so the report is not
+        # executed for SQL that would stay unresolved.
+        return (
+            self.config.extract_model_lineage
+            and dataset.source_warehouse is None
+            and lineage_context.contexts.has_several
+            and bool(lineage_context.model_tables)
+        )
 
     def _get_dashboard_definition(
         self,
@@ -5069,13 +5099,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         project_id: str,
         report_object: MicroStrategyObject,
         dataset: DatasetObject,
-        context: WarehouseLineageContext,
+        context: Optional[WarehouseLineageContext],
         entry: Optional["_ReportDatasetEntry"],
+        lineage_context: Optional["_LazyProjectLineage"] = None,
     ) -> bool:
-        # False when the SQL view failed or the execution limit skipped it.
+        # False when the SQL view failed, the execution limit skipped it, or
+        # the connection's details could not be read.
+        connection_read = context is None or not context.connection_unavailable
         if entry is not None and entry.lineage_resolved:
             # A dashboard already settled this report's lineage.
-            return True
+            return connection_read
         fetched = self._prefetch_report_sql(
             project_id,
             report_object.id,
@@ -5089,11 +5122,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if fetched.sql is None:
             return fetched.skipped_by_design
         if not fetched.sql:
+            return connection_read
+        if context is None and lineage_context is not None:
+            context = lineage_context.context_for_sql_tables(fetched.sql)
+        if context is None:
+            self.report.report_report_sql_connection_unresolved()
             return True
 
         self.report.report_warehouse_lineage_sql_views_scanned(1)
         self._attach_sql_view_lineage(fetched.sql, dataset, context, entry)
-        return True
+        return not context.connection_unavailable
 
     def _report_sql_outcome(
         self,
