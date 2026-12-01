@@ -208,7 +208,7 @@ jobs:
     name: Notify Slack on CI failure
     needs: [retry-on-failure]
     if: >-
-      always()
+      !cancelled()
       && needs.retry-on-failure.outputs.rerun_requested != 'true'
       && ((github.event_name == 'workflow_dispatch' && inputs.notify_slack == true)
           || (github.event_name == 'workflow_run'
