@@ -430,15 +430,27 @@ MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
 # Two-part platforms whose MicroStrategy table prefix names the database.
 MSTR_PREFIX_DATABASE_PLATFORMS = frozenset({"athena", "teradata"})
-# Fewest parts a warehouse table name needs to be able to join a native
-# dataset: Teradata and Athena name tables database.table, and the Oracle
-# source defaults to schema.table, so two parts are complete there.
-MSTR_PLATFORM_MIN_NAME_PARTS = {
-    "athena": 2,
-    "mariadb": 2,
-    "mysql": 2,
-    "oracle": 2,
-    "teradata": 2,
+# Platforms whose native dataset names are always database.schema.table, so a
+# two-part name parsed from SQL can never join. Any other platform, including
+# free-text ones from datasource_platform_mapping (hive, clickhouse), may use
+# two-part names, so only a bare table name is too short there.
+MSTR_THREE_PART_NAME_PLATFORMS = frozenset(
+    {
+        "bigquery",
+        "databricks",
+        "db2",
+        "mssql",
+        "postgres",
+        "presto",
+        "redshift",
+        "snowflake",
+        "trino",
+    }
+)
+# Dummy one-row tables that a SQL view can select from without reading data,
+# by the platforms that have them.
+MSTR_DUMMY_TABLE_PLATFORMS = {
+    "dual": frozenset({"mariadb", "mysql", "oracle"}),
 }
 
 # Keywords and function names excluded when extracting column identifiers from
@@ -618,6 +630,8 @@ MSTR_CHAPTER_PAGE_STRUCTURED_PROPERTIES: Tuple[Tuple[str, str, str, str], ...] =
 )
 
 MSTR_MODEL_TABLE_DATASOURCE_FIELD = "primaryDataSource"
+# physicalTable.type of a logical view: it has a sqlStatement and no tableName.
+MSTR_LOGICAL_VIEW_TABLE_TYPE = "sql"
 MSTR_MODEL_TABLE_FIELDS = ",".join(
     ("information", "physicalTable", "attributes", "facts")
 )
