@@ -21,7 +21,14 @@ from typing_extensions import assert_never, deprecated
 import datahub.metadata.schema_classes as models
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import SdkUsageError
-from datahub.metadata.urns import DataJobUrn, DatasetUrn, QueryUrn, SchemaFieldUrn, Urn
+from datahub.metadata.urns import (
+    DataJobUrn,
+    DatasetUrn,
+    MetricUrn,
+    QueryUrn,
+    SchemaFieldUrn,
+    Urn,
+)
 from datahub.sdk._shared import (
     ChartUrnOrStr,
     DashboardUrnOrStr,
@@ -51,6 +58,9 @@ _empty_audit_stamp = models.AuditStampClass(
 
 
 logger = logging.getLogger(__name__)
+
+MetricUrnOrStr = Union[str, MetricUrn]
+SchemaFieldUrnOrStr = Union[str, SchemaFieldUrn]
 
 
 @dataclass
@@ -203,15 +213,42 @@ class LineageClient:
     ) -> None:
         """Add dataset-to-chart lineage."""
 
+    @overload
+    def add_lineage(
+        self,
+        *,
+        upstream: Union[DatasetUrnOrStr, SchemaFieldUrnOrStr, MetricUrnOrStr],
+        downstream: MetricUrnOrStr,
+    ) -> None:
+        """Add dataset-, column- or metric-to-metric lineage."""
+
+    @overload
+    def add_lineage(
+        self,
+        *,
+        upstream: MetricUrnOrStr,
+        downstream: Union[ChartUrnOrStr, DashboardUrnOrStr, DatasetUrnOrStr],
+    ) -> None:
+        """Add metric-to-chart, metric-to-dashboard or metric-to-dataset lineage."""
+
     # The actual implementation that handles all overloaded cases
     def add_lineage(
         self,
         *,
         upstream: Union[
-            DatasetUrnOrStr, DatajobUrnOrStr, DashboardUrnOrStr, ChartUrnOrStr
+            DatasetUrnOrStr,
+            DatajobUrnOrStr,
+            DashboardUrnOrStr,
+            ChartUrnOrStr,
+            SchemaFieldUrnOrStr,
+            MetricUrnOrStr,
         ],
         downstream: Union[
-            DatasetUrnOrStr, DatajobUrnOrStr, DashboardUrnOrStr, ChartUrnOrStr
+            DatasetUrnOrStr,
+            DatajobUrnOrStr,
+            DashboardUrnOrStr,
+            ChartUrnOrStr,
+            MetricUrnOrStr,
         ],
         column_lineage: Union[
             bool, ColumnLineageMapping, Literal["auto_fuzzy", "auto_strict"]
@@ -229,10 +266,18 @@ class LineageClient:
         - dashboard to chart
         - dashboard to dashboard
         - dataset to chart
+        - dataset to metric, and schema field (column) to metric
+        - metric to metric (the downstream is derived from the upstream)
+        - metric to chart, dashboard or dataset (the downstream reads the metric)
+
+        Lineage that involves a metric is written by reading the current aspect,
+        adding the edge and writing the aspect back, because the server has no
+        patch support for those aspects. Concurrent writers to the same aspect
+        can overwrite each other's edges.
 
         Args:
-            upstream: URN of the upstream entity (dataset or datajob)
-            downstream: URN of the downstream entity (dataset or datajob)
+            upstream: URN of the upstream entity (see the combinations above)
+            downstream: URN of the downstream entity (see the combinations above)
             column_lineage: Optional boolean to indicate if column-level lineage should be added or a lineage mapping type (auto_fuzzy, auto_strict, or a mapping of column-level lineage)
             transformation_text: Optional SQL query text that defines the transformation
                     (only applicable for dataset-to-dataset lineage)
@@ -262,6 +307,12 @@ class LineageClient:
             ("dataJob", "dataJob"): self._add_datajob_lineage,
             ("dataJob", "dataset"): self._add_datajob_output,
             ("dataset", "chart"): self._add_chart_lineage,
+            ("dataset", "metric"): self._add_metric_upstream,
+            ("schemaField", "metric"): self._add_metric_upstream,
+            ("metric", "metric"): self._add_metric_derived_from,
+            ("metric", "chart"): self._add_metric_consumer,
+            ("metric", "dashboard"): self._add_metric_consumer,
+            ("metric", "dataset"): self._add_metric_consumer,
         }
 
         try:
@@ -351,6 +402,71 @@ class LineageClient:
         patch = ChartPatchBuilder(str(downstream))
         patch.add_input_edge(upstream)
         self._client.entities.update(patch)
+
+    def _require_exists(self, urn: str) -> None:
+        # These handlers write a full aspect; writing one on a missing entity
+        # would create a key-only entity instead of failing.
+        if not self._client._graph.exists(urn):
+            raise SdkUsageError(
+                f"Cannot add lineage to {urn}: the entity does not exist."
+            )
+
+    def _add_metric_upstream(self, *, upstream, downstream, upstream_type, **_):
+        metric_urn = str(MetricUrn.from_string(downstream))
+        self._require_exists(metric_urn)
+        aspect = (
+            self._client._graph.get_aspect(metric_urn, models.MetricUpstreamsClass)
+            or models.MetricUpstreamsClass()
+        )
+        dataset_edges = list(aspect.datasetUpstreams or [])
+        field_edges = list(aspect.fieldUpstreams or [])
+        if upstream_type == "schemaField":
+            field_urn = SchemaFieldUrn.from_string(upstream)
+            dataset_urn = str(DatasetUrn.from_string(field_urn.parent))
+            if all(e.destinationUrn != str(field_urn) for e in field_edges):
+                field_edges.append(models.EdgeClass(destinationUrn=str(field_urn)))
+        else:
+            dataset_urn = str(DatasetUrn.from_string(upstream))
+        # The server requires every field's parent dataset to be upstream too.
+        if all(e.destinationUrn != dataset_urn for e in dataset_edges):
+            dataset_edges.append(models.EdgeClass(destinationUrn=dataset_urn))
+        self._client._graph.emit_mcp(
+            MetadataChangeProposalWrapper(
+                entityUrn=metric_urn,
+                aspect=models.MetricUpstreamsClass(
+                    datasetUpstreams=dataset_edges, fieldUpstreams=field_edges
+                ),
+            )
+        )
+
+    def _add_metric_derived_from(self, *, upstream, downstream, **_):
+        metric_urn = str(MetricUrn.from_string(downstream))
+        parent_urn = str(MetricUrn.from_string(upstream))
+        self._require_exists(metric_urn)
+        aspect = (
+            self._client._graph.get_aspect(metric_urn, models.MetricRelationshipsClass)
+            or models.MetricRelationshipsClass()
+        )
+        if all(d.destinationUrn != parent_urn for d in aspect.derivedFrom):
+            aspect.derivedFrom.append(
+                models.DerivedMetricInputClass(destinationUrn=parent_urn)
+            )
+        self._client._graph.emit_mcp(
+            MetadataChangeProposalWrapper(entityUrn=metric_urn, aspect=aspect)
+        )
+
+    def _add_metric_consumer(self, *, upstream, downstream, **_):
+        metric_urn = str(MetricUrn.from_string(upstream))
+        consumer_urn = str(Urn.from_string(downstream))
+        self._require_exists(consumer_urn)
+        aspect = self._client._graph.get_aspect(
+            consumer_urn, models.UpstreamMetricsClass
+        ) or models.UpstreamMetricsClass(metrics=[])
+        if all(e.destinationUrn != metric_urn for e in aspect.metrics):
+            aspect.metrics.append(models.EdgeClass(destinationUrn=metric_urn))
+        self._client._graph.emit_mcp(
+            MetadataChangeProposalWrapper(entityUrn=consumer_urn, aspect=aspect)
+        )
 
     def _process_column_lineage(self, column_lineage, upstream_urn, downstream_urn):
         cll = None
@@ -860,6 +976,15 @@ class LineageClient:
                                 description
                             }
                         }
+                        ... on Metric {
+                            platform {
+                                name
+                            }
+                            info {
+                                name
+                                description
+                            }
+                        }
                     }
                     paths {
                         path {
@@ -917,7 +1042,8 @@ class LineageClient:
             platform=platform,
         )
 
-        properties = entity.get("properties", {})
+        # Metrics expose their name and description under `info`.
+        properties = entity.get("properties") or entity.get("info") or {}
         if properties:
             result.name = properties.get("name", "")
             result.description = properties.get("description", "")

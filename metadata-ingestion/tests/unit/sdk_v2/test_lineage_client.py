@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+import datahub.metadata.schema_classes as models
 from datahub.errors import SdkUsageError
 from datahub.sdk.main_client import DataHubClient
 from datahub.sdk.search_filters import FilterDsl as F
@@ -770,3 +771,121 @@ def test_get_lineage_no_platform(client: DataHubClient) -> None:
             "urn:li:dataset:(urn:li:dataPlatform:snowflake,downstream_table1,PROD)",
         ],
     )
+
+
+_METRIC = "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)"
+_PARENT_METRIC = "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,orders)"
+_ORDERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)"
+_CUSTOMERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.customers,PROD)"
+_AMOUNT = f"urn:li:schemaField:({_ORDERS},amount)"
+_CHART = "urn:li:chart:(looker,revenue_chart)"
+
+
+def _emitted_aspect(client: DataHubClient) -> object:
+    mcp = client._graph.emit_mcp.call_args[0][0]  # type: ignore
+    return mcp.aspect
+
+
+def test_add_lineage_dataset_to_metric_merges_existing_edges(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.get_aspect.return_value = models.MetricUpstreamsClass(
+        datasetUpstreams=[models.EdgeClass(destinationUrn=_CUSTOMERS)],
+        fieldUpstreams=[],
+    )
+
+    client.lineage.add_lineage(upstream=_ORDERS, downstream=_METRIC)
+
+    aspect = _emitted_aspect(client)
+    assert isinstance(aspect, models.MetricUpstreamsClass)
+    assert [e.destinationUrn for e in aspect.datasetUpstreams or []] == [
+        _CUSTOMERS,
+        _ORDERS,
+    ]
+    assert aspect.fieldUpstreams == []
+
+
+def test_add_lineage_column_to_metric_adds_parent_dataset(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.get_aspect.return_value = None
+
+    client.lineage.add_lineage(upstream=_AMOUNT, downstream=_METRIC)
+
+    aspect = _emitted_aspect(client)
+    assert isinstance(aspect, models.MetricUpstreamsClass)
+    assert [e.destinationUrn for e in aspect.datasetUpstreams or []] == [_ORDERS]
+    assert [e.destinationUrn for e in aspect.fieldUpstreams or []] == [_AMOUNT]
+
+
+def test_add_lineage_metric_to_metric_writes_derived_from(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.get_aspect.return_value = models.MetricRelationshipsClass(
+        parentMetric="urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,p)"
+    )
+
+    client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
+    client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
+
+    aspect = _emitted_aspect(client)
+    assert isinstance(aspect, models.MetricRelationshipsClass)
+    assert [d.destinationUrn for d in aspect.derivedFrom] == [_PARENT_METRIC]
+    # Other server-set fields survive the read-modify-write.
+    assert aspect.parentMetric is not None
+
+
+def test_add_lineage_metric_to_chart_writes_upstream_metrics(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.get_aspect.return_value = models.UpstreamMetricsClass(
+        metrics=[models.EdgeClass(destinationUrn=_PARENT_METRIC)]
+    )
+
+    client.lineage.add_lineage(upstream=_METRIC, downstream=_CHART)
+
+    mcp = client._graph.emit_mcp.call_args[0][0]  # type: ignore
+    assert mcp.entityUrn == _CHART
+    assert [e.destinationUrn for e in mcp.aspect.metrics] == [_PARENT_METRIC, _METRIC]
+
+
+def test_add_lineage_to_missing_metric_fails(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.exists.return_value = False
+
+    with pytest.raises(SdkUsageError, match="does not exist"):
+        client.lineage.add_lineage(upstream=_ORDERS, downstream=_METRIC)
+    mock_graph.emit_mcp.assert_not_called()
+
+
+def test_add_lineage_metric_rejects_column_lineage(client: DataHubClient) -> None:
+    with pytest.raises(SdkUsageError, match="only applicable for dataset-to-dataset"):
+        client.lineage.add_lineage(
+            upstream=_ORDERS, downstream=_METRIC, column_lineage=True
+        )
+
+
+def test_get_lineage_metric_result_uses_info(client: DataHubClient) -> None:
+    mock_response = {
+        "scrollAcrossLineage": {
+            "nextScrollId": None,
+            "searchResults": [
+                {
+                    "entity": {
+                        "urn": _METRIC,
+                        "type": "METRIC",
+                        "platform": {"name": "snowflake"},
+                        "info": {"name": "Revenue", "description": "Total revenue"},
+                    },
+                    "degree": 1,
+                }
+            ],
+        }
+    }
+    with patch.object(client._graph, "execute_graphql", return_value=mock_response):
+        results = client.lineage.get_lineage(source_urn=_ORDERS, direction="downstream")
+
+    assert results[0].type == "METRIC"
+    assert results[0].name == "Revenue"
+    assert results[0].platform == "snowflake"
