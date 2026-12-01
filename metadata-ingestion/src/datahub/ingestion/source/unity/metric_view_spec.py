@@ -59,7 +59,7 @@ class MetricViewJoin:
     parent_key: str
     raw_source: Optional[str]
     on: Optional[str]
-    using: Optional[List[str]]
+    using: Optional[Tuple[str, ...]]
     cardinality: Optional[str]
     raw: Dict[str, Any]
 
@@ -100,14 +100,21 @@ class MetricViewSpec:
     duplicate_measure_names: List[str] = field(default_factory=list)
     # Dimension and measure entries with no usable name, non-mappings included.
     unnamed_entries: int = 0
-    # Set once per view by the source, so both emission paths share one set and
-    # its report counters are bumped once.
+    # Built by parse_metric_view_spec, so both emission paths share one set and
+    # its report counters are bumped once per view.
     custom_properties: MetricViewCustomProperties = field(
         default_factory=MetricViewCustomProperties
     )
 
 
-def parse_metric_view_spec(raw: Dict[str, Any]) -> MetricViewSpec:
+def parse_metric_view_spec(
+    raw: Dict[str, Any], report: UnityCatalogReport
+) -> MetricViewSpec:
+    """Parse a metric view's YAML, building its `metric_view.*` properties too.
+
+    The property caps (display name, synonyms, format subkeys) are counted on
+    ``report``.
+    """
     raw_source = raw.get("source")
     source = raw_source if isinstance(raw_source, str) else None
     filter_expr = raw.get("filter")
@@ -134,6 +141,7 @@ def parse_metric_view_spec(raw: Dict[str, Any]) -> MetricViewSpec:
     spec.measures = _first_by_name(
         _named_entries(raw.get(_MEASURES_KEY), spec), spec.duplicate_measure_names
     )
+    spec.custom_properties = _custom_properties(spec, report)
     return spec
 
 
@@ -216,11 +224,11 @@ def _collect_joins(
 
 def _using_columns(
     join_name: str, using: object, spec: MetricViewSpec
-) -> Optional[List[str]]:
+) -> Optional[Tuple[str, ...]]:
     if not isinstance(using, list) or not using:
         return None
     if all(isinstance(column, str) and column for column in using):
-        return list(using)
+        return tuple(using)
     spec.shape_issues.append(f"join {join_name!r} `using` has non-string entries")
     return None
 
@@ -239,6 +247,13 @@ def _named_entries(entries: object, spec: MetricViewSpec) -> List[Dict[str, Any]
         else:
             spec.unnamed_entries += 1
     return named
+
+
+@dataclass(frozen=True)
+class _ParsedMetadata:
+    values: Dict[str, Any] = field(default_factory=dict)
+    # False when the JSON could not be read, as opposed to being absent.
+    valid: bool = True
 
 
 @dataclass
@@ -278,13 +293,15 @@ def merge_column_metadata(
             column = columns_by_name.get(entry[_NAME_KEY].lower())
             if column is None:
                 continue
-            metadata, valid = _column_metadata(column.type_json)
-            semantic, semantic_valid = _semantic_metadata(
+            column_metadata = _column_metadata(column.type_json)
+            metadata = column_metadata.values
+            semantic_metadata = _semantic_metadata(
                 metadata.get(_COLUMN_SEMANTIC_METADATA)
             )
-            if not (valid and semantic_valid) and column.name not in (
-                result.invalid_columns
-            ):
+            semantic = semantic_metadata.values
+            if not (
+                column_metadata.valid and semantic_metadata.valid
+            ) and column.name not in (result.invalid_columns):
                 result.invalid_columns.append(column.name)
             comment = column.comment or metadata.get(_COLUMN_COMMENT)
             if (
@@ -306,31 +323,35 @@ def merge_column_metadata(
     return result
 
 
-def _column_metadata(type_json: Optional[str]) -> Tuple[Dict[str, Any], bool]:
+def _column_metadata(type_json: Optional[str]) -> _ParsedMetadata:
     if not type_json:
-        return {}, True
+        return _ParsedMetadata()
     try:
         parsed = json.loads(type_json)
     except ValueError:
-        return {}, False
+        return _ParsedMetadata(valid=False)
     metadata = parsed.get(_TYPE_JSON_METADATA) if isinstance(parsed, dict) else None
     if metadata is None:
-        return {}, True
-    return (metadata, True) if isinstance(metadata, dict) else ({}, False)
+        return _ParsedMetadata()
+    if isinstance(metadata, dict):
+        return _ParsedMetadata(values=metadata)
+    return _ParsedMetadata(valid=False)
 
 
-def _semantic_metadata(raw: object) -> Tuple[Dict[str, Any], bool]:
+def _semantic_metadata(raw: object) -> _ParsedMetadata:
     if raw is None:
-        return {}, True
+        return _ParsedMetadata()
     if isinstance(raw, dict):
-        return raw, True
+        return _ParsedMetadata(values=raw)
     if not isinstance(raw, str):
-        return {}, False
+        return _ParsedMetadata(valid=False)
     try:
         parsed = json.loads(raw)
     except ValueError:
-        return {}, False
-    return (parsed, True) if isinstance(parsed, dict) else ({}, False)
+        return _ParsedMetadata(valid=False)
+    if isinstance(parsed, dict):
+        return _ParsedMetadata(values=parsed)
+    return _ParsedMetadata(valid=False)
 
 
 def _normalize_format(fmt: object) -> Optional[Dict[str, Any]]:
@@ -378,7 +399,7 @@ def capped_synonyms(raw: object, report: Optional[UnityCatalogReport]) -> List[s
     return cleaned
 
 
-def metric_view_custom_properties(
+def _custom_properties(
     spec: MetricViewSpec, report: UnityCatalogReport
 ) -> MetricViewCustomProperties:
     props = MetricViewCustomProperties()
@@ -416,7 +437,7 @@ def metric_view_custom_properties(
                 mvs, separators=(",", ":"), default=str
             )
 
-    for entries in (spec.dimensions, spec.measures):
+    for entries, is_measure in ((spec.dimensions, False), (spec.measures, True)):
         for entry in entries:
             # Lowercase keeps keys consistent with the case-insensitive field lookup.
             key = entry[_NAME_KEY].lower()
@@ -429,7 +450,7 @@ def metric_view_custom_properties(
             if synonyms:
                 field_props[f"{prefix}.synonyms"] = ",".join(synonyms)
             _add_format_props(entry, prefix, field_props, report)
-            if entries is spec.measures:
+            if is_measure:
                 _add_window_props(entry, prefix, field_props)
             if not field_props:
                 del props.per_field[key]

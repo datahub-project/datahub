@@ -118,9 +118,9 @@ from datahub.ingestion.source.unity.metric_view_semantic_model import (
     UnityMetricViewSemanticModelMapper,
 )
 from datahub.ingestion.source.unity.metric_view_spec import (
+    SOURCE_KEY,
     MetricViewSpec,
     merge_column_metadata,
-    metric_view_custom_properties,
     parse_metric_view_spec,
 )
 from datahub.ingestion.source.unity.platform_resource_repository import (
@@ -2239,7 +2239,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             and metric_view_spec is not None
         ):
             yaml_comment = metric_view_spec.comment
-            if isinstance(yaml_comment, str) and yaml_comment.strip():
+            if yaml_comment is not None and yaml_comment.strip():
                 description = yaml_comment
 
         return DatasetPropertiesClass(
@@ -2360,6 +2360,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             and unity_proxy_types.metric_view_supported()
         ):
             if recipe_value is True:
+                # Set here rather than through resolve_and_report_emission:
+                # with no metric views there is nothing to resolve, and the
+                # helper would probe the server for nothing.
                 self.report.semantic_model_emission_effective = False
                 self.report.semantic_model_emission_reason = (
                     "metric views are not ingested"
@@ -2511,9 +2514,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "declares.",
                 context=f"{table.ref.qualified_table_name}: {merge.invalid_columns}",
             )
-        parsed = parse_metric_view_spec(merge.spec)
+        parsed = parse_metric_view_spec(merge.spec, self.report)
         self._report_skipped_metric_view_entries(table, parsed)
-        parsed.custom_properties = metric_view_custom_properties(parsed, self.report)
         return parsed
 
     def _report_skipped_metric_view_entries(
@@ -2643,7 +2645,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 default_metastore=default_metastore,
             )
             if source_ref is not None:
-                alias_map[""] = source_ref
+                alias_map[SOURCE_KEY] = source_ref
 
         joins_skipped = spec.skipped_joins
         for join in spec.joins:
@@ -3046,11 +3048,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             return {}, {}
         tag_map: Dict[str, List[TagUrn]] = {}
         desc_map: Dict[str, str] = {}
-        for entries, base_tag in (
-            (metric_view_spec.dimensions, "Dimension"),
-            (metric_view_spec.measures, "Measure"),
+        for entries, base_tag, is_measure in (
+            (metric_view_spec.dimensions, "Dimension", False),
+            (metric_view_spec.measures, "Measure", True),
         ):
-            is_measure = entries is metric_view_spec.measures
             for entry in entries:
                 key_lower = entry["name"].lower()
                 tags: List[TagUrn] = [TagUrn(base_tag)]

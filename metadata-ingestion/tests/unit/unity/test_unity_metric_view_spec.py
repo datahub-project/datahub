@@ -13,11 +13,12 @@ from datahub.ingestion.source.unity.proxy_types import (
     Schema,
     Table,
 )
+from datahub.ingestion.source.unity.report import UnityCatalogReport
 
 
 def _parse(body: str) -> Any:
     raw: Dict[str, Any] = yaml.safe_load(body)
-    return parse_metric_view_spec(raw)
+    return parse_metric_view_spec(raw, UnityCatalogReport())
 
 
 def test_fields_and_dimensions_are_merged_fields_first() -> None:
@@ -109,7 +110,7 @@ joins:
     ]
     products = spec.joins[-1]
     assert products.raw_source == "cat.sch.products"
-    assert products.using == ["product_id"]
+    assert products.using == ("product_id",)
     assert products.on is None
     assert products.cardinality == "many_to_one"
     assert spec.shape_issues == []
@@ -254,7 +255,7 @@ def test_column_metadata_fills_what_yaml_lacks() -> None:
         spec,
         _metric_view_table(comment="Sales region", type_json=_REGION_TYPE_JSON),
     )
-    (entry,) = parse_metric_view_spec(merge.spec).dimensions
+    (entry,) = parse_metric_view_spec(merge.spec, UnityCatalogReport()).dimensions
     assert entry["comment"] == "Sales region"
     assert entry["display_name"] == "Region"
     assert entry["synonyms"] == ["area"]
@@ -276,7 +277,7 @@ def test_column_comment_alone_fills_description() -> None:
             type_json='{"name":"region","type":"string","metadata":{}}',
         ),
     )
-    (entry,) = parse_metric_view_spec(merge.spec).dimensions
+    (entry,) = parse_metric_view_spec(merge.spec, UnityCatalogReport()).dimensions
     assert entry["comment"] == "Sales region"
     assert "display_name" not in entry
     assert merge.invalid_columns == []
@@ -287,7 +288,7 @@ def test_yaml_value_wins_over_column() -> None:
         _region_spec(display_name="R", comment="From YAML"),
         _metric_view_table(comment="Sales region", type_json=_REGION_TYPE_JSON),
     )
-    (entry,) = parse_metric_view_spec(merge.spec).dimensions
+    (entry,) = parse_metric_view_spec(merge.spec, UnityCatalogReport()).dimensions
     assert entry["display_name"] == "R"
     assert entry["comment"] == "From YAML"
     assert entry["synonyms"] == ["area"]
@@ -305,5 +306,7 @@ def test_filter_is_read_from_table_property_when_yaml_lacks_it() -> None:
     merge = merge_column_metadata(
         spec, _metric_view_table(properties={"metric_view.where": "amount > 0"})
     )
-    assert parse_metric_view_spec(merge.spec).filter == "amount > 0"
+    assert (
+        parse_metric_view_spec(merge.spec, UnityCatalogReport()).filter == "amount > 0"
+    )
     assert "filter" not in spec

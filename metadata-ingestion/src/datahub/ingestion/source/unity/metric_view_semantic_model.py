@@ -17,7 +17,7 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.metric_view_spec import (
     SOURCE_ALIAS,
-    SOURCE_KEY as _SOURCE_KEY,
+    SOURCE_KEY,
     MetricViewJoin,
     MetricViewSpec,
     capped_display_name,
@@ -136,6 +136,17 @@ class _ExpressionIssues:
 class _ReferencedTables:
     keys: Set[str]
     parse_error: Optional[Exception] = None
+
+
+@dataclass(frozen=True)
+class _ViewIds:
+    """Identifiers of the entities one metric view maps to."""
+
+    model_path: str
+    model_urn: str
+    # Metrics are keyed `<model path>.<view>`, so measures of different views
+    # in one schema do not collide.
+    metric_path: str
 
 
 @dataclass(frozen=True)
@@ -267,10 +278,7 @@ class UnityMetricViewSemanticModelMapper:
         table_lineage_upstreams: Optional[List[TableReference]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         view_ref = table.ref
-        model_path = self._model_path(view_ref)
-        model_urn = str(
-            SemanticModelUrn(platform=PLATFORM, path=model_path, id=view_ref.table)
-        )
+        ids = self._view_ids(view_ref)
         view_name = view_ref.qualified_table_name
 
         logical_tables = self._logical_tables(table, spec)
@@ -288,7 +296,7 @@ class UnityMetricViewSemanticModelMapper:
         alias_map = {
             key: lt.ref for key, lt in logical_tables.items() if lt.ref is not None
         }
-        source_ref = logical_tables[_SOURCE_KEY].ref
+        source_ref = logical_tables[SOURCE_KEY].ref
         if source_ref is not None:
             alias_map[SOURCE_ALIAS] = source_ref
         dataset_urns = {
@@ -297,11 +305,11 @@ class UnityMetricViewSemanticModelMapper:
         }
 
         column_types = {c.name.lower(): c.type_text for c in table.columns}
-        dimensions = spec.dimensions
+        dimension_names = {entry["name"] for entry in spec.dimensions}
 
         multi_alias_dimensions: List[str] = []
         expression_issues = _ExpressionIssues()
-        for entry in dimensions:
+        for entry in spec.dimensions:
             self._add_dimension(
                 entry,
                 logical_tables=logical_tables,
@@ -330,16 +338,16 @@ class UnityMetricViewSemanticModelMapper:
         )
 
         model_browse_path = context.parent_browse_path + [
-            BrowsePathEntryClass(id=view_ref.table, urn=model_urn)
+            BrowsePathEntryClass(id=view_ref.table, urn=ids.model_urn)
         ]
         custom_properties = self._dataset_custom_properties(
-            spec, logical_tables, dimension_names={d["name"] for d in dimensions}
+            spec, logical_tables, dimension_names=dimension_names
         )
         datasets = [
             self._logical_dataset(
                 lt,
                 view_ref=view_ref,
-                model_urn=model_urn,
+                model_urn=ids.model_urn,
                 context=context,
                 browse_path=model_browse_path,
                 custom_properties=custom_properties[key],
@@ -352,8 +360,7 @@ class UnityMetricViewSemanticModelMapper:
             table=table,
             logical_tables=logical_tables,
             dataset_urns=dataset_urns,
-            model_urn=model_urn,
-            model_path=model_path,
+            ids=ids,
             context=context,
             browse_path=model_browse_path,
             view_name=view_name,
@@ -363,7 +370,7 @@ class UnityMetricViewSemanticModelMapper:
 
         model = SemanticModel(
             platform=PLATFORM,
-            path=model_path,
+            path=ids.model_path,
             id=view_ref.table,
             platform_instance=self.platform_instance,
             name=view_ref.table,
@@ -385,7 +392,6 @@ class UnityMetricViewSemanticModelMapper:
         for metric in metrics:
             yield from metric.as_workunits()
 
-        dimension_names = {entry["name"] for entry in dimensions}
         self._redirects[self._dataset_urn(view_ref)] = _ViewRedirect(
             dataset_urns=[str(ds.urn) for ds in datasets],
             field_urns={
@@ -406,11 +412,7 @@ class UnityMetricViewSemanticModelMapper:
         fields, but not the view's own dataset, which belongs to the `Metric
         View` path.
         """
-        model_path = self._model_path(view_ref)
-        model_urn = str(
-            SemanticModelUrn(platform=PLATFORM, path=model_path, id=view_ref.table)
-        )
-        metric_path = f"{model_path}.{view_ref.table}"
+        ids = self._view_ids(view_ref)
         # Built the same way as the logical datasets, so platform_instance and
         # env are part of the comparison.
         probe = DatasetUrn.from_string(self._logical_dataset_urn(view_ref, "_"))
@@ -428,9 +430,9 @@ class UnityMetricViewSemanticModelMapper:
             entity_type = guess_entity_type(urn)
             try:
                 if entity_type == SemanticModelUrn.ENTITY_TYPE:
-                    return urn == model_urn
+                    return urn == ids.model_urn
                 if entity_type == MetricUrn.ENTITY_TYPE:
-                    return MetricUrn.from_string(urn).path == metric_path
+                    return MetricUrn.from_string(urn).path == ids.metric_path
                 if entity_type == DatasetUrn.ENTITY_TYPE:
                     return is_logical_dataset(urn)
                 # Fields carry the semantic annotations and AI context, and are
@@ -443,7 +445,7 @@ class UnityMetricViewSemanticModelMapper:
 
         return matches
 
-    def _model_path(self, view_ref: TableReference) -> str:
+    def _view_ids(self, view_ref: TableReference) -> _ViewIds:
         # The semanticModel key has no platform_instance field, so the instance is
         # part of the path, as the Snowflake source does.
         parts = [
@@ -452,7 +454,14 @@ class UnityMetricViewSemanticModelMapper:
             view_ref.catalog,
             view_ref.schema,
         ]
-        return ".".join(part for part in parts if part)
+        model_path = ".".join(part for part in parts if part)
+        return _ViewIds(
+            model_path=model_path,
+            model_urn=str(
+                SemanticModelUrn(platform=PLATFORM, path=model_path, id=view_ref.table)
+            ),
+            metric_path=f"{model_path}.{view_ref.table}",
+        )
 
     def _logical_dataset_urn(self, view_ref: TableReference, alias: str) -> str:
         return make_dataset_urn_with_platform_instance(
@@ -472,9 +481,9 @@ class UnityMetricViewSemanticModelMapper:
         self, table: Table, spec: MetricViewSpec
     ) -> Dict[str, _LogicalTable]:
         tables: Dict[str, _LogicalTable] = {
-            _SOURCE_KEY: _LogicalTable(
+            SOURCE_KEY: _LogicalTable(
                 alias=SOURCE_ALIAS,
-                key=_SOURCE_KEY,
+                key=SOURCE_KEY,
                 parent_key=None,
                 raw_source=spec.source,
                 ref=self._resolve_source(spec.source, table) if spec.source else None,
@@ -510,7 +519,7 @@ class UnityMetricViewSemanticModelMapper:
         """
         per_field = spec.custom_properties.per_field
         props: Dict[str, Dict[str, str]] = {key: {} for key in logical_tables}
-        root = props[_SOURCE_KEY]
+        root = props[SOURCE_KEY]
         root.update(spec.custom_properties.spec_level)
         for entry in spec.measures:
             root.update(per_field.get(entry["name"].lower(), {}))
@@ -578,7 +587,7 @@ class UnityMetricViewSemanticModelMapper:
         if len(referenced) == 1:
             key = next(iter(referenced))
         else:
-            key = _SOURCE_KEY
+            key = SOURCE_KEY
             if len(referenced) > 1:
                 multi_alias_dimensions.append(name)
         target = logical_tables[key]
@@ -683,7 +692,7 @@ class UnityMetricViewSemanticModelMapper:
         keys: Set[str] = set()
         for column in tree.find_all(sqlglot_exp.Column):
             qualifier = (column.table or "").lower()
-            key = _SOURCE_KEY if qualifier in (_SOURCE_KEY, SOURCE_ALIAS) else qualifier
+            key = SOURCE_KEY if qualifier in (SOURCE_KEY, SOURCE_ALIAS) else qualifier
             if key in logical_tables:
                 keys.add(key)
         return _ReferencedTables(keys=keys)
@@ -903,8 +912,7 @@ class UnityMetricViewSemanticModelMapper:
         table: Table,
         logical_tables: Dict[str, _LogicalTable],
         dataset_urns: Dict[str, str],
-        model_urn: str,
-        model_path: str,
+        ids: _ViewIds,
         context: MetricViewEntityContext,
         browse_path: List[BrowsePathEntryClass],
         view_name: str,
@@ -913,7 +921,6 @@ class UnityMetricViewSemanticModelMapper:
         filter_str = (
             spec.filter.strip() if spec.filter and spec.filter.strip() else None
         )
-        metric_path = f"{model_path}.{table.ref.table}"
 
         metrics: Dict[str, Metric] = {}
         references: Dict[str, List[str]] = {}
@@ -937,15 +944,15 @@ class UnityMetricViewSemanticModelMapper:
                 # the rows of `source`; one built only from other measures reads
                 # through them via derivedFrom instead.
                 if not upstream_keys and not measure_refs:
-                    upstream_keys = {_SOURCE_KEY}
+                    upstream_keys = {SOURCE_KEY}
 
             # The source counted truncations when it built the view's properties.
             display_name = capped_display_name(entry.get("display_name"), None)
             metrics[key] = Metric(
                 platform=PLATFORM,
-                path=metric_path,
+                path=ids.metric_path,
                 id=name,
-                semantic_model=model_urn,
+                semantic_model=ids.model_urn,
                 platform_instance=self.platform_instance,
                 name=display_name or name,
                 description=_entry_description(entry),
