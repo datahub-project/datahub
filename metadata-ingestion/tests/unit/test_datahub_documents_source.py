@@ -6710,6 +6710,12 @@ class TestPartitionTimeout:
         def previous(signum: int, frame: Any) -> None:
             pass
 
+        # The first partition in a process does one-time setup before the limit
+        # starts (langdetect profiles, the markdown import). On a slow runner that
+        # alone can take over a second, so do it now, outside the measured span.
+        with patch("unstructured.partition.md.partition_md", Mock(return_value=[])):
+            TextPartitioner(timeout_seconds=0.5).partition_text("warm up")
+
         original = signal.signal(signal.SIGVTALRM, previous)
         try:
             with patch("unstructured.partition.md.partition_md", _slow_partition_md):
