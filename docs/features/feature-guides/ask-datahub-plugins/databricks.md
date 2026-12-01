@@ -52,7 +52,7 @@ Do not reuse the client ID of the service principal that runs DataHub ingestion.
 | ---------------------------- | -------------------------------------------------------- |
 | **Application Name**         | `DataHub` (or any name you'll recognize)                 |
 | **Redirect URLs**            | `https://<your-datahub-url>/integrations/oauth/callback` |
-| **Access scopes**            | Check **SQL**                                            |
+| **Access scopes**            | Check **SQL** and **offline_access**                     |
 | **Generate a client secret** | Checked                                                  |
 
 :::caution Redirect URL
@@ -102,6 +102,7 @@ Request only scopes that are granted on the Databricks app connection. Discovery
 :::
 
 5. Optionally add **Instructions for the AI Assistant**, ensure **Enable for Ask DataHub** is on, and click **Create**
+6. Open the plugin, click **Test Connection**, and complete the Databricks sign-in. A successful test lists the tools the MCP server exposes.
 
 ### Step 4: Allow DataHub Through IP Access Lists
 
