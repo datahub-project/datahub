@@ -1753,6 +1753,12 @@ def test_model_lineage_skips_tables_that_cannot_be_qualified(
     assert index.fact_field_urns(["fact-1"]) == []
     assert extractor.report.model_tables_without_schema_skipped == 1
 
+    # The semantic model reads the same table again without counting it twice.
+    assert (
+        extractor.model_table_dataset_urn(context, "orders", count_skip=False) is None
+    )
+    assert extractor.report.model_tables_without_schema_skipped == 1
+
 
 def test_model_lineage_index_resolves_each_table_from_its_own_context() -> None:
     contexts = {

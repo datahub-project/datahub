@@ -1,43 +1,43 @@
 import threading
-from typing import Callable, Dict, Generic, Optional, TypeVar, Union
+from typing import Any, Callable, Dict, Generic, List, Optional, TypeVar, Union
 
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.source.microstrategy.constants import (
     MSTR_EVICTION_BATCH_DIVISOR,
     MSTR_MAX_EVICTION_BATCH,
 )
-from datahub.utilities.file_backed_collections import ConnectionWrapper, FileBackedDict
+from datahub.utilities.file_backed_collections import FileBackedDict
 from datahub.utilities.sentinels import Unset, unset
 
 _V = TypeVar("_V")
 
 
 class SpillConnection(Closeable):
-    """One temporary SQLite file shared by a project's spill caches, each in
-    its own table. Opened on first write and removed by close()."""
+    """Groups a project's spill caches. Each cache spills to its own temporary
+    SQLite file, so a reset throws away unwritten entries by closing that file
+    instead of serializing them first; close() closes every open cache."""
 
     def __init__(self) -> None:
-        # Shared with every cache on this connection: ConnectionWrapper only
-        # locks execute(), and FileBackedDict reads the cursor after it returns.
+        # Shared with every cache in the group: FileBackedDict is not
+        # thread-safe, and a close must not run while a cache is in use.
         self.lock = threading.RLock()
-        self._wrapper: Optional[ConnectionWrapper] = None
+        self._stores: List[FileBackedDict[Any]] = []
 
-    def get(self) -> ConnectionWrapper:
+    def register(self, store: FileBackedDict[Any]) -> None:
         with self.lock:
-            if self._wrapper is None:
-                self._wrapper = ConnectionWrapper()
-            return self._wrapper
+            self._stores.append(store)
 
-    def drop_table(self, tablename: str) -> None:
+    def release(self, store: FileBackedDict[Any]) -> None:
         with self.lock:
-            if self._wrapper is not None:
-                self._wrapper.execute(f"DROP TABLE IF EXISTS {tablename}")
+            if store in self._stores:
+                self._stores.remove(store)
+            store.close()
 
     def close(self) -> None:
         with self.lock:
-            wrapper, self._wrapper = self._wrapper, None
-        if wrapper is not None:
-            wrapper.close()
+            stores, self._stores = self._stores, []
+            for store in stores:
+                store.close()
 
 
 class _PendingLoad:
@@ -126,18 +126,12 @@ class SpillCache(Closeable, Generic[_V]):
         store, self._store = self._store, None
         if store is None or store.closed:
             return
-        # close() flushes dirty in-memory entries to SQLite, and the table is
-        # dropped right after, so that serialization would be thrown away.
-        store._active_object_cache.clear()
-        try:
-            store.close()
-        finally:
-            self._connection.drop_table(self._tablename)
+        self._connection.release(store)
 
     def _live_store(self) -> Optional[FileBackedDict[_V]]:
         if self._closed:
             raise RuntimeError(f"Spill cache {self._tablename} is closed")
-        # Closing the shared connection closes every store opened on it.
+        # Closing the group closes every store opened in it.
         if self._store is not None and self._store.closed:
             self._store = None
         return self._store
@@ -155,7 +149,6 @@ class SpillCache(Closeable, Generic[_V]):
         store = self._live_store()
         if store is None:
             store = FileBackedDict(
-                shared_connection=self._connection.get(),
                 tablename=self._tablename,
                 cache_max_size=self._memory_entries,
                 cache_eviction_batch_size=max(
@@ -167,5 +160,6 @@ class SpillCache(Closeable, Generic[_V]):
                 ),
                 should_compress_value=self._compress,
             )
+            self._connection.register(store)
             self._store = store
         return store

@@ -3006,16 +3006,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if not self.config.extract_report_definitions:
             return None
 
-        # Last reader, so a miss is fetched without being cached.
-        cached = self._report_v2_payload_cache.get(
-            object_cache_key(project_id, report_object.id)
-        )
-        response = None if isinstance(cached, Unset) else cached
         try:
-            if response is None:
-                response = self.client.get_report_definition(
-                    project_id, report_object.id
-                )
+            # Cached: the derived-metric pass can read the same payload next.
+            response = self._report_v2_payload(project_id, report_object.id)
         except MicroStrategyAPIError as error:
             self.report.report_report_definition_api_failure()
             self.report.warning(
@@ -4125,6 +4118,7 @@ class _LazyProjectLineage:
         self._counted_tables: Set[int] = set()
         self._table_connection_unavailable = False
         self._lookup_failed = False
+        self._warned_unresolved_table = False
 
     def _resolve(self, part: str, fetch: Callable[[], _T]) -> Optional[_T]:
         """Run a project-level lookup once. An unexpected error is reported
@@ -4194,7 +4188,8 @@ class _LazyProjectLineage:
         return context
 
     def _report_unresolved_table(self) -> None:
-        if not self._source.report.model_tables_without_warehouse_context:
+        if not self._warned_unresolved_table:
+            self._warned_unresolved_table = True
             self._source.report.warning(
                 title="MicroStrategy Logical Tables Without Source Warehouse",
                 message=(
