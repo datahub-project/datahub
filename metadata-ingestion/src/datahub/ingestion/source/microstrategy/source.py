@@ -4112,7 +4112,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 self.report.report_document_dataset_sql_view_reused()
             elif sql_statement is None:
                 self.report.report_document_dataset_sql_view_failure()
-            if sql_statement is None:
+            if sql_statement is None and not fetched.skipped_by_design:
                 complete = False
             if not sql_statement:
                 continue
@@ -4258,7 +4258,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             project_id, object_cache_key(project_id, report_object.id), fetched
         )
         if fetched.sql is None:
-            return False
+            return fetched.skipped_by_design
         if not fetched.sql:
             return True
 
@@ -4351,7 +4351,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 context=context,
                 exc=refused,
             )
-            return _ReportSqlOutcome()
+            return _ReportSqlOutcome(skipped_by_design=True)
         try:
             prompts = self.client.get_report_instance_prompts(
                 project_id, report_id, instance_id
@@ -4416,7 +4416,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             ),
             context=f"{context}, prompts={prompts}",
         )
-        return _ReportSqlOutcome()
+        return _ReportSqlOutcome(skipped_by_design=True)
 
     def _dashboard_instance(
         self,
@@ -4852,6 +4852,10 @@ class _ReportSqlOutcome(BaseModel):
 
     sql: Optional[str] = None
     execution: Optional[ExecutionOutcome] = None
+    # A prompted report skipped by design (prompt answering off, or a required
+    # prompt without a default): it will not change until the recipe or the
+    # report does, so the read counts as complete.
+    skipped_by_design: bool = False
 
 
 class _LazyProjectLineage:

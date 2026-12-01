@@ -6674,6 +6674,8 @@ def test_prompted_report_is_skipped_without_the_flag() -> None:
     outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
 
     assert outcome.sql is None
+    # Skipped by design, so the read is complete and stamped.
+    assert outcome.skipped_by_design
     assert outcome.execution is None
     assert client.answered == []
     assert client.deleted == ["instance-1"]
@@ -6705,7 +6707,9 @@ def test_prompted_report_with_a_required_prompt_without_default_is_skipped() -> 
     )
     source.client = client  # type: ignore[assignment]
 
-    assert source._report_sql_outcome("project-1", "report-1", "ctx").sql is None
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+    assert outcome.sql is None
+    assert outcome.skipped_by_design
     assert client.answered == []
     assert client.deleted == ["instance-1"]
     assert source.report.prompted_reports_without_defaults == 1
@@ -6764,6 +6768,7 @@ def test_failed_prompt_listing_records_no_execution() -> None:
     outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
 
     assert outcome.sql is None
+    assert not outcome.skipped_by_design
     assert outcome.execution is None
     assert client.deleted == ["instance-1"]
     assert source.report.report_sql_view_api_failures == 1
