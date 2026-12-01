@@ -432,6 +432,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             Tuple[str, str], Optional[DatasourceConnection]
         ] = {}
         self._connection_lock = threading.Lock()
+        self._metric_search_lock = threading.Lock()
         self._connection_fetches: Dict[Tuple[str, str], threading.Event] = {}
         self._failed_connection_keys: Set[Tuple[str, str]] = set()
         self._owner_thread = threading.current_thread()
@@ -1115,6 +1116,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # Model lineage of every object comes from these project-wide rows,
             # read when the first fingerprint is computed.
             lambda: lineage_context.model_tables if model_lineage else None,
+            lambda: sorted(
+                repr(context) for context in lineage_context.contexts.supported
+            ),
         )
         self._changes.fingerprinter = fingerprinter
         if self.config.per_report and not self.config.extract_dashboards:
@@ -2474,7 +2478,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             linked_report_ids.update(
                 report_id.upper() for report_id in report_dependency_ids
             )
-        extra_chart_urns = self._dashboard_report_chart_urns(project, dashboard)
+        extra_chart_urns = self._dashboard_report_chart_urns(
+            project, dashboard, checkpoint
+        )
         usage_target = RecordedUsageTarget(
             object_id=dashboard_object.id,
             kind=UsageTargetKind.DASHBOARD,
@@ -2485,7 +2491,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         if checkpoint is not None:
             dependency_ids = _unique_object_ids(
-                [dataset.id for dataset in dashboard.datasets] + report_dependency_ids
+                [dataset.id for dataset in dashboard.datasets]
+                + report_dependency_ids
+                + self._metric_dependency_ids(project_id, dashboard.datasets)
             )
             checkpoint.dependency_ids = dependency_ids
             checkpoint.linked_report_ids = sorted(
@@ -2526,9 +2534,55 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             lambda: self._fetch_dataset_object(project_id, dataset_id),
         )
 
+    def _project_metrics(self, project_id: str) -> Dict[str, MicroStrategyObject]:
+        # Editing a metric bumps neither the dossier's nor the report's
+        # version, so the metrics an object uses are checked as dependencies.
+        # One search serves the whole project.
+        with self._metric_search_lock:
+            if self._changes.metrics is None:
+                self._changes.metrics = self._search_project_metrics(project_id)
+            return self._changes.metrics
+
+    def _search_project_metrics(
+        self, project_id: str
+    ) -> Dict[str, MicroStrategyObject]:
+        try:
+            return {
+                normalize_object_id(metric.id): metric
+                for metric in self.client.search_metrics(project_id)
+            }
+        except MicroStrategyAPIError as error:
+            # Recorded metric dependencies then look changed, so their
+            # dashboards and reports are read again rather than skipped.
+            self.report.warning(
+                title="Metric search failed for change detection",
+                message=(
+                    "Dashboards and reports that use metrics are read again this run."
+                ),
+                context=f"project_id={project_id}",
+                exc=error,
+            )
+            return {}
+
+    def _metric_dependency_ids(
+        self, project_id: str, datasets: Sequence[DatasetObject]
+    ) -> List[str]:
+        if not self._skips_unchanged():
+            return []
+        metrics = self._project_metrics(project_id)
+        return [
+            object_id
+            for dataset in datasets
+            for object_id in dataset.object_ids
+            if normalize_object_id(object_id) in metrics
+        ]
+
     def _fingerprint_object_info(
         self, project_id: str, object_id: str
     ) -> Optional[MicroStrategyObject]:
+        metric = self._project_metrics(project_id).get(normalize_object_id(object_id))
+        if metric is not None:
+            return metric
         return self._fingerprint_objects.get_or_load(
             object_cache_key(project_id, object_id),
             lambda: _ReportObjectLookup.from_fetch(
@@ -2717,9 +2771,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             self._resolve_embedded_metric_formulas(project_id, definitions)
 
         result: Optional[List[ReportDerivedMetric]] = definitions
+        # v2 may name derived metrics without formulas, so a transient Modeling
+        # failure leaves the read incomplete even when v2 answered.
+        self._note_failure(project_id, report_id, model_error, v2_error)
         if model_error is not None and v2_error is not None:
             result = None
-            self._note_failure(project_id, report_id, model_error, v2_error)
             self.report.report_report_definition_failure()
             self.report.warning(
                 title="Report definition unavailable for derived metrics",
@@ -2862,30 +2918,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
         allowed_reports = self._allowed_candidates(
             project,
-            self._searched_reports(project_id),
+            self.client.search_reports(project_id),
             name_pattern=self.config.report_pattern,
             on_pattern_skip=self.report.report_filtered_report,
             on_folder_skip=self.report.report_report_filtered_by_folder_path,
         )
         yield from self._process_reports_parallel(
             project, allowed_reports, lineage_context
-        )
-
-    def _searched_reports(self, project_id: str) -> Iterator[MicroStrategyObject]:
-        for report_object in self.client.search_reports(project_id):
-            self._remember_searched_report(project_id, report_object)
-            yield report_object
-
-    def _remember_searched_report(
-        self, project_id: str, report_object: MicroStrategyObject
-    ) -> None:
-        # A linked report needs only what a search result carries, so it can
-        # use one instead of a lookup, including a lookup that failed. Datasets
-        # still read the object endpoint, whose subtype and ancestors a search
-        # result may not carry.
-        self._type3_objects.put(
-            _searched_report_key(project_id, report_object.id),
-            _ReportObjectLookup(report_object=report_object),
         )
 
     def _process_linked_reports(
@@ -3180,10 +3219,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 dataset_object=dataset_object,
             )
         if checkpoint is not None:
-            dependency_ids = (
-                [report_definition.source_id]
-                if report_definition and report_definition.source_id
-                else []
+            dependency_ids = _unique_object_ids(
+                (
+                    [report_definition.source_id]
+                    if report_definition and report_definition.source_id
+                    else []
+                )
+                + self._metric_dependency_ids(
+                    project_id, [source_dataset] if source_dataset else []
+                )
             )
             checkpoint.dependency_ids = dependency_ids
             checkpoint.usage_targets = [
@@ -4560,9 +4604,6 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _linked_report_object(
         self, project_id: str, report_id: str
     ) -> Optional[MicroStrategyObject]:
-        searched = self._type3_objects.get(_searched_report_key(project_id, report_id))
-        if not isinstance(searched, Unset) and searched.report_object is not None:
-            return searched.report_object
         return self._report_object(
             project_id,
             report_id,
@@ -4633,6 +4674,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         self,
         project: Project,
         dashboard: DashboardDefinition,
+        checkpoint: Optional[CheckpointDraft] = None,
     ) -> List[str]:
         if not self.config.extract_reports or self.config.per_report:
             # No Report chart: the dashboard's visualizations link the dataset.
@@ -4653,9 +4695,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 continue
             if check_ancestry:
                 report_object = self._linked_report_object(project_id, dependency.id)
-                if report_object is None or self._report_left_out(
-                    project, report_object
-                ):
+                if report_object is None:
+                    # The lookup failed, so the chart link is missing from
+                    # this read and must not be kept as complete.
+                    if checkpoint is not None:
+                        checkpoint.mark_incomplete()
+                    continue
+                if self._report_left_out(project, report_object):
                     continue
             report_urn = self.mapper.report_urn(project_id, dependency.id)
             if report_urn in seen:
@@ -4728,6 +4774,8 @@ class _ProjectChangeState(BaseModel):
     failed_dashboards: Set[str] = Field(default_factory=set)
     failed_reports: Set[str] = Field(default_factory=set)
     report_plan: Optional[ReportDatasetPlan] = None
+    # The project's metrics by normalized id, searched once on first use.
+    metrics: Optional[Dict[str, MicroStrategyObject]] = None
 
 
 class _ReportDatasetKey(BaseModel):
@@ -4770,10 +4818,6 @@ def _report_dataset_key(project_id: str, dataset_id: str) -> _ReportDatasetKey:
     return _ReportDatasetKey(
         project_id=project_id, report_id=normalize_object_id(dataset_id)
     )
-
-
-def _searched_report_key(project_id: str, report_id: str) -> str:
-    return f"{object_cache_key(project_id, report_id)}:search"
 
 
 class _ReportObjectLookup(BaseModel):

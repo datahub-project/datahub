@@ -334,3 +334,20 @@ def test_caches_share_one_file_and_reset_drops_only_their_own_table() -> None:
     reports.close()
     metrics.close()
     connection.close()
+
+
+def test_reset_drops_entries_without_writing_them_to_disk() -> None:
+    connection = SpillConnection()
+    cache: SpillCache[str] = SpillCache(connection, "reset_test", memory_entries=100)
+    for index in range(50):
+        cache.put(f"key-{index}", f"value-{index}")
+
+    with mock.patch.object(
+        FileBackedDict, "_prune_cache", autospec=True
+    ) as prune_cache:
+        cache.reset()
+
+    written = sum(call.args[1] for call in prune_cache.call_args_list)
+    assert written == 0
+    assert cache.get("key-1") is unset
+    connection.close()

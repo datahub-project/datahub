@@ -65,6 +65,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from tests.unit.microstrategy.conftest import (
+    _SHARED_DATASET_ID,
     ConcurrentFakeClient,
     install_client,
     workunit_signatures,
@@ -387,7 +388,11 @@ def test_worker_unchanged_checks_use_isolated_graph_sessions() -> None:
         try:
             project = Project.model_validate({"id": "proj-1", "name": "Retail"})
             fingerprinter = source._change_detector.init_project(
-                project.id, [], PredefinedFolderResolution.empty(), lambda: None
+                project.id,
+                [],
+                PredefinedFolderResolution.empty(),
+                lambda: None,
+                lambda: [],
             )
             source._changes.fingerprinter = fingerprinter
 
@@ -1553,3 +1558,21 @@ def test_metric_breaker_bounds_requests_past_the_limit() -> None:
         <= len(client.metric_calls)
         <= MSTR_METRIC_MODEL_CONSECUTIVE_FAILURE_LIMIT + 4
     )
+
+
+def test_report_datasets_already_read_are_emitted_after_auth_is_lost() -> None:
+    run = _run_source(
+        4,
+        MicroStrategyDatasetIdentity.PER_REPORT,
+        failures={"doc-beta": MicroStrategyAuthError("lost")},
+    )
+
+    dataset_urns = {
+        wu.get_urn()
+        for wu in run.workunits
+        if wu.get_urn().startswith("urn:li:dataset:")
+    }
+    # The dashboards' charts already point at the shared dataset, so it must
+    # still be emitted from what was read before auth was lost.
+    assert any(_SHARED_DATASET_ID.lower() in urn.lower() for urn in dataset_urns)
+    assert len(run.source.report.failures) == 1

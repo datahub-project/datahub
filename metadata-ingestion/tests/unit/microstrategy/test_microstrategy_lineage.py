@@ -16,6 +16,7 @@ from datahub.ingestion.source.microstrategy.constants import (
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
     WarehouseLineageContext,
+    _physical_table_name,
     bind_visualization_column_sets,
     bind_visualizations_by_derived_objects,
     consolidation_attribute_ids,
@@ -2221,3 +2222,10 @@ def test_model_table_needs_a_database_only_where_native_urns_have_one(
     assert [lineage.upstream_dataset_urn for lineage in upstreams] == (
         [expected] if expected else []
     )
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_two_part_platform_table_takes_its_database(platform: str) -> None:
+    context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")
+
+    assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"
