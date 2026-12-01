@@ -124,6 +124,15 @@ class _LogicalTable:
 
 
 @dataclass(frozen=True)
+class _JoinPairs:
+    # (parent column, child column) per equality; None when the join cannot be
+    # read as a relationship.
+    pairs: Optional[List[Tuple[str, str]]]
+    # Set when `on` is not valid SQL, as opposed to valid but not usable.
+    parse_error: Optional[Exception] = None
+
+
+@dataclass(frozen=True)
 class _ViewRedirect:
     dataset_urns: List[str]
     # Lowercased dimension name -> schemaField URN on the logical dataset holding
@@ -614,8 +623,19 @@ class UnityMetricViewSemanticModelMapper:
             if child.join is None or child.parent_key is None:
                 continue
             parent = logical_tables[child.parent_key]
-            pairs = self._join_column_pairs(parent, child)
+            join_pairs = self._join_column_pairs(parent, child)
             label = f"{parent.alias} -> {child.alias}"
+            if join_pairs.parse_error is not None:
+                self.report.num_metric_views_expr_parse_failures += 1
+                self.report.warning(
+                    title="Metric view join condition could not be parsed",
+                    message="A join's `on` condition is not valid SQL, so the join "
+                    "was left out of the semantic model's relationships.",
+                    context=f"{view_name}: {label}",
+                    exc=join_pairs.parse_error,
+                )
+                continue
+            pairs = join_pairs.pairs
             if not pairs:
                 skipped.append(label)
                 continue
@@ -667,43 +687,41 @@ class UnityMetricViewSemanticModelMapper:
         return relationships
 
     @staticmethod
-    def _join_column_pairs(
-        parent: _LogicalTable, child: _LogicalTable
-    ) -> Optional[List[Tuple[str, str]]]:
+    def _join_column_pairs(parent: _LogicalTable, child: _LogicalTable) -> _JoinPairs:
         assert child.join is not None
         if child.join.using:
-            return [(column, column) for column in child.join.using]
+            return _JoinPairs(pairs=[(column, column) for column in child.join.using])
 
         on = child.join.on
         if on is None or not on.strip():
-            return None
+            return _JoinPairs(pairs=None)
         try:
             tree = sqlglot.parse_one(on, dialect="databricks")
-        except _SQLGLOT_PARSE_ERRORS:
-            return None
+        except _SQLGLOT_PARSE_ERRORS as e:
+            return _JoinPairs(pairs=None, parse_error=e)
         if tree is None:
-            return None
+            return _JoinPairs(pairs=None)
 
         parent_qualifiers = {parent.key or SOURCE_ALIAS}
         child_qualifier = child.key
         pairs: List[Tuple[str, str]] = []
         for conjunct in tree.flatten() if isinstance(tree, sqlglot_exp.And) else [tree]:
             if not isinstance(conjunct, sqlglot_exp.EQ):
-                return None
+                return _JoinPairs(pairs=None)
             left, right = conjunct.left, conjunct.right
             if not (
                 isinstance(left, sqlglot_exp.Column)
                 and isinstance(right, sqlglot_exp.Column)
             ):
-                return None
+                return _JoinPairs(pairs=None)
             left_q, right_q = left.table.lower(), right.table.lower()
             if left_q in parent_qualifiers and right_q == child_qualifier:
                 pairs.append((left.name, right.name))
             elif right_q in parent_qualifiers and left_q == child_qualifier:
                 pairs.append((right.name, left.name))
             else:
-                return None
-        return pairs
+                return _JoinPairs(pairs=None)
+        return _JoinPairs(pairs=pairs)
 
     def _join_key_field(
         self,

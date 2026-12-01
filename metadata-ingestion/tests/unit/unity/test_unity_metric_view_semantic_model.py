@@ -359,6 +359,37 @@ measures:
     assert isinstance(model_info, SemanticModelInfoClass)
     assert not model_info.relationships
     assert source.report.num_metric_view_relationships_skipped == 1
+    assert "Metric view join not emitted as a relationship" in _report_titles(source)
+    assert source.report.num_metric_views_expr_parse_failures == 0
+
+
+def test_unparseable_join_condition_is_reported_with_exception(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customers
+    source: c.s.customers
+    on: source.a = = customers.b
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+    )
+    (model_info,) = _aspects(workunits, SemanticModelInfoClass).values()
+    assert isinstance(model_info, SemanticModelInfoClass)
+    assert not model_info.relationships
+    assert source.report.num_metric_views_expr_parse_failures == 1
+    (warning,) = [
+        w
+        for w in source.report.warnings
+        if w.title == "Metric view join condition could not be parsed"
+    ]
+    assert any("ParseError" in context for context in warning.context)
 
 
 def test_measures_become_metrics_with_lineage(source: UnityCatalogSource) -> None:

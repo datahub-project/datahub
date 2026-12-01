@@ -499,7 +499,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "to >= 0.58.0 (the release that added this enum) to enable "
                 "metric-view ingestion.",
                 context=f"include_metric_views has no effect with databricks-sdk {_sdk_version}",
-                log=False,
             )
 
         # Set by _resolve_semantic_model_emission when metric views are emitted as
@@ -996,7 +995,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                         message="The metric view's YAML could not be read, so it was "
                         "emitted as a `Metric View` dataset instead of a semantic model.",
                         context=table.ref.qualified_table_name,
-                        log=False,
                     )
 
             # After the semantic-model branch: the profiler writes to the dataset
@@ -1078,7 +1076,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                         message="Metric view has no upstream lineage: neither YAML parsing "
                         "nor the table-lineage REST API produced any upstreams",
                         context=table.ref.qualified_table_name,
-                        log=False,
                     )
         else:
             lineage = self.ingest_lineage(table)
@@ -2490,7 +2487,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "Falling back to the REST table-lineage API; column-level lineage "
                 "and Dimension/Measure tags will be absent for this view.",
                 context=table.ref.qualified_table_name,
-                log=False,
             )
             return None
         try:
@@ -2503,7 +2499,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "and Dimension/Measure tags will be absent for this view.",
                 context=table.ref.qualified_table_name,
                 exc=e,
-                log=False,
             )
             return None
         if not isinstance(spec, dict):
@@ -2514,7 +2509,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "and Dimension/Measure tags will be absent for this view.",
                 context=f"{table.ref.qualified_table_name}: top-level type is "
                 f"{type(spec).__name__!r}, expected dict",
-                log=False,
             )
             return None
         merge = merge_column_metadata(spec, table)
@@ -2583,7 +2577,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "Affected entries are skipped; remaining YAML continues to be processed.",
                 context=f"{table.ref.qualified_table_name}: "
                 f"{'; '.join(metric_view_spec.shape_issues)}",
-                log=False,
             )
 
         default_catalog = table.ref.catalog
@@ -2616,7 +2609,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "subqueries are not supported by the YAML lineage path",
                 context=f"{table.ref.qualified_table_name}: unparseable sources="
                 f"{unparseable!r}",
-                log=False,
             )
 
         if not upstreams:
@@ -2628,7 +2620,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     "(catalog.schema.table) identifiers; 1-part names and SQL "
                     "subqueries fall back to the REST table-lineage API.",
                     context=f"{table.ref.qualified_table_name}: sources={source_names!r}",
-                    log=False,
                 )
             return None
 
@@ -2679,7 +2670,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "source. Column lineage for join-qualified columns will be absent.",
                 context=f"{table.ref.qualified_table_name}: {joins_skipped} join "
                 "entry/entries skipped",
-                log=False,
             )
 
         downstream_urn = self.gen_dataset_urn(table.ref)
@@ -2722,7 +2712,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "lineage for affected columns will be absent.",
                 context=f"{table.ref.qualified_table_name}: {skipped_entries} "
                 "dimension/measure entry/entries skipped",
-                log=False,
             )
 
         if unresolved_qualifiers:
@@ -2734,7 +2723,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 "source/joins. Lineage rows for affected columns were skipped.",
                 context=f"{table.ref.qualified_table_name}: qualifiers="
                 f"{sorted(unresolved_qualifiers)!r}",
-                log=False,
             )
 
         fine.extend(self._extract_intra_mv_measure_lineage(spec, downstream_urn, table))
@@ -2816,7 +2804,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 message="Metric view expression failed to parse",
                 context=f"{context}: expr={expr!r}",
                 exc=e,
-                log=False,
             )
             return [], set()
         if tree is None:
