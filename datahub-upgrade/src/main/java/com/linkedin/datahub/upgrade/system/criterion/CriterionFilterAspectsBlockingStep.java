@@ -1,20 +1,18 @@
 package com.linkedin.datahub.upgrade.system.criterion;
 
 import static com.linkedin.datahub.upgrade.system.AbstractMCLStep.LAST_URN_KEY;
-import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.DATAHUB_VIEW_INFO_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DYNAMIC_FORM_ASSIGNMENT_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
-import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
+import com.linkedin.datahub.upgrade.system.SystemUpdateMetadata;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.ReadItem;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -280,20 +278,7 @@ public class CriterionFilterAspectsBlockingStep implements UpgradeStep {
   }
 
   private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    SystemMetadata result;
-    try {
-      result =
-          systemMetadata != null
-              ? new SystemMetadata(systemMetadata.copy().data())
-              : new SystemMetadata();
-    } catch (CloneNotSupportedException e) {
-      throw new RuntimeException(e);
-    }
-    StringMap properties = result.getProperties();
-    StringMap map = properties != null ? new StringMap(properties.data()) : new StringMap();
-    map.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
-    result.setProperties(map);
-    return result;
+    return SystemUpdateMetadata.fromStored(systemMetadata);
   }
 
   /**

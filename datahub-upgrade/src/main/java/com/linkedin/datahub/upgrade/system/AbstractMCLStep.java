@@ -69,6 +69,15 @@ public abstract class AbstractMCLStep implements UpgradeStep {
   @Nullable
   protected abstract String getUrnLike();
 
+  /**
+   * Whether version snapshot rows are left out of this replay. False by default: replays re-emit
+   * existing rows (carrying their marker) so snapshots stay indexed. Override to return {@code
+   * true} for steps whose output is only meaningful for live entities.
+   */
+  protected boolean skipSnapshots() {
+    return false;
+  }
+
   @Override
   public Function<UpgradeContext, UpgradeStepResult> executable() {
     return (context) -> {
@@ -118,7 +127,10 @@ public abstract class AbstractMCLStep implements UpgradeStep {
                           EntityUtils.toSystemAspectFromEbeanAspects(
                                   opContext,
                                   opContext.getRetrieverContext(),
-                                  batch.collect(Collectors.toList()))
+                                  skipSnapshots()
+                                      ? SnapshotRows.withoutSnapshots(
+                                          opContext, batch.collect(Collectors.toList()))
+                                      : batch.collect(Collectors.toList()))
                               .stream()
                               .map(
                                   systemAspect -> {

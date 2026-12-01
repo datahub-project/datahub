@@ -1,19 +1,18 @@
 package com.linkedin.datahub.upgrade.system.schemafield;
 
 import static com.linkedin.datahub.upgrade.system.AbstractMCLStep.LAST_URN_KEY;
-import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
+import com.linkedin.datahub.upgrade.system.SnapshotRows;
+import com.linkedin.datahub.upgrade.system.SystemUpdateMetadata;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
@@ -219,7 +218,9 @@ public class GenerateSchemaFieldsFromSchemaMetadataStep implements UpgradeStep {
                       log.info("Processing batch of size {}.", batchSize);
 
                       List<SystemAspect> systemAspects =
-                          batch
+                          SnapshotRows.withoutSnapshots(
+                                  opContext, batch.collect(Collectors.toList()))
+                              .stream()
                               .flatMap(
                                   ebeanAspectV2 ->
                                       EntityUtils.toSystemAspectFromEbeanAspects(
@@ -416,20 +417,6 @@ public class GenerateSchemaFieldsFromSchemaMetadataStep implements UpgradeStep {
   }
 
   private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    SystemMetadata withAppSourceSystemMetadata = null;
-    try {
-      withAppSourceSystemMetadata =
-          systemMetadata != null
-              ? new SystemMetadata(systemMetadata.copy().data())
-              : new SystemMetadata();
-    } catch (CloneNotSupportedException e) {
-      throw new RuntimeException(e);
-    }
-    StringMap properties = withAppSourceSystemMetadata.getProperties();
-    StringMap map = properties != null ? new StringMap(properties.data()) : new StringMap();
-    map.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
-
-    withAppSourceSystemMetadata.setProperties(map);
-    return withAppSourceSystemMetadata;
+    return SystemUpdateMetadata.fromStored(systemMetadata);
   }
 }
