@@ -62,23 +62,23 @@ class ConnectionPlatformConfig(ConfigModel):
         description="The environment the warehouse was ingested under. Defaults to "
         "this connector's `env` when unset.",
     )
-    convert_urns_to_lowercase: Optional[bool] = Field(
-        default=None,
-        description="Unset, each upstream warehouse table takes the casing of the one "
-        "dataset in DataHub whose name matches ignoring case, and is lowercased when "
-        "none or several do. Set to true to always lowercase, or false to keep "
-        "MicroStrategy's casing, without looking DataHub up.",
+    convert_urns_to_lowercase: bool = Field(
+        default=True,
+        description="Lowercase the upstream warehouse dataset and column URNs. Set to "
+        "false when this warehouse was ingested with case preserved so lineage URNs match.",
     )
     convert_column_urns_to_lowercase: Optional[bool] = Field(
         default=None,
         description="Lowercase the upstream column URNs of model fields when DataHub has "
         "no schema for the warehouse table; when it has one, its column casing is used. "
-        "Defaults to `convert_urns_to_lowercase`, lowercase when that is unset.",
+        "Defaults to `convert_urns_to_lowercase`.",
     )
     default_database: Optional[str] = Field(
         default=None,
         description="Database to qualify table names with when neither the MicroStrategy "
-        "connection nor the datasource names one. Logical table lineage needs a database.",
+        "connection nor the datasource names one. On platforms whose names are "
+        "database.schema.table, such as Snowflake, logical table lineage needs one. "
+        "Ignored for Athena and Teradata, whose names are schema.table.",
     )
     default_schema: Optional[str] = Field(
         default=None,

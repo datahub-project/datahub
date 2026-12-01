@@ -88,10 +88,17 @@ class CheckpointDraft(BaseModel):
     from_report_pass: bool = False
     reader_report_ids: List[str] = Field(default_factory=list)
     outcome: MicroStrategyReadOutcome = MicroStrategyReadOutcome.COMPLETE
+    # Set when the read could not see which objects the datasets use, as
+    # opposed to a read that only missed lineage.
+    references_unknown: bool = False
 
     def mark_incomplete(self) -> None:
         if self.outcome == MicroStrategyReadOutcome.COMPLETE:
             self.outcome = MicroStrategyReadOutcome.INCOMPLETE
+
+    def mark_references_unknown(self) -> None:
+        self.references_unknown = True
+        self.mark_incomplete()
 
     def to_object_checkpoint(self) -> ObjectCheckpoint:
         return ObjectCheckpoint(
