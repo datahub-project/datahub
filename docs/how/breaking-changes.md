@@ -24,17 +24,16 @@ dataset.
 UI, or that another source wrote, were removed on the next Dremio run.
 
 **Now:** Dremio adds and removes only its own terms, and each one is marked as coming from Dremio.
-Other terms on the dataset are kept. When a tag is removed in Dremio, its term is removed on the next
-run, except when it is the dataset's last tag: then the term stays in DataHub, as before, and you can
-remove it in the UI.
+Other terms on the dataset are kept, with one exception: a term added in the UI that matches a tag in
+Dremio becomes Dremio's, so it is removed when the tag is removed. When a tag is removed in Dremio, its
+term is removed on the next run, except when it is the dataset's last tag: then the term stays in
+DataHub, as before, and you can remove it in the UI.
 
 **After upgrading:**
 
 - Terms that Dremio wrote before this release are not marked as coming from Dremio. On the first run,
   those that still match a tag in Dremio are marked as coming from Dremio. A term whose tag was
   removed in Dremio before you upgraded stays on the dataset; remove it in the UI.
-- A term added in the UI that matches a Dremio tag is now treated as Dremio's, so it is removed when
-  the tag is removed in Dremio.
 - If your Dremio recipe uses the `set_attribution` transformer, Dremio's terms are now marked as
   coming from Dremio instead of from the source you configured. The terms written under your
   configured source before the upgrade stay, so each term shows twice. Remove the old ones in the UI.
