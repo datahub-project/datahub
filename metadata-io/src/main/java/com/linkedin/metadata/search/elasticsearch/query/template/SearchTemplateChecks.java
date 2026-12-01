@@ -10,6 +10,7 @@ import com.linkedin.search.template.SearchTemplateDefaultRoute;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRetrieval;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,6 +29,10 @@ import org.opensearch.index.query.QueryBuilders;
 public final class SearchTemplateChecks {
   private static final Pattern NAME_ONLY_SECTION =
       Pattern.compile("\\{\\{[#^]\\s*" + SearchTemplateContextVariables.NAME_ONLY + "\\s*}}");
+
+  // One query of each kind of one word: plain, split at a letter/digit boundary into fewer than
+  // four parts, and into four or more, which the shape counts as a long query
+  private static final List<String> ONE_WORD_QUERIES = List.of("orders", "orders2017", "a1b2c3d4");
 
   private SearchTemplateChecks() {}
 
@@ -534,19 +539,37 @@ public final class SearchTemplateChecks {
 
   /**
    * The sample renders nameOnly false, the multi-word branch, so a body that uses the section is
-   * also checked as a one-word query renders it. multiWord, longQuery and longPhrase count the
-   * words after the letter/digit split: a word such as orders2017 has them, as the sample does, and
-   * a plain word has none.
+   * also checked as each kind of one-word query renders it: a plain word, a word split at a
+   * letter/digit boundary into a few parts, and one split into four or more. The flags that follow
+   * from the split come from the shape of such a query, set as the search sets them; the other
+   * flags stay on, as in the sample, since a one-word query can have them either way.
    */
   @Nonnull
   private static List<Map<String, Object>> oneWordContexts(@Nonnull Map<String, Object> sample) {
-    Map<String, Object> split = new LinkedHashMap<>(sample);
-    split.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
-    Map<String, Object> plain = new LinkedHashMap<>(split);
-    plain.remove(SearchTemplateContextVariables.MULTI_WORD);
-    plain.remove(SearchTemplateContextVariables.LONG_QUERY);
-    plain.remove(SearchTemplateContextVariables.LONG_PHRASE);
-    return List.of(split, plain);
+    List<Map<String, Object>> contexts = new ArrayList<>();
+    for (String word : ONE_WORD_QUERIES) {
+      SearchTemplateQueryShape shape = SearchTemplateQueryShape.of(word);
+      Map<String, Object> context = new LinkedHashMap<>(sample);
+      context.put(SearchTemplateContextVariables.NAME_ONLY, Boolean.TRUE);
+      if (!shape.multiWord) {
+        context.remove(SearchTemplateContextVariables.MULTI_WORD);
+      }
+      if (!shape.longQuery) {
+        context.remove(SearchTemplateContextVariables.LONG_QUERY);
+        context.remove(SearchTemplateContextVariables.LONG_PHRASE);
+      }
+      if (shape.letterDigitQuery == null) {
+        context.remove(SearchTemplateContextVariables.LETTER_DIGIT_PARTS);
+        context.remove(SearchTemplateContextVariables.LETTER_DIGIT_QUERY);
+      }
+      Map<String, Object> flags = new LinkedHashMap<>();
+      flags.put(SearchTemplateContextVariables.ALPHANUMERIC_SPLIT, shape.alphanumericSplit);
+      flags.put(
+          SearchTemplateContextVariables.EXACT_NAME_LETTER_DIGIT, shape.exactNameLetterDigit());
+      context.put(SearchTemplateContextVariables.FLAGS, flags);
+      contexts.add(context);
+    }
+    return contexts;
   }
 
   /**

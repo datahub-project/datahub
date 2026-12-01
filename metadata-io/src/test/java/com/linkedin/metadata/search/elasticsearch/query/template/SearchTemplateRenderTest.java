@@ -378,6 +378,41 @@ public class SearchTemplateRenderTest {
   }
 
   /**
+   * The one-word branch is rendered as each kind of one-word query renders it, with the flags its
+   * shape gives: orders2017 has multiWord and letterDigitParts but not longQuery, a1b2c3d4 has
+   * longQuery too, and a plain word has none of them. A malformed branch for any of them is
+   * rejected.
+   */
+  @Test
+  public void testWriteChecksRenderTheOneWordBranchAsEachKindOfWord() {
+    SearchTemplateQueryShape shortSplit = SearchTemplateQueryShape.of("orders2017");
+    assertTrue(
+        shortSplit.multiWord && !shortSplit.longQuery && shortSplit.letterDigitQuery != null);
+    assertTrue(SearchTemplateQueryShape.of("a1b2c3d4").longQuery);
+    SearchTemplateQueryShape plain = SearchTemplateQueryShape.of("orders");
+    assertTrue(!plain.multiWord && plain.letterDigitQuery == null);
+    for (List<String> branch :
+        List.of(
+            List.of("{{#multiWord}}{{^longQuery}}", "{{/longQuery}}{{/multiWord}}"),
+            List.of("{{^letterDigitParts}}", "{{/letterDigitParts}}"),
+            List.of("{{#flags.exactNameLetterDigit}}", "{{/flags.exactNameLetterDigit}}"))) {
+      SearchTemplateProperties dangling =
+          template(
+              "NameOnlyShapeDangling",
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                  + " {{#nameOnly}}"
+                  + branch.get(0)
+                  + ", { \"term\": { \"id\": \"{{unquoted}}\" } },"
+                  + branch.get(1)
+                  + "{{/nameOnly}} ] } }");
+      assertThrows(
+          branch.get(0),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(dangling, 10));
+    }
+  }
+
+  /**
    * A search renders knn and sort from one context, so the knn rule reads both from one render: a
    * knn that only the one-word branch renders cannot sit beside a sort, and a one-word render
    * without the knn may sort.
