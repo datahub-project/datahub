@@ -1575,7 +1575,9 @@ def test_failed_cache_release_does_not_stop_later_projects() -> None:
             return [_PROJECT, second]
 
     def content(
-        project: Project, lineage_context: _LazyProjectLineage
+        project: Project,
+        lineage_context: _LazyProjectLineage,
+        source_warehouses: List[Datasource],
     ) -> Iterator[MetadataWorkUnit]:
         processed.append(project.id)
         yield from ()
