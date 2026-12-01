@@ -4161,6 +4161,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         try:
             response = self._report_v2_payload(project_id, report_object.id)
         except MicroStrategyAPIError as error:
+            if self.config.per_report and _is_transient_failure(error):
+                # The report may still read a cube it registers; until a read
+                # succeeds it counts as a failed reader, so the cube is kept.
+                self._changes.failed_reports.add(normalize_object_id(report_object.id))
             self.report.report_report_definition_api_failure()
             self.report.warning(
                 title="Failed to Fetch Report Definition",

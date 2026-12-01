@@ -7667,6 +7667,23 @@ def test_engine_sql_source_tables_read_quoting_lists_and_literals(
     assert _names(sql, platform) == expected
 
 
+@pytest.mark.parametrize(
+    "sql, platform",
+    [
+        (
+            "select a11.ID into #STAGE from SALES.ORDERS a11\n"
+            "select s.ID from #STAGE s",
+            "mssql",
+        ),
+        ("insert into STAGE.LOAD select * from SALES.ORDERS", "snowflake"),
+    ],
+)
+def test_engine_sql_source_tables_leave_out_select_into_and_insert_targets(
+    sql: str, platform: str
+) -> None:
+    assert _names(sql, platform) == {("sales", "orders")}
+
+
 def test_engine_sql_source_tables_unparseable_in_dialect_is_none() -> None:
     assert sql_source_tables("select from from where", "snowflake") is None
 

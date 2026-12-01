@@ -276,6 +276,7 @@ class _MicroStrategy:
         self.failing_sql_views = False
         # Fields only the search result carries, e.g. a date the object endpoint disagrees with.
         self.search_report_fields: Dict[str, object] = {}
+        self.searched_report_ids: List[str] = ["report-1"]
         self.failing_connection = False
         self.failing_metric_models: Dict[str, int] = {}
         self.definition_reads: List[str] = []
@@ -368,8 +369,14 @@ class _MicroStrategy:
     def search_reports(
         self, _client: MicroStrategyClient, project_id: str
     ) -> List[MicroStrategyObject]:
-        report = {**self.objects["report-1"], **self.search_report_fields}
-        return [MicroStrategyObject.model_validate(report)]
+        return [
+            MicroStrategyObject.model_validate(
+                {**self.objects[report_id], **self.search_report_fields}
+                if report_id == "report-1"
+                else self.objects[report_id]
+            )
+            for report_id in self.searched_report_ids
+        ]
 
     def get_object_info(
         self,
@@ -465,7 +472,7 @@ class _MicroStrategy:
             "name": "Orders Report",
             "availableObjects": {"metrics": [{"id": "metric-1", "name": "Revenue"}]},
         }
-        if self.report_source_id:
+        if self.report_source_id and report_id != self.report_source_id:
             definition["sourceId"] = self.report_source_id
         return definition
 
@@ -1839,8 +1846,12 @@ def test_cube_no_report_reads_any_more_is_not_kept(
     assert STORE_CUBE_URN not in _stale_urns(second.source)
 
 
+@pytest.mark.parametrize(
+    "failure", ["failing_report_definitions", "failing_report_api"]
+)
 def test_cube_whose_only_reader_failed_is_kept(
     mock_datahub_graph: MagicMock,  # noqa: F811
+    failure: str,
 ) -> None:
     server = _store_cube_server()
     datahub = _DataHub(mock_datahub_graph)
@@ -1850,7 +1861,8 @@ def test_cube_whose_only_reader_failed_is_kept(
         ).workunits
     )
     server.bump("ds-3")
-    server.failing_report_definitions.add("report-1")
+    # An unexpected error and a timeout on the definition read both fail it.
+    getattr(server, failure).add("report-1")
 
     second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
 
@@ -2500,3 +2512,28 @@ def test_size_probe_counts_escaped_non_ascii(
     stateful.max_checkpoint_state_size = 400_000
 
     assert handler.is_too_large()
+
+
+@pytest.mark.parametrize("reader_change", ["source_cleared", "reader_dropped"])
+def test_cube_the_report_pass_lists_is_kept_when_its_reader_leaves(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    reader_change: str,
+) -> None:
+    server = _store_cube_server()
+    server.searched_report_ids = ["report-1", "ds-3"]
+    datahub = _DataHub(mock_datahub_graph)
+    options: Dict[str, object] = {
+        "dataset_identity": "per_report",
+        "extract_independent_reports": True,
+    }
+    datahub.write(_run(mock_datahub_graph, server, "run-1", **options).workunits)
+    if reader_change == "source_cleared":
+        server.report_source_id = None
+        server.bump("report-1")
+    else:
+        server.searched_report_ids = ["ds-3"]
+
+    second = _run(mock_datahub_graph, server, "run-2", **options)
+
+    assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
+    assert STORE_CUBE_URN in _stale_urns(second.source)

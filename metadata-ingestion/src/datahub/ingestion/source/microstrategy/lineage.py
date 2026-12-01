@@ -1762,10 +1762,19 @@ def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
             for node in tree.find_all(exp.Create, exp.Insert)
             if isinstance(node.this, (exp.Table, exp.Schema))
         }
+        # SELECT ... INTO creates its target, like CREATE TABLE ... AS SELECT.
+        into_targets = {
+            id(node.this)
+            for node in tree.find_all(exp.Into)
+            if isinstance(node.this, exp.Table)
+        }
         cte_names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
         for table in tree.find_all(exp.Table):
             name = table.name.lower()
             if not name:
+                continue
+            if id(table) in into_targets:
+                created.add(name)
                 continue
             if id(table) in targets:
                 if isinstance(tree, exp.Create):
