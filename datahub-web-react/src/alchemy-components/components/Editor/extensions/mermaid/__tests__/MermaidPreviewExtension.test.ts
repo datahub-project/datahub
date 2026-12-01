@@ -13,6 +13,7 @@ import {
     MERMAID_PREVIEW_CLASS,
     MERMAID_PREVIEW_STALE_CLASS,
 } from '@components/components/Editor/extensions/mermaid/constants';
+import { MERMAID_PREVIEW_DELAY_MS } from '@components/components/Editor/extensions/mermaid/mermaidPreviews';
 
 const { initializeMock, parseMock, renderMock } = vi.hoisted(() => ({
     initializeMock: vi.fn(),
@@ -51,6 +52,18 @@ function createEditor(markdown = MARKDOWN) {
 
 function previews(): HTMLElement[] {
     return Array.from(document.querySelectorAll<HTMLElement>(`.${MERMAID_PREVIEW_CLASS}`));
+}
+
+function firstMermaidBlock(editorView: EditorView): { start: number; end: number } {
+    let block: { start: number; end: number } | undefined;
+    editorView.state.doc.descendants((node, pos) => {
+        if (!block && node.type.name === 'codeBlock' && node.attrs.language === 'mermaid') {
+            block = { start: pos, end: pos + node.nodeSize };
+        }
+        return !block;
+    });
+    if (!block) throw new Error('no mermaid block');
+    return block;
 }
 
 function replaceMermaidSource(editorView: EditorView, source: string) {
@@ -134,6 +147,59 @@ describe('MermaidPreviewExtension', () => {
         expect(previews()[0].querySelector('svg')).toBeNull();
         expect(previews()[1]).toBe(element);
         expect(previews()[1].textContent).toBe('v1');
+    });
+
+    it('does not reuse a diagram for a block pasted over the old one', async () => {
+        const { editorView } = createEditor();
+        await waitFor(() => expect(previews()[0]?.textContent).toBe('v1'));
+
+        const { start, end } = firstMermaidBlock(editorView);
+        const { schema } = editorView.state;
+        const pasted = schema.nodes.codeBlock.create({ language: 'mermaid' }, schema.text('graph TD; Pasted-'));
+        editorView.dispatch(editorView.state.tr.replaceWith(start, end, pasted));
+
+        await waitFor(() => expect(parseMock).toHaveBeenCalledWith('graph TD; Pasted-'));
+        expect(previews()).toHaveLength(1);
+        expect(previews()[0].querySelector('svg')).toBeNull();
+    });
+
+    it('drops a render that finishes after the source changed', async () => {
+        let finishFirstRender: (value: { svg: string }) => void = () => {};
+        renderMock.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    finishFirstRender = resolve;
+                }),
+        );
+        const { editorView } = createEditor();
+        await waitFor(() => expect(renderMock).toHaveBeenCalledTimes(1));
+
+        replaceMermaidSource(editorView, 'graph TD; Orders-->Profit');
+        finishFirstRender({ svg: '<svg><text>v1</text></svg>' });
+        await new Promise((resolve) => {
+            setTimeout(resolve, 0);
+        });
+
+        expect(previews()[0]?.textContent).toBe('');
+        await waitFor(() => expect(previews()[0]?.textContent).toBe('v2'));
+    });
+
+    it('waits for a pause in typing before drawing again', async () => {
+        const { editorView } = createEditor();
+        await waitFor(() => expect(previews()[0]?.textContent).toBe('v1'));
+        vi.useFakeTimers();
+        try {
+            replaceMermaidSource(editorView, 'graph TD; Orders-->Profit');
+
+            await vi.advanceTimersByTimeAsync(MERMAID_PREVIEW_DELAY_MS - 1);
+            expect(renderMock).toHaveBeenCalledTimes(1);
+
+            await vi.advanceTimersByTimeAsync(1);
+            expect(renderMock).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+        await waitFor(() => expect(previews()[0]?.textContent).toBe('v2'));
     });
 
     it('fades the last diagram while the source does not parse', async () => {

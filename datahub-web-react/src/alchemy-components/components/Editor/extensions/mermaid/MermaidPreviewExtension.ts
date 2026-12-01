@@ -99,8 +99,10 @@ class MermaidPreviewExtensionClass extends PlainExtension<MermaidPreviewOptions>
     /** Moves each block's start through the edit, dropping blocks the edit deleted. */
     private mapBlocks(blocks: TrackedMermaidBlock[], tr: Transaction): TrackedMermaidBlock[] {
         return blocks.flatMap((block) => {
+            // With assoc 1, `deleted` is set when the content after the start, the block itself,
+            // was replaced. The pinned prosemirror-transform has no `deletedAfter`.
             const mapped = tr.mapping.mapResult(block.start, 1);
-            return mapped.deletedAfter ? [] : [{ ...block, start: mapped.pos }];
+            return mapped.deleted ? [] : [{ ...block, start: mapped.pos }];
         });
     }
 
