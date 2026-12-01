@@ -250,10 +250,8 @@ fragment searchResultCardFields on Entity {
         properties {
             name
         }
-        dataPlatformInstance {
-            platform {
-                ...platformFields
-            }
+        apiPlatform: platform {
+            ...platformFields
         }
     }
     ... on Container {
@@ -306,10 +304,16 @@ fragment searchResultCardFields on Entity {
         platform {
             ...platformFields
         }
+        properties {
+            propertiesName: name
+        }
     }
     ... on MLModelGroup {
         platform {
             ...platformFields
+        }
+        properties {
+            propertiesName: name
         }
     }
     ... on DataPlatform {
@@ -1037,10 +1041,8 @@ fragment searchResultsWithoutSchemaField on Entity {
             description
             externalUrl
         }
-        dataPlatformInstance {
-            platform {
-                ...platformFields
-            }
+        apiPlatform: platform {
+            ...platformFields
         }
     }
     ... on ERModelRelationship {

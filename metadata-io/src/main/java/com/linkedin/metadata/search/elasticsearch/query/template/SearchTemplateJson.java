@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.Function;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import org.opensearch.common.lucene.search.Queries;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentType;
@@ -18,6 +19,7 @@ import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.query.AbstractQueryBuilder;
 import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.query.MatchNoneQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.functionscore.FunctionScoreQueryBuilder;
@@ -204,7 +206,236 @@ public final class SearchTemplateJson {
     add(bool, "must_not", clauses.get("must_not"), bool::mustNot);
     add(bool, "filter", clauses.get("filter"), bool::filter);
     add(bool, "should", clauses.get("should"), bool::should);
+    // The template owns the merged bool's minimum_should_match. A should-only body needs one of
+    // its should clauses until a must or filter arrives, so a template that adds one to such a
+    // body sets 1 here. A value here replaces the body's; without one, the body's value stays.
+    String minimum = clausesMinimum(clauses);
+    if (minimum != null) {
+      bool.minimumShouldMatch(minimum);
+    }
     return bool;
+  }
+
+  /**
+   * Whether a body is a bool with only should clauses and no minimum of its own: the one body a
+   * clauses minimum of 1 treats the same whether or not structured-property clauses wrap it.
+   */
+  public static boolean shouldOnly(@Nullable QueryBuilder body) {
+    return body instanceof BoolQueryBuilder bool
+        && !bool.should().isEmpty()
+        && bool.must().isEmpty()
+        && bool.filter().isEmpty()
+        && bool.mustNot().isEmpty()
+        && bool.minimumShouldMatch() == null;
+  }
+
+  /**
+   * Whether a rendered body is a bool whose only clauses are should clauses, including one whose
+   * should list a Mustache section rendered empty. It is read as JSON, so a body that pruning
+   * emptied need not parse: it can still hold a clause on a blank field name. Its own {@code
+   * minimum_should_match} is not read, since a clauses minimum replaces it.
+   */
+  public static boolean shouldClausesOnly(@Nonnull String renderedBody) {
+    JsonNode root = read(renderedBody);
+    JsonNode bool = root.isObject() && root.size() == 1 ? root.get("bool") : null;
+    JsonNode should = bool == null ? null : bool.get("should");
+    return bool != null
+        && bool.isObject()
+        && should != null
+        && (should.isObject() || should.isArray())
+        && !holdsClauses(bool.get("must"))
+        && !holdsClauses(bool.get("filter"))
+        && !holdsClauses(bool.get("must_not"));
+  }
+
+  /**
+   * Whether rendered clauses add a should clause of their own that can match. A clause that pruning
+   * left as {@code match_none} cannot.
+   */
+  public static boolean holdsMatchableShould(@Nonnull String clausesJson) {
+    JsonNode should = read(clausesJson).get("should");
+    if (should != null && should.isObject()) {
+      return !should.has("match_none");
+    }
+    if (should == null || !should.isArray()) {
+      return false;
+    }
+    for (JsonNode clause : should) {
+      if (!(clause.isObject() && clause.has("match_none"))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A body parsed as its template wrote it, for clauses that set a minimum, which counts the
+   * written should clauses of the body's bool. A case-insensitive wildcard is folded, for text with
+   * an upper-case letter, into its written and lowercase patterns. In that should list the two keep
+   * the wildcard's place as one bool, so the minimum counts it once and the two patterns cannot
+   * meet it together; everywhere else the fold is the one every search uses. A body written as one
+   * query that the fold turns into a bool is wrapped as a must, so the clauses merge into a bool
+   * around it, as they do for any body that is not a bool, instead of replacing the fold's 1.
+   */
+  @Nonnull
+  public static QueryBuilder parseQueryAsWritten(@Nonnull String renderedBody) {
+    String json = renderedBody;
+    JsonNode root = read(renderedBody);
+    boolean writtenBool = root.isObject() && root.size() == 1 && root.get("bool") != null;
+    if (writtenBool
+        && renderedBody.contains("\"case_insensitive\"")
+        && root.get("bool").get("should") instanceof ArrayNode should) {
+      boolean relaxed = false;
+      for (int i = 0; i < should.size(); i++) {
+        List<ObjectNode> folded = new ArrayList<>();
+        if (relaxWildcard(should.get(i), folded)) {
+          relaxed = true;
+          if (!folded.isEmpty()) {
+            should.set(i, boolShould((ObjectNode) should.get(i), folded));
+          }
+        }
+      }
+      if (relaxed) {
+        try {
+          json = SearchTemplateMappers.JSON.writeValueAsString(root);
+        } catch (IOException e) {
+          throw new SearchTemplateException("Search template query is not valid JSON DSL", e);
+        }
+      }
+    }
+    QueryBuilder parsed = parseQuery(json);
+    return !writtenBool && parsed instanceof BoolQueryBuilder
+        ? QueryBuilders.boolQuery().must(parsed)
+        : parsed;
+  }
+
+  /** The minimum rendered clauses set, or null; see {@link #clausesMinimum(JsonNode)}. */
+  @Nullable
+  public static String minimumOf(@Nonnull String clausesJson) {
+    return clausesMinimum(read(clausesJson));
+  }
+
+  /**
+   * Beside structured-property clauses the body is one should of a wrapper that requires one of
+   * them, and a clauses minimum replaces that 1. One stored before the write check, which accepts
+   * only 1 there, that computes to none would make the body and those clauses optional, so the
+   * wrapper keeps requiring one.
+   */
+  @Nonnull
+  public static QueryBuilder keepTheWrapperRequirement(@Nonnull QueryBuilder built) {
+    if (built instanceof BoolQueryBuilder bool
+        && bool.minimumShouldMatch() != null
+        && Queries.calculateMinShouldMatch(bool.should().size(), bool.minimumShouldMatch()) < 1) {
+      bool.minimumShouldMatch(1);
+    }
+    return built;
+  }
+
+  /**
+   * How many should clauses a merged bool counts as the template wrote it, before pruning: the
+   * body's own, when the body is a bool, and the clauses'.
+   */
+  public static int writtenShouldCount(
+      @Nullable String renderedBody, @Nonnull String renderedClauses) {
+    int count = clauseCount(read(renderedClauses).get("should"));
+    if (renderedBody != null && !renderedBody.isBlank()) {
+      JsonNode root = read(renderedBody);
+      if (root.isObject() && root.size() == 1 && root.get("bool") != null) {
+        count += clauseCount(root.get("bool").get("should"));
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Keeps a merged bool's clauses minimum requiring as many should clauses as it required of the
+   * should clauses the template wrote. Pruning drops a body should clause on an empty or removed
+   * field, and a percentage, negative or conditional minimum computed over fewer clauses would
+   * require fewer, down to none, so the search would match more than the written query could. When
+   * fewer clauses remain than the minimum requires, the bool matches nothing.
+   */
+  @Nonnull
+  public static QueryBuilder keepTheWrittenRequirement(
+      @Nonnull QueryBuilder built, int writtenShoulds) {
+    if (built instanceof BoolQueryBuilder bool && bool.minimumShouldMatch() != null) {
+      int required = Queries.calculateMinShouldMatch(writtenShoulds, bool.minimumShouldMatch());
+      if (Queries.calculateMinShouldMatch(bool.should().size(), bool.minimumShouldMatch())
+          != required) {
+        bool.minimumShouldMatch(required);
+      }
+    }
+    return built;
+  }
+
+  private static int clauseCount(@Nullable JsonNode clauses) {
+    if (clauses == null) {
+      return 0;
+    }
+    if (clauses.isObject()) {
+      return 1;
+    }
+    return clauses.isArray() ? clauses.size() : 0;
+  }
+
+  /** A bool clause list written as one object, or an array that holds a clause. */
+  private static boolean holdsClauses(@Nullable JsonNode clauses) {
+    return clauses != null && (clauses.isObject() || (clauses.isArray() && !clauses.isEmpty()));
+  }
+
+  /** Whether rendered clauses set a {@code minimum_should_match} of their own. */
+  public static boolean setsMinimum(@Nonnull String clausesJson) {
+    return clausesMinimum(read(clausesJson)) != null;
+  }
+
+  /**
+   * The {@code minimum_should_match} a clauses object sets, or null when it sets none. The value is
+   * an integer or a spec string the engine accepts (a percentage, a negative or a combination), so
+   * an array, an object or a spec the engine cannot read is rejected here, where a template write
+   * renders it, and not on every search. A value that renders blank, such as a Mustache section a
+   * query's shape leaves off, sets none.
+   */
+  @Nullable
+  static String clausesMinimum(@Nonnull JsonNode clauses) {
+    JsonNode minimum = clauses.get("minimum_should_match");
+    if (minimum == null
+        || minimum.isNull()
+        || (minimum.isTextual() && minimum.asText().isBlank())) {
+      return null;
+    }
+    if (!minimum.isIntegralNumber() && !minimum.isTextual()) {
+      throw new SearchTemplateException(
+          "Search template clauses minimum_should_match must be an integer or a string");
+    }
+    String spec = minimum.asText();
+    try {
+      // A conditional spec stops at the first upper bound the count does not pass, so a second
+      // count above every bound reads each branch.
+      Queries.calculateMinShouldMatch(1, spec);
+      Queries.calculateMinShouldMatch(Integer.MAX_VALUE, spec);
+    } catch (RuntimeException e) {
+      throw new SearchTemplateException(
+          "Search template clauses minimum_should_match is not a valid value: " + spec, e);
+    }
+    return spec;
+  }
+
+  /**
+   * Whether a bool's minimum_should_match asks for more should clauses than can match. Such a bool
+   * matches no document: the engine does not cap the minimum at the should count, and a {@code
+   * match_none} should clause counts toward a percentage or negative minimum but never matches.
+   */
+  public static boolean minimumUnmatchable(@Nonnull QueryBuilder query) {
+    if (!(query instanceof BoolQueryBuilder bool) || bool.minimumShouldMatch() == null) {
+      return false;
+    }
+    int shoulds = bool.should().size();
+    long matchable =
+        bool.should().stream().filter(clause -> !(clause instanceof MatchNoneQueryBuilder)).count();
+    try {
+      return Queries.calculateMinShouldMatch(shoulds, bool.minimumShouldMatch()) > matchable;
+    } catch (RuntimeException e) {
+      return false;
+    }
   }
 
   public record TermsBoost(@Nonnull String field, @Nonnull List<String> values, double weight) {}
@@ -676,7 +907,7 @@ public final class SearchTemplateJson {
   }
 
   @Nonnull
-  private static JsonNode read(@Nonnull String json) {
+  static JsonNode read(@Nonnull String json) {
     try {
       return SearchTemplateMappers.JSON.readTree(json);
     } catch (IOException e) {

@@ -38,6 +38,7 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.StructuredPropertySearchCatalog;
 import com.linkedin.metadata.search.elasticsearch.query.v3.RenderedSearchTemplate;
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.search.template.HighlightFieldOverrides;
 import com.linkedin.search.template.SearchFieldBoost;
 import com.linkedin.search.template.SearchFieldBoostArray;
@@ -55,6 +56,8 @@ import com.linkedin.search.template.StructuredPropertyClause;
 import com.linkedin.search.template.StructuredPropertyQuery;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import io.datahubproject.metadata.context.SystemTelemetryContext;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -193,6 +196,765 @@ public class SearchTemplateRenderTest {
     assertTrue(bool.get("filter").toString().contains("\"removed\""));
     assertTrue(should.contains(harness.property("certification.status").fieldPath()));
     assertFalse(should.contains(harness.property("certification.status").fieldPath() + ".keyword"));
+  }
+
+  /**
+   * A should-only body keeps needing one of its clauses through the whole render, and an explicit
+   * minimum written in the template is kept.
+   */
+  @Test
+  public void testClauseMinimumSurvivesTheRender() throws Exception {
+    String functionScore =
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }";
+    SearchTemplateProperties required =
+        template(
+            "ShouldOnly",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    required.setClauses(
+        "{ \"minimum_should_match\": 1, \"must\": [ { \"match_all\": { \"boost\": 0.0 } } ] }");
+    required.setFunctionScore(functionScore);
+    harness.store("urn:li:searchTemplate:shouldOnly", required);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:shouldOnly", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+  }
+
+  /** Clauses whose required should clause targets an empty field match nothing on their own. */
+  @Test
+  public void testPrunedRequiredClauseShouldStillRequiresAShouldClause() throws Exception {
+    SearchTemplateProperties required =
+        template(
+            "MustOnly",
+            "{ \"bool\": { \"must\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    required.setClauses(
+        "{ \"minimum_should_match\": 1, \"filter\": [ { \"term\": { \"platform\": \"hive\" } } ],"
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    required.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:prunedShould", required);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:prunedShould", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertEquals(bool.get("should").size(), 1, bool.toString());
+    assertTrue(bool.get("should").get(0).has("match_none"), bool.toString());
+  }
+
+  /**
+   * A pruned clause should still counts beside the body's should clauses. The body is pruned on its
+   * own first, so a body clause on an empty field is dropped and does not count.
+   */
+  @Test
+  public void testPrunedClauseShouldCountsBesideTheBodysShouldClauses() throws Exception {
+    SearchTemplateProperties counted =
+        template(
+            "ShouldOnlyCounted",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+                + " { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] } }");
+    counted.setClauses(
+        "{ \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    counted.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:shouldOnlyCounted", counted);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:shouldOnlyCounted", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("should").size(), 2, bool.toString());
+    assertTrue(bool.get("should").get(0).has("term"), bool.toString());
+    assertTrue(bool.get("should").get(1).has("match_none"), bool.toString());
+  }
+
+  /** A clauses minimum that needs a should clause the composed query lacks is rejected. */
+  @Test
+  public void testAClausesMinimumWithNoShouldToCountIsRejected() {
+    String clauses =
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }";
+    SearchTemplateProperties disMax =
+        template(
+            "NoShould",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    disMax.setClauses(clauses);
+    assertThrows(SearchTemplateException.class, () -> checkWritten("noShould", disMax));
+    SearchTemplateProperties shouldOnly =
+        template(
+            "ShouldToCount",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    shouldOnly.setClauses(clauses);
+    checkWritten("shouldToCount", shouldOnly);
+    SearchTemplateProperties percent =
+        template(
+            "PercentOfNone",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    percent.setClauses(
+        clauses.replace("\"minimum_should_match\": 1", "\"minimum_should_match\": \"50%\""));
+    checkWritten("percentOfNone", percent);
+  }
+
+  /**
+   * A child that sets only clauses inherits its parent's body, so its own check accepts the minimum
+   * and the merged check decides from the body it inherits.
+   */
+  @Test
+  public void testAnInheritedShouldBodyCountsForAChildsClausesMinimum() {
+    String clauses =
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }";
+    harness.store(
+        "urn:li:searchTemplate:shouldParent",
+        template(
+            "ShouldParent",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }"));
+    SearchTemplateProperties child = template("MinimumChild", null);
+    child.setParent(UrnUtils.getUrn("urn:li:searchTemplate:shouldParent"));
+    child.setClauses(clauses);
+    harness.store("urn:li:searchTemplate:minimumChild", child);
+    SearchTemplateChecks.check(child, 1024);
+    SearchTemplateChecks.checkMerged(
+        harness.loader.load(harness.opContext, "urn:li:searchTemplate:minimumChild"), 1024);
+
+    SearchTemplateProperties replaced =
+        template(
+            "MinimumChildDisMax",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    replaced.setParent(UrnUtils.getUrn("urn:li:searchTemplate:shouldParent"));
+    replaced.setClauses(clauses);
+    harness.store("urn:li:searchTemplate:minimumChildDisMax", replaced);
+    assertThrows(
+        SearchTemplateException.class,
+        () ->
+            SearchTemplateChecks.checkMerged(
+                harness.loader.load(harness.opContext, "urn:li:searchTemplate:minimumChildDisMax"),
+                1024));
+  }
+
+  /** A clauses minimum above the composed should count is rejected, whatever form it takes. */
+  @Test
+  public void testAClausesMinimumAboveTheShouldCountIsRejected() {
+    String oneShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String disMax =
+        "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties two = template("TwoOfOne", oneShould);
+    two.setClauses(filter + "\"minimum_should_match\": 2 }");
+    assertThrows(SearchTemplateException.class, () -> checkWritten("twoOfOne", two));
+    // A single aspect may inherit what it counts, so only the merged check judges the minimum.
+    SearchTemplateChecks.check(two, 1024);
+    SearchTemplateProperties one = template("OneOfOne", oneShould);
+    one.setClauses(filter + "\"minimum_should_match\": 1 }");
+    checkWritten("oneOfOne", one);
+    SearchTemplateProperties conditional = template("ConditionalOfNone", disMax);
+    conditional.setClauses(filter + "\"minimum_should_match\": \"-1<1\" }");
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("conditionalOfNone", conditional));
+    SearchTemplateProperties zero = template("ZeroOfNone", disMax);
+    zero.setClauses(filter + "\"minimum_should_match\": \"2<50%\" }");
+    checkWritten("zeroOfNone", zero);
+  }
+
+  /**
+   * When structured-property clauses run, a clauses minimum replaces the wrapper's 1 and would
+   * count those clauses too, so only 1 is accepted there; a body sets its own minimum instead.
+   */
+  @Test
+  public void testAClausesMinimumBesidePropertyClausesMustBeOne() {
+    String twoShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+            + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] } }";
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties two = template("TwoBesideProperties", twoShould);
+    two.setClauses(filter + "\"minimum_should_match\": 2 }");
+    checkWritten("twoWithoutProperties", two);
+    exactValue(two);
+    assertThrows(SearchTemplateException.class, () -> checkWritten("twoBesideProperties", two));
+    SearchTemplateProperties one = template("OneBesideProperties", twoShould);
+    one.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(one);
+    checkWritten("oneBesideProperties", one);
+  }
+
+  /**
+   * Beside structured-property clauses, a clauses minimum of 1 means the same with and without them
+   * only over a should-only body bool, so any other body is rejected.
+   */
+  @Test
+  public void testAClausesMinimumBesidePropertyClausesNeedsAShouldOnlyBody() {
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties disMax =
+        template(
+            "DisMaxBesideProperties",
+            "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    disMax.setClauses(
+        filter
+            + "\"should\": [ { \"term\": { \"id\": \"{{unquoted}}\" } } ],"
+            + " \"minimum_should_match\": 1 }");
+    exactValue(disMax);
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("disMaxBesideProperties", disMax));
+    SearchTemplateProperties ownMinimum =
+        template(
+            "OwnMinimumBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+                + " { \"term\": { \"id\": \"{{unquoted}}\" } } ], \"minimum_should_match\": 2 } }");
+    ownMinimum.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(ownMinimum);
+    assertThrows(
+        SearchTemplateException.class,
+        () -> checkWritten("ownMinimumBesideProperties", ownMinimum));
+    SearchTemplateProperties mustNot =
+        template(
+            "MustNotBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ],"
+                + " \"must_not\": [ { \"term\": { \"removed\": true } } ] } }");
+    mustNot.setClauses(filter + "\"minimum_should_match\": 1 }");
+    exactValue(mustNot);
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("mustNotBesideProperties", mustNot));
+  }
+
+  /**
+   * Under a clauses minimum, a should-only body whose every should clause is pruned leaves the
+   * count whole when no structured-property clauses wrap it, so the clauses' should clauses alone
+   * meet the minimum.
+   */
+  @Test
+  public void testAPrunedShouldOnlyBodyKeepsTheClausesShouldUnderAMinimum() throws Exception {
+    String certification = "urn:li:structuredProperty:certification.status";
+    SearchTemplateProperties properties =
+        template(
+            "PrunedShouldOnlyBody",
+            ("{ \"bool\": { \"should\": [ { \"match\": { \"{{%s}}.text\":"
+                    + " { \"query\": \"{{query}}\" } } } ] } }")
+                .formatted(certification));
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    SearchFieldOverrides fields = new SearchFieldOverrides();
+    fields.setRemove(new StringArray(certification));
+    properties.setFields(fields);
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:prunedShouldOnlyBody", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:prunedShouldOnlyBody", "gold", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertNull(bool.get("must"), bool.toString());
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertEquals(bool.get("should").size(), 1, bool.toString());
+    assertTrue(bool.get("should").get(0).toString().contains("\"urn\""), bool.toString());
+  }
+
+  /**
+   * An emptied body is judged as JSON, so a clause left on a blank field name does not fail the
+   * search. The clauses' should clauses must then meet the minimum alone, and the body's own
+   * minimum, which the clauses minimum replaces, does not stop them. The minimum keeps requiring
+   * what it required of the query the template wrote, three clauses here: "100%" of the two that
+   * remain would require only those two, so it requires three and matches nothing, while "50%" of
+   * three requires one, as it did.
+   */
+  @Test
+  public void testAnEmptiedShouldBodyKeepsTheWrittenRequirement() throws Exception {
+    for (Map.Entry<String, String> minimum : Map.of("\"100%\"", "3", "\"50%\"", "50%").entrySet()) {
+      String name = "emptiedShouldBody" + minimum.getValue().replace("%", "Percent");
+      SearchTemplateProperties properties =
+          template(
+              name,
+              "{ \"bool\": { \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ],"
+                  + " \"minimum_should_match\": 2 } }");
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + minimum.getKey()
+              + ", \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+              + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + name, properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + name, "orders", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNull(bool.get("must"), bool.toString());
+      assertEquals(bool.get("minimum_should_match").asText(), minimum.getValue(), bool.toString());
+      assertEquals(bool.get("should").size(), 2, bool.toString());
+      assertFalse(bool.get("should").toString().contains("match_none"), bool.toString());
+    }
+  }
+
+  /**
+   * Pruning leaves fewer should clauses, and a percentage, negative or conditional minimum computed
+   * over fewer would require fewer, down to none, so the should clauses would turn optional beside
+   * the filter and the search would match every document the filter allows, for any text. The
+   * minimum keeps requiring what it required of the query the template wrote, and one written as
+   * none stays none.
+   */
+  @Test
+  public void testPruningKeepsTheWrittenRequirement() throws Exception {
+    String blank = "{ \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } }";
+    String urn = "{ \"term\": { \"urn\": \"{{unquoted}}\" } }";
+    String emptied = "{ \"bool\": { \"should\": [ " + blank + " ] } }";
+    String partial = "{ \"bool\": { \"should\": [ " + urn + ", " + blank + ", " + blank + " ] } }";
+    String id = "{ \"term\": { \"id\": \"{{unquoted}}\" } }";
+    Map<String, List<String>> cases =
+        Map.of(
+            "emptiedHalf", List.of(emptied, "\"50%\"", urn, "1"),
+            "emptiedLessOne", List.of(emptied, "\"-1\"", urn, "1"),
+            "partialThird", List.of(partial, "\"34%\"", id, "1"),
+            "partialTwoThirds",
+                List.of(
+                    "{ \"bool\": { \"should\": [ " + urn + ", " + blank + " ] } }",
+                    "\"67%\"",
+                    id,
+                    "2"),
+            "emptiedNone", List.of(emptied, "0", urn, "0"),
+            "renderedEmpty", List.of("{ \"bool\": { \"should\": [ ] } }", "1", urn, "1"));
+    for (Map.Entry<String, List<String>> entry : cases.entrySet()) {
+      List<String> c = entry.getValue();
+      SearchTemplateProperties properties = template(entry.getKey(), c.get(0));
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + c.get(1)
+              + ", \"should\": [ "
+              + c.get(2)
+              + " ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + entry.getKey(), properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + entry.getKey(), "orders", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNull(bool.get("must"), entry.getKey() + " " + bool);
+      assertTrue(
+          bool.get("should").toString().contains(c.get(2).contains("urn") ? "urn" : "\"id\""),
+          entry.getKey() + " " + bool);
+      assertEquals(
+          bool.get("minimum_should_match").asText(), c.get(3), entry.getKey() + " " + bool);
+    }
+  }
+
+  /**
+   * A body written as one query stays required under a clauses minimum, even when the search folds
+   * it into a bool: a case-insensitive wildcard becomes one for text with an upper-case letter. The
+   * clauses merge into a bool around it, as for any body that is not a bool, so a minimum that
+   * computes to none over their own should clause leaves the wildcard required instead of optional
+   * beside the filter.
+   */
+  @Test
+  public void testAFoldedWildcardBodyStaysRequiredUnderAClausesMinimum() throws Exception {
+    for (String minimum : List.of("0", "\"50%\"", "\"-1\"")) {
+      String name = "foldedWildcard" + Math.abs(minimum.hashCode());
+      SearchTemplateProperties properties =
+          template(
+              name,
+              "{ \"wildcard\": { \"name\": { \"value\": \"{{unquoted}}*\","
+                  + " \"case_insensitive\": true } } }");
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": "
+              + minimum
+              + ", \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+      properties.setFunctionScore(
+          "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+      harness.store("urn:li:searchTemplate:" + name, properties);
+      JsonNode bool =
+          SearchTemplateFixtures.JSON
+              .readTree(render("urn:li:searchTemplate:" + name, "Foo", true))
+              .get("function_score")
+              .get("query")
+              .get("bool");
+      assertNotNull(bool.get("must"), minimum + " " + bool);
+      assertTrue(bool.get("must").toString().contains("wildcard"), minimum + " " + bool);
+      assertEquals(bool.get("should").size(), 1, minimum + " " + bool);
+    }
+  }
+
+  /**
+   * Under a clauses minimum, a case-insensitive wildcard in the body's should list stays one clause
+   * when the search folds it for text with an upper-case letter: the written and lowercase patterns
+   * share its place, so the minimum counts it once and the two patterns cannot meet it together
+   * without the template's other should clauses.
+   */
+  @Test
+  public void testAFoldedWildcardInTheBodysShouldListCountsOnce() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedWildcardShould",
+            "{ \"bool\": { \"should\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } },"
+                + " { \"term\": { \"platform\": \"hive\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:foldedWildcardShould", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedWildcardShould", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "2", bool.toString());
+    assertEquals(bool.get("should").size(), 3, bool.toString());
+    JsonNode folded = bool.get("should").get(0).get("bool");
+    assertNotNull(folded, bool.toString());
+    assertEquals(folded.get("should").size(), 2, bool.toString());
+  }
+
+  /**
+   * Only the body's should list, which the clauses minimum counts, keeps a folded wildcard as one
+   * clause. A must list keeps the fold every search uses, the lowercase pattern beside the written
+   * one, so a clauses minimum changes nothing there.
+   */
+  @Test
+  public void testAFoldedWildcardInTheBodysMustListFoldsAsEverySearchDoes() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedWildcardMust",
+            "{ \"bool\": { \"must\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } } ],"
+                + " \"should\": [ { \"term\": { \"platform\": \"hive\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:foldedWildcardMust", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedWildcardMust", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("must").size(), 2, bool.toString());
+    assertTrue(bool.get("must").get(0).has("wildcard"), bool.toString());
+    assertTrue(bool.get("must").get(1).has("wildcard"), bool.toString());
+    assertEquals(bool.get("should").size(), 2, bool.toString());
+  }
+
+  /**
+   * Beside structured-property clauses the body stays one should of the wrapper, parsed as every
+   * search parses it, so its own percentage minimum counts both folded patterns of a wildcard, as
+   * it always did, and still requires one of them.
+   */
+  @Test
+  public void testABodyBesidePropertyClausesKeepsTheFoldEverySearchUses() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "FoldedBesideProperties",
+            "{ \"bool\": { \"should\": [ { \"wildcard\": { \"name\": { \"value\":"
+                + " \"*{{unquoted}}*\", \"case_insensitive\": true } } } ],"
+                + " \"filter\": [ { \"term\": { \"removed\": false } } ],"
+                + " \"minimum_should_match\": \"50%\" } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:foldedBesideProperties", properties);
+    JsonNode wrapper =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:foldedBesideProperties", "Foo", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    JsonNode body = wrapper.get("should").get(0).get("bool");
+    assertNotNull(body, wrapper.toString());
+    assertEquals(body.get("should").size(), 2, wrapper.toString());
+    assertEquals(body.get("minimum_should_match").asText(), "50%", wrapper.toString());
+  }
+
+  /**
+   * Beside structured-property clauses a clauses minimum replaces the wrapper's 1, and a write
+   * accepts only 1 there. A minimum stored before that check that computes to none keeps the
+   * wrapper requiring one of its should clauses, so the body and the property clauses do not turn
+   * optional beside the filter.
+   */
+  @Test
+  public void testAPropertyWrapperKeepsRequiringOneUnderAStoredZeroMinimum() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "PropertyZeroMinimum",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 0 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:propertyZeroMinimum", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:propertyZeroMinimum", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1", bool.toString());
+    assertTrue(
+        bool.get("should")
+            .toString()
+            .contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
+  }
+
+  /**
+   * An emptied should-only body searches nothing when the clauses have no should clause of their
+   * own that can match, or when structured-property clauses wrap it: an empty bool would match
+   * every document.
+   */
+  @Test
+  public void testAnEmptiedShouldBodyStillMatchesNothingOnItsOwn() throws Exception {
+    String body =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] } }";
+    String functionScore =
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }";
+    SearchTemplateProperties minimumOnly = template("EmptiedMinimumOnly", body);
+    minimumOnly.setClauses("{ \"minimum_should_match\": 1 }");
+    minimumOnly.setFunctionScore(functionScore);
+    harness.store("urn:li:searchTemplate:emptiedMinimumOnly", minimumOnly);
+    String rendered = render("urn:li:searchTemplate:emptiedMinimumOnly", "orders", true);
+    assertTrue(rendered.contains("match_none"), rendered);
+    assertFalse(rendered.contains("match_all"), rendered);
+
+    // Every should clause of the clauses was pruned too, so no clause reads the text: a 50%
+    // minimum over what is left would require none and admit every document the filter allows.
+    SearchTemplateProperties nothingLeft = template("EmptiedNothingLeft", body);
+    nothingLeft.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": \"50%\","
+            + " \"should\": [ { \"term\": { \"\": { \"value\": \"{{unquoted}}\" } } } ] }");
+    nothingLeft.setFunctionScore(functionScore);
+    harness.store("urn:li:searchTemplate:emptiedNothingLeft", nothingLeft);
+    JsonNode required =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:emptiedNothingLeft", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool")
+            .get("must");
+    assertNotNull(required, "the emptied body is not required");
+    assertTrue(required.toString().contains("match_none"), required.toString());
+
+    SearchTemplateProperties wrapped = template("EmptiedBesideProperties", body);
+    wrapped.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+            + " \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] }");
+    wrapped.setFunctionScore(functionScore);
+    exactValue(wrapped);
+    harness.store("urn:li:searchTemplate:emptiedBesideProperties", wrapped);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:emptiedBesideProperties", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    for (JsonNode clause : bool.get("should")) {
+      assertFalse(clause.has("bool") && clause.get("bool").isEmpty(), "an empty bool: " + bool);
+    }
+    assertTrue(bool.get("should").get(0).has("match_none"), bool.toString());
+  }
+
+  /**
+   * A search puts the template's parameters over the computed shape flags, so the write check does
+   * too: a should clause that a parameter keeps on is counted.
+   */
+  @Test
+  public void testTheWriteCheckCountsShouldClausesTheParametersKeep() {
+    SearchTemplateProperties properties =
+        template(
+            "ParameterKeepsShould",
+            "{ \"bool\": { \"should\": [ {{^longQuery}}{ \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + "{{/longQuery}} ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    properties.setParameters(new StringMap(Map.of("longQuery", "")));
+    checkWritten("parameterKeepsShould", properties);
+    properties.removeParameters();
+    assertThrows(
+        SearchTemplateException.class, () -> checkWritten("noParameterKeepsShould", properties));
+  }
+
+  /**
+   * A search sets the viewer and flags keys after the template's parameters, so a parameter named
+   * after one cannot hide a section from the write check that a search still renders.
+   */
+  @Test
+  public void testParametersCannotHideASectionTheViewerKeyRenders() {
+    for (String key : List.of("viewerUrn", "flags")) {
+      SearchTemplateProperties properties =
+          template(
+              "Hidden " + key,
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                  + " {{#"
+                  + key
+                  + "}}, { \"script\": { \"script\": { \"source\": \"1\" } } }{{/"
+                  + key
+                  + "}} ] } }");
+      properties.setParameters(new StringMap(Map.of(key, "")));
+      SearchTemplateException rejected =
+          expectThrows(
+              SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+      assertTrue(rejected.getMessage().contains("script"), key + ": " + rejected.getMessage());
+    }
+  }
+
+  /**
+   * A search puts the query fragments over the template's parameters for every section, so a
+   * parameter named after a fragment cannot hide a clauses section that every search renders.
+   */
+  @Test
+  public void testParametersCannotHideASectionAFragmentRenders() {
+    SearchTemplateProperties properties = template("FragmentSection", HOLE_QUERY);
+    properties.setQueryFragments(
+        new StringMap(Map.of("extraDisMaxQueries", "{ \"term\": { \"label\": \"x\" } }")));
+    properties.setClauses(
+        "{ \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } {{#extraDisMaxQueries}},"
+            + " { \"script\": { \"script\": { \"source\": \"1\" } } }{{/extraDisMaxQueries}} ] }");
+    properties.setParameters(new StringMap(Map.of("extraDisMaxQueries", "")));
+    SearchTemplateException rejected =
+        expectThrows(
+            SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+    assertTrue(rejected.getMessage().contains("script"), rejected.getMessage());
+  }
+
+  /** Clauses that are not one JSON object are rejected, since the merge would ignore them. */
+  @Test
+  public void testClausesThatAreNotAnObjectAreRejected() {
+    for (String clauses : List.of("[]", "\"x\"")) {
+      SearchTemplateProperties properties =
+          template(
+              "NotAnObject",
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+      properties.setClauses(clauses);
+      assertThrows(
+          clauses,
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(properties, 1024));
+    }
+  }
+
+  /**
+   * A search that composes a clauses minimum above its should count is counted, each time; one
+   * whose body sets that minimum is not, because its clauses set none.
+   */
+  @Test
+  public void testASearchCountsOnlyAnUnmatchableClausesMinimum() {
+    String oneShould = "\"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ]";
+    SearchTemplateProperties clausesMinimum =
+        template("ClausesMinimum", "{ \"bool\": { " + oneShould + " } }");
+    clausesMinimum.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2 }");
+    harness.store("urn:li:searchTemplate:clausesMinimum", clausesMinimum);
+    SearchTemplateProperties bodyMinimum =
+        template("BodyMinimum", "{ \"bool\": { " + oneShould + ", \"minimum_should_match\": 2 } }");
+    bodyMinimum.setClauses("{ \"filter\": [ { \"term\": { \"removed\": false } } ] }");
+    harness.store("urn:li:searchTemplate:bodyMinimum", bodyMinimum);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OperationContext metered =
+        harness.opContext.toBuilder()
+            .systemTelemetryContext(
+                SystemTelemetryContext.TEST.toBuilder()
+                    .metricUtils(MetricUtils.builder().registry(registry).build())
+                    .build())
+            .build(harness.opContext.getSessionActorContext(), false);
+
+    renderWith(metered, "urn:li:searchTemplate:bodyMinimum");
+    assertNull(registry.find(SearchTemplateMetrics.UNMATCHABLE_MINIMUM).counter());
+    renderWith(metered, "urn:li:searchTemplate:clausesMinimum");
+    renderWith(metered, "urn:li:searchTemplate:clausesMinimum");
+    assertEquals(registry.find(SearchTemplateMetrics.UNMATCHABLE_MINIMUM).counter().count(), 2.0);
+  }
+
+  /** A clauses key the merge does not read is rejected, so a misspelled minimum does not vanish. */
+  @Test
+  public void testAnUnknownClausesKeyIsRejected() {
+    String oneShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    for (String key : List.of("minimumShouldMatch", "boost")) {
+      SearchTemplateProperties properties = template("Unknown " + key, oneShould);
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"" + key + "\": 1 }");
+      assertThrows(
+          key, SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+    }
+  }
+
+  /** With structured-property clauses, a clauses minimum replaces the property wrapper's 1. */
+  @Test
+  public void testAClausesMinimumReplacesThePropertyWrappersOne() throws Exception {
+    SearchTemplateProperties properties =
+        template(
+            "PropertyMinimum",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2 }");
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    exactValue(properties);
+    harness.store("urn:li:searchTemplate:propertyMinimum", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:propertyMinimum", "orders", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "2");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertTrue(
+        bool.get("should")
+            .toString()
+            .contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
+  }
+
+  /** A clauses should on a removed field stays match_none through the merged query's pruning. */
+  @Test
+  public void testARemovedFieldsClausesShouldStaysMatchNone() throws Exception {
+    String certification = "urn:li:structuredProperty:certification.status";
+    SearchTemplateProperties properties =
+        template(
+            "RemovedClause",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }");
+    properties.setClauses(
+        ("{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1,"
+                + " \"should\": [ { \"match\": { \"{{%s}}.text\": { \"query\": \"{{query}}\" } } } ] }")
+            .formatted(certification));
+    SearchFieldOverrides fields = new SearchFieldOverrides();
+    fields.setRemove(new StringArray(certification));
+    properties.setFields(fields);
+    properties.setFunctionScore(
+        "{ \"functions\": [], \"score_mode\": \"multiply\", \"boost_mode\": \"multiply\" }");
+    harness.store("urn:li:searchTemplate:removedClause", properties);
+    JsonNode bool =
+        SearchTemplateFixtures.JSON
+            .readTree(render("urn:li:searchTemplate:removedClause", "gold", true))
+            .get("function_score")
+            .get("query")
+            .get("bool");
+    assertEquals(bool.get("minimum_should_match").asText(), "1");
+    assertEquals(bool.get("filter").size(), 1, bool.toString());
+    assertTrue(bool.get("should").toString().contains("match_none"), bool.toString());
+    assertFalse(
+        bool.toString().contains(harness.property("certification.status").fieldPath()),
+        bool.toString());
   }
 
   @Test
@@ -1025,6 +1787,23 @@ public class SearchTemplateRenderTest {
                 query,
                 true);
     return rendered.toString();
+  }
+
+  /** Stores a template without its write checks, then runs the merged check a write runs. */
+  private void checkWritten(String name, SearchTemplateProperties properties) {
+    String urn = "urn:li:searchTemplate:" + name;
+    harness.store(urn, properties);
+    SearchTemplateChecks.checkMerged(harness.loader.load(harness.opContext, urn), 1024);
+  }
+
+  private void renderWith(OperationContext opContext, String urn) {
+    new SearchV3QueryBuilder(harness.loader, new SearchConfiguration(), null)
+        .render(
+            opContext.withResolvedSearchTemplate(
+                new ResolvedSearchTemplate(urn, 1L, "fulltext", null)),
+            List.of(dataset),
+            "orders",
+            true);
   }
 
   private String render(String urn, String query, List<EntitySpec> specs) {
