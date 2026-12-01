@@ -345,12 +345,14 @@ MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE = re.compile(
 # splitter only breaks before a new SQL keyword), where it makes sqlglot read
 # the whole statement as unparseable and return no tables. The block is the
 # trailer: numbered step lines, closed by "]" after the last step or on its own
-# line, at the very end of the text. A step naming a bracketed object does not
-# end it early, and a truncated block followed by SQL is left alone.
+# line, at the end of the text or before the "with parameters:" trailer that
+# can follow it. A step naming a bracketed object does not end it early, and a
+# truncated block followed by SQL is left alone.
 MSTR_ENGINE_COMMENTARY_RE = re.compile(
     r"^[ \t]*\[Analytical engine calculation steps:[ \t]*(?:\r\n|\r|\n)"
     r"(?:[ \t]*\d+\.[^\r\n]*(?:\r\n|\r|\n))*"
-    r"(?:[ \t]*\d+\.[^\r\n]*)?\][ \t]*\s*\Z",
+    r"(?:[ \t]*\d+\.[^\r\n]*)?\][ \t]*\s*"
+    r"(?:with[ \t]+parameters[ \t]*:[\s\S]*)?\Z",
     re.IGNORECASE | re.MULTILINE,
 )
 # Captures the target name of a CREATE ... TABLE statement, tolerating any
@@ -451,6 +453,7 @@ MSTR_THREE_PART_NAME_PLATFORMS = frozenset(
     {
         "bigquery",
         "databricks",
+        "db2",
         "mssql",
         "postgres",
         "presto",
@@ -728,3 +731,5 @@ MSTR_REASON_PRESENCE_CHECK_FAILED = "DataHub lookup failed"
 # Text of the Modeling service 500 that one malformed derived attribute form
 # causes; it repeats on every read until the dossier is fixed and re-saved.
 MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE = "EnumDSSBaseFormType"
+# Set on a visualization copy whose key was made up from its definition.
+MSTR_SYNTHESIZED_KEY_MARKER = "_datahubSynthesizedKey"
