@@ -4,6 +4,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from typing_extensions import LiteralString
 
+from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -178,7 +179,10 @@ class MicroStrategySemanticModelMapper:
         datasets, alias_to_dataset = self._logical_datasets(
             project_id, model_urn, tables, project_container_key
         )
-        relationships = self._relationships(project_id, tables, attribute_table_aliases)
+        table_info_by_alias = {info.alias: info for info in tables}
+        relationships = self._relationships(
+            project_id, tables, table_info_by_alias, attribute_table_aliases
+        )
 
         model = SemanticModel(
             platform=MICROSTRATEGY_PLATFORM,
@@ -200,6 +204,7 @@ class MicroStrategySemanticModelMapper:
             fact_table_aliases=fact_table_aliases,
             attribute_table_aliases=attribute_table_aliases,
             alias_to_dataset=alias_to_dataset,
+            table_info_by_alias=table_info_by_alias,
         )
 
         self.report.report_semantic_model_emitted()
@@ -453,6 +458,7 @@ class MicroStrategySemanticModelMapper:
         self,
         project_id: str,
         tables: List[_TableInfo],
+        table_info_by_alias: Dict[str, _TableInfo],
         attribute_table_aliases: Dict[str, Set[str]],
     ) -> List[SemanticModelRelationshipInput]:
         table_alias_by_logical_id = {
@@ -460,7 +466,6 @@ class MicroStrategySemanticModelMapper:
             for info in tables
             if info.logical_table_id
         }
-        table_info_by_alias = {info.alias: info for info in tables}
 
         # Fetching hierarchy relationships costs one API call per attribute --
         # scope it to attributes actually shared across more than one table
@@ -603,6 +608,7 @@ class MicroStrategySemanticModelMapper:
         fact_table_aliases: Dict[str, Set[str]],
         attribute_table_aliases: Dict[str, Set[str]],
         alias_to_dataset: Dict[str, SemanticModelDataset],
+        table_info_by_alias: Dict[str, _TableInfo],
     ) -> Iterable[MetadataWorkUnit]:
         metric_objects = self._search_metrics(project_id)
         if metric_objects is None:
@@ -664,6 +670,7 @@ class MicroStrategySemanticModelMapper:
                 fact_table_aliases=fact_table_aliases,
                 attribute_table_aliases=attribute_table_aliases,
                 alias_to_dataset=alias_to_dataset,
+                table_info_by_alias=table_info_by_alias,
                 consolidation_cache=consolidation_cache,
             )
             yield from metric.as_workunits()
@@ -741,18 +748,39 @@ class MicroStrategySemanticModelMapper:
         fact_table_aliases: Dict[str, Set[str]],
         attribute_table_aliases: Dict[str, Set[str]],
         alias_to_dataset: Dict[str, SemanticModelDataset],
+        table_info_by_alias: Dict[str, _TableInfo],
         consolidation_cache: Dict[str, List[str]],
     ) -> Metric:
-        upstream_aliases: Set[str] = set()
-        for fact_id in metric_fact_ids_from_model(model):
-            upstream_aliases |= fact_table_aliases.get(fact_id, set())
-        for attribute_id in metric_attribute_ids_from_model(model):
-            upstream_aliases |= attribute_table_aliases.get(attribute_id, set())
+        attribute_ids = list(metric_attribute_ids_from_model(model))
         for consolidation_id in metric_consolidation_ids_from_model(model):
-            for attribute_id in self._resolve_consolidation(
-                project_id, consolidation_id, consolidation_cache
-            ):
-                upstream_aliases |= attribute_table_aliases.get(attribute_id, set())
+            attribute_ids.extend(
+                self._resolve_consolidation(
+                    project_id, consolidation_id, consolidation_cache
+                )
+            )
+        upstream_aliases: Set[str] = set()
+        upstream_fields: Set[str] = set()
+        unresolved: Set[str] = set()
+        # A fact or attribute is a field on every logical table that exposes it,
+        # so the column edges cover the same tables as the dataset upstreams.
+        for schema_object_id in metric_fact_ids_from_model(model) + attribute_ids:
+            aliases = fact_table_aliases.get(
+                schema_object_id, set()
+            ) | attribute_table_aliases.get(schema_object_id, set())
+            upstream_aliases |= aliases
+            field_urns = {
+                make_schema_field_urn(
+                    str(alias_to_dataset[alias].urn), field.field_path
+                )
+                for alias in aliases
+                if (field := table_info_by_alias[alias].fields.get(schema_object_id))
+            }
+            if not field_urns:
+                unresolved.add(schema_object_id)
+            upstream_fields |= field_urns
+        self.report.report_semantic_model_metric_upstream_fields_unresolved(
+            len(unresolved)
+        )
 
         model_expression = model.get("expression")
         expression_text = _optional_str(
@@ -778,6 +806,7 @@ class MicroStrategySemanticModelMapper:
                 for alias in upstream_aliases
                 if alias in alias_to_dataset
             ),
+            upstream_fields=sorted(upstream_fields),
             derived_from=[
                 self._metric_urn(project_id, referenced_metric_id)
                 for referenced_metric_id in metric_metric_ids_from_model(model)

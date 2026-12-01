@@ -466,7 +466,7 @@ class UnityMetricViewSemanticModelMapper:
         expr_str = expr if isinstance(expr, str) else None
 
         referenced = (
-            self._referenced_tables(expr_str, logical_tables) if expr_str else set()
+            self._referenced_columns(expr_str, logical_tables) if expr_str else {}
         )
         if len(referenced) == 1:
             key = next(iter(referenced))
@@ -530,24 +530,21 @@ class UnityMetricViewSemanticModelMapper:
             )
         )
 
-    def _referenced_tables(
+    def _referenced_columns(
         self, expr: str, logical_tables: Dict[str, _LogicalTable]
-    ) -> Set[str]:
-        """Keys of the logical tables an expression reads columns from.
+    ) -> Dict[str, Set[str]]:
+        """Lowercased column names an expression reads, by logical table key.
 
         Unqualified columns read `source`. MEASURE(name) references are other
         measures, not columns. Qualifiers that are not table names (e.g. a struct
         field access) are ignored.
         """
-        qualifiers = _column_qualifiers(MEASURE_REF_RE.sub("0", expr))
-        if qualifiers is None:
-            return set()
-        keys: Set[str] = set()
-        for qualifier in qualifiers:
+        columns: Dict[str, Set[str]] = {}
+        for qualifier, column in _column_refs(MEASURE_REF_RE.sub("0", expr)):
             key = _SOURCE_KEY if qualifier in (_SOURCE_KEY, SOURCE_ALIAS) else qualifier
             if key in logical_tables:
-                keys.add(key)
-        return keys
+                columns.setdefault(key, set()).add(column)
+        return columns
 
     def _relationships(
         self,
@@ -645,14 +642,9 @@ class UnityMetricViewSemanticModelMapper:
         dataset_urns: Dict[str, str],
     ) -> str:
         """Field path for a join key, adding the key as a field when no dimension covers it."""
-        column_lower = column.lower()
-        qualified = f"{logical_table.key or SOURCE_ALIAS}.{column_lower}"
-        for field_path, expr in logical_table.field_exprs.items():
-            if expr.strip().lower() in (column_lower, qualified):
-                return field_path
-        for field_path in logical_table.fields:
-            if field_path.lower() == column_lower:
-                return field_path
+        existing = _field_for_column(logical_table, column)
+        if existing is not None:
+            return existing
 
         # Join keys are columns of the logical table the YAML names in `on` /
         # `using`, but are rarely declared as dimensions. The relationship needs a
@@ -724,6 +716,28 @@ class UnityMetricViewSemanticModelMapper:
             ],
         )
 
+    def _measure_fields(
+        self,
+        columns: Dict[str, Set[str]],
+        logical_tables: Dict[str, _LogicalTable],
+        dataset_urns: Dict[str, str],
+    ) -> Set[str]:
+        """schemaField URNs of the logical-dataset fields a measure reads.
+
+        A logical dataset only carries the view's dimensions and join keys, so a
+        column that neither exposes has no field to point at. It is counted, not
+        warned about: the measure's dataset upstream still covers it.
+        """
+        fields: Set[str] = set()
+        for key, names in columns.items():
+            for column in names:
+                field_path = _field_for_column(logical_tables[key], column)
+                if field_path is None:
+                    self.report.num_metric_view_measure_columns_without_field += 1
+                else:
+                    fields.add(make_schema_field_urn(dataset_urns[key], field_path))
+        return fields
+
     def _metrics(
         self,
         measures: List[Dict[str, Any]],
@@ -759,8 +773,13 @@ class UnityMetricViewSemanticModelMapper:
             references[key] = measure_refs
 
             upstream_keys: Set[str] = set()
+            upstream_fields: Set[str] = set()
             if expr_str:
-                upstream_keys = self._referenced_tables(expr_str, logical_tables)
+                columns = self._referenced_columns(expr_str, logical_tables)
+                upstream_keys = set(columns)
+                upstream_fields = self._measure_fields(
+                    columns, logical_tables, dataset_urns
+                )
                 # A measure such as COUNT(1) reads no column but still aggregates
                 # the rows of `source`; one built only from other measures reads
                 # through them via derivedFrom instead.
@@ -793,6 +812,7 @@ class UnityMetricViewSemanticModelMapper:
                     else None
                 ),
                 upstream_datasets=sorted(dataset_urns[k] for k in upstream_keys),
+                upstream_fields=sorted(upstream_fields),
                 ai_context=_ai_context(entry),
                 owners=context.owners,
                 domain=context.domain_urn,
@@ -835,16 +855,35 @@ def _named_entries(spec: Dict[str, Any], section: str) -> List[Dict[str, Any]]:
     ]
 
 
-def _column_qualifiers(expr: str) -> Optional[Set[str]]:
+def _column_refs(expr: str) -> Set[Tuple[str, str]]:
+    """Lowercased (qualifier, column) pairs an expression reads; empty if it does not parse."""
     try:
         tree = sqlglot.parse_one(expr, dialect="databricks")
     except _SQLGLOT_PARSE_ERRORS:
-        return None
+        return set()
     if tree is None:
-        return None
+        return set()
     return {
-        (column.table or "").lower() for column in tree.find_all(sqlglot_exp.Column)
+        ((column.table or "").lower(), column.name.lower())
+        for column in tree.find_all(sqlglot_exp.Column)
     }
+
+
+def _field_for_column(logical_table: _LogicalTable, column: str) -> Optional[str]:
+    """The field a column of a logical table is exposed as, if any.
+
+    That is a dimension whose expression is just the column, or failing that a
+    field with the column's name.
+    """
+    column_lower = column.lower()
+    qualified = f"{logical_table.key or SOURCE_ALIAS}.{column_lower}"
+    for field_path, expr in logical_table.field_exprs.items():
+        if expr.strip().lower() in (column_lower, qualified):
+            return field_path
+    for field_path in logical_table.fields:
+        if field_path.lower() == column_lower:
+            return field_path
+    return None
 
 
 def _description(spec: Dict[str, Any]) -> Optional[str]:

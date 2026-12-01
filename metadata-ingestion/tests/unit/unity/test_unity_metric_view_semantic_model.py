@@ -340,6 +340,51 @@ def test_measures_become_metrics_with_lineage(source: UnityCatalogSource) -> Non
     assert derived_from("revenue") == []
 
 
+def test_measures_read_the_logical_fields_their_columns_are_exposed_as(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        STAR_SCHEMA
+        + """
+  - name: days
+    expr: COUNT(DISTINCT order_date) + MAX(source.order_date) + MAX(ORDER_DATE)
+  - name: regions
+    expr: COUNT(DISTINCT customer.region) + MEASURE(revenue)
+""",
+    )
+    upstreams = _aspects(workunits, MetricUpstreamsClass)
+
+    def edges(name: str) -> Tuple[List[str], List[str]]:
+        aspect = upstreams[_metric(name)]
+        assert isinstance(aspect, MetricUpstreamsClass)
+        return (
+            [edge.destinationUrn for edge in aspect.datasetUpstreams or []],
+            [edge.destinationUrn for edge in aspect.fieldUpstreams or []],
+        )
+
+    def field(alias: str, path: str) -> str:
+        return f"urn:li:schemaField:({_dataset(alias)},{path})"
+
+    # Three spellings of one dimension's column fold to one edge.
+    assert edges("days") == ([_dataset("source")], [field("source", "order_date")])
+    assert edges("regions") == (
+        [_dataset("customer")],
+        [field("customer", "region")],
+    )
+    # `customer.id` is not a dimension but is the join key field.
+    assert edges("per_customer") == (
+        [_dataset("customer")],
+        [field("customer", "id")],
+    )
+    # `amount` is neither a dimension nor a join key: the dataset edge stays,
+    # the column is counted.
+    assert edges("revenue") == ([_dataset("source")], [])
+    assert edges("rows") == ([_dataset("source")], [])
+    assert source.report.num_metric_view_measure_columns_without_field == 1
+    assert not _report_titles(source)
+
+
 def test_view_filter_is_recorded_without_rewriting_the_expression(
     source: UnityCatalogSource,
 ) -> None:
