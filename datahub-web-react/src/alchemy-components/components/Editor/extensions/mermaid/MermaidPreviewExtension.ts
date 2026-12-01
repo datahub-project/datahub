@@ -1,6 +1,6 @@
 import { OnSetOptionsProps, PlainExtension, extension } from '@remirror/core';
 import { Node as ProsemirrorNode } from 'prosemirror-model';
-import { EditorState, Plugin, PluginKey } from 'prosemirror-state';
+import { EditorState, Plugin, PluginKey, Transaction } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 
 import { MermaidPreviews } from '@components/components/Editor/extensions/mermaid/mermaidPreviews';
@@ -14,9 +14,21 @@ type MermaidPreviewOptions = {
 };
 
 type MermaidBlock = {
+    /** The position of the code block. */
+    start: number;
     /** The position right after the code block, where its preview goes. */
     end: number;
     source: string;
+};
+
+type TrackedMermaidBlock = MermaidBlock & {
+    /** Stays the same while the block is edited or moved by edits around it. */
+    id: number;
+};
+
+type MermaidPreviewState = {
+    blocks: TrackedMermaidBlock[];
+    decorations: DecorationSet;
 };
 
 /** The non-empty mermaid code blocks in `doc`, in document order. */
@@ -26,7 +38,7 @@ export function findMermaidBlocks(doc: ProsemirrorNode): MermaidBlock[] {
         if (node.type.name !== CODE_BLOCK_NODE) return true;
         const language = String(node.attrs.language ?? '').toLowerCase();
         if (language === MERMAID_LANGUAGE && node.textContent.trim()) {
-            blocks.push({ end: pos + node.nodeSize, source: node.textContent });
+            blocks.push({ start: pos, end: pos + node.nodeSize, source: node.textContent });
         }
         return false;
     });
@@ -40,13 +52,11 @@ export function findMermaidBlocks(doc: ProsemirrorNode): MermaidBlock[] {
 class MermaidPreviewExtensionClass extends PlainExtension<MermaidPreviewOptions> {
     private readonly previews = new MermaidPreviews();
 
+    private readonly previewPluginKey = new PluginKey<MermaidPreviewState>('mermaidPreview');
+
     private view: EditorView | null = null;
 
-    private cachedDoc: ProsemirrorNode | null = null;
-
-    private cachedBlocks: MermaidBlock[] = [];
-
-    private cachedDecorations: DecorationSet = DecorationSet.empty;
+    private nextBlockId = 0;
 
     get name() {
         return 'mermaidPreview' as const;
@@ -54,16 +64,21 @@ class MermaidPreviewExtensionClass extends PlainExtension<MermaidPreviewOptions>
 
     createExternalPlugins(): Plugin[] {
         return [
-            new Plugin({
-                key: new PluginKey(this.name),
+            new Plugin<MermaidPreviewState>({
+                key: this.previewPluginKey,
+                state: {
+                    init: (_, state: EditorState) => this.trackBlocks(state.doc, []),
+                    apply: (tr: Transaction, previous: MermaidPreviewState) =>
+                        tr.docChanged ? this.trackBlocks(tr.doc, this.mapBlocks(previous.blocks, tr)) : previous,
+                },
                 props: {
-                    decorations: (state: EditorState) => this.decorationsFor(state.doc),
+                    decorations: (state: EditorState) => this.previewPluginKey.getState(state)?.decorations,
                 },
                 view: (view: EditorView) => {
                     this.view = view;
-                    this.syncPreviews(view.state.doc);
+                    this.syncPreviews(view.state);
                     return {
-                        update: (updatedView: EditorView) => this.syncPreviews(updatedView.state.doc),
+                        update: (updatedView: EditorView) => this.syncPreviews(updatedView.state),
                         destroy: () => {
                             this.view = null;
                             this.previews.destroy();
@@ -81,34 +96,45 @@ class MermaidPreviewExtensionClass extends PlainExtension<MermaidPreviewOptions>
         }
     }
 
-    private blocksFor(doc: ProsemirrorNode): MermaidBlock[] {
-        if (doc !== this.cachedDoc) {
-            this.cachedDoc = doc;
-            this.cachedBlocks = findMermaidBlocks(doc);
-            this.cachedDecorations = DecorationSet.create(
-                doc,
-                this.cachedBlocks.map((block, index) =>
-                    // The key keeps the widget's element across edits, so the diagram
-                    // updates in place instead of being rebuilt on every keystroke.
-                    Decoration.widget(block.end, () => this.previews.createElement(index), {
-                        key: `mermaid-preview-${index}`,
-                        side: -1,
-                        stopEvent: () => true,
-                    }),
-                ),
-            );
-        }
-        return this.cachedBlocks;
+    /** Moves each block's start through the edit, dropping blocks the edit deleted. */
+    private mapBlocks(blocks: TrackedMermaidBlock[], tr: Transaction): TrackedMermaidBlock[] {
+        return blocks.flatMap((block) => {
+            const mapped = tr.mapping.mapResult(block.start, 1);
+            return mapped.deletedAfter ? [] : [{ ...block, start: mapped.pos }];
+        });
     }
 
-    private decorationsFor(doc: ProsemirrorNode): DecorationSet {
-        this.blocksFor(doc);
-        return this.cachedDecorations;
+    /**
+     * Gives each mermaid block in `doc` the id of the block that mapped to its position, or a new
+     * one. Previews are keyed by that id, so adding, removing or moving a block never hands its
+     * diagram to another block.
+     */
+    private trackBlocks(doc: ProsemirrorNode, mapped: TrackedMermaidBlock[]): MermaidPreviewState {
+        const idsByStart = new Map<number, number>(mapped.map((block) => [block.start, block.id]));
+        const blocks = findMermaidBlocks(doc).map((block) => {
+            const id = idsByStart.get(block.start) ?? this.nextBlockId++;
+            idsByStart.delete(block.start);
+            return { ...block, id };
+        });
+        const decorations = DecorationSet.create(
+            doc,
+            blocks.map(({ id, end }) =>
+                // The key keeps the widget's element across edits, so the diagram
+                // updates in place instead of being rebuilt on every keystroke.
+                Decoration.widget(end, () => this.previews.createElement(id), {
+                    key: `mermaid-preview-${id}`,
+                    side: -1,
+                    stopEvent: () => true,
+                }),
+            ),
+        );
+        return { blocks, decorations };
     }
 
-    private syncPreviews(doc: ProsemirrorNode): void {
+    private syncPreviews(state: EditorState): void {
+        const blocks = this.previewPluginKey.getState(state)?.blocks ?? [];
         this.previews.update(
-            this.blocksFor(doc).map((block) => block.source),
+            blocks.map(({ id, source }) => ({ id, source })),
             Boolean(this.options.dark),
         );
     }
