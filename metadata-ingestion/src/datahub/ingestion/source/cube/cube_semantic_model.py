@@ -1,5 +1,6 @@
 from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
+from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.cube.config import CubeSourceConfig, CubeSourceReport
 from datahub.ingestion.source.cube.constants import (
@@ -11,12 +12,14 @@ from datahub.ingestion.source.cube.constants import (
 )
 from datahub.ingestion.source.cube.models import CubeEntity, CubeJoin, CubeMember
 from datahub.metadata.schema_classes import (
+    BrowsePathEntryClass,
+    BrowsePathsV2Class,
     ContainerClass,
     DialectClass,
     ERModelRelationshipCardinalityClass,
     SemanticFieldTypeClass,
 )
-from datahub.metadata.urns import SemanticModelUrn
+from datahub.metadata.urns import DataPlatformInstanceUrn, SemanticModelUrn
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     DialectExpressionInput,
@@ -65,13 +68,13 @@ class CubeSemanticModelMapper:
         config: CubeSourceConfig,
         path: str,
         cube_dataset_urn_fn: Callable[[str], str],
-        container_urn: str,
+        container_key: ContainerKey,
         report: CubeSourceReport,
     ) -> None:
         self.config = config
         self.path = path
         self._cube_dataset_urn_fn = cube_dataset_urn_fn
-        self.container_urn = container_urn
+        self._container_key = container_key
         self.report = report
         self.view_chart_inputs: Dict[str, List[str]] = {}
         # view name -> semanticModel urn, set only once a model is fully emitted.
@@ -146,7 +149,7 @@ class CubeSemanticModelMapper:
             native_definition=view.includes_yaml(),
             datasets=datasets,
             relationships=relationships or None,
-            extra_aspects=self._container_aspects(),
+            extra_aspects=self._browse_path_aspects(),
         )
 
         yield from model.as_workunits()
@@ -228,7 +231,35 @@ class CubeSemanticModelMapper:
         return f"{self.path}.{view_name}.{cube_name}"
 
     def _container_aspects(self) -> List[ContainerClass]:
-        return [ContainerClass(container=self.container_urn)]
+        return [ContainerClass(container=self._container_key.as_urn())]
+
+    def _browse_path_aspects(self) -> List[BrowsePathsV2Class]:
+        # The semanticModel entity does not accept a container aspect (it is
+        # absent from the entity registry, so GMS rejects the whole write
+        # batch carrying the model), which also means the server cannot derive
+        # the model's browse path from a parent container the way it does for
+        # the logical datasets. Emit browsePathsV2 directly instead, in the
+        # shape the SDK builds for a ContainerKey parent: the platform
+        # instance first (when configured), then the container chain.
+        path_reversed = [self._container_key.as_urn()]
+        parent_key = self._container_key.parent_key()
+        while parent_key is not None:
+            path_reversed.append(parent_key.as_urn())
+            parent_key = parent_key.parent_key()
+        if self._container_key.instance is not None:
+            path_reversed.append(
+                DataPlatformInstanceUrn(
+                    self._container_key.platform, self._container_key.instance
+                ).urn()
+            )
+        return [
+            BrowsePathsV2Class(
+                path=[
+                    BrowsePathEntryClass(id=entry, urn=entry)
+                    for entry in reversed(path_reversed)
+                ]
+            )
+        ]
 
     def _members_by_cube(
         self, view: CubeEntity, members: List[CubeMember]
