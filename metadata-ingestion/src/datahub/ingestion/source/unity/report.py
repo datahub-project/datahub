@@ -21,6 +21,7 @@ class UnityCatalogReport(SQLSourceReport):
     tables: EntityFilterReport = EntityFilterReport.field(type="table/view")
     table_profiles: EntityFilterReport = EntityFilterReport.field(type="table profile")
     notebooks: EntityFilterReport = EntityFilterReport.field(type="notebook")
+    volumes: EntityFilterReport = EntityFilterReport.field(type="volume")
     genie_spaces: EntityFilterReport = EntityFilterReport.field(type="genie_space")
     ml_models: EntityFilterReport = EntityFilterReport.field(type="ml_model")
     ml_model_versions: EntityFilterReport = EntityFilterReport.field(
@@ -31,6 +32,9 @@ class UnityCatalogReport(SQLSourceReport):
     hive_metastore_catalog_found: Optional[bool] = None
 
     num_column_lineage_skipped_column_count: int = 0
+    # Upstream tables outside the run whose columns came back empty, so column
+    # lineage keeps the names the lineage reports.
+    num_column_lineage_upstream_without_columns: int = 0
     num_external_upstreams_lacking_permissions: int = 0
     num_external_upstreams_unsupported: int = 0
     num_external_upstreams_partition_stripped: int = 0
@@ -114,6 +118,18 @@ class UnityCatalogReport(SQLSourceReport):
     num_metric_view_synonyms_truncated: int = 0
     num_metric_view_synonyms_dropped_invalid: int = 0
     num_metric_view_format_unknown_subkeys: int = 0
+
+    # Server-aware resolution of emit_semantic_model_entities.
+    semantic_model_emission_effective: Optional[bool] = None
+    semantic_model_emission_reason: Optional[str] = None
+    semantic_models_emitted: int = 0
+    semantic_model_datasets_emitted: int = 0
+    metrics_emitted: int = 0
+    num_metric_views_semantic_model_fallback: int = 0
+    num_metric_view_dimensions_on_source_multi_alias: int = 0
+    num_metric_view_relationships_skipped: int = 0
+    num_metric_view_datasets_without_upstreams: int = 0
+    num_metric_view_lineage_redirected: int = 0
 
     # Platform resource repository for automatic cache statistics via SupportsAsObj
     tag_urn_resolver_cache: Optional["UnityCatalogPlatformResourceRepository"] = None
