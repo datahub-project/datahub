@@ -350,6 +350,17 @@ def collapse(posix: str) -> str | None:
     return "/".join(parts)
 
 
+def _symlink_ancestor(root: Path, posix: str) -> str | None:
+    """The first ancestor of ``posix`` (or ``posix`` itself) that is a symlink on
+    disk, tracked or not; None when the path crosses no symlink."""
+    parts = posix.split("/")
+    for i in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:i])
+        if (root / prefix).is_symlink():
+            return prefix
+    return None
+
+
 def _candidates(token: str, file_rel: Path, is_link: bool) -> list[str]:
     """Where a reference may point. A link resolves against the file's directory
     (or the repo root when it starts with ``/``); a backticked path may be written
@@ -459,11 +470,17 @@ def lint_file(path: Path, root: Path, index: TrackedIndex) -> list[Finding]:
             [c for c in candidates if not index.under_symlink(c)],
         )
 
+    # git refuses to look "beyond a symbolic link", tracked or not, so a
+    # candidate that passes through one is probed as the symlink path itself.
+    def probe_paths(candidate: str) -> list[str]:
+        target = _symlink_ancestor(root, candidate) or candidate
+        return [target, target + "/"]
+
     probes = [
         form
         for _, _, _, candidates in unresolved.values()
         for c in candidates
-        for form in (c, c + "/")
+        for form in probe_paths(c)
     ]
     ignored = gitignored(probes, root)
 
@@ -471,7 +488,7 @@ def lint_file(path: Path, root: Path, index: TrackedIndex) -> list[Finding]:
         generated = any(
             form in ignored and ignore_match_is_generated(rel, *ignored[form])
             for c in candidates
-            for form in (c, c + "/")
+            for form in probe_paths(c)
         )
         if generated:
             continue
@@ -620,8 +637,12 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
         paths = tracked_agent_files(root, tracked)
 
     findings: list[Finding] = []
-    for path in sorted(set(paths)):
-        findings.extend(lint_file(path, root, index))
+    try:
+        for path in sorted(set(paths)):
+            findings.extend(lint_file(path, root, index))
+    except RuntimeError as exc:
+        print(f"Agent-instruction docs lint failed: {exc}", file=sys.stderr)
+        return 1
     wanted = {p.resolve().relative_to(root) for p in paths}
     for finding in [*lint_shims(root, tracked), *lint_stacks(root, tracked)]:
         involved = {finding.path, *finding.related}
@@ -634,6 +655,15 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
             body, refused = {f.baseline_entry() for f in findings}, []
         else:
             body, refused = shrink_baseline(findings, baseline)
+        if refused:
+            print(
+                "Baseline left unchanged. Not admitted (fix them, or rerun with "
+                "--allow-growth):",
+                file=sys.stderr,
+            )
+            for entry in refused:
+                print("  " + entry.replace("\t", " "), file=sys.stderr)
+            return 1
         header = [
             "# Known findings tolerated by .github/scripts/check_agent_docs.py.",
             "# Format: <path>\\t<stack|budget|shim|fence|ref>\\t<chars or lines ceiling | dead token | empty>.",
@@ -643,14 +673,6 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
             "\n".join(header + sorted(body)) + "\n", encoding="utf-8"
         )
         print(f"Wrote {len(body)} baseline entries to {BASELINE_FILE.as_posix()}")
-        if refused:
-            print(
-                "Not admitted (fix them, or rerun with --allow-growth):",
-                file=sys.stderr,
-            )
-            for entry in refused:
-                print("  " + entry.replace("\t", " "), file=sys.stderr)
-            return 1
         return 0
 
     unexpected, stale = apply_baseline(findings, baseline)

@@ -289,7 +289,7 @@ optional first pass only.
      src/main/java/io/openlineage/$f \
      patches/upstream-<old-version>/$f \
      patches/upstream-<new-version>/$f > /tmp/merged
-   status=$?; mv /tmp/merged src/main/java/io/openlineage/$f   # conflicts stay in the file
+   [ $? -le 1 ] && mv /tmp/merged src/main/java/io/openlineage/$f  # >1 = error: source untouched
    ```
 
    Files upstream didn't touch merge cleanly (empty delta). Resolve any conflict markers by hand.
@@ -453,7 +453,7 @@ To see resolved dependencies for each Scala version:
 ./gradlew :metadata-integration:java:acryl-spark-lineage:build
 ```
 
-**Note:** builds on the repo's provisioned JDK toolchain (see `build.gradle`); no separate Java install is needed. The shadow JARs are output to `build/libs/` with filenames like:
+**Note:** builds on the repo's JDK toolchain (see `build.gradle`); no separate Java install is needed. The shadow JARs are output to `build/libs/` with filenames like:
 
 - `acryl-spark-lineage_2.12-<version>.jar`
 - `acryl-spark-lineage_2.13-<version>.jar`

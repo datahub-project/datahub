@@ -217,6 +217,21 @@ def test_paths_under_a_tracked_symlink_are_checked_on_disk(tmp_path: Path) -> No
     assert [f.key for f in findings] == ["link/env/nope.env"]
 
 
+def test_untracked_symlink_on_disk_is_probed_as_itself(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, ".gitignore", "**/venv\n")
+    (tmp_path / "smoke-test").mkdir()
+    (tmp_path / "smoke-test" / "venv").symlink_to(tmp_path, target_is_directory=True)
+    path = _write(tmp_path, "AGENTS.md", "- `smoke-test/venv/bin/python -m pytest`\n")
+    tracked = ["AGENTS.md", ".gitignore"]  # the venv symlink is untracked
+
+    # No exception, and the generated-path tolerance still applies via the symlink.
+    assert (
+        linter.lint_file(path, tmp_path, linter.TrackedIndex.build(tmp_path, tracked))
+        == []
+    )
+
+
 def test_a_quoted_link_example_in_a_code_span_is_not_a_link(tmp_path: Path) -> None:
     path = _write(
         tmp_path, "AGENTS.md", "- Write links as `[label](path/to/doc.md)`.\n"
@@ -475,11 +490,15 @@ def test_main_end_to_end_on_a_small_repo(
         },
     )
 
-    # 1. A new finding fails, and the shrink-only update refuses to admit it.
+    # 1. A new finding fails, and the shrink-only update refuses to admit it
+    #    without touching the baseline file.
+    baseline_file = repo / ".github/scripts/check_agent_docs_baseline.txt"
+    baseline_file.write_text("# keep me\n")
     assert linter.main([], root=repo) == 1
     assert "docs/gone.md" in capsys.readouterr().err
     assert linter.main(["--update-baseline"], root=repo) == 1
     assert "Not admitted" in capsys.readouterr().err
+    assert baseline_file.read_text() == "# keep me\n"
 
     # 2. Admitted explicitly, the run is clean; a subset run on another file too.
     assert linter.main(["--update-baseline", "--allow-growth"], root=repo) == 0
