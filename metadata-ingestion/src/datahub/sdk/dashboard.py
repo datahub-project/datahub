@@ -30,7 +30,9 @@ from datahub.sdk._shared import (
     ParentContainerInputType,
     TagsInputType,
     TermsInputType,
+    parse_dataset_urn_input,
 )
+from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
 from datahub.sdk.chart import Chart
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
@@ -47,6 +49,7 @@ class Dashboard(
     HasTags,
     HasTerms,
     HasDomain,
+    HasUpstreamMetrics,
     Entity,
 ):
     """Represents a dashboard in DataHub."""
@@ -82,6 +85,7 @@ class Dashboard(
         deleted_by: Optional[ActorUrnOrStr] = None,
         last_refreshed: Optional[datetime] = None,
         input_datasets: Optional[Sequence[Union[DatasetUrnOrStr, Dataset]]] = None,
+        upstream_metrics: Optional[UpstreamMetricsInputType] = None,
         charts: Optional[Sequence[Union[ChartUrnOrStr, Chart]]] = None,
         dashboards: Optional[Sequence[Union[DashboardUrnOrStr, Dashboard]]] = None,
         # Standard aspects.
@@ -126,6 +130,8 @@ class Dashboard(
         self._init_standard_aspects(
             parent_container, subtype, owners, links, tags, terms, domain
         )
+        if upstream_metrics is not None:
+            self.set_upstream_metrics(upstream_metrics)
 
     def _init_dashboard_properties(
         self,
@@ -329,22 +335,32 @@ class Dashboard(
         self, input_datasets: Sequence[Union[DatasetUrnOrStr, Dataset]]
     ) -> None:
         """Set the input datasets of the dashboard."""
+        # Parse every input before touching the aspect, so a rejected input
+        # leaves the dashboard unchanged.
+        urns = [
+            str(
+                dataset.urn
+                if isinstance(dataset, Dataset)
+                else parse_dataset_urn_input(dataset, input_name="input_datasets")
+            )
+            for dataset in input_datasets
+        ]
         props = self._ensure_dashboard_props()
-        dataset_edges = props.datasetEdges or []
-        for dataset in input_datasets:
-            if isinstance(dataset, Dataset):
-                dataset_urn = dataset.urn
-            else:
-                dataset_urn = DatasetUrn.from_string(dataset)
-            dataset_edges.append(models.EdgeClass(destinationUrn=str(dataset_urn)))
-        props.datasetEdges = dataset_edges
+        # Keep the existing edge (and its stamps) for a dataset that stays.
+        existing = {edge.destinationUrn: edge for edge in props.datasetEdges or []}
+        props.datasetEdges = [
+            existing.get(urn) or models.EdgeClass(destinationUrn=urn)
+            for urn in dict.fromkeys(urns)
+        ]
 
     def add_input_dataset(self, input_dataset: Union[DatasetUrnOrStr, Dataset]) -> None:
         """Add an input dataset to the dashboard."""
         if isinstance(input_dataset, Dataset):
             input_dataset_urn = input_dataset.urn
         else:
-            input_dataset_urn = DatasetUrn.from_string(input_dataset)
+            input_dataset_urn = parse_dataset_urn_input(
+                input_dataset, input_name="input_datasets"
+            )
         props = self._ensure_dashboard_props()
         dataset_edges = props.datasetEdges or []
         existing_urns = [edge.destinationUrn for edge in dataset_edges]
