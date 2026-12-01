@@ -465,6 +465,9 @@ class MicroStrategySemanticModelMapper:
         view_lineage = self.lineage.warehouse_lineage_from_sql(
             sql, table_context, view_columns, self.graph, label=f"logical view {alias}"
         )
+        if view_lineage.lookup_failed:
+            # As for a physical table: leave the field lineage DataHub holds.
+            return SqlViewLineage()
         view_field_upstreams: Dict[str, List[str]] = {}
         for field_path, columns in field_columns.items():
             column_urns = {

@@ -455,9 +455,9 @@ class MicroStrategyConfig(
             "visualizations for a document (its definition lists layouts as "
             "chapters without pages), so unlike a dossier it has no charts to "
             "carry dataset lineage; without these edges the document is an "
-            "empty page. A dataset that one of the document's charts already "
-            "reads gets no direct edge, so lineage reads dataset -> chart -> "
-            "document once. Independent of `emit_dashboard_dataset_edges`, which "
+            "empty page. When charts and lineage are extracted, a dataset that "
+            "one of the document's charts already reads gets no direct edge, so "
+            "lineage reads dataset -> chart -> document once. Independent of `emit_dashboard_dataset_edges`, which "
             "keeps governing dossiers."
         ),
     )
@@ -674,10 +674,11 @@ class MicroStrategyConfig(
     def _cube_mapping_is_usable(self) -> "MicroStrategyConfig":
         if not self.cube_platform_mapping:
             return self
-        if not self.extract_warehouse_lineage:
+        if not (self.extract_lineage and self.extract_warehouse_lineage):
             raise ValueError(
-                "cube_platform_mapping requires extract_warehouse_lineage: cube "
-                "warehouse lineage is emitted through the dataset lineage path."
+                "cube_platform_mapping requires extract_lineage and "
+                "extract_warehouse_lineage: cube warehouse lineage is emitted "
+                "through the dataset lineage path."
             )
         missing = sorted(
             key

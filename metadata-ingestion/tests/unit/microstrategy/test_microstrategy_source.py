@@ -45,8 +45,9 @@ from datahub.ingestion.source.microstrategy.lineage import (
     ModelLineageIndex,
     SqlViewLineage,
     WarehouseLineageContext,
+    model_table_read_by_sql,
     project_warehouse_contexts,
-    sql_source_table_leaf_names,
+    sql_source_tables,
 )
 from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
     MicroStrategySemanticModelMapper,
@@ -7128,14 +7129,25 @@ def test_cube_entries_sort_before_the_reports_that_read_them() -> None:
             {"id": "cube-1", "name": "Cube", "subtype": "779"}
         ),
     )
+    cube.referenced_by_report = True
     view_report = _view_report_entry("cube-1")
-
-    ordered = sorted(
-        [view_report, cube],
-        key=lambda entry: not source._is_cube_entry(_PROJECT.id, entry),
+    view_report.report_object = MicroStrategyObject.model_validate(
+        {"id": "report-on-cube", "name": "Report On Cube", "subtype": "768"}
     )
+    source.client = _CubeObjectClient()  # type: ignore[assignment]
+    # Registered report first, so only the production ordering puts the cube first.
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "report-on-cube")] = (
+        view_report
+    )
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "cube-1")] = cube
 
-    assert ordered == [cube, view_report]
+    workunits = list(source._gen_report_dataset_workunits(_PROJECT.id))
+
+    report_urn = source.lineage.report_dataset_urn_for_id(_PROJECT.id, "report-on-cube")
+    lineage = _aspects_by_urn(workunits, UpstreamLineageClass)[report_urn]
+    assert [upstream.dataset for upstream in lineage.upstreams] == [
+        source.lineage.report_dataset_urn_for_id(_PROJECT.id, "cube-1")
+    ]
 
 
 class _CubeSqlClient:
@@ -7257,6 +7269,77 @@ def test_mapped_live_cube_without_sql_is_warned() -> None:
     assert warning.title == "Cube SQL unavailable"
 
 
+def test_unmapped_live_intelligent_cube_is_not_warned() -> None:
+    source = _per_report_source({"extract_warehouse_lineage": True})
+    source.client = _CubeSqlClient(fail=True)  # type: ignore[assignment]
+    source._project_lineage = mock.MagicMock()
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    intelligent_cube = MicroStrategyObject.model_validate(
+        {"id": "cube-1", "name": "Orders Cube", "subtype": "776"}
+    )
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, intelligent_cube)
+
+    assert dataset.warehouse_upstream_urns == []
+    assert not list(source.report.warnings)
+
+
+def test_cube_without_a_statement_is_counted() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    client = _CubeSqlClient()
+    client.get_cube_sql_view = lambda project_id, cube_id: ""  # type: ignore[method-assign]
+    source.client = client  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+
+    assert source.report.sql_views_without_statement == 1
+    assert source.report.cube_sql_views_scanned == 0
+
+
+def test_cube_sql_failure_does_not_replace_a_cached_statement() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    client = _CubeSqlClient(fail=True)
+    key = object_cache_key(_PROJECT.id, _CUBE_OBJECT.id)
+    failing_read = client.get_cube_sql_view
+
+    def another_worker_stores_first(project_id: str, cube_id: str) -> str:
+        source._cube_sql_statements[key] = "select 1 from finance.dbo.orders"
+        return failing_read(project_id, cube_id)
+
+    client.get_cube_sql_view = another_worker_stores_first  # type: ignore[method-assign]
+    source.client = client  # type: ignore[assignment]
+
+    assert (
+        source._cube_sql(_PROJECT.id, _CUBE_OBJECT, mapped=True)
+        == "select 1 from finance.dbo.orders"
+    )
+
+
+def test_view_report_links_no_cube_without_extract_lineage() -> None:
+    source = _per_report_source({"extract_lineage": False})
+    source.client = _CubeObjectClient()  # type: ignore[assignment]
+    cube = _ReportDatasetEntry(
+        dataset=DatasetObject(id="cube-1", name="Cube"),
+        report_object=MicroStrategyObject.model_validate(
+            {"id": "cube-1", "name": "Cube", "subtype": "779"}
+        ),
+        referenced_by_report=True,
+    )
+    view_report = _view_report_entry("cube-1")
+    view_report.report_object = MicroStrategyObject.model_validate(
+        {"id": "report-on-cube", "name": "Report On Cube", "subtype": "768"}
+    )
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "cube-1")] = cube
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "report-on-cube")] = (
+        view_report
+    )
+
+    workunits = list(source._gen_report_dataset_workunits(_PROJECT.id))
+
+    assert _aspects_by_urn(workunits, UpstreamLineageClass) == {}
+
+
 def test_cube_mapping_needs_a_platform_and_warehouse_lineage() -> None:
     base = {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
     with pytest.raises(ValueError, match="need a platform"):
@@ -7267,9 +7350,17 @@ def test_cube_mapping_needs_a_platform_and_warehouse_lineage() -> None:
                 "cube_platform_mapping": {"Orders Cube": {"platform_instance": "x"}},
             }
         )
-    with pytest.raises(ValueError, match="requires extract_warehouse_lineage"):
+    mapping = {"Orders Cube": {"platform": "mssql"}}
+    with pytest.raises(ValueError, match="requires extract_lineage"):
+        MicroStrategyConfig.model_validate({**base, "cube_platform_mapping": mapping})
+    with pytest.raises(ValueError, match="requires extract_lineage"):
         MicroStrategyConfig.model_validate(
-            {**base, "cube_platform_mapping": {"Orders Cube": {"platform": "mssql"}}}
+            {
+                **base,
+                "extract_lineage": False,
+                "extract_warehouse_lineage": True,
+                "cube_platform_mapping": mapping,
+            }
         )
 
 
@@ -7414,21 +7505,65 @@ group by a12.REGION_ID
 select pa11.REGION_ID, pa11.WJXBFS1 from ZZSP00 pa11"""
 
 
+def _names(sql: str, platform: str = "snowflake") -> Set[Tuple[Optional[str], str]]:
+    tables = sql_source_tables(sql, platform)
+    assert tables is not None
+    return {(table.schema_name, table.name) for table in tables}
+
+
 def test_engine_sql_source_tables_leave_out_the_ones_it_creates() -> None:
-    assert sql_source_table_leaf_names(_ENGINE_CUBE_SQL) == {
-        "orders_fact",
-        "region_dim",
+    assert _names(_ENGINE_CUBE_SQL) == {
+        ("finance", "orders_fact"),
+        ("finance", "region_dim"),
     }
 
 
-def test_engine_sql_source_tables_skip_from_inside_functions() -> None:
-    sql = (
-        "select extract(year from a11.ORDER_DATE), trim(both ' ' from a11.NAME), "
-        "substring(a11.CODE from 1 for 2) "
-        "from FINANCE.ORDERS_FACT a11 "
-        "where a11.ID in (select ID from FINANCE.KEEP_IDS)"
-    )
-    assert sql_source_table_leaf_names(sql) == {"orders_fact", "keep_ids"}
+@pytest.mark.parametrize(
+    "sql, platform, expected",
+    [
+        (
+            "select extract(year from a11.ORDER_DATE), trim(both '(' from a11.NAME), "
+            "substring(a11.CODE from 1 for 2) from FINANCE.ORDERS_FACT a11 "
+            "where a11.ID in (select ID from FINANCE.KEEP_IDS)",
+            "teradata",
+            {("finance", "orders_fact"), ("finance", "keep_ids")},
+        ),
+        (
+            "select a.ID, 'from fake_table' as note from SALES.ORDERS a, SALES.REGIONS b "
+            "where a.REGION_ID = b.ID",
+            "snowflake",
+            {("sales", "orders"), ("sales", "regions")},
+        ),
+        (
+            'select o.ID from "SALES"."Fact Sales" o',
+            "snowflake",
+            {("sales", "fact sales")},
+        ),
+        (
+            "select o.ID from [dbo].[Fact Sales] o join [dbo].[Regions] r on o.R = r.ID",
+            "mssql",
+            {("dbo", "fact sales"), ("dbo", "regions")},
+        ),
+        (
+            "select o.ID from `sales`.`orders` o",
+            "databricks",
+            {("sales", "orders")},
+        ),
+        (
+            "with recent as (select ID from SALES.ORDERS) select ID from recent",
+            "snowflake",
+            {("sales", "orders")},
+        ),
+    ],
+)
+def test_engine_sql_source_tables_read_quoting_lists_and_literals(
+    sql: str, platform: str, expected: Set[Tuple[Optional[str], str]]
+) -> None:
+    assert _names(sql, platform) == expected
+
+
+def test_engine_sql_source_tables_unparseable_in_dialect_is_none() -> None:
+    assert sql_source_tables("select from from where", "snowflake") is None
 
 
 def _model_table(name: str, datasource_id: str) -> Dict[str, object]:
@@ -7485,6 +7620,44 @@ def test_intelligent_cube_sql_runs_on_the_datasource_of_its_model_tables(
 
     # Tables from two datasources leave the connection unknown.
     assert (context.platform if context else None) == expected
+
+
+def test_sql_tables_connection_is_not_resolved_without_model_lineage() -> None:
+    source = _source({"extract_model_lineage": False})
+    lineage = _LazyProjectLineage(source, "project-1", [])
+    contexts = [
+        WarehouseLineageContext(platform="snowflake", env="PROD"),
+        WarehouseLineageContext(platform="oracle", env="PROD"),
+    ]
+    with (
+        mock.patch.object(
+            _LazyProjectLineage,
+            "contexts",
+            new_callable=mock.PropertyMock,
+            return_value=project_warehouse_contexts(contexts),
+        ),
+        mock.patch.object(
+            _LazyProjectLineage, "model_tables", new_callable=mock.PropertyMock
+        ) as model_tables,
+    ):
+        assert lineage.context_for_sql_tables(_ENGINE_CUBE_SQL) is None
+
+    model_tables.assert_not_called()
+
+
+def test_model_table_match_respects_a_schema_on_both_sides() -> None:
+    tables = sql_source_tables(_ENGINE_CUBE_SQL, "snowflake")
+    assert tables is not None
+
+    def table(prefix: Optional[str]) -> Dict[str, object]:
+        physical: Dict[str, object] = {"tableName": "ORDERS_FACT"}
+        if prefix:
+            physical["tablePrefix"] = prefix
+        return {"physicalTable": physical}
+
+    assert model_table_read_by_sql(table(None), tables)
+    assert model_table_read_by_sql(table("FINANCE."), tables)
+    assert not model_table_read_by_sql(table("ARCHIVE."), tables)
 
 
 def test_unmapped_intelligent_cube_gets_lineage_through_the_schema() -> None:

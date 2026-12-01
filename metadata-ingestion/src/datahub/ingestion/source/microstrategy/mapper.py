@@ -10,6 +10,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -897,21 +898,31 @@ class MicroStrategyMapper:
             entity_urn=report_urn,
         )
 
+    def chart_inputs(
+        self,
+        project_id: str,
+        dashboard: DashboardDefinition,
+        visualization: Visualization,
+    ) -> List[str]:
+        return (
+            self.lineage.visualization_inputs(project_id, dashboard, visualization)
+            if self.config.extract_lineage
+            else []
+        )
+
     def gen_chart_workunits(
         self,
         project_id: str,
         dashboard: DashboardDefinition,
         visualization: Visualization,
         parent_key: ProjectKey,
+        inputs: Optional[List[str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_chart_scanned()
         chart_urn = self.chart_urn(project_id, dashboard.id, visualization.key)
         self.record_metric_consumer(chart_urn, visualization.object_ids)
-        inputs = (
-            self.lineage.visualization_inputs(project_id, dashboard, visualization)
-            if self.config.extract_lineage
-            else []
-        )
+        if inputs is None:
+            inputs = self.chart_inputs(project_id, dashboard, visualization)
         if inputs:
             self.report.report_chart_lineage_edges(len(inputs))
         elif visualization.datasets:
@@ -983,7 +994,10 @@ class MicroStrategyMapper:
         parent_key: ProjectKey,
         extra_chart_urns: Sequence[str] = (),
         fingerprint: Optional[str] = None,
+        chart_inputs: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Iterable[MetadataWorkUnit]:
+        """`chart_inputs` holds each emitted chart's dataset inputs by
+        visualization key, so they are not resolved (and counted) twice."""
         self.report.report_dashboard_scanned()
         dashboard_urn = self.dashboard_urn(project_id, dashboard.id)
         chart_urns = deduplicate_list(
@@ -1034,13 +1048,14 @@ class MicroStrategyMapper:
         ):
             # A chart on this document that reads a dataset already carries its
             # lineage, so a direct edge would show that dataset twice.
-            charted: Set[str] = set()
-            for visualization in dashboard.visualizations:
-                charted.update(
-                    self.lineage.visualization_inputs(
-                        project_id, dashboard, visualization, count_bindings=False
+            if chart_inputs is None:
+                chart_inputs = {
+                    visualization.key: self.chart_inputs(
+                        project_id, dashboard, visualization
                     )
-                )
+                    for visualization in dashboard.visualizations
+                }
+            charted = {urn for inputs in chart_inputs.values() for urn in inputs}
             covered = [urn for urn in dashboard_dataset_edges if urn in charted]
             if covered:
                 dashboard_dataset_edges = [

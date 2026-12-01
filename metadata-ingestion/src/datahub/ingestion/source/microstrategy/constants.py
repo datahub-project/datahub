@@ -353,19 +353,6 @@ MSTR_ENGINE_COMMENTARY_RE = re.compile(
 # modifiers between CREATE and TABLE (VOLATILE, MULTISET, SET, GLOBAL TEMPORARY,
 # TEMP, ...). Group 1 is the (optionally dotted/quoted) created table name; its
 # leaf identifies the intermediate temp table to collapse for SQL-view lineage.
-# The tables an engine-generated SQL view reads, and the ones it creates.
-MSTR_SQL_SOURCE_TABLE_RE = re.compile(
-    r'(?i)\b(?:from|join)\s+((?:"[^"]+"|[\w$#]+)(?:\s*\.\s*(?:"[^"]+"|[\w$#]+))*)'
-)
-# SQL functions whose arguments use FROM (EXTRACT(YEAR FROM col),
-# TRIM(BOTH ' ' FROM col), ...): what follows that FROM is a column.
-MSTR_SQL_FROM_ARGUMENT_FUNCTIONS = frozenset(
-    {"extract", "overlay", "position", "substr", "substring", "trim"}
-)
-MSTR_SQL_TRAILING_NAME_RE = re.compile(r"([A-Za-z_][\w$#]*)\s*$")
-MSTR_SQL_CREATED_TABLE_RE = re.compile(
-    r'(?i)\bcreate\s+(?:\w+\s+)*?table\s+((?:"[^"]+"|[\w$#]+)(?:\.(?:"[^"]+"|[\w$#]+))*)'
-)
 MSTR_CREATE_TABLE_NAME_RE = re.compile(
     r"^\s*create\b[\s\S]*?\btable\s+(?:if\s+not\s+exists\s+)?([A-Za-z0-9_$#.\"]+)",
     re.IGNORECASE,
