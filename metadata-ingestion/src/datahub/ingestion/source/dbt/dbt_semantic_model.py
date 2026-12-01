@@ -1067,6 +1067,7 @@ class DbtSemanticModelMapper:
         declared_measure_names = [
             measure_input.name for measure_input in metric_definition.measures
         ]
+        declared_folded = {name.casefold() for name in declared_measure_names}
         measure_names = [*declared_measure_names, *resolved.measure_names]
         # A ratio's sides usually name other metrics, so they become derivedFrom
         # edges rather than measure references - but `_ratio_side` still renders
@@ -1081,13 +1082,21 @@ class DbtSemanticModelMapper:
             for side in (metric_definition.numerator, metric_definition.denominator)
             if side is not None
         )
+        # A dbt 1.6-style ratio over measures lists the same measure both in
+        # input_measures and as a ratio side; visit each name once so a missing
+        # measure is counted once.
+        seen_folded: Set[str] = set()
         for measure_name in measure_names:
+            folded = measure_name.casefold()
+            if folded in seen_folded:
+                continue
+            seen_folded.add(folded)
             located = self._locate_measure(metric_definition, index, measure_name)
             if located is None:
                 # Only a name dbt declares as a measure was expected to resolve:
                 # a ratio side that matches no measure names another metric,
                 # and is already a derivedFrom edge.
-                if measure_name in declared_measure_names:
+                if folded in declared_folded:
                     self.report.num_metric_upstream_fields_unresolved += 1
                 continue
             if located.dataset_urn not in upstreams:

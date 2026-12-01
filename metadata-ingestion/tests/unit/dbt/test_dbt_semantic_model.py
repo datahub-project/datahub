@@ -931,7 +931,9 @@ def test_a_ratio_over_measures_reads_a_column_on_each_side():
     ]
 
 
-def test_a_metric_over_other_metrics_reads_no_column_directly():
+def test_a_derived_metric_reads_the_columns_dbt_lists_as_its_input_measures():
+    # A compiled manifest fills a derived metric's input_measures with the
+    # measures of every metric it builds on.
     metrics = _metrics(
         {
             "metric.jaffle_shop.base": {
@@ -942,16 +944,42 @@ def test_a_metric_over_other_metrics_reads_no_column_directly():
             "metric.jaffle_shop.discounted": {
                 "name": "discounted",
                 "type": "derived",
-                "type_params": {"expr": "base * 0.9", "metrics": [{"name": "base"}]},
+                "type_params": {
+                    "expr": "base * 0.9",
+                    "metrics": [{"name": "base"}],
+                    "input_measures": [{"name": "order_count"}],
+                },
             },
         }
     )
     mapper = _mapper()
-    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+    orders = _sm_node("orders", _ORDERS)
+    workunits = _emit(mapper, [orders], metrics)
 
     discounted = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,discounted)"
-    assert _field_upstreams(workunits)[discounted] == []
+    assert _field_upstreams(workunits)[discounted] == [_field(orders, "order_count")]
     assert mapper.report.num_metric_upstream_fields_unresolved == 0
+
+
+def test_a_missing_measure_named_twice_is_counted_once():
+    # A dbt 1.6-style ratio over measures lists each side in input_measures too.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.ratio": {
+                "name": "ratio",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "nowhere"},
+                    "denominator": {"name": "order_count"},
+                    "input_measures": [{"name": "nowhere"}, {"name": "order_count"}],
+                },
+            }
+        }
+    )
+    _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert mapper.report.num_metric_upstream_fields_unresolved == 1
 
 
 def test_an_unresolvable_measure_is_counted_not_referenced():
