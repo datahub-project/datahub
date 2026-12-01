@@ -54,6 +54,10 @@ def _no_ambient_credentials(monkeypatch):
     # after this fixture and wins.
     for var in (
         "DATAHUB_AUTH_TYPE",
+        "DATAHUB_GMS_URL",
+        "DATAHUB_GMS_HOST",
+        "DATAHUB_GMS_PORT",
+        "DATAHUB_GMS_PROTOCOL",
         "DATAHUB_GMS_TOKEN",
         "DATAHUB_SYSTEM_CLIENT_ID",
         "DATAHUB_SYSTEM_CLIENT_SECRET",

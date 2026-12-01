@@ -268,8 +268,9 @@ def test_ingest_explicit_static_token_wins_over_env_auth(
 @requires_env_auth
 def test_bare_emitter_explicit_host_uses_env_auth(monkeypatch):
     # The auth path the other tests do not cover: a client constructed with an
-    # EXPLICIT host and no token must pick up env-based OAuth. Everything else
-    # here goes through the sink, load_client_config, or an explicit config.auth.
+    # EXPLICIT host (here DATAHUB_GMS_URL itself) and no token must pick up
+    # env-based OAuth. Everything else here goes through the sink,
+    # load_client_config, or an explicit config.auth.
     _set_env_auth(monkeypatch)
 
     # GMS is guaranteed set by the module-level skipif; assert for the type checker.

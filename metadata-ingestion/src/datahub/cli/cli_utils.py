@@ -393,32 +393,15 @@ def is_same_gms_origin(configured_url: str, server: str) -> bool:
     )
 
 
-def resolve_env_auth_config(server: str, *, origin_guard: bool) -> Optional[AuthConfig]:
-    """Resolve env-based OAuth (``DATAHUB_AUTH_TYPE``) for a client whose caller
-    supplied no explicit credentials. Returns None when ``DATAHUB_AUTH_TYPE`` is
-    unset. This is the single place emitter- and sink-side clients read OAuth
-    credentials from the environment, so the rule is not reimplemented per layer.
-    It lives here rather than in ``auth.env`` because the origin guard needs the
-    URL helpers (``get_url_from_env``/``is_same_gms_origin``) that sit above the
-    lower-level env parser, which would otherwise require importing up the stack.
+def resolve_env_auth_config(server: str) -> Optional[AuthConfig]:
+    """Env OAuth (``DATAHUB_AUTH_TYPE``) for a client given no credentials.
 
-    ``origin_guard`` decides whether the credential is restricted to the
-    ``DATAHUB_GMS_URL`` origin:
-
-    - ``False`` — trust ``server``. Its callers (the REST emitter, and through it
-      the Airflow hook and lineage listener, GX, Prefect, ``DataHubGraph``) pass a
-      server from code, and the minted token is audience-scoped to DataHub. They
-      routinely run where ``DATAHUB_GMS_URL`` is unset or spelled differently,
-      where a guard would wrongly decline.
-    - ``True`` — attach the credential only when ``server`` matches
-      ``DATAHUB_GMS_URL`` (via ``is_same_gms_origin``, which permits the
-      benign http->https upgrade). A recipe-configured ``datahub-rest`` sink can
-      point at an arbitrary host, so env OAuth must not mint tokens for a server
-      the operator never set in the environment.
+    Applied only when ``server`` matches ``DATAHUB_GMS_URL``, the same rule as
+    the system client credentials. Returns None otherwise or when unset.
     """
     env_auth = build_auth_config_from_env()
-    if env_auth is None or not origin_guard:
-        return env_auth
+    if env_auth is None:
+        return None
 
     env_url = config_utils.get_url_from_env()
     if env_url is None:

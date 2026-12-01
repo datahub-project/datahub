@@ -539,12 +539,10 @@ class DataHubRestEmitter(Closeable, Emitter):
             gms_server, env_token = config_utils.require_config_from_env()
             if not caller_supplied_creds:
                 token = env_token  # may be overridden by env OAuth below
-        # Env-based OAuth (DATAHUB_AUTH_TYPE) when the caller supplied no explicit
-        # credentials — for any server, not just the __from_env__ sentinel. A
-        # caller that resolves env auth itself (the datahub-rest sink, with its
-        # origin guard) passes resolve_env_auth=False so it is not resolved twice.
+        # Env OAuth for a credential-free client whose server is DATAHUB_GMS_URL.
+        # The datahub-rest sink resolves it itself and passes resolve_env_auth=False.
         if not caller_supplied_creds and resolve_env_auth:
-            env_auth_config = resolve_env_auth_config(gms_server, origin_guard=False)
+            env_auth_config = resolve_env_auth_config(gms_server)
             if env_auth_config is not None:
                 auth = TokenProviderAuth(build_token_provider(env_auth_config))
                 token = None

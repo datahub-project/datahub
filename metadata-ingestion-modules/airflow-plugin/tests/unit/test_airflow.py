@@ -166,9 +166,10 @@ def test_rest_hook_emitter_uses_env_oauth(monkeypatch):
     """DatahubRestHook.make_emitter() passes the connection's password straight
     through as the emitter token. When the connection has no password (the
     common case for a bare Server Endpoint connection), the emitter's env-OAuth
-    fallback (DATAHUB_AUTH_TYPE) must engage instead of leaving the session
-    unauthenticated."""
+    fallback (DATAHUB_AUTH_TYPE) must engage for a host matching DATAHUB_GMS_URL
+    instead of leaving the session unauthenticated."""
     monkeypatch.delenv("DATAHUB_GMS_TOKEN", raising=False)
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")

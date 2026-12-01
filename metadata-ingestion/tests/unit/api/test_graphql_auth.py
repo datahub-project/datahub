@@ -30,6 +30,7 @@ def _set_env_oauth(monkeypatch):
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
 
 
 def test_static_token_bakes_header():

@@ -22,15 +22,31 @@ def test_emitter_static_token_still_works():
 
 @pytest.mark.parametrize("token", [None, ""])
 def test_emitter_explicit_host_uses_env_oauth(monkeypatch, token):
-    # No token/auth + DATAHUB_AUTH_TYPE set -> env OAuth resolves even for an
-    # explicit host (not just the __from_env__ sentinel). token="" counts as no
-    # token (a blank Airflow-connection password), same as None.
+    # No token/auth + DATAHUB_AUTH_TYPE set -> env OAuth resolves for an explicit
+    # host that matches DATAHUB_GMS_URL. token="" counts as no token (a blank
+    # Airflow-connection password), same as None.
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
     emitter = DataHubRestEmitter(gms_server="http://gms", token=token)
     assert isinstance(emitter._session.auth, TokenProviderAuth)
+    assert "Authorization" not in emitter._session.headers
+
+
+@pytest.mark.parametrize("env_url", [None, "http://other-gms"])
+def test_emitter_env_oauth_needs_matching_gms_url(monkeypatch, env_url):
+    # Same origin rule as the system client credentials: no OAuth token is
+    # minted for a server that is not DATAHUB_GMS_URL.
+    monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
+    monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
+    monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
+    monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
+    if env_url is not None:
+        monkeypatch.setenv("DATAHUB_GMS_URL", env_url)
+    emitter = DataHubRestEmitter(gms_server="http://gms")
+    assert emitter._session.auth is None
     assert "Authorization" not in emitter._session.headers
 
 
@@ -40,6 +56,7 @@ def test_emitter_explicit_token_beats_env_oauth(monkeypatch):
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
     emitter = DataHubRestEmitter(gms_server="http://gms", token="tok")
     assert emitter._session.auth is None
     assert emitter._session.headers.get("Authorization") == "Bearer tok"
@@ -59,6 +76,7 @@ def test_emitter_resolve_env_auth_false_suppresses_env_oauth(monkeypatch):
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "http://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_SECRET", "csecret")
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms")
     emitter = DataHubRestEmitter(gms_server="http://gms", resolve_env_auth=False)
     assert emitter._session.auth is None
 
