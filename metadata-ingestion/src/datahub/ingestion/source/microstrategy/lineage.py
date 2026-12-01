@@ -1212,8 +1212,12 @@ def _physical_table_name(
     )
     # A name missing a part the platform's native URNs carry (no database on
     # Snowflake, no schema anywhere) would never join. Oracle's are
-    # schema.table, so it needs no database.
-    return name if len(name.split(".")) >= _min_name_parts(context.platform) else None
+    # schema.table, so it needs no database. An empty part (".orders",
+    # "db..orders") is a missing one too.
+    parts = name.split(".")
+    if not all(parts) or len(parts) < _min_name_parts(context.platform):
+        return None
+    return name
 
 
 def _model_expression_field_names(item: Dict[str, object]) -> List[str]:

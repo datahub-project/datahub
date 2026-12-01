@@ -2097,7 +2097,9 @@ def test_size_probe_counts_escaped_non_ascii(
     # that bz2 cannot fold away, unlike the one-character model_dump_json view.
     rng = random.Random(0)
     names = "".join(chr(rng.randint(0x4E00, 0x9FFF)) for _ in range(200_000))
-    current.state.dashboards["project-1:big"] = ObjectCheckpoint(urns=[names])
+    current.state.dashboards.setdefault("project-1", {})["big"] = ObjectCheckpoint(
+        urns=[names]
+    )
     stateful = handler.state_provider.stateful_ingestion_config
     assert stateful is not None
     stateful.max_checkpoint_state_size = 400_000
