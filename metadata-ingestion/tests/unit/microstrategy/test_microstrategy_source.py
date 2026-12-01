@@ -8141,6 +8141,28 @@ def test_failed_metric_presence_check_fails_the_run_only_when_metrics_could_go(
     assert bool(source.report.warnings) != fails
 
 
+def test_unreadable_checkpoint_during_metric_check_skips_stale_removal() -> None:
+    source = _source({"emit_semantic_model_entities": False})
+    graph = mock.MagicMock()
+    graph.get_urns_by_filter.side_effect = ConnectionError("gms unavailable")
+    source.ctx.graph = graph
+    handler = source.stale_entity_removal_handler
+
+    with (
+        mock.patch.object(handler, "is_checkpointing_enabled", return_value=True),
+        mock.patch.object(
+            handler.state_provider,
+            "get_last_checkpoint",
+            side_effect=ConnectionError("gms unavailable"),
+        ),
+    ):
+        assert source._datahub_has_metrics() is False
+
+    # The second error is absorbed, and an unknown checkpoint is treated as one
+    # that may hold metrics.
+    assert source.report.failures
+
+
 @pytest.mark.parametrize("semantic_model", [True, False])
 def test_unread_dataset_is_recorded_when_the_semantic_model_is_off(
     semantic_model: bool,
