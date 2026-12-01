@@ -222,14 +222,26 @@ def test_untracked_symlink_on_disk_is_probed_as_itself(tmp_path: Path) -> None:
     _write(tmp_path, ".gitignore", "**/venv\n")
     (tmp_path / "smoke-test").mkdir()
     (tmp_path / "smoke-test" / "venv").symlink_to(tmp_path, target_is_directory=True)
-    path = _write(tmp_path, "AGENTS.md", "- `smoke-test/venv/bin/python -m pytest`\n")
-    tracked = ["AGENTS.md", ".gitignore"]  # the venv symlink is untracked
-
-    # No exception, and the generated-path tolerance still applies via the symlink.
-    assert (
-        linter.lint_file(path, tmp_path, linter.TrackedIndex.build(tmp_path, tracked))
-        == []
+    (tmp_path / "smoke-test" / "other_link").symlink_to(
+        tmp_path, target_is_directory=True
     )
+    path = _write(
+        tmp_path,
+        "AGENTS.md",
+        "- `smoke-test/venv/bin/python` and `smoke-test/venv/lib/` are tolerated;\n"
+        "- `smoke-test/other_link/x.py` is dead.\n",
+    )
+    tracked = ["AGENTS.md", ".gitignore"]  # both symlinks are untracked
+    for token in ("smoke-test/venv/bin/python", "smoke-test/venv/lib/"):
+        assert linter.is_path_candidate(token)
+
+    # No git error; the ignore rule on the link itself grants the tolerance, and a
+    # link that is not ignored still yields a dead-path finding, not a crash.
+    findings = linter.lint_file(
+        path, tmp_path, linter.TrackedIndex.build(tmp_path, tracked)
+    )
+
+    assert [f.key for f in findings] == ["smoke-test/other_link/x.py"]
 
 
 def test_a_quoted_link_example_in_a_code_span_is_not_a_link(tmp_path: Path) -> None:
