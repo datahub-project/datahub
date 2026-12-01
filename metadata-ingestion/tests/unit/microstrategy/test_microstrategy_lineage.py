@@ -2141,3 +2141,16 @@ def test_two_part_platform_table_takes_its_database(platform: str) -> None:
     context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")
 
     assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+@pytest.mark.parametrize("database", [None, "other_db"])
+def test_two_part_platform_table_prefix_is_its_database(
+    platform: str, database: Optional[str]
+) -> None:
+    context = WarehouseLineageContext(platform=platform, env="PROD", database=database)
+
+    assert (
+        _physical_table_name({"tableName": "orders", "tablePrefix": "sales"}, context)
+        == "sales.orders"
+    )
