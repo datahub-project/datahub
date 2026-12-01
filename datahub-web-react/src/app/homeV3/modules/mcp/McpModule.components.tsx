@@ -69,7 +69,7 @@ export function McpClientLogo({ clientKey }: { clientKey: McpModuleClientKey }) 
             return <LogoImage src={claudeLogo} alt="" data-testid={testId} />;
         case 'cursor':
             return <MaskedLogo $src={cursorLogo} aria-hidden data-testid={testId} />;
-        case 'codex':
+        case 'chatgpt':
             return <Icon icon={OpenAiLogo} size="2xl" aria-hidden data-testid={testId} />;
         default:
             return <Icon icon={DotsThree} size="2xl" aria-hidden data-testid={testId} />;

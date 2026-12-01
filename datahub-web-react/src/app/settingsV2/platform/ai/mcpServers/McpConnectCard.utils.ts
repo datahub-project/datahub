@@ -1,6 +1,7 @@
 export enum McpClient {
     ClaudeCode = 'claude-code',
     ClaudeConnector = 'claude-connector',
+    ChatGpt = 'chatgpt',
     Codex = 'codex',
     Cursor = 'cursor',
     VsCode = 'vscode',
@@ -34,7 +35,21 @@ export type McpConnectorSetup = {
     header?: { name: string; value: string };
 };
 
-export type McpClientSetup = McpSnippetSetup | McpConnectorSetup;
+/**
+ * A custom MCP server added in the ChatGPT app (Settings > Plugins > Add > Add MCP server), over
+ * Streamable HTTP, with the access token sent as a request header.
+ */
+export type McpChatGptSetup = {
+    kind: 'chatgpt';
+    client: McpClient;
+    label: string;
+    name: string;
+    url: string;
+    /** The request header that carries the access token; undefined without token auth. */
+    header?: { name: string; value: string };
+};
+
+export type McpClientSetup = McpSnippetSetup | McpConnectorSetup | McpChatGptSetup;
 
 // Shown in place of a real token, which the user creates on the Access Tokens page.
 export const TOKEN_PLACEHOLDER = '<your-access-token>';
@@ -127,6 +142,14 @@ export function buildMcpClientSetups(url: string, tokenAuth: boolean): McpClient
             name: CONNECTOR_NAME,
             url,
             header: tokenAuth ? { name: CONNECTOR_AUTH_HEADER, value: bearer } : undefined,
+        },
+        {
+            kind: 'chatgpt',
+            client: McpClient.ChatGpt,
+            label: 'ChatGPT',
+            name: CONNECTOR_NAME,
+            url,
+            header: tokenAuth ? { name: 'Authorization', value: bearer } : undefined,
         },
         {
             kind: 'snippet',

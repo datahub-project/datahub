@@ -4,6 +4,7 @@ import styled from 'styled-components';
 
 import {
     McpAuthNotice,
+    McpChatGptSetupView,
     McpConnectorSetupView,
     McpSnippetSetupView,
 } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.components';
@@ -33,7 +34,7 @@ const SetupContainer = styled.div`
     color: ${(props) => props.theme.colors.text};
 `;
 
-// Six clients don't fit on one line in a narrow container (the home page module's setup
+// Seven clients don't fit on one line in a narrow container (the home page module's setup
 // dialog), so the tabs wrap instead of cutting off the last ones.
 const ClientTabs = styled(TabButtons)`
     flex-wrap: wrap;
@@ -85,6 +86,7 @@ export function McpConnectSetup({ initialClient = McpClient.ClaudeCode }: McpCon
             />
 
             {active.kind === 'connector' && <McpConnectorSetupView setup={active} onSelectClient={setActiveClient} />}
+            {active.kind === 'chatgpt' && <McpChatGptSetupView setup={active} />}
             {active.kind === 'snippet' && <McpSnippetSetupView setup={active} />}
 
             <Text color="gray" size="sm">

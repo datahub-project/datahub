@@ -65,6 +65,25 @@ describe('McpConnectCard', () => {
         expect(screen.getByTestId('mcp-connect-codex-app')).toHaveTextContent('Bearer token env var');
     });
 
+    it('walks through adding DataHub in the ChatGPT app with the token as a request header', () => {
+        renderCard();
+        fireEvent.click(screen.getByTestId('mcp-connect-client-chatgpt'));
+
+        expect(screen.getByText('Add MCP server')).toBeInTheDocument();
+        expect(screen.getByText('Streamable HTTP')).toBeInTheDocument();
+        expect(screen.getByTestId('mcp-connect-chatgpt-url')).toHaveTextContent(`${window.location.origin}/mcp`);
+        expect(screen.getByTestId('mcp-connect-chatgpt-header')).toHaveTextContent('Bearer <your-access-token>');
+    });
+
+    it('adds DataHub in the ChatGPT app without a header when token auth is off', () => {
+        mockAuthConfig.tokenAuthEnabled = false;
+        renderCard();
+        fireEvent.click(screen.getByTestId('mcp-connect-client-chatgpt'));
+
+        expect(screen.queryByTestId('mcp-connect-chatgpt-header')).not.toBeInTheDocument();
+        expect(screen.getByText('Headers')).toBeInTheDocument();
+    });
+
     it('never suggests a local npx bridge', () => {
         renderCard();
 

@@ -105,6 +105,12 @@
     "platform.ai.mcpConnect.connectorTeamNote": "On Team and Enterprise plans, an Owner adds the connector for everyone under <strong>Organization settings → Connectors</strong>.",
     "platform.ai.mcpConnect.connectorTeamNoteToken": "On Team and Enterprise plans, an Owner adds the connector for everyone under <strong>Organization settings → Connectors</strong>, and its request header is shared: every member calls DataHub as the token's user. Use a token whose permissions suit everyone, or have each person connect with their own token through Claude Code.",
     "platform.ai.mcpConnect.connectorHeadersBeta": "Claude's <strong>Request headers</strong> are in beta and not every organization has them yet. If the dialog doesn't show them, use <claudeCode>Claude Code</claudeCode> instead.",
+    "platform.ai.mcpConnect.chatGptStepOpen": "In the ChatGPT app, open <strong>Settings → Plugins</strong>, select <strong>Add</strong>, then <strong>Add MCP server</strong>.",
+    "platform.ai.mcpConnect.chatGptStepFields": "Enter a name, choose <strong>Streamable HTTP</strong> as the type, and enter the URL.",
+    "platform.ai.mcpConnect.chatGptUrlField": "URL",
+    "platform.ai.mcpConnect.chatGptStepHeader": "Under <strong>Headers</strong>, add the <strong>{{header}}</strong> header with your access token.",
+    "platform.ai.mcpConnect.chatGptStepNoAuth": "Leave <strong>Bearer token env var</strong> and <strong>Headers</strong> empty.",
+    "platform.ai.mcpConnect.chatGptStepSave": "Save the server, then turn it on in a conversation.",
     "platform.ai.mcpConnect.docsPrompt": "Using another AI tool?",
     "platform.ai.mcpConnect.docsLink": "Connect it with MCP"
 }

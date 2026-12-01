@@ -90,25 +90,24 @@ describe('McpModule', () => {
         expect(screen.queryByTestId('mcp-client-claude')).not.toBeInTheDocument();
     });
 
-    it('offers Claude, Codex, Cursor and Other, in that order and with their logos, while the MCP setting is unknown', () => {
+    it('offers Claude, ChatGPT, Cursor and Other, in that order and with their logos, while the MCP setting is unknown', () => {
         mockMcpEnabled(undefined);
         renderModule();
 
         const buttons = screen.getAllByTestId(/^mcp-client-(?!logo-)/);
-        expect(buttons.map((button) => button.textContent)).toEqual(['Claude', 'Codex', 'Cursor', 'Other']);
-        ['claude', 'codex', 'cursor', 'other'].forEach((key, index) =>
+        expect(buttons.map((button) => button.textContent)).toEqual(['Claude', 'ChatGPT', 'Cursor', 'Other']);
+        ['claude', 'chatgpt', 'cursor', 'other'].forEach((key, index) =>
             expect(within(buttons[index]).getByTestId(`mcp-client-logo-${key}`)).toBeInTheDocument(),
         );
         expect(screen.getByTestId('mcp-client-logo-claude')).toHaveAttribute('src', expect.stringMatching(/svg/));
     });
 
-    it('opens the Codex setup from its button', () => {
+    it('opens the ChatGPT setup from its button', () => {
         renderModule();
-        fireEvent.click(screen.getByTestId('mcp-client-codex'));
+        fireEvent.click(screen.getByTestId('mcp-client-chatgpt'));
 
-        expect(screen.getByText('Connect Codex to DataHub')).toBeInTheDocument();
-        expect(screen.getByText('Add to ~/.codex/config.toml')).toBeInTheDocument();
-        expect(screen.getByTestId('mcp-connect-snippet')).toHaveTextContent(`url = "${window.location.origin}/mcp"`);
+        expect(screen.getByText('Connect ChatGPT to DataHub')).toBeInTheDocument();
+        expect(screen.getByTestId('mcp-connect-chatgpt-url')).toHaveTextContent(`${window.location.origin}/mcp`);
     });
 
     it("opens the client's setup, the same the settings page shows, from its button", () => {

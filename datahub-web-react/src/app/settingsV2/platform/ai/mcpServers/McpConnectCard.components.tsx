@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 
 import {
+    type McpChatGptSetup,
     McpClient,
     type McpConnectorSetup,
     type McpSnippetSetup,
@@ -334,6 +335,72 @@ export function McpConnectorSetupView({ setup, onSelectClient }: ConnectorSetupP
                     />
                 </Text>
             )}
+        </SetupColumn>
+    );
+}
+
+/**
+ * Steps for adding DataHub to the ChatGPT app as a custom MCP server, under Settings > Plugins >
+ * Add > Add MCP server, over Streamable HTTP. The access token goes in the form's Headers list.
+ */
+export function McpChatGptSetupView({ setup }: { setup: McpChatGptSetup }) {
+    const { t } = useTranslation('settings.ai');
+    const strong = <strong />;
+
+    return (
+        <SetupColumn data-testid="mcp-connect-chatgpt">
+            <Steps>
+                <li>
+                    <Text>
+                        <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptStepOpen" components={{ strong }} />
+                    </Text>
+                </li>
+                <li>
+                    <Text>
+                        <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptStepFields" components={{ strong }} />
+                    </Text>
+                    <Fields>
+                        <CopyField
+                            label={t('platform.ai.mcpConnect.connectorNameField')}
+                            value={setup.name}
+                            testId="mcp-connect-chatgpt-name"
+                        />
+                        <CopyField
+                            label={t('platform.ai.mcpConnect.chatGptUrlField')}
+                            value={setup.url}
+                            testId="mcp-connect-chatgpt-url"
+                        />
+                    </Fields>
+                </li>
+                {setup.header ? (
+                    <li>
+                        <Text>
+                            <Trans
+                                t={t}
+                                i18nKey="platform.ai.mcpConnect.chatGptStepHeader"
+                                values={{ header: setup.header.name }}
+                                components={{ strong }}
+                            />
+                        </Text>
+                        <Fields>
+                            <CopyField
+                                label={setup.header.name}
+                                value={setup.header.value}
+                                testId="mcp-connect-chatgpt-header"
+                            />
+                        </Fields>
+                    </li>
+                ) : (
+                    <li>
+                        <Text>
+                            <Trans t={t} i18nKey="platform.ai.mcpConnect.chatGptStepNoAuth" components={{ strong }} />
+                        </Text>
+                    </li>
+                )}
+                <li>
+                    <Text>{t('platform.ai.mcpConnect.chatGptStepSave')}</Text>
+                </li>
+            </Steps>
         </SetupColumn>
     );
 }
