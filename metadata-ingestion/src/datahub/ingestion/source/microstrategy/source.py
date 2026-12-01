@@ -917,14 +917,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             }
         )
 
-    def _keep_entities(self, previous: CheckpointRecord) -> None:
+    def _keep_entities(
+        self, previous: CheckpointRecord, keep_references: bool = True
+    ) -> None:
         for urn in previous.urns:
             self.stale_entity_removal_handler.add_entity_to_state(
                 guess_entity_type(urn), urn
             )
         for target in previous.usage_targets:
             self._register_usage_target(target.object_id, target.kind, target.urn)
-        if not self.config.scopes_semantic_model_metrics:
+        if not self.config.scopes_semantic_model_metrics or not keep_references:
             return
         if previous.referenced_object_ids is not None:
             self._referenced_object_ids.update(previous.referenced_object_ids)
@@ -1018,7 +1020,15 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         if previous is not None:
             checkpoint.urns.extend(previous.urns)
             if previous.referenced_object_ids is None:
-                # Stays untracked until a complete read records every reference.
+                if (
+                    not checkpoint.references_unknown
+                    and checkpoint.referenced_object_ids is not None
+                ):
+                    # Only lineage was missed, so this read saw every metric the
+                    # object uses; its list replaces the untracked one, or the
+                    # object would keep every metric on every run.
+                    self._keep_entities(previous, keep_references=False)
+                    return
                 checkpoint.referenced_object_ids = None
             elif checkpoint.referenced_object_ids is not None:
                 checkpoint.referenced_object_ids.extend(previous.referenced_object_ids)
