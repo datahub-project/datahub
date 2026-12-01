@@ -1,5 +1,6 @@
 import json
 from typing import Callable, Dict, Iterable, List, Optional, Tuple, Type, TypeVar
+from unittest.mock import patch
 
 import pytest
 
@@ -3249,3 +3250,33 @@ def test_document_drops_the_dataset_edge_its_chart_already_reads(
     # Lineage then reads dataset -> chart -> document, not both ways.
     assert edges == ([] if charted else [dataset_urn])
     assert mapper.report.dashboard_dataset_edges_covered_by_charts == int(charted)
+
+
+def test_document_uses_the_chart_inputs_it_is_given() -> None:
+    mapper = _mapper()
+    dashboard = _definition()
+    document = MicroStrategyObject.model_validate(
+        {"id": dashboard.id, "name": dashboard.name, "subtype": "14081"}
+    )
+    dataset_urn = mapper.lineage.dataset_urn(
+        "project-1", dashboard.id, dashboard.datasets[0]
+    )
+
+    with patch.object(
+        mapper.lineage, "visualization_inputs", side_effect=AssertionError
+    ):
+        workunits = list(
+            mapper.gen_dashboard_workunits(
+                "project-1",
+                document,
+                dashboard,
+                mapper.project_key("project-1"),
+                chart_inputs={
+                    visualization.key: [dataset_urn]
+                    for visualization in dashboard.visualizations
+                },
+            )
+        )
+
+    dashboard_info = _aspect(workunits, DashboardInfoClass)
+    assert not dashboard_info.datasetEdges

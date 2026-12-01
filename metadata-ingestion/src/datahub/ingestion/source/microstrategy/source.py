@@ -5299,10 +5299,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     dataset_object=dataset_object,
                 )
 
+        chart_inputs: Dict[str, List[str]] = {}
         if self.config.extract_charts:
             for visualization in dashboard.visualizations:
+                inputs = self.mapper.chart_inputs(project_id, dashboard, visualization)
+                chart_inputs[visualization.key] = inputs
                 yield from self.mapper.gen_chart_workunits(
-                    project_id, dashboard, visualization, parent_key
+                    project_id, dashboard, visualization, parent_key, inputs=inputs
                 )
 
         yield from self.mapper.gen_dashboard_workunits(
@@ -5312,6 +5315,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             parent_key,
             extra_chart_urns=extra_chart_urns,
             fingerprint=checkpoint.fingerprint if checkpoint is not None else None,
+            chart_inputs=chart_inputs if self.config.extract_charts else None,
         )
 
     def get_report(self) -> SourceReport:

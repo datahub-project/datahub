@@ -455,9 +455,9 @@ class MicroStrategyConfig(
             "visualizations for a document (its definition lists layouts as "
             "chapters without pages), so unlike a dossier it has no charts to "
             "carry dataset lineage; without these edges the document is an "
-            "empty page. A dataset that one of the document's charts already "
-            "reads gets no direct edge, so lineage reads dataset -> chart -> "
-            "document once. Independent of `emit_dashboard_dataset_edges`, which "
+            "empty page. When charts and lineage are extracted, a dataset that "
+            "one of the document's charts already reads gets no direct edge, so "
+            "lineage reads dataset -> chart -> document once. Independent of `emit_dashboard_dataset_edges`, which "
             "keeps governing dossiers."
         ),
     )
