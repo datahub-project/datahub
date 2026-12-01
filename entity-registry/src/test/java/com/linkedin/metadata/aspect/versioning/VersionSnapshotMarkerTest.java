@@ -7,7 +7,9 @@ import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.mxe.SystemMetadata;
+import java.util.Map;
 import org.testng.annotations.Test;
 
 public class VersionSnapshotMarkerTest {
@@ -70,9 +72,7 @@ public class VersionSnapshotMarkerTest {
   @Test
   public void testHeadOfUnparseableIsNull() {
     SystemMetadata sm = new SystemMetadata();
-    sm.setProperties(
-        new com.linkedin.data.template.StringMap(
-            java.util.Map.of(VersionSnapshotMarker.HEAD_KEY, "not a urn")));
+    sm.setProperties(new StringMap(Map.of(VersionSnapshotMarker.HEAD_KEY, "not a urn")));
 
     assertNull(VersionSnapshotMarker.headOf(sm));
   }

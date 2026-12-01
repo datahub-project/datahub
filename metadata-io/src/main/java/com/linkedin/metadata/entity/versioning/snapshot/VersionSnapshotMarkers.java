@@ -3,7 +3,10 @@ package com.linkedin.metadata.entity.versioning.snapshot;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -15,7 +18,6 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -34,9 +36,11 @@ import javax.annotation.Nullable;
  *       pre-filter; the marker decides. A live entity whose name happens to contain {@code ~} costs
  *       one lookup per call and is never cached as a snapshot.
  *   <li>Positive cache, forever: snapshots are immutable, so a URN once seen marked stays marked.
- *       Bounded to {@value #MAX_CACHE_ENTRIES} entries (cleared when full). Negative results are
- *       NOT cached across calls (a snapshot may be created right after); within one {@code
- *       snapshotsAmong} call each URN is read once.
+ *       Bounded to {@value #MAX_CACHE_ENTRIES} entries (least recently used are evicted). The cache
+ *       is per JVM: a hard delete on another pod leaves a stale positive here, so correctness of
+ *       writes relies on the write validator, not on this cache. Negative results are NOT cached
+ *       across calls (a snapshot may be created right after); within one {@code snapshotsAmong}
+ *       call each URN is read once.
  *   <li>Misses go to primary storage in one batched read per entity type.
  * </ol>
  *
@@ -49,7 +53,8 @@ public final class VersionSnapshotMarkers {
   public static final int MAX_CACHE_ENTRIES = 100_000;
 
   /** snapshot URN -> HEAD URN string, or "" when the key row carries no HEAD pointer. */
-  private static final Map<Urn, String> POSITIVE = new ConcurrentHashMap<>();
+  private static final Cache<Urn, String> POSITIVE =
+      Caffeine.newBuilder().maximumSize(MAX_CACHE_ENTRIES).build();
 
   private VersionSnapshotMarkers() {}
 
@@ -65,15 +70,23 @@ public final class VersionSnapshotMarkers {
   @Nonnull
   public static Set<Urn> snapshotsAmong(
       @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
-    final Set<Urn> result = new HashSet<>();
+    return lookup(ctx, urns).keySet();
+  }
+
+  /** Snapshot URN to HEAD URN string ("" when the key row has no HEAD pointer), in one pass. */
+  @Nonnull
+  private static Map<Urn, String> lookup(
+      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
+    final Map<Urn, String> result = new HashMap<>();
     final Map<String, Set<Urn>> toRead = new HashMap<>();
     final EntityRegistry registry = ctx.getEntityRegistry();
     for (Urn urn : urns) {
       if (!mightBeSnapshot(registry, urn)) {
         continue;
       }
-      if (POSITIVE.containsKey(urn)) {
-        result.add(urn);
+      final String cached = POSITIVE.getIfPresent(urn);
+      if (cached != null) {
+        result.put(urn, cached);
       } else {
         toRead.computeIfAbsent(urn.getEntityType(), k -> new HashSet<>()).add(urn);
       }
@@ -91,8 +104,9 @@ public final class VersionSnapshotMarkers {
       for (Urn urn : entry.getValue()) {
         final SystemAspect key = stored.getOrDefault(urn, Map.of()).get(keyAspect);
         if (key != null && VersionSnapshotMarker.hasMarker(key.getSystemMetadata())) {
-          remember(urn, VersionSnapshotMarker.headOf(key.getSystemMetadata()));
-          result.add(urn);
+          final Urn head = VersionSnapshotMarker.headOf(key.getSystemMetadata());
+          remember(urn, head);
+          result.put(urn, head == null ? "" : head.toString());
         }
       }
     }
@@ -115,13 +129,8 @@ public final class VersionSnapshotMarkers {
    */
   @Nonnull
   public static Optional<Urn> headOf(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
-    if (!isSnapshot(ctx, urn)) {
-      return Optional.empty();
-    }
-    final String head = POSITIVE.get(urn);
-    return head == null || head.isEmpty()
-        ? Optional.empty()
-        : Optional.of(com.linkedin.common.urn.UrnUtils.getUrn(head));
+    final String head = lookup(ctx, Set.of(urn)).get(urn);
+    return head == null || head.isEmpty() ? Optional.empty() : Optional.of(UrnUtils.getUrn(head));
   }
 
   /** Pre-filter only: false means certainly not a snapshot, true means "look it up". */
@@ -140,19 +149,16 @@ public final class VersionSnapshotMarkers {
 
   /** Records a URN just written as a snapshot (the create path may call this to warm the cache). */
   public static void remember(@Nonnull Urn snapshotUrn, @Nullable Urn head) {
-    if (POSITIVE.size() >= MAX_CACHE_ENTRIES) {
-      POSITIVE.clear();
-    }
     POSITIVE.put(snapshotUrn, head == null ? "" : head.toString());
   }
 
   /** Drops a URN from the positive cache (its key row was hard-deleted). */
   public static void forget(@Nonnull Urn urn) {
-    POSITIVE.remove(urn);
+    POSITIVE.invalidate(urn);
   }
 
   /** Test hook: forget everything cached. */
   public static void clearCache() {
-    POSITIVE.clear();
+    POSITIVE.invalidateAll();
   }
 }

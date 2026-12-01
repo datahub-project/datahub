@@ -3,6 +3,7 @@ package com.linkedin.metadata.aspect.versioning;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.mxe.SystemMetadata;
+import java.net.URISyntaxException;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -41,7 +42,10 @@ public final class VersionSnapshotMarker {
         && systemMetadata.getProperties().containsKey(SYSTEM_METADATA_KEY);
   }
 
-  /** Returns {@code systemMetadata} with the marker for {@code snapshotUrn} set, in place. */
+  /**
+   * Sets the marker for {@code snapshotUrn} on {@code systemMetadata}: mutates it and returns the
+   * same instance.
+   */
   @Nonnull
   public static SystemMetadata mark(
       @Nonnull SystemMetadata systemMetadata, @Nonnull Urn snapshotUrn) {
@@ -76,15 +80,15 @@ public final class VersionSnapshotMarker {
     }
     try {
       return Urn.createFromString(head);
-    } catch (java.net.URISyntaxException e) {
+    } catch (URISyntaxException e) {
       return null;
     }
   }
 
   /**
    * Copies the marker (and the HEAD pointer, when present) from a snapshot's key-row system
-   * metadata onto {@code target}, in place, and returns {@code target}. No-op when {@code keyRow}
-   * carries no marker. Used to carry the marker onto rows written later (e.g. system-update
+   * metadata onto {@code target}, mutating and returning that same instance. No-op when {@code
+   * keyRow} carries no marker. Used to carry the marker onto rows written later (e.g. system-update
    * rewrites) from the KEY row, never from the same aspect's previous row.
    */
   @Nonnull
@@ -105,8 +109,9 @@ public final class VersionSnapshotMarker {
   }
 
   /**
-   * Removes the marker and the HEAD pointer from {@code systemMetadata}, in place, and returns it.
-   * Used on writes from non-system sources (e.g. the MCP topic), which must never carry markers.
+   * Removes the marker and the HEAD pointer from {@code systemMetadata}: mutates it and returns the
+   * same instance. Used on writes from non-system sources (e.g. the MCP topic), which must never
+   * carry markers.
    */
   @Nullable
   public static SystemMetadata strip(@Nullable SystemMetadata systemMetadata) {

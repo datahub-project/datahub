@@ -24,8 +24,8 @@ record VersionSetProperties includes CustomProperties {
   versioningScheme: VersioningScheme
 
   /**
-   * The live entity (HEAD) of a snapshot-style set. Unset for append-only sets. Used to authorize
-   * the set as HEAD.
+   * The live entity (HEAD) of a snapshot-style set. Unset for append-only sets. Authorization of a
+   * snapshot resolves through this field to HEAD's policies.
    */
   head: optional Urn
 
