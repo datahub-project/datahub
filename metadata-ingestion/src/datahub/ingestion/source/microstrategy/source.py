@@ -2401,6 +2401,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             report_id in self._changes.unread_linked_reports
             or self._changes.failed_dashboards.intersection(previous.dashboard_ids)
             or self._changes.failed_reports.intersection(previous.reader_report_ids)
+            or self._changes.unread_report_definitions.intersection(
+                previous.reader_report_ids
+            )
         )
 
     def _keep_unread_linked_report(self, project_id: str, report_id: str) -> None:
@@ -2699,7 +2702,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             if entry is not None:
                 entry.referenced_by_report = True
                 entry.reader_report_ids.add(reader_id)
-                return
+                # A transient failure left the schema out; this reader retries.
+                if not entry.cube_definition_retryable:
+                    return
         available_objects: MicroStrategyDict = {}
         definition_failed = False
         definition_failed_transiently = False
@@ -2739,10 +2744,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # failed read that registered first must not hide the schema.
             if entry.dataset.definition_unread and not definition_failed:
                 entry.dataset = dataset
+                entry.cube_definition_retryable = False
             elif definition_failed_transiently and entry.dataset.definition_unread:
                 # The schema-less cube must not be stamped, or it stays empty
                 # until the cube changes.
-                entry.incomplete = True
+                entry.cube_definition_retryable = True
             entry.referenced_by_report = True
             entry.reader_report_ids.add(reader_id)
 
@@ -2802,6 +2808,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             embedders.update(previous.dashboard_ids)
         return (
             entry.incomplete
+            or entry.cube_definition_retryable
             or normalize_object_id(entry.dataset.id) in changes.failed_reports
             or bool(failed_dashboards.intersection(embedders))
             or (
@@ -4206,10 +4213,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         try:
             response = self._report_v2_payload(project_id, report_object.id)
         except MicroStrategyAPIError as error:
-            if self.config.per_report and _is_transient_failure(error):
-                # The report may still read a cube it registers; until a read
-                # succeeds it counts as a failed reader, so the cube is kept.
-                self._changes.failed_reports.add(normalize_object_id(report_object.id))
+            if self.config.per_report:
+                # The report may still read a cube it registers, so the cube is
+                # kept. Only a failure that may pass next run marks the report
+                # itself to be read again.
+                report_id = normalize_object_id(report_object.id)
+                self._changes.unread_report_definitions.add(report_id)
+                if _is_transient_failure(error):
+                    self._changes.failed_reports.add(report_id)
             self.report.report_report_definition_api_failure()
             self.report.warning(
                 title="Failed to Fetch Report Definition",
@@ -5546,6 +5557,8 @@ class _ProjectChangeState(BaseModel):
     metric_search_failed: bool = False
     # Linked reports whose lookup failed: their last read stays.
     unread_linked_reports: Set[str] = Field(default_factory=set)
+    # Reports whose definition read failed, so the cube they read is unknown.
+    unread_report_definitions: Set[str] = Field(default_factory=set)
 
 
 class _ReportDatasetKey(BaseModel):
@@ -5573,6 +5586,8 @@ class _ReportDatasetEntry(BaseModel):
     incomplete: bool = False
     # The report definition was not read, so the metrics it uses are unknown.
     references_unknown: bool = False
+    # A transient failure left this cube's schema out; a later reader retries.
+    cube_definition_retryable: bool = False
 
     @property
     def from_report_pass(self) -> bool:

@@ -7592,7 +7592,7 @@ def test_cube_definition_read_after_a_failed_one_keeps_its_schema() -> None:
         def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
             # Another view report's failed read registers while this one is in flight.
             source._report_datasets[_report_dataset_key(project_id, cube_id)] = (
-                _ReportDatasetEntry(dataset=failed)
+                _ReportDatasetEntry(dataset=failed, cube_definition_retryable=True)
             )
             return super().get_cube_definition(project_id, cube_id)
 
@@ -7604,6 +7604,51 @@ def test_cube_definition_read_after_a_failed_one_keeps_its_schema() -> None:
     assert entry is not None and entry.referenced_by_report
     assert not entry.dataset.definition_unread
     assert entry.dataset.object_ids == ["metric-1"]
+    # The schema arrived, so the cube is no longer read again next run.
+    assert not entry.cube_definition_retryable
+
+
+class _FlakyCubeDefinitionClient(_CubeDefinitionClient):
+    def __init__(self, error: MicroStrategyAPIError) -> None:
+        super().__init__()
+        self._error: Optional[MicroStrategyAPIError] = error
+
+    def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+        error, self._error = self._error, None
+        if error is not None:
+            self.definitions.append(cube_id)
+            raise error
+        return super().get_cube_definition(project_id, cube_id)
+
+
+def test_cube_schema_a_timeout_left_out_is_read_by_a_later_reader() -> None:
+    source = _per_report_source()
+    client = _FlakyCubeDefinitionClient(MicroStrategyAPIError("timed out"))
+    source.client = client  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None
+    assert client.definitions == ["cube-1", "cube-1"]
+    assert entry.dataset.object_ids == ["metric-1"]
+    assert not entry.cube_definition_retryable
+
+
+def test_cube_schema_refused_for_good_is_not_read_again() -> None:
+    source = _per_report_source()
+    client = _FlakyCubeDefinitionClient(
+        MicroStrategyAPIError("forbidden", status_code=403)
+    )
+    source.client = client  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.dataset.definition_unread
+    assert client.definitions == ["cube-1"]
 
 
 def test_report_sourced_from_another_report_registers_nothing() -> None:
@@ -7742,6 +7787,16 @@ def test_engine_sql_source_tables_leave_out_select_into_and_insert_targets(
     sql: str, platform: str
 ) -> None:
     assert _names(sql, platform) == {("sales", "orders")}
+
+
+def test_engine_sql_source_tables_keep_a_table_sharing_a_created_leaf_name() -> None:
+    # The temp table is STAGE.ORDERS; the real SALES.ORDERS is still read.
+    sql = (
+        "select a11.ID into STAGE.ORDERS from SALES.ORDERS a11\n"
+        "select s.ID from STAGE.ORDERS s"
+    )
+
+    assert _names(sql, "mssql") == {("sales", "orders")}
 
 
 def test_engine_sql_source_tables_unknown_dialect_is_none() -> None:

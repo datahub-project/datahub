@@ -129,9 +129,20 @@ class ReportDatasetPlan(BaseModel):
         self.reports_in_pass.add(report_id)
 
     def mark_reports_left_report_pass(self) -> None:
-        for report_id, previous in self.previous_reports.items():
-            if previous.from_report_pass and report_id not in self.reports_in_pass:
-                self.dirty.add(report_id)
+        left = {
+            report_id
+            for report_id, previous in self.previous_reports.items()
+            if previous.from_report_pass
+            and report_id not in self.reports_in_pass
+            and report_id not in self.dirty
+        }
+        self.dirty.update(left)
+        for report_id in left:
+            readers = set(self.previous_reports[report_id].reader_report_ids)
+            if readers - self.dirty:
+                # An unchanged view report is skipped and still reads this cube,
+                # so the cube stays although the search no longer lists it.
+                self.dirty.discard(report_id)
 
     def emits(self, report_id: str) -> bool:
         return report_id in self.dirty or report_id not in self.previous_reports

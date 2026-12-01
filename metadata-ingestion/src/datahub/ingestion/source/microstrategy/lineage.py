@@ -1781,7 +1781,9 @@ def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
     without the intermediate tables it creates. None when a statement does not
     parse, so a dialect that cannot read the SQL never narrows the choice."""
     read: Set[SqlSourceTable] = set()
-    created: Set[str] = set()
+    # Matched on the whole name, so a created temp table never hides a real
+    # table of the same leaf name in another schema or database.
+    created: Set[SqlSourceTable] = set()
     try:
         dialect = get_dialect_str(platform)
         statements = list(_sql_statements(sql, platform))
@@ -1810,23 +1812,22 @@ def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
             name = table.name.lower()
             if not name:
                 continue
+            identity = SqlSourceTable(
+                catalog=table.catalog.lower() or None,
+                schema_name=table.db.lower() or None,
+                name=name,
+            )
             if id(table) in into_targets:
-                created.add(name)
+                created.add(identity)
                 continue
             if id(table) in targets:
                 if isinstance(tree, exp.Create):
-                    created.add(name)
+                    created.add(identity)
                 continue
             if not table.db and name in cte_names:
                 continue
-            read.add(
-                SqlSourceTable(
-                    catalog=table.catalog.lower() or None,
-                    schema_name=table.db.lower() or None,
-                    name=name,
-                )
-            )
-    return {table for table in read if table.name not in created}
+            read.add(identity)
+    return read - created
 
 
 def model_table_read_by_sql(
