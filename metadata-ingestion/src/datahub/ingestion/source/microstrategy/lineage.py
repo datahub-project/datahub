@@ -1,8 +1,11 @@
+import contextlib
+import hashlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     Dict,
     Iterable,
+    Iterator,
     List,
     MutableMapping,
     Optional,
@@ -11,7 +14,10 @@ from typing import (
     TypeVar,
 )
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 import datahub.emitter.mce_builder as builder
+from datahub.configuration.common import ConfigurationError
 from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.microstrategy.config import (
@@ -19,13 +25,17 @@ from datahub.ingestion.source.microstrategy.config import (
     MicroStrategyConfig,
 )
 from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_CACHE_MEMORY_ENTRIES,
     MSTR_CREATE_TABLE_NAME_RE,
     MSTR_DEFAULT_QUALIFIED_NAME_PARTS,
     MSTR_HEX_OBJECT_ID_RE,
     MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE,
     MSTR_LINEAGE_STOP_WORDS,
+    MSTR_METRIC_REFERENCE_RE,
     MSTR_NAME_TOKEN_RE,
     MSTR_NON_ALNUM_RE,
+    MSTR_PARSE_LABEL_HASH_CHARS,
+    MSTR_PARSE_LABEL_PREFIX,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
@@ -35,18 +45,40 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_WHITESPACE_RE,
 )
 from datahub.ingestion.source.microstrategy.models import (
+    ColumnSet,
     DashboardDefinition,
     DatasetObject,
     Datasource,
     DatasourceConnection,
     DatasourceReference,
     Visualization,
+    normalize_object_id,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.spill_cache import SpillCache
+from datahub.metadata.schema_classes import SchemaMetadataClass
+from datahub.sql_parsing.schema_resolver import (
+    SchemaInfo,
+    SchemaResolver,
+    SchemaResolverReport,
+)
+from datahub.sql_parsing.split_statements import split_statements
+from datahub.sql_parsing.sql_parsing_common import get_dialect_str
+from datahub.sql_parsing.sqlglot_lineage import (
+    column_refs_to_schema_field_urns,
+    create_lineage_from_sql_statements,
+)
+from datahub.utilities.str_enum import StrEnum
 
 logger = logging.getLogger(__name__)
 
 LineageKey = TypeVar("LineageKey")
+
+_MISSING_SQL_PARSING_DEPENDENCIES = (
+    "The SQL parsing dependencies are not installed, so MicroStrategy SQL views "
+    "cannot be parsed for warehouse lineage. Install them with "
+    "`pip install 'acryl-datahub[microstrategy]'`."
+)
 
 
 @dataclass(frozen=True)
@@ -69,8 +101,126 @@ class ModelFieldLineage:
 class SqlViewLineage:
     # Table-level upstream dataset urns and, keyed by dataset field path, the
     # upstream warehouse schemaField urns feeding that field.
-    upstream_urns: List[str]
-    field_upstreams: Dict[str, List[str]]
+    upstream_urns: List[str] = field(default_factory=list)
+    field_upstreams: Dict[str, List[str]] = field(default_factory=dict)
+
+
+class _SqlViewParseStatus(StrEnum):
+    NO_STATEMENTS = "no_statements"
+    FAILED = "failed"
+    PARSED = "parsed"
+
+
+class _ParsedSqlView(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: _SqlViewParseStatus
+    upstream_urns: List[str] = Field(default_factory=list)
+    column_upstreams: Dict[str, List[str]] = Field(default_factory=dict)
+    # Upstream tables whose schema lookup raised while parsing. A view with any
+    # is not cached, so the next parse retries the lookup.
+    failed_lookup_urns: List[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _upstreams_only_when_parsed(self) -> "_ParsedSqlView":
+        if self.status != _SqlViewParseStatus.PARSED and (
+            self.upstream_urns or self.column_upstreams
+        ):
+            raise ValueError("Upstreams are only valid for a parsed SQL view")
+        return self
+
+
+class _WarehouseKey(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    platform: str
+    platform_instance: Optional[str]
+    env: str
+
+
+class _WarehouseSchema(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    lookup_failed: bool = False
+    # Lowercased field path -> real field path; None when DataHub has no schema.
+    field_by_name: Optional[Dict[str, str]] = None
+
+
+_NO_STATEMENTS = _ParsedSqlView(status=_SqlViewParseStatus.NO_STATEMENTS)
+_PARSE_FAILED = _ParsedSqlView(status=_SqlViewParseStatus.FAILED)
+
+
+class _EvictingSchemaResolver(SchemaResolver):
+    # SchemaResolver caches a batch lookup that raised as "no schema" for good.
+    # Tracking those urns lets the caller evict them so a later parse retries.
+    def __init__(
+        self,
+        *,
+        platform: str,
+        platform_instance: Optional[str],
+        env: str,
+        graph: Optional[DataHubGraph],
+        report: SchemaResolverReport,
+    ) -> None:
+        super().__init__(
+            platform=platform,
+            platform_instance=platform_instance,
+            env=env,
+            graph=graph,
+            report=report,
+        )
+        self._failed_lookup_urns: Set[str] = set()
+        self._in_definitive_lookup = False
+
+    @contextlib.contextmanager
+    def _definitive_lookup(self) -> Iterator[None]:
+        # Inside these lookups a None entry means DataHub answered "no schema".
+        self._in_definitive_lookup = True
+        try:
+            yield
+        finally:
+            self._in_definitive_lookup = False
+
+    def add_schema_metadata_from_fetch(
+        self, urn: str, schema_metadata: Optional[SchemaMetadataClass]
+    ) -> None:
+        with self._definitive_lookup():
+            super().add_schema_metadata_from_fetch(urn, schema_metadata)
+
+    def _resolve_schema_info(self, urn: str) -> Optional[SchemaInfo]:
+        with self._definitive_lookup():
+            return super()._resolve_schema_info(urn)
+
+    def _save_to_cache(
+        self,
+        urn: str,
+        schema_info: Optional[SchemaInfo],
+        original_field_paths: Optional[Dict[str, str]] = None,
+    ) -> None:
+        if schema_info is None and not self._in_definitive_lookup:
+            self._failed_lookup_urns.add(urn)
+        super()._save_to_cache(urn, schema_info, original_field_paths)
+
+    def evict_failed_lookups(self) -> List[str]:
+        failed = sorted(self._failed_lookup_urns)
+        self._failed_lookup_urns.clear()
+        for urn in failed:
+            with contextlib.suppress(KeyError):
+                del self._schema_cache[urn]
+        return failed
+
+
+@dataclass(frozen=True)
+class ColumnSetBinding:
+    """Per-column-group dataset attribution for a compound-grid visualization.
+    Keys are column-set keys (falling back to names when a key is absent)."""
+
+    dataset_id_by_column_set: Dict[str, str]
+    unbound_column_sets: List[str]
+
+    @property
+    def dataset_ids(self) -> List[str]:
+        return sorted(set(self.dataset_id_by_column_set.values()))
 
 
 @dataclass
@@ -82,7 +232,7 @@ class ModelLineageIndex:
     def fact_field_urns(self, fact_ids: Iterable[str]) -> List[str]:
         upstreams: List[str] = []
         for fact_id in fact_ids:
-            for lineage in self.fact_upstreams.get(_normalize_object_id(fact_id), []):
+            for lineage in self.fact_upstreams.get(normalize_object_id(fact_id), []):
                 upstreams.extend(lineage.upstream_field_urns)
         return _dedupe_sorted(upstreams)
 
@@ -91,7 +241,7 @@ class ModelLineageIndex:
         attribute_id: str,
         form_name: Optional[str] = None,
     ) -> List[str]:
-        normalized_attribute_id = _normalize_object_id(attribute_id)
+        normalized_attribute_id = normalize_object_id(attribute_id)
         upstreams: List[str] = []
         if form_name:
             upstreams.extend(
@@ -122,6 +272,45 @@ class MicroStrategyLineageExtractor:
         # warehouse dataset has no schema in the graph. Cached so each upstream is
         # fetched at most once per run.
         self._warehouse_field_cache: Dict[str, Optional[Dict[str, str]]] = {}
+        # Same report SQL is parsed once per project.
+        self._parse_cache: SpillCache[_ParsedSqlView] = SpillCache(
+            MSTR_CACHE_MEMORY_ENTRIES
+        )
+        # One resolver per warehouse, so each table schema is fetched once per project.
+        self._schema_resolvers: Dict[_WarehouseKey, _EvictingSchemaResolver] = {}
+
+    def reset_project_caches(self) -> None:
+        self._parse_cache.reset()
+        self._close_schema_resolvers()
+
+    def close(self) -> None:
+        self._parse_cache.close()
+        self._close_schema_resolvers()
+
+    def _close_schema_resolvers(self) -> None:
+        for resolver in self._schema_resolvers.values():
+            resolver.close()
+        self._schema_resolvers.clear()
+
+    def _schema_resolver(
+        self, context: "WarehouseLineageContext", graph: DataHubGraph
+    ) -> _EvictingSchemaResolver:
+        key = _WarehouseKey(
+            platform=context.platform,
+            platform_instance=context.platform_instance,
+            env=context.env,
+        )
+        resolver = self._schema_resolvers.get(key)
+        if resolver is None:
+            resolver = _EvictingSchemaResolver(
+                platform=context.platform,
+                platform_instance=context.platform_instance,
+                env=context.env,
+                graph=graph,
+                report=self.report.schema_resolver,
+            )
+            self._schema_resolvers[key] = resolver
+        return resolver
 
     def dataset_urn(
         self,
@@ -129,12 +318,35 @@ class MicroStrategyLineageExtractor:
         parent_id: str,
         dataset: DatasetObject,
     ) -> str:
-        """URN for a MicroStrategy dataset scoped to its parent dashboard or report."""
+        return self._make_dataset_urn(
+            self.dataset_qualified_name(project_id, parent_id, dataset)
+        )
+
+    def report_dataset_urn(self, project_id: str, dataset: DatasetObject) -> str:
+        return self._make_dataset_urn(
+            self.report_dataset_qualified_name(project_id, dataset)
+        )
+
+    def dataset_qualified_name(
+        self,
+        project_id: str,
+        parent_id: str,
+        dataset: DatasetObject,
+    ) -> str:
+        if self.config.per_report:
+            return self.report_dataset_qualified_name(project_id, dataset)
+        return f"{project_id}.{parent_id}.{dataset.id}".lower()
+
+    @staticmethod
+    def report_dataset_qualified_name(project_id: str, dataset: DatasetObject) -> str:
+        return f"{project_id}.{dataset.id}".lower()
+
+    def _make_dataset_urn(self, name: str) -> str:
         return make_dataset_urn_with_platform_instance(
             platform=self.config.platform,
             platform_instance=self.config.platform_instance,
             env=self.config.env,
-            name=f"{project_id}.{parent_id}.{dataset.id}".lower(),
+            name=name,
         )
 
     def visualization_inputs(
@@ -144,18 +356,44 @@ class MicroStrategyLineageExtractor:
         visualization: Visualization,
     ) -> List[str]:
         dataset_by_id = {dataset.id: dataset for dataset in dashboard.datasets}
-        if visualization.datasets:
+        # Visualization payloads and the dashboard can differ in GUID case.
+        dataset_id_by_normalized = {
+            normalize_object_id(dataset.id): dataset.id
+            for dataset in dashboard.datasets
+        }
+        bound_ids = {
+            dataset_id_by_normalized[normalize_object_id(dataset_id)]
+            for dataset_id in visualization.datasets
+            if normalize_object_id(dataset_id) in dataset_id_by_normalized
+        }
+
+        # A compound grid reads one dataset per column group, while the earlier
+        # binding tiers (explicit dataset ids, dataset-scoped derived objects)
+        # can prove only some of them — live: 1 of 3. Union rather than tier:
+        # every id here carries positive evidence, and stopping at the first
+        # non-empty tier is exactly what hid the other groups' columns.
+        if visualization.column_sets:
+            binding = bind_visualization_column_sets(dashboard, visualization)
+            if binding.unbound_column_sets:
+                self.report.report_column_sets_unbound(len(binding.unbound_column_sets))
+            column_set_ids = {
+                dataset_id
+                for dataset_id in binding.dataset_ids
+                if dataset_id in dataset_by_id
+            }
+            if column_set_ids - bound_ids:
+                self.report.report_visualization_bound_by_column_sets()
+            bound_ids |= column_set_ids
+
+        if bound_ids:
             return sorted(
-                {
-                    self.dataset_urn(
-                        project_id,
-                        dashboard.id,
-                        dataset_by_id[dataset_id],
-                    )
-                    for dataset_id in visualization.datasets
-                    if dataset_id in dataset_by_id
-                }
+                self.dataset_urn(project_id, dashboard.id, dataset_by_id[dataset_id])
+                for dataset_id in bound_ids
             )
+        if visualization.datasets:
+            # The definition names its datasets but none is on the dashboard;
+            # guessing another one would be wrong lineage.
+            return []
 
         if len(dashboard.datasets) == 1:
             return [self.dataset_urn(project_id, dashboard.id, dashboard.datasets[0])]
@@ -185,13 +423,15 @@ class MicroStrategyLineageExtractor:
     def unresolved_visualization_datasets(
         self, dashboard: DashboardDefinition
     ) -> Dict[str, List[str]]:
-        dataset_ids = {dataset.id for dataset in dashboard.datasets}
+        dataset_ids = {
+            normalize_object_id(dataset.id) for dataset in dashboard.datasets
+        }
         unresolved: Dict[str, List[str]] = {}
         for visualization in dashboard.visualizations:
             missing = [
                 dataset_id
                 for dataset_id in visualization.datasets
-                if dataset_id not in dataset_ids
+                if normalize_object_id(dataset_id) not in dataset_ids
             ]
             if missing:
                 unresolved[visualization.key] = sorted(missing)
@@ -203,6 +443,7 @@ class MicroStrategyLineageExtractor:
         context: WarehouseLineageContext,
         dataset_field_paths: Iterable[str],
         graph: Optional[DataHubGraph] = None,
+        label: Optional[str] = None,
     ) -> "SqlViewLineage":
         """Table- and column-level warehouse lineage from a SQL view, in one parse.
 
@@ -220,32 +461,95 @@ class MicroStrategyLineageExtractor:
         """
         field_path_by_name = {path.lower(): path for path in dataset_field_paths}
         if not sql.strip():
-            return SqlViewLineage([], {})
+            return SqlViewLineage()
 
-        # Deferred import: sqlglot_lineage pulls in the full sqlglot parser,
-        # which is expensive to import and only needed for opt-in SQL lineage.
-        from datahub.sql_parsing.split_statements import split_statements
-        from datahub.sql_parsing.sql_parsing_common import get_dialect_str
-        from datahub.sql_parsing.sqlglot_lineage import (
-            create_lineage_from_sql_statements,
+        parsed = self._parse_sql_view_cached(
+            sql, context, bool(field_path_by_name), graph, label
+        )
+        if parsed.status == _SqlViewParseStatus.NO_STATEMENTS:
+            return SqlViewLineage()
+        self.report.report_sql_view_parsed()
+        if parsed.status == _SqlViewParseStatus.FAILED:
+            return SqlViewLineage()
+
+        field_upstreams: Dict[str, List[str]] = {}
+        for column, upstream_urns in parsed.column_upstreams.items():
+            field_path = field_path_by_name.get(column)
+            if field_path is None:
+                continue
+            field_upstreams.setdefault(field_path, []).extend(upstream_urns)
+
+        return SqlViewLineage(
+            upstream_urns=list(parsed.upstream_urns),
+            field_upstreams={
+                field_path: _dedupe_sorted(urns)
+                for field_path, urns in field_upstreams.items()
+            },
         )
 
-        # Resolve the sqlglot dialect through DataHub's central platform->dialect
-        # map so tokenization matches what the parser itself uses.
-        dialect = get_dialect_str(context.platform)
-        statements = [
-            statement
-            for statement in split_statements(sql, dialect=dialect)
-            if statement.strip() and not _is_lineage_irrelevant_statement(statement)
-        ]
+    def _parse_sql_view_cached(
+        self,
+        sql: str,
+        context: WarehouseLineageContext,
+        want_field_columns: bool,
+        graph: Optional[DataHubGraph],
+        label: Optional[str],
+    ) -> _ParsedSqlView:
+        cache_key = hashlib.sha256(
+            "\0".join(
+                [repr(context), str(want_field_columns), str(graph is not None), sql]
+            ).encode("utf-8")
+        ).hexdigest()
+        label = (
+            label or MSTR_PARSE_LABEL_PREFIX + cache_key[:MSTR_PARSE_LABEL_HASH_CHARS]
+        )
+        cached = self._parse_cache.get(cache_key)
+        if cached is not None:
+            self._report_cache_hit(cached, label, sql, context)
+            return cached
+        parsed = self._parse_sql_view(sql, context, want_field_columns, graph, label)
+        if not parsed.failed_lookup_urns:
+            self._parse_cache.put(cache_key, parsed)
+        return parsed
+
+    def _report_cache_hit(
+        self,
+        cached: _ParsedSqlView,
+        label: str,
+        sql: str,
+        context: WarehouseLineageContext,
+    ) -> None:
+        if cached.status == _SqlViewParseStatus.NO_STATEMENTS:
+            return
+        if cached.status == _SqlViewParseStatus.PARSED:
+            self.report.report_sql_parse_cache_hit()
+            return
+        self.report.report_sql_parse_failure_cache_hit()
+        self.report.warning(
+            title="Failed to parse MicroStrategy SQL view",
+            message=(
+                "A MicroStrategy SQL view could not be parsed; warehouse lineage "
+                "for this dataset was skipped."
+            ),
+            context=_sql_parse_context(f"{label} (cached failure)", sql, context),
+            log=False,
+        )
+
+    def _parse_sql_view(
+        self,
+        sql: str,
+        context: WarehouseLineageContext,
+        want_field_columns: bool,
+        graph: Optional[DataHubGraph],
+        label: str,
+    ) -> _ParsedSqlView:
+        statements = _sql_statements(sql, context)
         if not statements:
-            return SqlViewLineage([], {})
+            return _NO_STATEMENTS
 
         created_tables = _created_table_leaf_names(statements)
-        # Column lineage needs the final SELECT wrapped as a sentinel CTAS so its
-        # projection is a concrete downstream; table-level upstreams don't, so
-        # skip the wrap when there are no field paths or no trailing SELECT.
-        want_columns = bool(field_path_by_name) and bool(
+        # Column lineage needs the final SELECT wrapped as a sentinel CTAS.
+        want_columns = want_field_columns and bool(
             MSTR_SELECT_STATEMENT_RE.match(statements[-1])
         )
         queries = list(statements)
@@ -254,6 +558,8 @@ class MicroStrategyLineageExtractor:
                 f"CREATE TABLE {MSTR_SQL_VIEW_OUTPUT_SENTINEL} AS\n{queries[-1]}"
             )
 
+        schema_resolver = self._schema_resolver(context, graph) if graph else None
+        self.report.report_sql_parse_executed(len(statements))
         try:
             result = create_lineage_from_sql_statements(
                 queries=queries,
@@ -264,46 +570,73 @@ class MicroStrategyLineageExtractor:
                 env=context.env,
                 graph=graph,
                 is_temp_table=lambda name: _leaf_identifier(name) in created_tables,
+                schema_resolver=schema_resolver,
             )
+        except ImportError as error:
+            raise ConfigurationError(_MISSING_SQL_PARSING_DEPENDENCIES) from error
         except Exception as error:
-            self._report_sql_parse_failure(sql, context, error)
-            return SqlViewLineage([], {})
+            self._report_sql_parse_failure(
+                sql=sql, context=context, error=error, label=label
+            )
+            return _failed_parse(self._evict_failed_lookups(schema_resolver, label))
+
+        failed_lookups = self._evict_failed_lookups(schema_resolver, label)
         if result.debug_info.error is not None:
-            self._report_sql_parse_failure(sql, context, result.debug_info.error)
-            return SqlViewLineage([], {})
+            self._report_sql_parse_failure(
+                sql=sql, context=context, error=result.debug_info.error, label=label
+            )
+            return _failed_parse(failed_lookups)
 
-        field_upstreams: Dict[str, List[str]] = {}
+        column_upstreams: Dict[str, List[str]] = {}
         if want_columns:
+            skipped = set(failed_lookups)
             for column_lineage in result.column_lineage or []:
-                field_path = field_path_by_name.get(
-                    column_lineage.downstream.column.lower()
+                # Without the upstream schema the column casing is a guess.
+                upstream_urns = column_refs_to_schema_field_urns(
+                    ref for ref in column_lineage.upstreams if ref.table not in skipped
                 )
-                if field_path is None:
-                    continue
-                # Temp tables have already been collapsed, so every remaining
-                # upstream is a real warehouse column.
-                upstream_urns = column_lineage.upstream_schema_field_urns()
                 if upstream_urns:
-                    field_upstreams.setdefault(field_path, []).extend(upstream_urns)
+                    column_upstreams.setdefault(
+                        column_lineage.downstream.column.lower(), []
+                    ).extend(upstream_urns)
 
-        return SqlViewLineage(
+        return _ParsedSqlView(
+            status=_SqlViewParseStatus.PARSED,
             upstream_urns=_dedupe_sorted(result.in_tables),
-            field_upstreams={
-                field_path: _dedupe_sorted(urns)
-                for field_path, urns in field_upstreams.items()
-            },
+            column_upstreams=column_upstreams,
+            failed_lookup_urns=failed_lookups,
         )
+
+    def _evict_failed_lookups(
+        self, schema_resolver: Optional[_EvictingSchemaResolver], label: str
+    ) -> List[str]:
+        if schema_resolver is None:
+            return []
+        failed = schema_resolver.evict_failed_lookups()
+        if failed:
+            self.report.report_warehouse_schema_lookup_failures(len(failed))
+            self.report.warning(
+                title="Failed to fetch upstream schemas from DataHub",
+                message=(
+                    "Column lineage from upstream tables whose schema could not be "
+                    "fetched was skipped for this SQL view. The lookup is retried "
+                    "the next time the view is parsed."
+                ),
+                context=f"{label}: {len(failed)} schema lookups, e.g. {failed[0]}",
+                log=False,
+            )
+        return failed
 
     def _report_sql_parse_failure(
         self,
         sql: str,
         context: WarehouseLineageContext,
         error: BaseException,
+        label: str,
     ) -> None:
+        detail = _sql_parse_context(label, sql, context)
         self.report.report_sql_parse_failure(
-            f"platform={context.platform}, "
-            f"error={type(error).__name__}: {str(error)[:160]}, "
-            f"sql_prefix={sql.strip()[:80]!r}"
+            f"{detail}, error={type(error).__name__}: {str(error)[:160]}"
         )
         self.report.warning(
             title="Failed to parse MicroStrategy SQL view",
@@ -311,7 +644,7 @@ class MicroStrategyLineageExtractor:
                 "A MicroStrategy SQL view could not be parsed; warehouse lineage "
                 "for this dataset was skipped."
             ),
-            context=f"platform={context.platform}, sql_prefix={sql.strip()[:80]!r}",
+            context=detail,
         )
         logger.debug(
             "Failed to parse MicroStrategy SQL view (%s): %s",
@@ -356,7 +689,7 @@ class MicroStrategyLineageExtractor:
                 if field_urns:
                     _append_lineage(
                         fact_upstreams,
-                        _normalize_object_id(fact_id),
+                        normalize_object_id(fact_id),
                         ModelFieldLineage(upstream_dataset_urn, field_urns),
                     )
 
@@ -380,13 +713,13 @@ class MicroStrategyLineageExtractor:
                     if form_name:
                         _append_lineage(
                             attribute_form_upstreams,
-                            (_normalize_object_id(attribute_id), form_name),
+                            (normalize_object_id(attribute_id), form_name),
                             lineage,
                         )
                 for lineage in attribute_lineages:
                     _append_lineage(
                         attribute_upstreams,
-                        _normalize_object_id(attribute_id),
+                        normalize_object_id(attribute_id),
                         lineage,
                     )
 
@@ -425,38 +758,49 @@ class MicroStrategyLineageExtractor:
     ) -> List[str]:
         # Prefer the warehouse dataset's real column casing from the graph so
         # schemaField urns byte-match regardless of the case MicroStrategy reports;
-        # fall back to the casing heuristic when the schema is unavailable.
-        schema_fields = self._warehouse_field_map(upstream_dataset_urn, graph)
+        # fall back to the casing heuristic when DataHub has no schema for it.
+        schema = self._warehouse_schema(upstream_dataset_urn, graph)
+        if schema.lookup_failed:
+            return []
         urns: List[str] = []
         for field_name in field_names:
             resolved = None
-            if schema_fields is not None:
-                resolved = schema_fields.get(field_name.lower())
+            if schema.field_by_name is not None:
+                resolved = schema.field_by_name.get(field_name.lower())
             if resolved is None:
                 resolved = field_name.lower() if convert_to_lowercase else field_name
             urns.append(builder.make_schema_field_urn(upstream_dataset_urn, resolved))
         return urns
 
-    def _warehouse_field_map(
+    def _warehouse_schema(
         self,
         upstream_dataset_urn: str,
         graph: Optional[DataHubGraph],
-    ) -> Optional[Dict[str, str]]:
+    ) -> _WarehouseSchema:
         if graph is None:
-            return None
+            return _WarehouseSchema()
         if upstream_dataset_urn in self._warehouse_field_cache:
-            return self._warehouse_field_cache[upstream_dataset_urn]
+            return _WarehouseSchema(
+                field_by_name=self._warehouse_field_cache[upstream_dataset_urn]
+            )
 
         field_map: Optional[Dict[str, str]] = None
         try:
             schema = graph.get_schema_metadata(upstream_dataset_urn)
         except Exception as error:
-            logger.debug(
-                "Failed to fetch schema for %s from graph: %s",
-                upstream_dataset_urn,
-                error,
+            # Not cached, so the next use of this table retries the lookup.
+            self.report.report_warehouse_schema_lookup_failures(1)
+            self.report.warning(
+                title="Failed to fetch warehouse schema from DataHub",
+                message=(
+                    "Column lineage from this upstream table was skipped; the "
+                    "lookup is retried the next time the table is used."
+                ),
+                context=upstream_dataset_urn,
+                exc=error,
+                log=False,
             )
-            schema = None
+            return _WarehouseSchema(lookup_failed=True)
         if schema is not None:
             # Later fields win on case-insensitive collisions, which is rare and
             # harmless since either casing anchors to the same column.
@@ -464,7 +808,7 @@ class MicroStrategyLineageExtractor:
                 field.fieldPath.lower(): field.fieldPath for field in schema.fields
             }
         self._warehouse_field_cache[upstream_dataset_urn] = field_map
-        return field_map
+        return _WarehouseSchema(field_by_name=field_map)
 
     def _infer_visualization_dataset_inputs(
         self,
@@ -506,6 +850,28 @@ class MicroStrategyLineageExtractor:
             )
             return []
         return unique_inputs
+
+
+def _sql_parse_context(label: str, sql: str, context: WarehouseLineageContext) -> str:
+    return f"{label}, platform={context.platform}, sql_prefix={sql.strip()[:80]!r}"
+
+
+def _failed_parse(failed_lookups: List[str]) -> _ParsedSqlView:
+    if not failed_lookups:
+        return _PARSE_FAILED
+    return _ParsedSqlView(
+        status=_SqlViewParseStatus.FAILED, failed_lookup_urns=failed_lookups
+    )
+
+
+def _sql_statements(sql: str, context: WarehouseLineageContext) -> List[str]:
+    return [
+        statement
+        for statement in split_statements(
+            sql, dialect=get_dialect_str(context.platform)
+        )
+        if statement.strip() and not _is_lineage_irrelevant_statement(statement)
+    ]
 
 
 def datahub_platform_for_datasource(
@@ -687,6 +1053,14 @@ def metric_metric_ids_from_model(model: Dict[str, object]) -> List[str]:
     return _expression_target_ids(model, "metric")
 
 
+def metric_attribute_ids_from_model(model: Dict[str, object]) -> List[str]:
+    return _expression_target_ids(model, "attribute")
+
+
+def metric_consolidation_ids_from_model(model: Dict[str, object]) -> List[str]:
+    return _expression_target_ids(model, "consolidation")
+
+
 def _expression_target_ids(model: Dict[str, object], subtype: str) -> List[str]:
     object_ids: Set[str] = set()
     for target in _expression_targets(model):
@@ -696,7 +1070,7 @@ def _expression_target_ids(model: Dict[str, object], subtype: str) -> List[str]:
         if target_subtype == subtype:
             object_id = _object_id(target)
             if object_id:
-                object_ids.add(_normalize_object_id(object_id))
+                object_ids.add(normalize_object_id(object_id))
     return sorted(object_ids)
 
 
@@ -793,6 +1167,73 @@ def _expression_targets(model: Dict[str, object]) -> List[Dict[str, object]]:
     return targets
 
 
+def consolidation_attribute_ids(consolidation_model: Dict[str, object]) -> List[str]:
+    """Attribute ids a consolidation's elements are built over.
+
+    Walks each element's expression tree generically (elements_object/
+    object_reference/operator nodes all nest arbitrarily) rather than
+    modeling the tree shape explicitly, matching _expression_targets' "be
+    liberal about where the reference lives" approach.
+    """
+    object_ids: Set[str] = set()
+
+    def visit(node: object) -> None:
+        if isinstance(node, dict):
+            attribute = node.get("attribute")
+            if isinstance(attribute, dict):
+                object_id = _object_id(attribute)
+                if object_id:
+                    object_ids.add(normalize_object_id(object_id))
+            for value in node.values():
+                visit(value)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+
+    for element in _coerce_dicts(consolidation_model.get("elements")):
+        expression = element.get("expression")
+        if isinstance(expression, dict):
+            visit(expression.get("tree"))
+    return sorted(object_ids)
+
+
+@dataclass(frozen=True)
+class AttributeRelationship:
+    parent_attribute_id: str
+    child_attribute_id: str
+    relationship_table_id: Optional[str]
+    relationship_type: Optional[str]
+
+
+def parse_attribute_relationships(
+    response: Dict[str, object],
+) -> List[AttributeRelationship]:
+    relationships: List[AttributeRelationship] = []
+    for entry in _coerce_dicts(response.get("relationships")):
+        parent = entry.get("parent")
+        child = entry.get("child")
+        parent_id = _object_id(parent) if isinstance(parent, dict) else None
+        child_id = _object_id(child) if isinstance(child, dict) else None
+        if not parent_id or not child_id:
+            continue
+        table = entry.get("relationshipTable")
+        table_id = _object_id(table) if isinstance(table, dict) else None
+        relationship_type = entry.get("relationshipType")
+        relationships.append(
+            AttributeRelationship(
+                parent_attribute_id=normalize_object_id(parent_id),
+                child_attribute_id=normalize_object_id(child_id),
+                relationship_table_id=(
+                    normalize_object_id(table_id) if table_id else None
+                ),
+                relationship_type=(
+                    str(relationship_type) if relationship_type else None
+                ),
+            )
+        )
+    return relationships
+
+
 def _form_name(form: Dict[str, object]) -> Optional[str]:
     for key in ("name", "title", "id"):
         value = form.get(key)
@@ -829,7 +1270,7 @@ def unique_derived_object_owners(model_document: Dict[str, object]) -> Dict[str,
             for embedded in _coerce_dicts(derived_entry.get("embeddedObjects")):
                 _add_hex_object_id(embedded.get("id"), derived_ids)
                 _add_hex_object_id(embedded.get("objectId"), derived_ids)
-        derived_ids.discard(_normalize_object_id(dataset_id))
+        derived_ids.discard(normalize_object_id(dataset_id))
         for derived_id in derived_ids:
             if derived_id in owners and owners[derived_id] != dataset_id:
                 shared.add(derived_id)
@@ -840,15 +1281,142 @@ def unique_derived_object_owners(model_document: Dict[str, object]) -> Dict[str,
     return owners
 
 
+def bind_visualization_column_sets(
+    dashboard: DashboardDefinition,
+    visualization: Visualization,
+) -> ColumnSetBinding:
+    """Bind each column group of a compound-grid visualization to the dossier
+    dataset backing it.
+
+    In multi-cube compound grids, pages are often named by time window and
+    datasets by subject and window, while column groups are named by subject.
+    Object ids discriminate the subject but not the window (the same metric
+    lives in every window's cube), and group names don't reliably
+    substring-match dataset names, so binding combines a page-name filter,
+    name-token overlap and non-derived member-id containment. A group with no
+    unique match stays unbound.
+
+    Column sets whose identifier is empty (no key, no name) or collides with a
+    sibling's cannot be stored or looked up unambiguously, so they are reported
+    as unbound rather than bound to a guess.
+    """
+    column_sets = list(visualization.column_sets)
+    if not column_sets:
+        return ColumnSetBinding({}, [])
+    if not dashboard.datasets:
+        return ColumnSetBinding(
+            {},
+            [
+                column_set.identifier or f"<unnamed column set {index}>"
+                for index, column_set in enumerate(column_sets)
+            ],
+        )
+
+    identifier_counts: Dict[str, int] = {}
+    for column_set in column_sets:
+        identifier_counts[column_set.identifier] = (
+            identifier_counts.get(column_set.identifier, 0) + 1
+        )
+
+    page_candidates = _page_filtered_datasets(dashboard, visualization)
+    catalog_ids_by_dataset = {
+        dataset.id: dataset.normalized_object_ids() for dataset in page_candidates
+    }
+
+    bindings: Dict[str, str] = {}
+    unbound: List[ColumnSet] = []
+    unbindable: List[ColumnSet] = []
+    for column_set in column_sets:
+        if not column_set.identifier or identifier_counts[column_set.identifier] > 1:
+            unbindable.append(column_set)
+            continue
+        tokens = _lineage_name_tokens(column_set.name or "")
+        name_matches = [
+            dataset
+            for dataset in page_candidates
+            if tokens and tokens.intersection(_lineage_name_tokens(dataset.name))
+        ]
+        member_ids = _column_set_member_ids(column_set)
+        id_matches = [
+            dataset
+            for dataset in page_candidates
+            if member_ids and member_ids <= catalog_ids_by_dataset[dataset.id]
+        ]
+        # When member ids are known they must agree with a name match, so a
+        # shared generic token ("SALES") cannot bind on its own; they also
+        # rescue groups whose name matches nothing.
+        if member_ids:
+            candidates = (
+                [dataset for dataset in name_matches if dataset in id_matches]
+                if name_matches
+                else id_matches
+            )
+        else:
+            candidates = name_matches
+        if len(candidates) == 1:
+            bindings[column_set.identifier] = candidates[0].id
+        else:
+            unbound.append(column_set)
+
+    return ColumnSetBinding(
+        dataset_id_by_column_set=bindings,
+        unbound_column_sets=[
+            column_set.identifier or f"<unnamed column set {index}>"
+            for index, column_set in enumerate(unbound + unbindable)
+        ],
+    )
+
+
+def _page_filtered_datasets(
+    dashboard: DashboardDefinition,
+    visualization: Visualization,
+) -> List[DatasetObject]:
+    page = _normalize_lineage_key(visualization.page_name or "")
+    if page:
+        matches = [
+            dataset
+            for dataset in dashboard.datasets
+            if page in _normalize_lineage_key(dataset.name)
+        ]
+        if matches:
+            return matches
+    return list(dashboard.datasets)
+
+
+def _column_set_member_ids(column_set: ColumnSet) -> Set[str]:
+    """Normalized ids of the group's non-derived metric members. Derived
+    members are excluded: their ids are visualization-local and can never
+    appear in a dataset's catalog."""
+    return {
+        normalize_object_id(metric.id)
+        for metric in column_set.metrics
+        if metric.id and not metric.derived
+    }
+
+
+def metric_formula_references(expression_text: str) -> List[str]:
+    """Sibling-object names a metric formula references as `{Name}` (Modeling
+    API text) or `[Name]` (Strategy Web editor syntax) tokens."""
+    return _dedupe_sorted(
+        reference.strip()
+        for braced, bracketed in MSTR_METRIC_REFERENCE_RE.findall(expression_text)
+        for reference in (braced or bracketed,)
+        if reference.strip()
+    )
+
+
 def bind_visualizations_by_derived_objects(
     dashboard: DashboardDefinition,
     owner_by_derived_id: Dict[str, str],
 ) -> int:
     """Set ``visualization.datasets`` from dataset-scoped derived-object ids, ignoring ids
     in any dataset's shared object catalog (they cannot discriminate). Returns the count bound."""
-    dataset_ids = {dataset.id for dataset in dashboard.datasets}
+    # Modeling documents and dossier definitions can differ in GUID case.
+    dataset_id_by_normalized = {
+        normalize_object_id(dataset.id): dataset.id for dataset in dashboard.datasets
+    }
     shared_catalog_ids = {
-        _normalize_object_id(object_id)
+        normalize_object_id(object_id)
         for dataset in dashboard.datasets
         for object_id in dataset.object_ids
     }
@@ -858,13 +1426,17 @@ def bind_visualizations_by_derived_objects(
             continue
         owners: Set[str] = set()
         for object_id in visualization.object_ids:
-            normalized = _normalize_object_id(object_id)
+            normalized = normalize_object_id(object_id)
             if (
                 normalized in owner_by_derived_id
                 and normalized not in shared_catalog_ids
             ):
                 owners.add(owner_by_derived_id[normalized])
-        owners &= dataset_ids
+        owners = {
+            dataset_id_by_normalized[normalize_object_id(owner)]
+            for owner in owners
+            if normalize_object_id(owner) in dataset_id_by_normalized
+        }
         if owners:
             visualization.datasets = sorted(owners)
             bound += 1
@@ -873,7 +1445,7 @@ def bind_visualizations_by_derived_objects(
 
 def _add_hex_object_id(value: object, out: Set[str]) -> None:
     if isinstance(value, str) and MSTR_HEX_OBJECT_ID_RE.fullmatch(value):
-        out.add(_normalize_object_id(value))
+        out.add(normalize_object_id(value))
 
 
 def _object_id(value: object) -> Optional[str]:
@@ -898,10 +1470,6 @@ def _append_lineage(
     lineage: ModelFieldLineage,
 ) -> None:
     target.setdefault(key, []).append(lineage)
-
-
-def _normalize_object_id(value: str) -> str:
-    return value.strip().upper()
 
 
 def _normalize_lineage_key(value: str) -> str:
@@ -930,3 +1498,20 @@ def _created_table_leaf_names(statements: List[str]) -> Set[str]:
         if match:
             names.add(_leaf_identifier(match.group(1)))
     return names
+
+
+# Public reuse surface for other MicroStrategy modules (the semantic-model
+# mapper) that need the same object-id/table-name parsing this module already
+# does for warehouse lineage, without duplicating it.
+def object_id(value: object) -> Optional[str]:
+    return _object_id(value)
+
+
+def coerce_dicts(value: object) -> List[Dict[str, object]]:
+    return _coerce_dicts(value)
+
+
+def physical_table_name(
+    physical_table: Dict[str, object], context: WarehouseLineageContext
+) -> Optional[str]:
+    return _physical_table_name(physical_table, context)

@@ -1,18 +1,32 @@
-from typing import Any, Dict, List
+import logging
+from typing import Any, Dict, List, NoReturn
 from unittest import mock
 
+import pytest
+import sqlglot
+
+from datahub.configuration.common import ConfigurationError
 from datahub.ingestion.source.microstrategy.config import (
     ConnectionPlatformConfig,
     MicroStrategyConfig,
 )
+from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_SQLGLOT_SUPPRESSED_PREFIXES,
+)
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
     WarehouseLineageContext,
+    bind_visualization_column_sets,
     bind_visualizations_by_derived_objects,
+    consolidation_attribute_ids,
     datahub_platform_for_source_type,
     extract_field_names_from_expression,
+    metric_attribute_ids_from_model,
+    metric_consolidation_ids_from_model,
     metric_fact_ids_from_model,
+    metric_formula_references,
     metric_metric_ids_from_model,
+    parse_attribute_relationships,
     qualify_table_name,
     unique_derived_object_owners,
     warehouse_context_from_datasource,
@@ -25,6 +39,32 @@ from datahub.ingestion.source.microstrategy.models import (
     Visualization,
 )
 from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
+from datahub.ingestion.source.microstrategy.sqlglot_warnings import (
+    suppress_sqlglot_warnings,
+)
+from datahub.metadata.schema_classes import (
+    NumberTypeClass,
+    OtherSchemaClass,
+    SchemaFieldClass,
+    SchemaFieldDataTypeClass,
+    SchemaMetadataClass,
+)
+from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.sqlglot_lineage import SqlParsingDebugInfo, SqlParsingResult
+
+_CONTEXT = WarehouseLineageContext(
+    platform="snowflake", env="PROD", database="SALES_DB", schema="SALES"
+)
+_MULTIPASS_SQL = (
+    "CREATE VOLATILE TABLE T0SP000 AS\n"
+    "select region_number as region, net_sales_amt as revenue "
+    "from SALES.fact_sales\n"
+    "\n"
+    "select region, revenue from T0SP000\n"
+)
+_FACT_SALES = (
+    "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.sales.fact_sales,PROD)"
+)
 
 
 def _extractor() -> MicroStrategyLineageExtractor:
@@ -231,7 +271,7 @@ def test_warehouse_upstream_urns_from_sql_reports_parse_failures() -> None:
     )
 
     with mock.patch(
-        "datahub.sql_parsing.sqlglot_lineage.create_lineage_from_sql_statements",
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
         side_effect=RuntimeError("parser exploded"),
     ):
         upstreams = extractor.warehouse_lineage_from_sql(
@@ -248,6 +288,34 @@ def test_warehouse_upstream_urns_from_sql_reports_parse_failures() -> None:
         "".join(warning.context or []) for warning in extractor.report.warnings
     )
     assert len(warning_contexts) < 500
+
+
+def test_warehouse_lineage_reports_error_carried_in_parse_result() -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform="snowflake",
+        env="PROD",
+        database="SALES_DB",
+        schema="SALES",
+    )
+    parsed = SqlParsingResult(
+        in_tables=[],
+        out_tables=[],
+        debug_info=SqlParsingDebugInfo(table_error=ValueError("cannot parse")),
+    )
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
+        return_value=parsed,
+    ):
+        upstreams = extractor.warehouse_lineage_from_sql(
+            "select * from fact_sales",
+            context,
+            [],
+        ).upstream_urns
+
+    assert upstreams == []
+    assert len(extractor.report.sql_parse_failures) == 1
 
 
 def test_warehouse_upstream_urns_from_multipass_sql_excludes_intermediates() -> None:
@@ -425,6 +493,31 @@ def test_bind_visualizations_ignores_shared_catalog_ids() -> None:
     assert dashboard.visualizations[1].datasets == ["ds-a"]
 
 
+def test_bind_visualizations_matches_owner_ids_ignoring_case() -> None:
+    # The Modeling document and the dossier definition can spell a dataset
+    # GUID in different case.
+    derived_id = "A" * 32
+    dashboard = DashboardDefinition.model_validate(
+        {
+            "id": "dash-1",
+            "name": "Dash",
+            "datasets": [{"id": "ds-a", "name": "A"}, {"id": "ds-b", "name": "B"}],
+            "visualizations": [
+                {
+                    "key": "viz-derived",
+                    "name": "Derived",
+                    "metrics": [{"id": derived_id, "type": "metric"}],
+                }
+            ],
+        }
+    )
+
+    bound = bind_visualizations_by_derived_objects(dashboard, {derived_id: "DS-A"})
+
+    assert bound == 1
+    assert dashboard.visualizations[0].datasets == ["ds-a"]
+
+
 def test_warehouse_upstream_urns_partial_parse_failure_keeps_good_statements() -> None:
     extractor = _extractor()
     context = WarehouseLineageContext(
@@ -452,7 +545,7 @@ def _inference_dashboard(dataset_names: List[str]) -> "DashboardDefinition":
     return DashboardDefinition.model_validate(
         {
             "id": "dash-1",
-            "name": "Salon Sales To Plan",
+            "name": "Store Sales To Plan",
             "datasets": [
                 {
                     "id": f"ds-{index}",
@@ -485,7 +578,7 @@ def test_inference_matching_all_datasets_is_treated_as_unresolved() -> None:
             "Total Sales Yesterday",
         ]
     )
-    visualization = _grid_visualization("Salon Sales Yesterday")
+    visualization = _grid_visualization("Store Sales Yesterday")
 
     inputs = extractor.visualization_inputs("project-1", dashboard, visualization)
 
@@ -502,7 +595,7 @@ def test_inference_matching_both_datasets_of_a_pair_is_kept() -> None:
     dashboard = _inference_dashboard(
         ["Retail Sales Yesterday", "Service Sales Yesterday"]
     )
-    visualization = _grid_visualization("Salon Sales Yesterday")
+    visualization = _grid_visualization("Store Sales Yesterday")
 
     inputs = extractor.visualization_inputs("project-1", dashboard, visualization)
 
@@ -625,6 +718,133 @@ def test_metric_metric_ids_from_model_accepts_nested_and_top_level_tokens() -> N
     assert metric_metric_ids_from_model(top_level_model) == ["METRIC-2"]
 
 
+def test_metric_attribute_ids_from_model_accepts_nested_and_top_level_tokens() -> None:
+    nested_model: Dict[str, Any] = {
+        "expression": {
+            "tokens": [{"target": {"objectId": "attr-1", "subType": "attribute"}}]
+        }
+    }
+    top_level_model: Dict[str, Any] = {
+        "expression": {"tokens": [{"objectId": "attr-1", "subType": "attribute"}]}
+    }
+
+    assert metric_attribute_ids_from_model(nested_model) == ["ATTR-1"]
+    assert metric_attribute_ids_from_model(top_level_model) == ["ATTR-1"]
+
+
+def test_metric_consolidation_ids_from_model_accepts_nested_and_top_level_tokens() -> (
+    None
+):
+    nested_model: Dict[str, Any] = {
+        "expression": {
+            "tokens": [{"target": {"objectId": "consol-1", "subType": "consolidation"}}]
+        }
+    }
+    top_level_model: Dict[str, Any] = {
+        "expression": {"tokens": [{"objectId": "consol-1", "subType": "consolidation"}]}
+    }
+
+    assert metric_consolidation_ids_from_model(nested_model) == ["CONSOL-1"]
+    assert metric_consolidation_ids_from_model(top_level_model) == ["CONSOL-1"]
+
+
+def test_consolidation_attribute_ids_walks_element_expression_trees() -> None:
+    consolidation_model: Dict[str, Any] = {
+        "elements": [
+            {
+                "expression": {
+                    "tree": {
+                        "type": "elements_object",
+                        "elements": [
+                            {
+                                "attribute": {
+                                    "objectId": "attr-1",
+                                    "subType": "attribute",
+                                }
+                            }
+                        ],
+                    }
+                }
+            },
+            {
+                "expression": {
+                    "tree": {
+                        "type": "operator",
+                        "function": "plus",
+                        "left": {
+                            "type": "elements_object",
+                            "elements": [
+                                {
+                                    "attribute": {
+                                        "objectId": "attr-2",
+                                        "subType": "attribute",
+                                    }
+                                }
+                            ],
+                        },
+                        "right": {
+                            "type": "elements_object",
+                            "elements": [
+                                {
+                                    "attribute": {
+                                        "objectId": "attr-1",
+                                        "subType": "attribute",
+                                    }
+                                }
+                            ],
+                        },
+                    }
+                }
+            },
+        ]
+    }
+
+    assert consolidation_attribute_ids(consolidation_model) == ["ATTR-1", "ATTR-2"]
+
+
+def test_consolidation_attribute_ids_handles_missing_elements() -> None:
+    assert consolidation_attribute_ids({}) == []
+    assert consolidation_attribute_ids({"elements": "not-a-list"}) == []
+
+
+def test_parse_attribute_relationships_extracts_parent_child_and_table() -> None:
+    response: Dict[str, Any] = {
+        "relationships": [
+            {
+                "parent": {"objectId": "parent-1", "subType": "attribute"},
+                "child": {"objectId": "child-1", "subType": "attribute"},
+                "relationshipTable": {
+                    "objectId": "table-1",
+                    "subType": "logical_table",
+                    "name": "LU_MONTH",
+                },
+                "relationshipType": "one_to_many",
+            }
+        ]
+    }
+
+    relationships = parse_attribute_relationships(response)
+
+    assert len(relationships) == 1
+    relationship = relationships[0]
+    assert relationship.parent_attribute_id == "PARENT-1"
+    assert relationship.child_attribute_id == "CHILD-1"
+    assert relationship.relationship_table_id == "TABLE-1"
+    assert relationship.relationship_type == "one_to_many"
+
+
+def test_parse_attribute_relationships_skips_entries_missing_parent_or_child() -> None:
+    response: Dict[str, Any] = {
+        "relationships": [
+            {"child": {"objectId": "child-1"}},
+            {"parent": {"objectId": "parent-1"}},
+            "not-a-dict",
+        ]
+    }
+
+    assert parse_attribute_relationships(response) == []
+
+
 def test_physical_table_uses_context_database_over_mstr_namespace() -> None:
     extractor = _extractor()
     # The JDBC connection provides the real warehouse database; MicroStrategy's
@@ -672,8 +892,8 @@ def test_convert_urns_to_lowercase_false_preserves_warehouse_case() -> None:
     context = WarehouseLineageContext(
         platform="snowflake",
         env="PROD",
-        database="P_MER_EDW_DB",
-        schema="XRBIA_DM",
+        database="MY_DB",
+        schema="MY_DM",
         convert_urns_to_lowercase=False,
     )
 
@@ -681,9 +901,9 @@ def test_convert_urns_to_lowercase_false_preserves_warehouse_case() -> None:
         [
             {
                 "physicalTable": {
-                    "namespace": "XRBIA_DM_1",
-                    "tablePrefix": "XRBIA_DM.",
-                    "tableName": "W_RTL_SLS_IT_LC_DY_A",
+                    "namespace": "MY_DM_1",
+                    "tablePrefix": "MY_DM.",
+                    "tableName": "SALES_ITEM_DAY_FACT",
                 },
                 "facts": [
                     {
@@ -699,8 +919,37 @@ def test_convert_urns_to_lowercase_false_preserves_warehouse_case() -> None:
 
     assert index.fact_field_urns(["fact-1"]) == [
         "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,"
-        "P_MER_EDW_DB.XRBIA_DM.W_RTL_SLS_IT_LC_DY_A,PROD),NET_SLS_QTY)"
+        "MY_DB.MY_DM.SALES_ITEM_DAY_FACT,PROD),NET_SLS_QTY)"
     ]
+
+
+def test_warehouse_schema_lookup_failure_is_reported_and_retried() -> None:
+    extractor = _extractor()
+    urn = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.tbl,PROD)"
+    graph = mock.Mock()
+    graph.get_schema_metadata.side_effect = RuntimeError("gms unavailable")
+
+    assert extractor._warehouse_schema(urn, graph).lookup_failed
+    assert extractor._warehouse_schema(urn, graph).lookup_failed
+
+    assert graph.get_schema_metadata.call_count == 2
+    assert [w.title for w in extractor.report.warnings] == [
+        "Failed to fetch warehouse schema from DataHub"
+    ]
+
+
+def test_warehouse_without_schema_is_looked_up_once() -> None:
+    extractor = _extractor()
+    urn = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.tbl,PROD)"
+    graph = mock.Mock()
+    graph.get_schema_metadata.return_value = None
+
+    for _ in range(2):
+        schema = extractor._warehouse_schema(urn, graph)
+        assert schema.field_by_name is None and not schema.lookup_failed
+
+    assert graph.get_schema_metadata.call_count == 1
+    assert not extractor.report.warnings
 
 
 def test_model_lineage_anchors_columns_to_graph_field_casing() -> None:
@@ -872,6 +1121,55 @@ def test_warehouse_field_upstreams_from_sql_through_temp_tables() -> None:
     }
 
 
+def _schema_lookup_graph() -> mock.Mock:
+    schema = SchemaMetadataClass(
+        schemaName="fact_sales",
+        platform="urn:li:dataPlatform:snowflake",
+        version=0,
+        hash="",
+        platformSchema=OtherSchemaClass(rawSchema=""),
+        fields=[
+            SchemaFieldClass(
+                fieldPath=name,
+                nativeDataType="NUMBER",
+                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+            )
+            for name in ("region_number", "net_sales_amt")
+        ],
+    )
+
+    def get_entities(
+        entity_name: str,
+        urns: List[str],
+        aspects: List[str],
+        with_system_metadata: bool,
+    ) -> Dict[str, Dict[str, Any]]:
+        return {
+            urn: {"schemaMetadata": (schema, None)}
+            for urn in urns
+            if urn.endswith("sales_db.sales.fact_sales,PROD)")
+        }
+
+    graph = mock.Mock()
+    graph.get_entities.side_effect = get_entities
+    return graph
+
+
+def test_schema_resolver_with_a_graph_resolves_a_table() -> None:
+    lineage = _extractor().warehouse_lineage_from_sql(
+        "select * from SALES.fact_sales",
+        _CONTEXT,
+        ["region_number", "net_sales_amt"],
+        graph=_schema_lookup_graph(),
+    )
+
+    assert lineage.upstream_urns == [_FACT_SALES]
+    assert lineage.field_upstreams == {
+        "region_number": [f"urn:li:schemaField:({_FACT_SALES},region_number)"],
+        "net_sales_amt": [f"urn:li:schemaField:({_FACT_SALES},net_sales_amt)"],
+    }
+
+
 def test_warehouse_field_upstreams_from_sql_requires_final_select() -> None:
     extractor = _extractor()
     context = WarehouseLineageContext(
@@ -888,3 +1186,806 @@ def test_warehouse_field_upstreams_from_sql_requires_final_select() -> None:
         ).field_upstreams
         == {}
     )
+
+
+def _compound_grid_dashboard(pages: List[str]) -> DashboardDefinition:
+    """A compound-grid dossier structurally mirroring the live shape: one
+    dataset per (family x page), one visualization per page whose column sets
+    are named by family. Shared metric/dimension ids repeat across every
+    dataset; each family's plan metric also appears in the combined dataset,
+    so ids discriminate the family but never the page."""
+    datasets = []
+    visualizations = []
+    for page in pages:
+        datasets.extend(
+            [
+                {
+                    "id": f"ds-store-{page.lower()}",
+                    "name": f"STORE SALES {page}",
+                    "availableObjects": {
+                        "metrics": [
+                            {"id": "M100", "name": "Net Amount"},
+                            {"id": "M200", "name": "Store Plan Amt"},
+                        ],
+                        "attributes": [
+                            {
+                                "id": "A100",
+                                "name": "Region Number",
+                                "forms": [{"id": "F100", "name": "NUMBER"}],
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": f"ds-web-{page.lower()}",
+                    "name": f"WEB SALES {page}",
+                    "availableObjects": {
+                        "metrics": [
+                            {"id": "M100", "name": "Net Amount"},
+                            {"id": "M300", "name": "Web Plan Amt"},
+                        ],
+                        "attributes": [
+                            {
+                                "id": "A100",
+                                "name": "Region Number",
+                                "forms": [{"id": "F100", "name": "NUMBER"}],
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": f"ds-combined-{page.lower()}",
+                    "name": f"COMBINED TOTALS {page}",
+                    "availableObjects": {
+                        "metrics": [
+                            {"id": "M100", "name": "Net Amount"},
+                            {"id": "M200", "name": "Store Plan Amt"},
+                            {"id": "M300", "name": "Web Plan Amt"},
+                        ],
+                        "attributes": [
+                            {
+                                "id": "A100",
+                                "name": "Region Number",
+                                "forms": [{"id": "F100", "name": "NUMBER"}],
+                            }
+                        ],
+                    },
+                },
+            ]
+        )
+        visualizations.append(
+            {
+                "key": f"viz-{page.lower()}",
+                "name": f"Sales {page}",
+                "visualizationType": "compound_grid",
+                "runtimeDefinition": {
+                    "definition": {
+                        "grid": {
+                            "columnSets": [
+                                {
+                                    "key": f"cs-store-{page.lower()}",
+                                    "name": "STORE",
+                                    "columns": [
+                                        {
+                                            "type": "attribute",
+                                            "id": "LBL1",
+                                            "name": f"STORE {page}",
+                                        },
+                                        {
+                                            "type": "templateMetrics",
+                                            "elements": [
+                                                {
+                                                    "type": "metric",
+                                                    "id": "M100",
+                                                    "name": "Net Amount",
+                                                },
+                                                {
+                                                    "type": "metric",
+                                                    "id": "M200",
+                                                    "name": "Store Plan Amt",
+                                                },
+                                                {
+                                                    "type": "metric",
+                                                    "id": f"D100-{page}",
+                                                    "name": "Pct To Plan",
+                                                    "derived": True,
+                                                    "dataType": "double",
+                                                },
+                                            ],
+                                        },
+                                    ],
+                                },
+                                {
+                                    "key": f"cs-web-{page.lower()}",
+                                    "name": "WEB",
+                                    "columns": [
+                                        {
+                                            "type": "templateMetrics",
+                                            "elements": [
+                                                {
+                                                    "type": "metric",
+                                                    "id": "M100",
+                                                    "name": "Net Amount",
+                                                },
+                                                {
+                                                    "type": "metric",
+                                                    "id": "M300",
+                                                    "name": "Web Plan Amt",
+                                                },
+                                                {
+                                                    "type": "metric",
+                                                    "id": f"D200-{page}",
+                                                    "name": "Pct To Plan",
+                                                    "derived": True,
+                                                    "dataType": "double",
+                                                },
+                                            ],
+                                        },
+                                    ],
+                                },
+                                # "TOTAL SALES" never token- or id-matches the
+                                # "COMBINED TOTALS" dataset (TOTAL is a stop
+                                # word), so it stays unbound.
+                                {
+                                    "key": f"cs-total-{page.lower()}",
+                                    "name": "TOTAL SALES",
+                                    "columns": [
+                                        {
+                                            "type": "templateMetrics",
+                                            "elements": [
+                                                {
+                                                    "type": "metric",
+                                                    "id": "M100",
+                                                    "name": "Net Amount",
+                                                },
+                                                {
+                                                    "type": "metric",
+                                                    "id": f"D300-{page}",
+                                                    "name": "Pct To Plan",
+                                                    "derived": True,
+                                                    "dataType": "double",
+                                                },
+                                            ],
+                                        },
+                                    ],
+                                },
+                            ]
+                        }
+                    }
+                },
+            }
+        )
+    return DashboardDefinition.from_api_response(
+        object_id="dash-grid",
+        object_name="Sales Overview",
+        response={
+            "definition": {
+                "datasets": datasets,
+                "chapters": [
+                    {
+                        "key": "ch-1",
+                        "name": "SALES",
+                        "pages": [
+                            {
+                                "key": f"pg-{page.lower()}",
+                                "name": page,
+                                "visualizations": [visualization],
+                            }
+                            for page, visualization in zip(
+                                pages, visualizations, strict=True
+                            )
+                        ],
+                    }
+                ],
+            }
+        },
+    )
+
+
+def test_bind_visualization_column_sets_by_page_name_and_ids() -> None:
+    dashboard = _compound_grid_dashboard(["WTD", "MTD"])
+    visualization = next(
+        viz for viz in dashboard.visualizations if viz.key == "viz-wtd"
+    )
+
+    binding = bind_visualization_column_sets(dashboard, visualization)
+
+    # "SALES" name-matches the store and web datasets and M100 id-matches all
+    # three, so the total group's candidates are ambiguous and it stays
+    # unbound, even though one page dataset is left over.
+    assert binding.dataset_id_by_column_set == {
+        "cs-store-wtd": "ds-store-wtd",
+        "cs-web-wtd": "ds-web-wtd",
+    }
+    assert binding.unbound_column_sets == ["cs-total-wtd"]
+    assert binding.dataset_ids == ["ds-store-wtd", "ds-web-wtd"]
+
+
+def test_bind_visualization_column_sets_ambiguous_group_stays_unbound() -> None:
+    dashboard = _compound_grid_dashboard(["WTD", "MTD"])
+    visualization = Visualization.model_validate(
+        {
+            "key": "viz-lone",
+            "name": "Sales Summary",
+            # No page context and a group name matching several datasets:
+            # ambiguous.
+            "runtimeDefinition": {
+                "definition": {
+                    "grid": {
+                        "columnSets": [
+                            {
+                                "key": "cs-lone",
+                                "name": "SALES",
+                                "columns": [
+                                    {
+                                        "type": "templateMetrics",
+                                        "elements": [
+                                            {
+                                                "type": "metric",
+                                                "id": "M100",
+                                                "name": "Net Amount",
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+    )
+
+    binding = bind_visualization_column_sets(dashboard, visualization)
+
+    assert binding.dataset_id_by_column_set == {}
+    assert binding.unbound_column_sets == ["cs-lone"]
+
+
+def test_visualization_inputs_bound_by_column_sets() -> None:
+    extractor = _extractor()
+    dashboard = _compound_grid_dashboard(["WTD", "MTD"])
+    visualization = next(
+        viz for viz in dashboard.visualizations if viz.key == "viz-wtd"
+    )
+
+    inputs = extractor.visualization_inputs("project-1", dashboard, visualization)
+
+    assert [urn.split(",")[1] for urn in inputs] == [
+        "project-1.dash-grid.ds-store-wtd",
+        "project-1.dash-grid.ds-web-wtd",
+    ]
+    assert extractor.report.visualizations_bound_by_column_sets == 1
+    assert extractor.report.column_sets_unbound == 1
+
+
+def test_metric_formula_references_parses_and_dedupes() -> None:
+    assert metric_formula_references(
+        "(({Net Amount} - {Net Amount LY}) / Abs({Net Amount LY})) * 100"
+    ) == ["Net Amount", "Net Amount LY"]
+    assert metric_formula_references("Sum(NET_AMT)") == []
+    assert metric_formula_references("") == []
+
+
+def test_visualization_inputs_skip_unresolved_explicit_datasets() -> None:
+    # Named datasets that are not on the dashboard must not fall through to
+    # single-dataset or inferred binding.
+    extractor = _extractor()
+    dashboard = _inference_dashboard(["Sales"])
+    visualization = Visualization.model_validate(
+        {"key": "viz-1", "name": "Sales", "datasets": [{"id": "ds-missing"}]}
+    )
+
+    assert extractor.visualization_inputs("project-1", dashboard, visualization) == []
+
+
+def test_visualization_inputs_match_dataset_ids_ignoring_case() -> None:
+    extractor = _extractor()
+    dashboard = _inference_dashboard(["Sales", "Margin"])
+    dataset_id = dashboard.datasets[0].id
+    visualization = Visualization.model_validate(
+        {"key": "viz-1", "name": "Sales", "datasets": [{"id": dataset_id.upper()}]}
+    )
+
+    inputs = extractor.visualization_inputs("project-1", dashboard, visualization)
+
+    assert inputs == [
+        extractor.dataset_urn("project-1", dashboard.id, dashboard.datasets[0])
+    ]
+    dashboard.visualizations = [visualization]
+    assert extractor.unresolved_visualization_datasets(dashboard) == {}
+
+
+def test_column_set_name_match_contradicted_by_member_ids_stays_unbound() -> None:
+    dashboard = _compound_grid_dashboard(["WTD"])
+    visualization = Visualization.model_validate(
+        {
+            "key": "viz-1",
+            "pageName": "WTD",
+            "runtimeDefinition": {
+                "definition": {
+                    "grid": {
+                        "columnSets": [
+                            {
+                                # Names the store dataset, but its only member
+                                # metric lives in none of the page's datasets.
+                                "key": "cs-store",
+                                "name": "STORE",
+                                "columns": [
+                                    {
+                                        "type": "templateMetrics",
+                                        "elements": [
+                                            {"type": "metric", "id": "M-OTHER"}
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+    )
+
+    binding = bind_visualization_column_sets(dashboard, visualization)
+
+    assert binding.unbound_column_sets == ["cs-store"]
+
+
+def test_column_sets_without_dashboard_datasets_are_unbound() -> None:
+    dashboard = DashboardDefinition.from_api_response(
+        object_id="dash-1",
+        object_name="Empty",
+        response={"definition": {"datasets": []}},
+    )
+    visualization = Visualization.model_validate(
+        {
+            "key": "viz-1",
+            "runtimeDefinition": {
+                "definition": {"grid": {"columnSets": [{"key": "cs-1", "name": "A"}]}}
+            },
+        }
+    )
+
+    binding = bind_visualization_column_sets(dashboard, visualization)
+
+    assert binding.unbound_column_sets == ["cs-1"]
+
+
+def test_visualization_inputs_counts_unbound_column_sets() -> None:
+    extractor = _extractor()
+    dashboard = _compound_grid_dashboard(["WTD", "MTD"])
+    visualization = Visualization.model_validate(
+        {
+            "key": "viz-mixed",
+            "name": "Sales Mixed",
+            "pageName": "WTD",
+            "runtimeDefinition": {
+                "definition": {
+                    "grid": {
+                        "columnSets": [
+                            {
+                                "key": "cs-store",
+                                "name": "STORE",
+                                "columns": [
+                                    {
+                                        "type": "templateMetrics",
+                                        "elements": [
+                                            {
+                                                "type": "metric",
+                                                "id": "M200",
+                                                "name": "Store Plan Amt",
+                                            }
+                                        ],
+                                    }
+                                ],
+                            },
+                            # Matches nothing.
+                            {"key": "cs-zzz", "name": "ZZZ"},
+                        ]
+                    }
+                }
+            },
+        }
+    )
+
+    inputs = extractor.visualization_inputs("project-1", dashboard, visualization)
+
+    assert len(inputs) == 1
+    assert extractor.report.column_sets_unbound == 1
+    assert extractor.report.visualizations_bound_by_column_sets == 1
+
+
+def test_nameless_and_colliding_column_sets_are_unbound_not_guessed() -> None:
+    dashboard = _compound_grid_dashboard(["WTD"])
+    visualization = Visualization.model_validate(
+        {
+            "key": "viz-odd",
+            "name": "Sales Odd",
+            "pageName": "WTD",
+            "runtimeDefinition": {
+                "definition": {
+                    "grid": {
+                        "columnSets": [
+                            # No key, no name: no join identifier.
+                            {"columns": []},
+                            # Two groups sharing one name and no keys collide.
+                            {"name": "STORE"},
+                            {"name": "STORE"},
+                        ]
+                    }
+                }
+            },
+        }
+    )
+
+    binding = bind_visualization_column_sets(dashboard, visualization)
+
+    assert binding.dataset_id_by_column_set == {}
+    assert len(binding.unbound_column_sets) == 3
+
+
+def test_page_name_without_match_falls_back_to_all_datasets() -> None:
+    dashboard = _compound_grid_dashboard(["WTD"])
+    visualization = Visualization.model_validate(
+        {
+            "key": "viz-qtd",
+            "name": "Sales QTD",
+            # No dataset name contains QTD; the page filter must widen to all
+            # datasets instead of binding nothing.
+            "pageName": "QTD",
+            "runtimeDefinition": {
+                "definition": {
+                    "grid": {
+                        "columnSets": [
+                            {
+                                "key": "cs-store",
+                                "name": "STORE",
+                                "columns": [
+                                    {
+                                        "type": "templateMetrics",
+                                        "elements": [
+                                            {
+                                                "type": "metric",
+                                                "id": "M200",
+                                                "name": "Store Plan Amt",
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+    )
+
+    binding = bind_visualization_column_sets(dashboard, visualization)
+
+    assert binding.dataset_id_by_column_set == {"cs-store": "ds-store-wtd"}
+
+
+def _generate_volatile_ctas() -> str:
+    # sqlglot logs "Unsupported property volatileproperty" while generating this.
+    return sqlglot.parse_one(
+        "CREATE VOLATILE TABLE t0 AS SELECT a FROM b", dialect="teradata"
+    ).sql(dialect="snowflake")
+
+
+def test_sqlglot_warning_is_suppressed_and_counted_by_matched_prefix(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    report = MicroStrategyReport()
+
+    with caplog.at_level(logging.WARNING, logger="sqlglot"):
+        with suppress_sqlglot_warnings(report):
+            _generate_volatile_ctas()
+        assert not [r for r in caplog.records if r.name == "sqlglot"]
+
+        _generate_volatile_ctas()
+        assert [r for r in caplog.records if r.name == "sqlglot"]
+
+    assert set(report.sqlglot_warnings_suppressed) == set(
+        MSTR_SQLGLOT_SUPPRESSED_PREFIXES
+    )
+    assert sum(report.sqlglot_warnings_suppressed.values()) > 0
+
+
+def test_other_sqlglot_warnings_pass_through_the_filter(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    report = MicroStrategyReport()
+
+    with caplog.at_level(logging.WARNING, logger="sqlglot"):
+        with suppress_sqlglot_warnings(report):
+            logging.getLogger("sqlglot").warning("Something else")
+
+    assert [r.getMessage() for r in caplog.records] == ["Something else"]
+    assert not report.sqlglot_warnings_suppressed
+
+
+def test_identical_sql_is_parsed_once_and_matched_per_dataset() -> None:
+    extractor = _extractor()
+
+    first = extractor.warehouse_lineage_from_sql(
+        _MULTIPASS_SQL, _CONTEXT, ["Region", "Revenue"], label="rep-1"
+    )
+    # Same report SQL, different field casing, must reuse the parse.
+    second = extractor.warehouse_lineage_from_sql(
+        _MULTIPASS_SQL, _CONTEXT, ["REVENUE"], label="rep-1"
+    )
+
+    assert first.upstream_urns == second.upstream_urns == [_FACT_SALES]
+    assert first.field_upstreams == {
+        "Region": [f"urn:li:schemaField:({_FACT_SALES},region_number)"],
+        "Revenue": [f"urn:li:schemaField:({_FACT_SALES},net_sales_amt)"],
+    }
+    assert second.field_upstreams == {
+        "REVENUE": [f"urn:li:schemaField:({_FACT_SALES},net_sales_amt)"]
+    }
+    report = extractor.report
+    assert report.sql_parses_executed == 1
+    assert report.sql_parse_cache_hits == 1
+    assert report.sql_views_parsed == 2
+
+
+def test_column_lineage_request_is_part_of_the_cache_key() -> None:
+    extractor = _extractor()
+
+    table_only = extractor.warehouse_lineage_from_sql(_MULTIPASS_SQL, _CONTEXT, [])
+    with_fields = extractor.warehouse_lineage_from_sql(
+        _MULTIPASS_SQL, _CONTEXT, ["Region"]
+    )
+
+    assert table_only.field_upstreams == {}
+    assert with_fields.field_upstreams == {
+        "Region": [f"urn:li:schemaField:({_FACT_SALES},region_number)"]
+    }
+    assert extractor.report.sql_parses_executed == 2
+    assert extractor.report.sql_parse_cache_hits == 0
+
+
+def test_warehouse_context_is_part_of_the_cache_key() -> None:
+    extractor = _extractor()
+    other_context = WarehouseLineageContext(
+        platform="snowflake", env="PROD", database="OTHER_DB", schema="SALES"
+    )
+
+    sales = extractor.warehouse_lineage_from_sql(
+        "select region from fact_sales", _CONTEXT, []
+    )
+    other = extractor.warehouse_lineage_from_sql(
+        "select region from fact_sales", other_context, []
+    )
+
+    assert sales.upstream_urns == [_FACT_SALES]
+    assert other.upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,other_db.sales.fact_sales,PROD)"
+    ]
+    assert extractor.report.sql_parses_executed == 2
+    assert extractor.report.sql_parse_cache_hits == 0
+
+
+def test_failed_parse_is_reported_once_and_served_from_the_cache() -> None:
+    extractor = _extractor()
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
+        side_effect=RuntimeError("parser exploded"),
+    ) as parse:
+        for _ in range(3):
+            assert (
+                extractor.warehouse_lineage_from_sql(
+                    "select * from fact_sales", _CONTEXT, [], label="Sales Cube (ds-1)"
+                ).upstream_urns
+                == []
+            )
+
+    assert parse.call_count == 1
+    report = extractor.report
+    assert report.sql_parse_failure_count == 1
+    assert len(report.warnings) == 1
+    assert any(
+        context.startswith("Sales Cube (ds-1) (cached failure)")
+        for context in report.warnings[0].context or []
+    )
+    assert report.sql_parse_failure_cache_hits == 2
+    assert report.sql_views_parsed == 3
+
+
+def test_parse_cache_spills_past_its_memory_size_without_losing_entries() -> None:
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.MSTR_CACHE_MEMORY_ENTRIES", 2
+    ):
+        extractor = _extractor()
+    sqls = [f"select * from fact_{index}" for index in range(6)]
+
+    for sql in sqls:
+        extractor.warehouse_lineage_from_sql(sql, _CONTEXT, [])
+    for sql in sqls:
+        extractor.warehouse_lineage_from_sql(sql, _CONTEXT, [])
+
+    # Spilled entries are served from disk, not evicted.
+    assert extractor.report.sql_parses_executed == 6
+    assert extractor.report.sql_parse_cache_hits == 6
+    store = extractor._parse_cache._store
+    assert len(store._active_object_cache) <= 2
+    on_disk = store.sql_query(f"SELECT COUNT(*) FROM {store.tablename}")[0][0]
+    assert on_disk >= 4
+
+
+def test_project_reset_drops_the_parse_cache() -> None:
+    extractor = _extractor()
+    extractor.warehouse_lineage_from_sql(_MULTIPASS_SQL, _CONTEXT, [])
+
+    extractor.reset_project_caches()
+    extractor.warehouse_lineage_from_sql(_MULTIPASS_SQL, _CONTEXT, [])
+
+    assert extractor.report.sql_parses_executed == 2
+
+
+def test_one_schema_resolver_is_shared_across_parses() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+    resolvers: List[object] = []
+
+    def fake_parse(**kwargs: object) -> NoReturn:
+        resolvers.append(kwargs["schema_resolver"])
+        raise RuntimeError("stop after capturing the resolver")
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
+        side_effect=fake_parse,
+    ):
+        extractor.warehouse_lineage_from_sql(
+            "select * from a", _CONTEXT, [], graph=graph
+        )
+        extractor.warehouse_lineage_from_sql(
+            "select * from b", _CONTEXT, [], graph=graph
+        )
+
+    assert len(resolvers) == 2
+    assert resolvers[0] is resolvers[1]
+    extractor.close()
+
+
+def test_schema_resolver_is_closed_with_the_extractor() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+
+    with mock.patch.object(
+        SchemaResolver, "close", autospec=True, side_effect=SchemaResolver.close
+    ) as close:
+        extractor.warehouse_lineage_from_sql(
+            "select region from fact_sales", _CONTEXT, [], graph=graph
+        )
+        assert close.call_count == 0
+        extractor.close()
+
+    assert extractor.report.schema_resolver.num_schema_cache_misses == 1
+    assert close.call_count == 1
+
+
+def _flaky_schema_graph(failures: int) -> mock.Mock:
+    graph = _schema_lookup_graph()
+    healthy = graph.get_entities.side_effect
+    calls: List[int] = []
+
+    def get_entities(**kwargs: Any) -> Dict[str, Dict[str, Any]]:
+        calls.append(1)
+        if len(calls) <= failures:
+            raise ConnectionError("gms unavailable")
+        return healthy(**kwargs)
+
+    graph.get_entities.side_effect = get_entities
+    return graph
+
+
+_COLUMN_SQL = "select region_number, net_sales_amt from SALES.fact_sales"
+_COLUMNS = ["region_number", "net_sales_amt"]
+
+
+def test_transient_schema_fetch_failure_is_not_cached_and_skips_column_lineage() -> (
+    None
+):
+    extractor = _extractor()
+    graph = _flaky_schema_graph(failures=1)
+
+    first = extractor.warehouse_lineage_from_sql(
+        _COLUMN_SQL, _CONTEXT, _COLUMNS, graph=graph
+    )
+
+    assert first.upstream_urns == [_FACT_SALES]
+    assert first.field_upstreams == {}
+    assert extractor.report.warehouse_schema_lookup_failures > 0
+    assert [w.title for w in extractor.report.warnings] == [
+        "Failed to fetch upstream schemas from DataHub"
+    ]
+
+    retried = extractor.warehouse_lineage_from_sql(
+        _COLUMN_SQL, _CONTEXT, _COLUMNS, graph=graph
+    )
+
+    assert extractor.report.sql_parses_executed == 2
+    assert retried.field_upstreams == {
+        name: [f"urn:li:schemaField:({_FACT_SALES},{name})"] for name in _COLUMNS
+    }
+
+
+def test_table_without_a_datahub_schema_keeps_the_column_casing_heuristic() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+
+    lineage = extractor.warehouse_lineage_from_sql(
+        _COLUMN_SQL, _CONTEXT, _COLUMNS, graph=graph
+    )
+
+    assert lineage.field_upstreams
+    assert not extractor.report.warnings
+    assert extractor.report.warehouse_schema_lookup_failures == 0
+
+
+def test_missing_sql_parsing_dependency_is_a_configuration_error() -> None:
+    extractor = _extractor()
+
+    with mock.patch(
+        "datahub.ingestion.source.microstrategy.lineage.create_lineage_from_sql_statements",
+        side_effect=ImportError("No module named 'sqlparse'"),
+    ) as parse:
+        for _ in range(2):
+            with pytest.raises(ConfigurationError, match="microstrategy"):
+                extractor.warehouse_lineage_from_sql(_COLUMN_SQL, _CONTEXT, [])
+
+    assert parse.call_count == 2
+    assert extractor.report.sql_parse_failure_count == 0
+    assert extractor.report.sql_views_parsed == 0
+
+
+def test_ddl_only_sql_has_no_statements_and_is_never_parsed() -> None:
+    extractor = _extractor()
+
+    for _ in range(2):
+        lineage = extractor.warehouse_lineage_from_sql("drop table t0", _CONTEXT, [])
+        assert lineage.upstream_urns == []
+
+    report = extractor.report
+    assert report.sql_parses_executed == 0
+    assert report.sql_views_parsed == 0
+    assert report.sql_parse_cache_hits == 0
+    assert not report.warnings
+
+
+def test_graph_presence_is_part_of_the_cache_key() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+
+    extractor.warehouse_lineage_from_sql(_COLUMN_SQL, _CONTEXT, [])
+    extractor.warehouse_lineage_from_sql(_COLUMN_SQL, _CONTEXT, [], graph=graph)
+
+    assert extractor.report.sql_parses_executed == 2
+    assert extractor.report.sql_parse_cache_hits == 0
+
+
+def test_each_warehouse_gets_its_own_schema_resolver_closed_on_reset() -> None:
+    extractor = _extractor()
+    graph = mock.MagicMock()
+    graph.get_entities.return_value = {}
+    postgres = WarehouseLineageContext(platform="postgres", env="PROD")
+
+    extractor.warehouse_lineage_from_sql(_COLUMN_SQL, _CONTEXT, [], graph=graph)
+    extractor.warehouse_lineage_from_sql("select a from t", postgres, [], graph=graph)
+    extractor.warehouse_lineage_from_sql("select b from u", _CONTEXT, [], graph=graph)
+
+    resolvers = list(extractor._schema_resolvers.values())
+    assert len(resolvers) == 2
+    assert {resolver.platform for resolver in resolvers} == {"snowflake", "postgres"}
+
+    extractor.reset_project_caches()
+
+    assert not extractor._schema_resolvers
+    assert all(resolver.closed for resolver in resolvers)

@@ -22,7 +22,7 @@ from datahub.metadata.schema_classes import (
     ContainerPropertiesClass,
     DatasetPropertiesClass,
 )
-from tests.unit.tableau.test_tableau_config import default_config
+from tests.unit.tableau.conftest import default_config
 
 FROZEN_TIME = "2021-12-07T07:00:00Z"
 
@@ -67,10 +67,6 @@ def _extract_dataset_custom_props(work_units: list) -> dict:
         if isinstance(wu.metadata, MetadataChangeProposalWrapper):
             if isinstance(wu.metadata.aspect, DatasetPropertiesClass):
                 return wu.metadata.aspect.customProperties or {}
-        elif hasattr(wu.metadata, "proposedSnapshot"):
-            for aspect in wu.metadata.proposedSnapshot.aspects:
-                if isinstance(aspect, DatasetPropertiesClass):
-                    return aspect.customProperties or {}
     return {}
 
 

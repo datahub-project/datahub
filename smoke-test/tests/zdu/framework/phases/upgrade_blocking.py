@@ -19,7 +19,7 @@ from datetime import datetime
 
 from ._shared import read_token_passthrough
 from .base import Phase, PhaseResult
-from ..constants import REPO_ROOT
+from ..constants import REPO_ROOT, ZDU_NEW_REVISION
 from ..context import IndexState, TestContext, UpgradeBlockingResult
 from ..docker_compose import DockerComposeClient
 from ..host_mounts import worktree_mount_env
@@ -28,16 +28,6 @@ from ..mysql_client import MySQLClient
 
 log = logging.getLogger(__name__)
 
-# NEW-side revision marker. The incremental-reindex upgrade id is
-# "BuildIndicesIncremental_<gitVersion>-<revision>" (see BuildIndices.java and
-# SystemUpdateConfig's DATAHUB_REVISION binding, which defaults to "0"). This
-# harness builds OLD and NEW from near-identical commits, so they share a
-# gitVersion and would share that id — the NEW upgrade would then inherit the
-# OLD boot's COMPLETED state and skip the reindex, even though a real mapping
-# diff was detected. Production never collides, because OLD and NEW are
-# different releases. Bumping the revision on the NEW-side jobs reproduces that
-# separation without touching the rollout stage.
-ZDU_NEW_REVISION = "1"
 
 _DEFAULT_TIMEOUT_S = 600
 
@@ -120,22 +110,22 @@ def _parse_flat_indices_state(result_block: dict) -> dict[str, dict]:
     Real-stack ``BuildIndicesIncremental_<version>.result`` shape::
 
         {
-          "dashboardindex_v2.status": "COMPLETED",
-          "dashboardindex_v2.taskId": "...",
-          "dashboardindex_v2.nextIndexName": "...",
-          "dashboardindex_v2.sourceDocCount": "19",
-          "dashboardindex_v2.requiresDataBackfill": "true",
-          "schemafieldindex_v2.status": "COMPLETED",
+          "dashboardindex_v3.status": "COMPLETED",
+          "dashboardindex_v3.taskId": "...",
+          "dashboardindex_v3.nextIndexName": "...",
+          "dashboardindex_v3.sourceDocCount": "19",
+          "dashboardindex_v3.requiresDataBackfill": "true",
+          "schemafieldindex_v3.status": "COMPLETED",
           ...
         }
 
     Returns the unflattened form::
 
         {
-          "dashboardindex_v2": {"status": "COMPLETED", "taskId": "...",
+          "dashboardindex_v3": {"status": "COMPLETED", "taskId": "...",
                                 "sourceDocCount": 19,
                                 "requiresDataBackfill": True, ...},
-          "schemafieldindex_v2": {...},
+          "schemafieldindex_v3": {...},
         }
     """
     per_alias: dict[str, dict] = {}

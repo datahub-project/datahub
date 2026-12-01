@@ -15,8 +15,11 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    TypeGuard,
+    TypeVar,
 )
 
+import snowflake.connector.errors as snowflake_connector_errors
 import sqlglot
 from sqlglot.tokens import Token, TokenType
 
@@ -26,10 +29,15 @@ from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.snowflake.constants import (
     SemanticViewColumnSubtype,
     SnowflakeObjectDomain,
+    SnowflakeShowKind,
 )
-from datahub.ingestion.source.snowflake.snowflake_connection import SnowflakeConnection
+from datahub.ingestion.source.snowflake.snowflake_connection import (
+    SnowflakeConnection,
+    SnowflakePermissionError,
+)
 from datahub.ingestion.source.snowflake.snowflake_query import (
     SHOW_COMMAND_MAX_PAGE_SIZE,
+    SHOW_STREAM_MAX_PAGE_SIZE,
     SnowflakeQuery,
 )
 from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
@@ -53,6 +61,41 @@ class SnowflakeTaskState(StrEnum):
 
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+
+def _needs_definition(table: "SnowflakeTable") -> TypeGuard["SnowflakeDynamicTable"]:
+    """Whether a table is a dynamic table still awaiting its SHOW-derived definition.
+
+    Used both to choose which schemas the per-schema fallback visits and to decide which
+    tables the results are applied to - the two must agree, or the fallback either queries
+    schemas it has no use for or skips schemas it needed.
+    """
+    return isinstance(table, SnowflakeDynamicTable) and table.definition is None
+
+
+def _needs_interactive_show_definition(
+    table: "SnowflakeTable",
+) -> TypeGuard["SnowflakeInteractiveTable"]:
+    return isinstance(table, SnowflakeInteractiveTable) and table.definition is None
+
+
+def _dict_has_interactive_table(
+    tables: Dict[str, List["SnowflakeTable"]],
+) -> bool:
+    return any(
+        isinstance(table, SnowflakeInteractiveTable)
+        for table_list in tables.values()
+        for table in table_list
+    )
+
+
+def _list_has_interactive_table(tables: List["SnowflakeTable"]) -> bool:
+    return any(isinstance(table, SnowflakeInteractiveTable) for table in tables)
+
+
+# Row type produced by a database-wide SHOW mapper (a view, stream or dynamic table).
+_ShowRowT = TypeVar("_ShowRowT")
+_ShowTableRowT = TypeVar("_ShowTableRowT", bound="SnowflakeTable")
 
 SCHEMA_PARALLELISM = get_snowflake_schema_parallelism()
 
@@ -257,12 +300,31 @@ class SnowflakeDynamicTable(SnowflakeTable):
 
 
 @dataclass
+class SnowflakeInteractiveTable(SnowflakeTable):
+    definition: Optional[str] = None
+    target_lag: Optional[str] = None
+
+    def get_subtype(self) -> DatasetSubTypes:
+        return DatasetSubTypes.INTERACTIVE_TABLE
+
+
+def _table_class_for_information_schema_row(
+    row: Dict[str, Any],
+) -> type[SnowflakeTable]:
+    if row.get("TABLE_TYPE") == "INTERACTIVE TABLE":
+        return SnowflakeInteractiveTable
+    is_dynamic = row.get("IS_DYNAMIC", "NO").upper() == "YES"
+    return SnowflakeDynamicTable if is_dynamic else SnowflakeTable
+
+
+@dataclass
 class SnowflakeView(BaseView):
     materialized: bool = False
     columns: List[SnowflakeColumn] = field(default_factory=list)
     tags: Optional[List[SnowflakeTag]] = None
     column_tags: Dict[str, List[SnowflakeTag]] = field(default_factory=dict)
     is_secure: bool = False
+    last_refreshed: Optional[datetime] = None
 
     def get_subtype(self) -> DatasetSubTypes:
         return DatasetSubTypes.VIEW
@@ -565,7 +627,7 @@ class SnowflakeStreamlitApp:
     owner: str
     database_name: str
     schema_name: str
-    title: str
+    title: Optional[str]
     comment: Optional[str]
     url_id: str
     owner_role_type: str
@@ -933,10 +995,12 @@ class SnowflakeDataDictionary(SupportsAsObj):
                 ),
             )
         except Exception as e:
+            # Debug, not a warning: "returned too much data" is this path's normal
+            # signal to page per schema, so reporting it would alarm on a lossless run.
+            # The cost is that a genuine fault here is also quiet.
             logger.debug(
                 f"Failed to get all tables for database - {db_name}", exc_info=e
             )
-            # Error - Information schema query returned too much data. Please repeat query with more selective predicates.
             return None
 
         for table in cur:
@@ -944,7 +1008,7 @@ class SnowflakeDataDictionary(SupportsAsObj):
                 tables[table["TABLE_SCHEMA"]] = []
 
             is_dynamic = table.get("IS_DYNAMIC", "NO").upper() == "YES"
-            table_cls = SnowflakeDynamicTable if is_dynamic else SnowflakeTable
+            table_cls = _table_class_for_information_schema_row(table)
 
             tables[table["TABLE_SCHEMA"]].append(
                 table_cls(
@@ -966,6 +1030,8 @@ class SnowflakeDataDictionary(SupportsAsObj):
         # Populate dynamic table definitions only if dynamic tables are not excluded
         if not exclude_dynamic_tables:
             self.populate_dynamic_table_definitions(tables, db_name)
+        if _dict_has_interactive_table(tables):
+            self.populate_interactive_table_definitions(tables, db_name)
 
         return tables
 
@@ -991,7 +1057,7 @@ class SnowflakeDataDictionary(SupportsAsObj):
 
         for table in cur:
             is_dynamic = table.get("IS_DYNAMIC", "NO").upper() == "YES"
-            table_cls = SnowflakeDynamicTable if is_dynamic else SnowflakeTable
+            table_cls = _table_class_for_information_schema_row(table)
 
             tables.append(
                 table_cls(
@@ -1014,6 +1080,8 @@ class SnowflakeDataDictionary(SupportsAsObj):
         if not exclude_dynamic_tables:
             schema_tables = {schema_name: tables}
             self.populate_dynamic_table_definitions(schema_tables, db_name)
+        if _list_has_interactive_table(tables):
+            self.populate_interactive_table_definitions({schema_name: tables}, db_name)
 
         return tables
 
@@ -1028,54 +1096,84 @@ class SnowflakeDataDictionary(SupportsAsObj):
         else:
             return self._get_views_for_database_using_show(db_name)
 
-    def _get_views_for_database_using_show(
-        self, db_name: str
-    ) -> Dict[str, List[SnowflakeView]]:
-        page_limit = SHOW_COMMAND_MAX_PAGE_SIZE
+    def _probe_database_wide_show(
+        self,
+        *,
+        object_kind: SnowflakeShowKind,
+        db_name: str,
+        page_limit: int,
+        mapper: Callable[[Dict[str, Any]], _ShowRowT],
+    ) -> Optional[Dict[str, List[_ShowRowT]]]:
+        """Run one database-wide SHOW and group the rows by schema, or answer None.
 
-        views: Dict[str, List[SnowflakeView]] = {}
+        None means "this result is unusable, page per schema instead", for either reason: a
+        full page (the statement cannot be continued - see
+        SnowflakeQuery.show_objects_for_database) or a failure. An empty mapping means the
+        database genuinely holds none.
 
-        first_iteration = True
-        view_pagination_marker: Optional[str] = None
-        while first_iteration or view_pagination_marker is not None:
-            cur = self.connection.query(
-                SnowflakeQuery.show_views_for_database(
-                    db_name,
-                    limit=page_limit,
-                    view_pagination_marker=view_pagination_marker,
+        Failures are caught here rather than per caller so all three object kinds share one
+        policy, and because serialized_lru_cache does not cache exceptions - an uncaught one
+        would re-run this query once per schema. The mapping runs inside the same try for
+        that second reason: a row that breaks the mapper would otherwise escape the cached
+        caller and re-issue this whole page-sized query per schema.
+
+        A permission error is the exception, and propagates: see the handler.
+        """
+        try:
+            rows = list(
+                self.connection.query(
+                    SnowflakeQuery.show_objects_for_database(
+                        object_kind, db_name, limit=page_limit
+                    )
                 )
             )
 
-            first_iteration = False
-            view_pagination_marker = None
-
-            result_set_size = 0
-            for view in cur:
-                result_set_size += 1
-
-                view_name = view["name"]
-                schema_name = view["schema_name"]
-                if schema_name not in views:
-                    views[schema_name] = []
-                views[schema_name].append(
-                    SnowflakeView(
-                        name=view_name,
-                        created=view["created_on"],
-                        comment=view["comment"],
-                        view_definition=view["text"],
-                        last_altered=view["created_on"],  # TODO: This is not correct.
-                        materialized=(
-                            view.get("is_materialized", "false").lower() == "true"
-                        ),
-                        is_secure=(view.get("is_secure", "false").lower() == "true"),
-                    )
-                )
-
-            if result_set_size >= page_limit:
+            # Check the page size before mapping: on a full page every mapped object is
+            # discarded, and for dynamic tables each one parses JSON.
+            if len(rows) >= page_limit:
                 logger.info(
-                    f"Fetching next page of views for {db_name} - after {view_name}"
+                    f"Database-wide 'SHOW {object_kind}' for {db_name} filled its "
+                    f"{page_limit}-row page; falling back to per-schema queries, which "
+                    "paginate reliably."
                 )
-                view_pagination_marker = view_name
+                return None
+
+            grouped: Dict[str, List[_ShowRowT]] = {}
+            for row in rows:
+                grouped.setdefault(row["schema_name"], []).append(mapper(row))
+
+            return grouped
+        except SnowflakePermissionError:
+            # Not a size problem, so the per-schema fallback cannot help: it would be denied
+            # too, once per schema. Propagate instead, so the caller reports it as a
+            # permission error with actionable guidance - the classification the callers
+            # already implement, and which swallowing this downgraded to a generic warning.
+            raise
+        except Exception as e:
+            self.report.warning(
+                message="Database-wide SHOW failed; retrying per schema",
+                context=f"{object_kind} in {db_name}",
+                exc=e,
+            )
+            return None
+
+    def _get_views_for_database_using_show(
+        self, db_name: str
+    ) -> Optional[Dict[str, List[SnowflakeView]]]:
+        # SHOW is the default path for views because information_schema.views only exposes a
+        # definition to the view's owner:
+        # https://community.snowflake.com/s/article/Is-it-possible-to-see-the-view-definition-in-information-schema-views-from-a-non-owner-role
+        page_limit = SHOW_COMMAND_MAX_PAGE_SIZE
+
+        views = self._probe_database_wide_show(
+            object_kind=SnowflakeShowKind.VIEWS,
+            db_name=db_name,
+            page_limit=page_limit,
+            mapper=self._map_show_view,
+        )
+        if views is None:
+            return None
+        self.populate_materialized_view_refresh_times(views, db_name)
 
         # Because this is in a cached function, this will only log once per database.
         view_counts = {schema_name: len(views[schema_name]) for schema_name in views}
@@ -1083,6 +1181,199 @@ class SnowflakeDataDictionary(SupportsAsObj):
             f"Finished fetching views in {db_name}; counts by schema {view_counts}"
         )
         return views
+
+    def get_views_for_schema(
+        self, *, db_name: str, schema_name: str, view_filter: str = ""
+    ) -> List[SnowflakeView]:
+        """Fetch one schema's views, for when the database-wide fetch cannot return a
+        complete result. Mirrors the strategy chosen by get_views_for_database."""
+        if self._fetch_views_from_information_schema:
+            return self.get_views_for_schema_using_information_schema(
+                db_name=db_name, schema_name=schema_name, view_filter=view_filter
+            )
+        return self.get_views_for_schema_using_show(
+            db_name=db_name, schema_name=schema_name
+        )
+
+    def _iter_show_rows_for_schema(
+        self,
+        *,
+        object_kind: SnowflakeShowKind,
+        db_name: str,
+        schema_name: str,
+        page_limit: int,
+    ) -> Iterable[Dict[str, Any]]:
+        """Yield rows of a schema-scoped SHOW, paging by object name.
+
+        Paging is exact here because a schema's output is ordered by name alone, which is
+        what the cursor matches on (see SnowflakeQuery.show_objects_for_schema).
+
+        Snowflake does not honour that cursor for every object class - for INFORMATION_SCHEMA
+        views it is ignored and every page repeats the first - so termination is decided by
+        whether a full page yielded a name not already seen. Deliberately not by comparing
+        markers: that re-derives Snowflake's collation in Python and could call a working
+        cursor stalled on mixed-case identifiers. A short result plus a failure beats a hang.
+        """
+        context = f"{db_name}.{schema_name}"
+        seen_names: Set[str] = set()
+        marker: Optional[str] = None
+        while True:
+            rows_in_page = 0
+            new_in_page = 0
+            last_name: Optional[str] = None
+            query = SnowflakeQuery.show_objects_for_schema(
+                object_kind, db_name, schema_name, limit=page_limit, marker=marker
+            )
+            try:
+                page = list(self.connection.query(query))
+            except SnowflakePermissionError:
+                # As in _probe_database_wide_show: a denial is reported by the caller as a
+                # permission error, which names the missing grant. Reporting it here as an
+                # incomplete listing would be true but far less actionable.
+                raise
+            except Exception as e:
+                # Rows already yielded stand - a later page failing does not invalidate an
+                # earlier one - but the caller cannot tell a truncated schema from a small
+                # one, so the count has to be reported. Handled here so views, streams and
+                # dynamic tables share one policy.
+                #
+                # failure, not warning: this returns a knowingly incomplete object list, and
+                # stale-entity removal only skips soft-deletion when the source reported a
+                # failure (stale_entity_removal_handler: `if self.report.failures`). A warning
+                # would let the schema's missing objects be soft-deleted as if they were gone
+                # from Snowflake - and the fail-safe threshold (75% by default) is far too
+                # coarse to catch one schema out of hundreds.
+                self.report.failure(
+                    message="Paginated 'SHOW' failed for schema; "
+                    "results may be incomplete",
+                    context=f"SHOW {object_kind} in {context} (kept {len(seen_names)})",
+                    exc=e,
+                )
+                return
+
+            for row in page:
+                rows_in_page += 1
+                last_name = row["name"]
+                if last_name in seen_names:
+                    continue
+                seen_names.add(last_name)
+                new_in_page += 1
+                yield row
+
+            if rows_in_page < page_limit or last_name is None:
+                return
+
+            if new_in_page == 0:
+                # Same incompleteness, same severity as the failed-page case above: a cursor
+                # Snowflake ignores leaves objects unlisted, so soft-deletion must not run.
+                self.report.failure(
+                    message="Paginated 'SHOW' stopped early because Snowflake did not "
+                    "honour the pagination cursor; some objects may be missing.",
+                    context=f"SHOW {object_kind} in {context} after {marker}",
+                )
+                return
+
+            logger.info(
+                f"Fetching next page of {object_kind.lower()} for {context} - "
+                f"after {last_name}"
+            )
+            marker = last_name
+
+    def get_views_for_schema_using_show(
+        self, *, db_name: str, schema_name: str
+    ) -> List[SnowflakeView]:
+        views = [
+            self._map_show_view(row)
+            for row in self._iter_show_rows_for_schema(
+                object_kind=SnowflakeShowKind.VIEWS,
+                db_name=db_name,
+                schema_name=schema_name,
+                page_limit=SHOW_COMMAND_MAX_PAGE_SIZE,
+            )
+        ]
+        self.populate_materialized_view_refresh_times({schema_name: views}, db_name)
+        return views
+
+    def _map_show_view(self, row: Dict[str, Any]) -> SnowflakeView:
+        return SnowflakeView(
+            name=row["name"],
+            created=row["created_on"],
+            comment=row["comment"],
+            view_definition=row["text"],
+            last_altered=row["created_on"],  # TODO: This is not correct.
+            materialized=(row.get("is_materialized", "false").lower() == "true"),
+            is_secure=(row.get("is_secure", "false").lower() == "true"),
+        )
+
+    @serialized_lru_cache(maxsize=1)
+    def get_materialized_view_refresh_times(
+        self, db_name: str
+    ) -> Dict[Tuple[str, str], datetime]:
+        """Newest base-table change held by each materialized view, keyed by (schema, name),
+        for views whose data changed after they were created."""
+        refresh_times: Dict[Tuple[str, str], datetime] = {}
+        try:
+            rows = list(
+                self.connection.query(
+                    SnowflakeQuery.show_materialized_views_for_database(db_name)
+                )
+            )
+            if len(rows) >= SHOW_COMMAND_MAX_PAGE_SIZE:
+                self.report.warning(
+                    message="SHOW MATERIALIZED VIEWS returned its row limit; "
+                    "materialized views past it keep their creation time",
+                    context=db_name,
+                )
+            for row in rows:
+                # The base-table DML that a refresh or compaction processed, not when it ran.
+                changes = [
+                    t
+                    for t in (row.get("refreshed_on"), row.get("compacted_on"))
+                    if t is not None
+                ]
+                newest = max(changes) if changes else None
+                if newest is not None and newest > row["created_on"]:
+                    refresh_times[(row["schema_name"], row["name"])] = newest
+        except Exception as e:
+            self.report.warning(
+                message="Failed to get materialized view refresh times; "
+                "materialized views keep their creation time",
+                context=db_name,
+                exc=e,
+            )
+            return {}
+        return refresh_times
+
+    def populate_materialized_view_refresh_times(
+        self, views: Dict[str, List[SnowflakeView]], db_name: str
+    ) -> None:
+        # Guarded whole: an error escaping here would cost the schema its view list, which
+        # stale-entity removal reads as deletions.
+        try:
+            # Only output emitted with technical schema reads these times.
+            if not self._include_technical_schema:
+                return
+            if not any(view.materialized for vs in views.values() for view in vs):
+                return
+            refresh_times = self.get_materialized_view_refresh_times(db_name)
+            for schema_name, view_list in views.items():
+                for view in view_list:
+                    refreshed = refresh_times.get((schema_name, view.name))
+                    # The lookup may predate this listing; skip views replaced since.
+                    if (
+                        refreshed is not None
+                        and view.materialized
+                        and view.created is not None
+                        and refreshed > view.created
+                    ):
+                        view.last_altered = refreshed
+                        view.last_refreshed = refreshed
+        except Exception as e:
+            self.report.warning(
+                message="Failed to apply materialized view refresh times",
+                context=db_name,
+                exc=e,
+            )
 
     def _map_view(self, db_name: str, row: Dict[str, Any]) -> Tuple[str, SnowflakeView]:
         schema_name = row["VIEW_SCHEMA"]
@@ -1101,7 +1392,7 @@ class SnowflakeDataDictionary(SupportsAsObj):
             view_definition=view_definition,
             last_altered=row["LAST_ALTERED"],
             is_secure=(row.get("IS_SECURE", "false").lower() == "true"),
-            # TODO: This doesn't work for materialized views.
+            # information_schema.views does not list materialized views.
             materialized=False,
         )
 
@@ -1198,8 +1489,9 @@ class SnowflakeDataDictionary(SupportsAsObj):
                 SnowflakeQuery.get_views_for_database(db_name, view_filter),
             )
         except Exception as e:
+            # Debug for the same reason as get_tables_for_database: "returned too much
+            # data" is this path's normal overflow signal, not a fault.
             logger.debug(f"Failed to get all views for database {db_name}", exc_info=e)
-            # Error - Information schema query returned too much data. Please repeat query with more selective predicates.
             return None
 
         views: Dict[str, List[SnowflakeView]] = {}
@@ -2334,61 +2626,48 @@ class SnowflakeDataDictionary(SupportsAsObj):
     @serialized_lru_cache(maxsize=1)
     def get_streams_for_database(
         self, db_name: str
-    ) -> Dict[str, List[SnowflakeStream]]:
-        page_limit = SHOW_COMMAND_MAX_PAGE_SIZE
+    ) -> Optional[Dict[str, List[SnowflakeStream]]]:
+        page_limit = SHOW_STREAM_MAX_PAGE_SIZE
 
-        streams: Dict[str, List[SnowflakeStream]] = {}
+        return self._probe_database_wide_show(
+            object_kind=SnowflakeShowKind.STREAMS,
+            db_name=db_name,
+            page_limit=page_limit,
+            mapper=self._map_show_stream,
+        )
 
-        first_iteration = True
-        stream_pagination_marker: Optional[str] = None
-        while first_iteration or stream_pagination_marker is not None:
-            cur = self.connection.query(
-                SnowflakeQuery.streams_for_database(
-                    db_name,
-                    limit=page_limit,
-                    stream_pagination_marker=stream_pagination_marker,
-                )
+    def get_streams_for_schema_using_show(
+        self, *, db_name: str, schema_name: str
+    ) -> List[SnowflakeStream]:
+        return [
+            self._map_show_stream(row)
+            for row in self._iter_show_rows_for_schema(
+                object_kind=SnowflakeShowKind.STREAMS,
+                db_name=db_name,
+                schema_name=schema_name,
+                page_limit=SHOW_STREAM_MAX_PAGE_SIZE,
             )
+        ]
 
-            first_iteration = False
-            stream_pagination_marker = None
-
-            result_set_size = 0
-            for stream in cur:
-                result_set_size += 1
-
-                stream_name = stream["name"]
-                schema_name = stream["schema_name"]
-                if schema_name not in streams:
-                    streams[schema_name] = []
-                streams[stream["schema_name"]].append(
-                    SnowflakeStream(
-                        name=stream["name"],
-                        created=stream["created_on"],
-                        owner=stream["owner"],
-                        comment=stream["comment"],
-                        source_type=stream["source_type"],
-                        type=stream["type"],
-                        stale=stream["stale"],
-                        mode=stream["mode"],
-                        database_name=stream["database_name"],
-                        schema_name=stream["schema_name"],
-                        invalid_reason=stream["invalid_reason"],
-                        owner_role_type=stream["owner_role_type"],
-                        stale_after=stream["stale_after"],
-                        table_name=stream["table_name"],
-                        base_tables=stream["base_tables"],
-                        last_altered=stream["created_on"],
-                    )
-                )
-
-            if result_set_size >= page_limit:
-                logger.info(
-                    f"Fetching next page of streams for {db_name} - after {stream_name}"
-                )
-                stream_pagination_marker = stream_name
-
-        return streams
+    def _map_show_stream(self, row: Dict[str, Any]) -> SnowflakeStream:
+        return SnowflakeStream(
+            name=row["name"],
+            created=row["created_on"],
+            owner=row["owner"],
+            comment=row["comment"],
+            source_type=row["source_type"],
+            type=row["type"],
+            stale=row["stale"],
+            mode=row["mode"],
+            database_name=row["database_name"],
+            schema_name=row["schema_name"],
+            invalid_reason=row["invalid_reason"],
+            owner_role_type=row["owner_role_type"],
+            stale_after=row["stale_after"],
+            table_name=row["table_name"],
+            base_tables=row["base_tables"],
+            last_altered=row["created_on"],
+        )
 
     @serialized_lru_cache(maxsize=1)
     def get_procedures_for_database(
@@ -2456,7 +2735,15 @@ class SnowflakeDataDictionary(SupportsAsObj):
                 SnowflakeQuery.get_dynamic_table_graph_history(db_name)
             )
             for row in cur:
-                dt_name = row["NAME"]
+                # Keyed by the fully qualified name because that is how
+                # _map_show_dynamic_table looks it up. Keying on the bare NAME silently
+                # dropped every dynamic table's upstream lineage and its fallback target
+                # lag - the lookup simply never hit.
+                #
+                # The database comes from the row, not from db_name: the underlying function
+                # is account-scoped, so stamping the caller's database would let a same-named
+                # schema.table in another database claim this one's key.
+                dt_name = f"{row['DATABASE_NAME']}.{row['SCHEMA_NAME']}.{row['NAME']}"
                 dt_graph_info[dt_name] = {
                     "inputs": row.get("INPUTS"),
                     "target_lag_type": row.get("TARGET_LAG_TYPE"),
@@ -2479,132 +2766,302 @@ class SnowflakeDataDictionary(SupportsAsObj):
     @serialized_lru_cache(maxsize=1)
     def get_dynamic_tables_with_definitions(
         self, db_name: str
-    ) -> Dict[str, List[SnowflakeDynamicTable]]:
+    ) -> Optional[Dict[str, List[SnowflakeDynamicTable]]]:
         """Get dynamic tables with their definitions using SHOW DYNAMIC TABLES."""
         page_limit = SHOW_COMMAND_MAX_PAGE_SIZE
-        dynamic_tables: Dict[str, List[SnowflakeDynamicTable]] = {}
 
         # Get graph/dependency information (pass db_name)
         dt_graph_info = self.get_dynamic_table_graph_info(db_name)
 
-        first_iteration = True
-        dt_pagination_marker: Optional[str] = None
+        # No try/except here: _probe_database_wide_show reports a failure and answers None,
+        # which is the caller's signal to page per schema. Returning {} instead would read
+        # as "this database genuinely has no dynamic tables" and silently drop every
+        # definition.
+        return self._probe_database_wide_show(
+            object_kind=SnowflakeShowKind.DYNAMIC_TABLES,
+            db_name=db_name,
+            page_limit=page_limit,
+            mapper=lambda row: self._map_show_dynamic_table(
+                db_name, row, dt_graph_info
+            ),
+        )
 
-        while first_iteration or dt_pagination_marker is not None:
-            try:
-                cur = self.connection.query(
-                    SnowflakeQuery.show_dynamic_tables_for_database(
-                        db_name,
-                        limit=page_limit,
-                        dynamic_table_pagination_marker=dt_pagination_marker,
-                    )
-                )
+    def get_dynamic_tables_for_schema_using_show(
+        self, *, db_name: str, schema_name: str
+    ) -> List[SnowflakeDynamicTable]:
+        dt_graph_info = self.get_dynamic_table_graph_info(db_name)
 
-                first_iteration = False
-                dt_pagination_marker = None
-                result_set_size = 0
+        # No handler here: _iter_show_rows_for_schema reports a failure with the count it
+        # kept, so all three object kinds degrade identically.
+        return [
+            self._map_show_dynamic_table(db_name, row, dt_graph_info)
+            for row in self._iter_show_rows_for_schema(
+                object_kind=SnowflakeShowKind.DYNAMIC_TABLES,
+                db_name=db_name,
+                schema_name=schema_name,
+                page_limit=SHOW_COMMAND_MAX_PAGE_SIZE,
+            )
+        ]
 
-                for dt in cur:
-                    result_set_size += 1
+    def _map_show_dynamic_table(
+        self,
+        db_name: str,
+        row: Dict[str, Any],
+        dt_graph_info: Dict[str, Dict[str, Any]],
+    ) -> SnowflakeDynamicTable:
+        dt_name = row["name"]
+        schema_name = row["schema_name"]
+        target_lag = row.get("target_lag")
+        upstream_tables: List[SnowflakeDynamicTableInput] = []
 
-                    dt_name = dt["name"]
-                    schema_name = dt["schema_name"]
-
-                    if schema_name not in dynamic_tables:
-                        dynamic_tables[schema_name] = []
-
-                    definition = dt.get("text")
-                    target_lag = dt.get("target_lag")
-                    upstream_tables: List[SnowflakeDynamicTableInput] = []
-                    if dt_graph_info:
-                        qualified_name = f"{db_name}.{schema_name}.{dt_name}"
-                        graph_info = dt_graph_info.get(qualified_name, {})
-                        if not target_lag:
-                            if graph_info.get("target_lag_type") and graph_info.get(
-                                "target_lag_sec"
-                            ):
-                                target_lag = f"{graph_info['target_lag_sec']} {graph_info['target_lag_type']}"
-                        raw_inputs = graph_info.get("inputs")
-                        if raw_inputs:
-                            # INPUTS is ARRAY of OBJECTs [{name, kind}, ...]; may be a JSON string.
-                            try:
-                                if isinstance(raw_inputs, str):
-                                    raw_inputs = json.loads(raw_inputs)
-                                # Coerce non-list JSON values (e.g. "null" -> None,
-                                # single object -> dict) so the comprehension below
-                                # doesn't crash the whole database scan.
-                                if not isinstance(raw_inputs, list):
-                                    raw_inputs = []
-                                upstream_tables = [
-                                    SnowflakeDynamicTableInput(
-                                        name=inp["name"],
-                                        kind=inp.get("kind", "Table"),
-                                    )
-                                    for inp in raw_inputs
-                                    if isinstance(inp, dict) and inp.get("name")
-                                ]
-                            except json.JSONDecodeError as e:
-                                logger.warning(
-                                    f"Failed to parse INPUTS for dynamic table "
-                                    f"{db_name}.{schema_name}.{dt_name}: {e}"
-                                )
-
-                    dynamic_tables[schema_name].append(
-                        SnowflakeDynamicTable(
-                            name=dt_name,
-                            created=dt["created_on"],
-                            last_altered=dt.get("created_on"),
-                            size_in_bytes=dt.get("bytes", 0),
-                            rows_count=dt.get("rows", 0),
-                            comment=dt.get("comment"),
-                            definition=definition,
-                            target_lag=target_lag,
-                            upstream_tables=upstream_tables,
-                            is_dynamic=True,
-                            type="DYNAMIC TABLE",
+        qualified_name = f"{db_name}.{schema_name}.{dt_name}"
+        graph_info = dt_graph_info.get(qualified_name, {})
+        if not graph_info:
+            # Counted, not warned: on a database whose dynamic tables are all outside the
+            # graph history's 7-day window this is expected and per-table noise would drown
+            # the report. The count is what makes a total miss legible.
+            self.report.num_dynamic_tables_missing_graph_info += 1
+        else:
+            if not target_lag:
+                if graph_info.get("target_lag_type") and graph_info.get(
+                    "target_lag_sec"
+                ):
+                    target_lag = f"{graph_info['target_lag_sec']} {graph_info['target_lag_type']}"
+            raw_inputs = graph_info.get("inputs")
+            if raw_inputs:
+                # INPUTS is ARRAY of OBJECTs [{name, kind}, ...]; may be a JSON string.
+                try:
+                    if isinstance(raw_inputs, str):
+                        raw_inputs = json.loads(raw_inputs)
+                    # Coerce non-list JSON values (e.g. "null" -> None,
+                    # single object -> dict) so the comprehension below
+                    # doesn't crash the whole database scan.
+                    if not isinstance(raw_inputs, list):
+                        raw_inputs = []
+                    upstream_tables = [
+                        SnowflakeDynamicTableInput(
+                            name=inp["name"],
+                            # Snowflake may send an explicit "kind": null (which a get-default would
+                            # not replace), so coerce with `or` to avoid a crash in _resolve_input_kind.
+                            kind=inp.get("kind") or "Table",
                         )
+                        for inp in raw_inputs
+                        if isinstance(inp, dict) and inp.get("name")
+                    ]
+                except json.JSONDecodeError as e:
+                    # Every upstream edge for this dynamic table is lost, so this belongs in
+                    # the report rather than only in the log - the same reasoning as the
+                    # fetch failures above.
+                    self.report.warning(
+                        message="Failed to parse dynamic table inputs; "
+                        "upstream lineage will be missing",
+                        context=f"{db_name}.{schema_name}.{dt_name}",
+                        exc=e,
                     )
 
-                if result_set_size >= page_limit:
-                    logger.info(
-                        f"Fetching next page of dynamic tables for {db_name} - after {dt_name}"
-                    )
-                    dt_pagination_marker = dt_name
+        return SnowflakeDynamicTable(
+            name=dt_name,
+            created=row["created_on"],
+            last_altered=row.get("created_on"),
+            size_in_bytes=row.get("bytes", 0),
+            rows_count=row.get("rows", 0),
+            comment=row.get("comment"),
+            definition=row.get("text"),
+            target_lag=target_lag,
+            upstream_tables=upstream_tables,
+            is_dynamic=True,
+            type="DYNAMIC TABLE",
+        )
 
-            except Exception as e:
-                logger.debug(
-                    f"Failed to get dynamic tables for database {db_name}: {e}"
-                )
-                break
+    def _map_show_interactive_table(
+        self, row: Dict[str, Any]
+    ) -> SnowflakeInteractiveTable:
+        return SnowflakeInteractiveTable(
+            name=row["name"],
+            created=row.get("created_on"),
+            last_altered=row.get("created_on"),
+            size_in_bytes=row.get("bytes", 0),
+            rows_count=row.get("rows", 0),
+            comment=row.get("comment"),
+            # SHOW returns text='' (not NULL) to non-owner roles; None sends it to GET_DDL.
+            definition=row.get("text") or None,
+            target_lag=row.get("target_lag"),
+            type="INTERACTIVE TABLE",
+        )
 
-        return dynamic_tables
+    @serialized_lru_cache(maxsize=1)
+    def get_interactive_tables_with_definitions(
+        self, db_name: str
+    ) -> Optional[Dict[str, List[SnowflakeInteractiveTable]]]:
+        return self._probe_database_wide_show(
+            object_kind=SnowflakeShowKind.INTERACTIVE_TABLES,
+            db_name=db_name,
+            page_limit=SHOW_COMMAND_MAX_PAGE_SIZE,
+            mapper=self._map_show_interactive_table,
+        )
+
+    def get_interactive_tables_for_schema_using_show(
+        self, *, db_name: str, schema_name: str
+    ) -> List[SnowflakeInteractiveTable]:
+        return [
+            self._map_show_interactive_table(row)
+            for row in self._iter_show_rows_for_schema(
+                object_kind=SnowflakeShowKind.INTERACTIVE_TABLES,
+                db_name=db_name,
+                schema_name=schema_name,
+                page_limit=SHOW_COMMAND_MAX_PAGE_SIZE,
+            )
+        ]
+
+    def _populate_table_definitions_from_show(
+        self,
+        tables: Dict[str, List[SnowflakeTable]],
+        db_name: str,
+        *,
+        get_database_wide: Callable[[str], Optional[Dict[str, List[_ShowTableRowT]]]],
+        get_per_schema: Callable[[str, str], List[_ShowTableRowT]],
+        needs_definition: Callable[[SnowflakeTable], bool],
+        apply_show_row: Callable[[SnowflakeTable, _ShowTableRowT], None],
+        count_missing_from_show: bool,
+        failure_message: str,
+    ) -> None:
+        try:
+            with_definitions = get_database_wide(db_name)
+
+            if with_definitions is None:
+                with_definitions = {
+                    schema_name: get_per_schema(db_name, schema_name)
+                    for schema_name, table_list in tables.items()
+                    if any(needs_definition(table) for table in table_list)
+                }
+
+            for schema_name, table_list in tables.items():
+                for table in table_list:
+                    if not needs_definition(table):
+                        continue
+                    show_list = with_definitions.get(schema_name, [])
+                    matched = False
+                    for show_row in show_list:
+                        if show_row.name == table.name:
+                            apply_show_row(table, show_row)
+                            matched = True
+                            break
+                    if count_missing_from_show and not matched:
+                        self.report.num_interactive_tables_missing_from_show += 1
+        except Exception as e:
+            self.report.warning(
+                message=failure_message,
+                context=db_name,
+                exc=e,
+            )
 
     def populate_dynamic_table_definitions(
         self, tables: Dict[str, List[SnowflakeTable]], db_name: str
     ) -> None:
         """Populate dynamic table definitions for tables that are marked as dynamic."""
-        try:
-            # Get dynamic tables with definitions from SHOW command
-            dt_with_definitions = self.get_dynamic_tables_with_definitions(db_name)
 
-            for schema_name, table_list in tables.items():
-                for table in table_list:
-                    if (
-                        isinstance(table, SnowflakeDynamicTable)
-                        and table.definition is None
-                    ):
-                        # Find matching dynamic table from SHOW results
-                        show_dt_list = dt_with_definitions.get(schema_name, [])
-                        for show_dt in show_dt_list:
-                            if show_dt.name == table.name:
-                                table.definition = show_dt.definition
-                                table.target_lag = show_dt.target_lag
-                                table.upstream_tables = show_dt.upstream_tables
-                                break
-        except Exception as e:
-            logger.debug(
-                f"Failed to populate dynamic table definitions for {db_name}: {e}"
+        def apply_show_row(table: SnowflakeTable, show_dt: SnowflakeTable) -> None:
+            if not isinstance(table, SnowflakeDynamicTable) or not isinstance(
+                show_dt, SnowflakeDynamicTable
+            ):
+                return
+            table.definition = show_dt.definition
+            table.target_lag = show_dt.target_lag
+            table.upstream_tables = show_dt.upstream_tables
+
+        self._populate_table_definitions_from_show(
+            tables,
+            db_name,
+            get_database_wide=self.get_dynamic_tables_with_definitions,
+            get_per_schema=lambda db, schema: (
+                self.get_dynamic_tables_for_schema_using_show(
+                    db_name=db, schema_name=schema
+                )
+            ),
+            needs_definition=_needs_definition,
+            apply_show_row=apply_show_row,
+            count_missing_from_show=False,
+            failure_message="Failed to populate dynamic table definitions",
+        )
+
+    def _fetch_interactive_table_ddl(
+        self, db_name: str, schema_name: str, table: SnowflakeInteractiveTable
+    ) -> None:
+        context = f"{db_name}.{schema_name}.{table.name}"
+        try:
+            cur = self.connection.query(
+                SnowflakeQuery.get_table_ddl(db_name, schema_name, table.name)
             )
+            if hasattr(cur, "fetchone"):
+                row = cur.fetchone()
+            else:
+                row = cur[0] if cur else None
+            if row is None and cur:
+                row = next(iter(cur), None)
+            ddl: Optional[str] = None
+            if row:
+                ddl = row.get("DDL") or row.get("ddl")
+            if ddl:
+                table.definition = ddl
+            else:
+                self.report.warning(
+                    message="GET_DDL returned no definition for interactive table",
+                    context=context,
+                )
+                self.report.num_interactive_tables_failed_get_ddl += 1
+        except SnowflakePermissionError as e:
+            self.report.warning(
+                message="Failed to fetch DDL for interactive table",
+                context=context,
+                exc=e,
+            )
+            self.report.num_interactive_tables_failed_get_ddl += 1
+        except snowflake_connector_errors.Error as e:
+            self.report.warning(
+                message="Failed to fetch DDL for interactive table",
+                context=context,
+                exc=e,
+            )
+            self.report.num_interactive_tables_failed_get_ddl += 1
+
+    def populate_interactive_table_definitions(
+        self, tables: Dict[str, List[SnowflakeTable]], db_name: str
+    ) -> None:
+        """Populate interactive table definitions from SHOW, with GET_DDL for the rest."""
+
+        def apply_show_row(table: SnowflakeTable, show_it: SnowflakeTable) -> None:
+            if not isinstance(table, SnowflakeInteractiveTable) or not isinstance(
+                show_it, SnowflakeInteractiveTable
+            ):
+                return
+            table.definition = show_it.definition
+            table.target_lag = show_it.target_lag
+
+        self._populate_table_definitions_from_show(
+            tables,
+            db_name,
+            get_database_wide=self.get_interactive_tables_with_definitions,
+            get_per_schema=lambda db, schema: (
+                self.get_interactive_tables_for_schema_using_show(
+                    db_name=db, schema_name=schema
+                )
+            ),
+            needs_definition=_needs_interactive_show_definition,
+            apply_show_row=apply_show_row,
+            count_missing_from_show=True,
+            failure_message="Failed to populate interactive table definitions",
+        )
+
+        for schema_name, table_list in tables.items():
+            for table in table_list:
+                # GET_DDL of a static interactive table has only the column list, no AS SELECT,
+                # so it cannot yield lineage; static upstreams come from the query log CTAS.
+                if (
+                    isinstance(table, SnowflakeInteractiveTable)
+                    and table.definition is None
+                    and (table.is_dynamic or table.target_lag)
+                ):
+                    self._fetch_interactive_table_ddl(db_name, schema_name, table)
 
     def get_stages_for_schema(
         self, db_name: str, schema_name: str
