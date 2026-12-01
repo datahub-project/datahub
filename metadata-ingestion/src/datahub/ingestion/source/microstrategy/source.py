@@ -86,6 +86,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PREDEFINED_HIDDEN_FOLDER_TYPES,
     MSTR_PROGRESS_LOG_INTERVAL_DASHBOARDS,
     MSTR_UNKNOWN_DATASOURCE_TYPE,
+    MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE,
     MSTR_UNRESOLVED_FOLDER_LABEL,
     SHARED_REFERENCE_ENTITY_TYPES,
     ExecutionOutcome,
@@ -364,6 +365,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             compress=True,
         )
         self._model_document_unavailable_projects: Set[str] = set()
+        self._metric_model_lock = threading.Lock()
+        # Upper-cased id to the id as fetched, for metric models that 404'd.
+        self._metric_models_not_found: Dict[str, str] = {}
+        self._embedded_metric_ids: Set[str] = set()
         self._model_tables_non_retryable_projects: Set[str] = set()
         self._model_document_slot = _ModelDocumentSlot()
         self._prefetch_execution_slot = _PrefetchExecutionSlot()
@@ -601,6 +606,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     exc=error,
                 )
             finally:
+                self._report_missing_metric_models(project.id)
                 try:
                     self._reset_project_caches()
                 except Exception as error:
@@ -2678,7 +2684,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         self.config.resolve_report_metrics_via_instance
                         and dashboard.datasets
                     ):
-                        self._model_document(project_id, dashboard.id)
+                        self._model_document(project_id, dashboard.id, dashboard.name)
                 if (
                     self.config.extract_reports
                     and not self.config.per_report
@@ -3045,11 +3051,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return
         if not dashboard.datasets:
             return
-        model_document = self._model_document(project_id, dashboard.id)
+        model_document = self._model_document(project_id, dashboard.id, dashboard.name)
         if model_document is None:
             return
 
         by_dataset = extract_document_derived_metric_definitions(model_document)
+        for dataset_definitions in by_dataset.values():
+            self._note_embedded_metrics(dataset_definitions)
         found = sum(len(definitions) for definitions in by_dataset.values())
         with_expression = sum(
             1
@@ -3172,6 +3180,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         exactly as catalog metrics are enriched; the fetch is cached per
         metric and a refusal is aggregated into the existing metric-model
         warning and failed_metric_model_ids, never fatal."""
+        self._note_embedded_metrics(definitions)
         for definition in definitions:
             if definition.has_expression:
                 continue
@@ -3811,7 +3820,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         return dashboard
 
     def _model_document(
-        self, project_id: str, dashboard_id: str
+        self, project_id: str, dashboard_id: str, dashboard_name: str
     ) -> Optional[Dict[str, object]]:
         """GET /api/model/documents/{id}, read at most once per dashboard. None
         once it has failed in the project: Modeling access is project-scoped,
@@ -3845,16 +3854,61 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                         project_id not in self._model_document_unavailable_projects
                     )
                     self._model_document_unavailable_projects.add(project_id)
-            if not project_wide or first_in_project:
+            context = (
+                f"project_id={project_id}, dashboard_id={dashboard_id}, "
+                f"dashboard_name={dashboard_name!r}"
+            )
+            if project_wide and first_in_project:
                 self.report.warning(
                     title="Modeling document API unavailable",
                     message=(
-                        "GET /api/model/documents/{id} failed, so visualizations are "
-                        "bound to datasets by object and name inference only, and "
-                        "document-level derived metrics are not read"
-                        + (" for the rest of this project." if project_wide else ".")
+                        "GET /api/model/documents/{id} is not available to the "
+                        "ingestion user in this project (no Modeling access, or the "
+                        "server does not support it). For the rest of the project, "
+                        "visualizations are matched to datasets by object and name, "
+                        "and document-level derived metrics are not read."
                     ),
-                    context=f"project_id={project_id}, dashboard_id={dashboard_id}",
+                    context=context,
+                    exc=error,
+                )
+            elif (
+                isinstance(error, MicroStrategyAPIError)
+                and error.status_code == 500
+                and MSTR_UNREADABLE_DOSSIER_MODEL_SIGNATURE in str(error)
+            ):
+                # Repeats for the same dossiers every run, so the report lists
+                # them under one title without a log line each.
+                self.report.warning(
+                    title="MicroStrategy dossier model unreadable",
+                    message=(
+                        "Strategy's Modeling service returned an error for this "
+                        "dossier or document (a 500 'Unknown value -1 for "
+                        "EnumDSSBaseFormType', usually from one derived attribute "
+                        "form). It is still ingested from its definition, "
+                        "but its document-level derived metrics and derived "
+                        "attributes are missing, and its visualizations are matched "
+                        "to datasets by object and name. The error is on the "
+                        "Strategy server and repeats every run until the dossier "
+                        "is fixed: raise it with Strategy support, or fix and "
+                        "re-save the dossier's derived attributes."
+                    ),
+                    context=context,
+                    exc=error,
+                    log=False,
+                )
+            elif not project_wide:
+                # A 404, another 500, an exhausted retry or a timeout: not the
+                # known persistent error above, and a transient one is retried
+                # next run.
+                self.report.warning(
+                    title="MicroStrategy dossier model not read",
+                    message=(
+                        "GET /api/model/documents/{id} failed for this dossier or "
+                        "document, so its document-level derived metrics and "
+                        "derived attributes are missing this run, and its "
+                        "visualizations are matched to datasets by object and name."
+                    ),
+                    context=context,
                     exc=error,
                 )
         slot.key = key
@@ -3886,7 +3940,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         ]
         if len(dashboard.datasets) < 2 or not unbound:
             return
-        model_document = self._model_document(project_id, dashboard.id)
+        model_document = self._model_document(project_id, dashboard.id, dashboard.name)
         if model_document is None:
             return
 
@@ -4142,38 +4196,76 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     def _fetch_metric_model(
         self, project_id: str, metric_id: str
     ) -> Optional[Dict[str, object]]:
-        # None marks a failed fetch, already warned and counted.
+        # None marks a failed fetch. A 404 is reported when the project ends,
+        # once it is known whether the id is a report-level derived metric.
         try:
             model = self.client.get_metric_model(project_id, metric_id)
         except MicroStrategyAPIError as error:
-            self._note_failure(project_id, metric_id, error)
-            self.report.report_metric_expression_api_failure()
-            self.report.report_failed_metric_model(
-                f"{metric_id} (HTTP {getattr(error, 'status_code', None)})"
-            )
-            # Aggregated under one title (log=False avoids one line per metric) so
-            # operators see that some metric models were skipped -- most often
-            # because the metric lives in another project or the principal lacks
-            # modeling access to it.
-            self.report.warning(
-                title="MicroStrategy metric model unavailable",
-                message=(
-                    "Could not fetch a metric model, so expression metadata and "
-                    "fact-based lineage were skipped for it. The metric may belong "
-                    "to another project or the ingestion principal may lack "
-                    "modeling access."
-                ),
-                context=f"project={project_id}, metric={metric_id}",
-                log=False,
-            )
-            logger.debug(
-                "Failed to fetch MicroStrategy metric model %s",
-                metric_id,
-                exc_info=True,
-            )
+            if error.status_code == 404:
+                with self._metric_model_lock:
+                    self._metric_models_not_found[metric_id.upper()] = metric_id
+                return None
+            self._report_metric_model_failure(project_id, metric_id, error)
             return None
         self.report.report_metric_expression_scanned()
         return model
+
+    def _note_embedded_metrics(
+        self, definitions: Iterable[ReportDerivedMetric]
+    ) -> None:
+        # Every report or document derived metric, with or without an
+        # expression: none has a standalone model, whichever path asks for it.
+        with self._metric_model_lock:
+            self._embedded_metric_ids.update(
+                definition.id.upper() for definition in definitions
+            )
+
+    def _report_missing_metric_models(self, project_id: str) -> None:
+        # Most report-level derived metrics have no standalone model object,
+        # so their 404 is the normal answer, not a failure.
+        with self._metric_model_lock:
+            not_found = dict(self._metric_models_not_found)
+            embedded = set(self._embedded_metric_ids)
+            self._metric_models_not_found.clear()
+            self._embedded_metric_ids.clear()
+        for key, metric_id in not_found.items():
+            if key in embedded:
+                self.report.report_report_derived_metric_model_absent()
+            else:
+                self._report_metric_model_failure(project_id, metric_id, None)
+
+    def _report_metric_model_failure(
+        self,
+        project_id: str,
+        metric_id: str,
+        error: Optional[MicroStrategyAPIError],
+    ) -> None:
+        # error is None for a deferred 404.
+        status = error.status_code if error is not None else 404
+        if error is not None:
+            self._note_failure(project_id, metric_id, error)
+        self.report.report_metric_expression_api_failure()
+        self.report.report_failed_metric_model(f"{metric_id} (HTTP {status})")
+        # Aggregated under one title (log=False avoids one line per metric) so
+        # operators see that some metric models were skipped -- most often
+        # because the metric lives in another project or the principal lacks
+        # modeling access to it.
+        self.report.warning(
+            title="MicroStrategy metric model unavailable",
+            message=(
+                "Could not fetch a metric model, so expression metadata and "
+                "fact-based lineage were skipped for it. The metric may belong "
+                "to another project or the ingestion principal may lack "
+                "modeling access."
+            ),
+            context=f"project={project_id}, metric={metric_id}",
+            log=False,
+        )
+        logger.debug(
+            "Failed to fetch MicroStrategy metric model %s",
+            metric_id,
+            exc_info=error,
+        )
 
     def _metric_model_fact_ids(
         self,

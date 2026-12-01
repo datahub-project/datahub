@@ -89,6 +89,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # Report-level derived metrics whose formula the report definition did not
     # carry but GET /api/model/metrics/{id} did.
     report_derived_metric_models_resolved: int = 0
+    report_derived_metric_models_absent: int = 0
     # Modeling-service report instances opened so the Modeling definition
     # could be read against them (resolve_report_metrics_via_instance).
     report_model_instances_created: int = 0
@@ -453,6 +454,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_report_derived_metric_model_resolved(self) -> None:
         with self._lock:
             self.report_derived_metric_models_resolved += 1
+
+    def report_report_derived_metric_model_absent(self) -> None:
+        with self._lock:
+            self.report_derived_metric_models_absent += 1
 
     def report_report_model_instance_created(self) -> None:
         with self._lock:

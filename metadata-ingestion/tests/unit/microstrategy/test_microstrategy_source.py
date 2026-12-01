@@ -63,6 +63,7 @@ from datahub.ingestion.source.microstrategy.models import (
     PredefinedFolderResolution,
     Project,
     ReportDefinition,
+    ReportDerivedMetric,
     ReportPrompt,
     SqlView,
     object_cache_key,
@@ -1060,9 +1061,27 @@ def test_resolve_visualization_bindings_memoizes_modeling_failure() -> None:
 
 
 @pytest.mark.parametrize(
-    "status, project_wide", [(403, True), (501, True), (404, False), (500, False)]
+    "status, message, project_wide, title",
+    [
+        (403, "failed", True, "Modeling document API unavailable"),
+        (501, "failed", True, "Modeling document API unavailable"),
+        (404, "failed", False, "MicroStrategy dossier model not read"),
+        (500, "failed", False, "MicroStrategy dossier model not read"),
+        (
+            500,
+            "Unknown value '-1' for class 'EnumDSSBaseFormType'.",
+            False,
+            "MicroStrategy dossier model unreadable",
+        ),
+    ],
 )
-def test_model_document_failure_scope(status: int, project_wide: bool) -> None:
+def test_model_document_failure_scope(
+    status: int,
+    message: str,
+    project_wide: bool,
+    title: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     # Missing access applies to the project; the endpoint answers 404 or 500
     # for some documents while others still work.
     source = _source()
@@ -1072,14 +1091,20 @@ def test_model_document_failure_scope(status: int, project_wide: bool) -> None:
             self, project_id: str, document_id: str
         ) -> Dict[str, object]:
             if document_id == "dash-1":
-                raise MicroStrategyAPIError("failed", status_code=status)
+                raise MicroStrategyAPIError(message, status_code=status)
             return {"id": document_id}
 
     source.client = FakeClient()  # type: ignore[assignment]
 
-    assert source._model_document("project-1", "dash-1") is None
-    second = source._model_document("project-1", "dash-2")
+    with caplog.at_level(logging.WARNING):
+        assert source._model_document("project-1", "dash-1", "Sales") is None
+    second = source._model_document("project-1", "dash-2", "Margin")
     assert second == (None if project_wide else {"id": "dash-2"})
+    [warning] = source.report.warnings
+    assert warning.title == title
+    assert any("dashboard_name='Sales'" in context for context in warning.context)
+    # Only the known persistent 500 stays in the report without a log line each.
+    assert bool(caplog.records) == (title != "MicroStrategy dossier model unreadable")
 
 
 @pytest.mark.parametrize(
@@ -1139,9 +1164,9 @@ def test_model_document_is_read_once_per_dashboard() -> None:
     fake_client = FakeClient()
     source.client = fake_client  # type: ignore[assignment]
 
-    assert source._model_document("project-1", "dash-1") == {"id": "dash-1"}
-    assert source._model_document("project-1", "dash-1") == {"id": "dash-1"}
-    assert source._model_document("project-1", "dash-2") == {"id": "dash-2"}
+    assert source._model_document("project-1", "dash-1", "Sales") == {"id": "dash-1"}
+    assert source._model_document("project-1", "dash-1", "Sales") == {"id": "dash-1"}
+    assert source._model_document("project-1", "dash-2", "Margin") == {"id": "dash-2"}
     assert fake_client.calls == ["dash-1", "dash-2"]
 
 
@@ -2409,9 +2434,12 @@ class _ModelEmbeddedClient(_ReportDerivedClient):
     isEmbedded, no expression anywhere; the metric model endpoint can then
     answer (or refuse) for the embedded metric's id."""
 
-    def __init__(self, metric_model_fails: bool = False) -> None:
+    def __init__(
+        self, metric_model_fails: bool = False, metric_model_status: int = 404
+    ) -> None:
         super().__init__()
         self.metric_model_fails = metric_model_fails
+        self.metric_model_status = metric_model_status
         self.metric_model_calls: List[str] = []
 
     def get_model_report(
@@ -2487,7 +2515,11 @@ class _ModelEmbeddedClient(_ReportDerivedClient):
     ) -> Dict[str, Any]:
         self.metric_model_calls.append(metric_id)
         if self.metric_model_fails:
-            raise MicroStrategyAPIError("404 Not Found", status_code=404, url="x")
+            raise MicroStrategyAPIError(
+                "metric model unavailable",
+                status_code=self.metric_model_status,
+                url="x",
+            )
         return {
             "information": {"objectId": metric_id, "name": "New Metric"},
             "expression": {
@@ -2550,7 +2582,7 @@ def test_embedded_report_metric_formula_comes_from_metric_model() -> None:
     assert props["microstrategyObjectName"] == "New Metric"
 
 
-def test_embedded_report_metric_without_model_keeps_name_and_counts_failure() -> None:
+def test_embedded_report_metric_without_model_keeps_name_without_failure() -> None:
     source = _embedded_metric_source()
     client = _ModelEmbeddedClient(metric_model_fails=True)
     install_client(source, client)
@@ -2561,18 +2593,52 @@ def test_embedded_report_metric_without_model_keeps_name_and_counts_failure() ->
         )
     )
 
+    source._report_missing_metric_models(_PROJECT.id)
+
     assert client.metric_model_calls == ["M-NET", "D-SALES"]
     assert source.report.report_derived_metric_models_resolved == 0
-    assert source.report.metric_expression_api_failures == 2
-    assert any(
-        sample.startswith("D-SALES (HTTP 404)")
-        for sample in source.report.failed_metric_model_ids
-    )
+    # The catalog metric's 404 is a failure; the embedded metric's is expected.
+    assert source.report.report_derived_metric_models_absent == 1
+    assert source.report.metric_expression_api_failures == 1
+    assert [
+        sample.split(" ")[0] for sample in source.report.failed_metric_model_ids
+    ] == ["M-NET"]
     rtl = _derived_field(workunits, "SALES PLAN")
     assert rtl is not None
     assert "Formula not present in the Modeling API report definition" in (
         rtl.description or ""
     )
+
+
+def test_embedded_metric_404_is_expected_when_another_path_fetched_it_first() -> None:
+    source = _embedded_metric_source()
+    install_client(source, _ModelEmbeddedClient(metric_model_fails=True))
+
+    assert source._get_metric_model(_PROJECT.id, "d-sales") == {}
+    source._resolve_embedded_metric_formulas(
+        _PROJECT.id, [ReportDerivedMetric(id="D-SALES", name="New Metric")]
+    )
+    source._report_missing_metric_models(_PROJECT.id)
+
+    assert source.report.report_derived_metric_models_absent == 1
+    assert source.report.metric_expression_api_failures == 0
+    assert not source.report.warnings
+
+
+def test_embedded_report_metric_model_server_error_is_a_failure() -> None:
+    source = _embedded_metric_source()
+    install_client(
+        source, _ModelEmbeddedClient(metric_model_fails=True, metric_model_status=500)
+    )
+
+    list(
+        source._process_project_dashboards(
+            _PROJECT, _LazyProjectLineage(source, "project-1", [])
+        )
+    )
+
+    assert source.report.report_derived_metric_models_absent == 0
+    assert source.report.metric_expression_api_failures == 2
 
 
 def test_report_derived_metrics_keep_grid_provenance_when_definitions_fail() -> None:
@@ -7197,6 +7263,27 @@ def test_turning_the_semantic_model_off_clears_metric_links(
         }
     else:
         assert links == {}
+
+
+def test_derived_metric_with_an_expression_still_404s_quietly() -> None:
+    # Fetched by another path first (dataset enrichment), but known to be a
+    # report-level derived metric, so its 404 is expected.
+    source = _embedded_metric_source()
+    install_client(source, _ModelEmbeddedClient(metric_model_fails=True))
+
+    assert source._get_metric_model(_PROJECT.id, "d-sales") == {}
+    source._resolve_embedded_metric_formulas(
+        _PROJECT.id,
+        [
+            ReportDerivedMetric(
+                id="D-SALES", name="New Metric", expression_text="[Sales] - 1"
+            )
+        ],
+    )
+    source._report_missing_metric_models(_PROJECT.id)
+
+    assert source.report.report_derived_metric_models_absent == 1
+    assert source.report.metric_expression_api_failures == 0
 
 
 def test_failed_report_definition_marks_a_dashboard_registered_dataset_unread() -> None:
