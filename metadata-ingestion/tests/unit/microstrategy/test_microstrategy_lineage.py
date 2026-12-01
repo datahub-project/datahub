@@ -2523,3 +2523,16 @@ def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
         {"tableName": "orders", "tablePrefix": "finance"}, context
     )
     assert prefixed == "finance.orders"
+
+
+def test_engine_commentary_before_the_parameters_trailer_is_removed() -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate WJXBFS1]\n\n"
+        "with parameters:\n\t1"
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
