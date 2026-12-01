@@ -16,6 +16,7 @@ from datahub.ingestion.source.microstrategy.constants import (
 from datahub.ingestion.source.microstrategy.lineage import (
     MicroStrategyLineageExtractor,
     WarehouseLineageContext,
+    _physical_table_name,
     bind_visualization_column_sets,
     bind_visualizations_by_derived_objects,
     consolidation_attribute_ids,
@@ -2440,3 +2441,9 @@ def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
         {"tableName": "orders", "tablePrefix": "finance"}, context
     )
     assert prefixed == "finance.orders"
+
+
+def test_two_part_platform_table_takes_its_database(platform: str) -> None:
+    context = WarehouseLineageContext(platform=platform, env="PROD", database="sales")
+
+    assert _physical_table_name({"tableName": "orders"}, context) == "sales.orders"
