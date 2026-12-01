@@ -154,6 +154,18 @@ public class UpstreamMetricsValidatorTest {
   }
 
   @Test
+  public void testRejectsFieldMetricWhenMetricsListIsMissing() {
+    UpstreamMetrics fieldOnly =
+        new UpstreamMetrics()
+            .setFieldMetrics(
+                new FieldUpstreamMetricsArray(
+                    new FieldUpstreamMetrics()
+                        .setField(field(DATASET_URN))
+                        .setMetrics(new EdgeArray(edge(METRIC_URN)))));
+    Assert.assertFalse(validateUpsert(DATASET_URN, fieldOnly).isEmpty());
+  }
+
+  @Test
   public void testRejectsFieldMetricCycle() {
     // The metric reads the chart's own field, which would also read the metric.
     MetricUpstreams metricUpstreams =
