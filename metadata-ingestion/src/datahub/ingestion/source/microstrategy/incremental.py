@@ -65,6 +65,8 @@ class ReportDatasetPlan(BaseModel):
     dirty: Set[str] = Field(default_factory=set)
     reports_in_pass: Set[str] = Field(default_factory=set)
     _embedders: Dict[str, Set[str]] = PrivateAttr(default_factory=dict)
+    # Report id -> the view reports that registered it as their cube this run.
+    _registered_readers: Dict[str, Set[str]] = PrivateAttr(default_factory=dict)
 
     def model_post_init(self, __context: object) -> None:
         candidates = set(self.candidates)
@@ -124,12 +126,27 @@ class ReportDatasetPlan(BaseModel):
     def emits(self, report_id: str) -> bool:
         return report_id in self.dirty or report_id not in self.previous_reports
 
+    def note_registered_readers(self, report_id: str, readers: Set[str]) -> None:
+        self._registered_readers.setdefault(report_id, set()).update(readers)
+
     def kept_reports(self) -> Dict[str, ReportDatasetCheckpoint]:
         return {
-            report_id: previous
+            report_id: self._with_current_readers(report_id, previous)
             for report_id, previous in self.previous_reports.items()
             if report_id not in self.dirty
         }
+
+    def _with_current_readers(
+        self, report_id: str, previous: ReportDatasetCheckpoint
+    ) -> ReportDatasetCheckpoint:
+        # A reader skipped as unchanged still reads the cube; a re-read one
+        # counts only if it registered the cube again this run.
+        readers = {
+            reader for reader in previous.reader_report_ids if reader not in self.dirty
+        } | self._registered_readers.get(report_id, set())
+        if readers == set(previous.reader_report_ids):
+            return previous
+        return previous.model_copy(update={"reader_report_ids": sorted(readers)})
 
     def dashboards_to_read(self) -> Set[str]:
         found: Set[str] = set()

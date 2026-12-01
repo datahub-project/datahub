@@ -1787,9 +1787,30 @@ def test_cube_no_report_reads_any_more_is_not_kept(
     server.report_source_id = None
     server.bump("report-1")
 
+    server.report_definition_reads.clear()
     second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
 
+    assert server.report_definition_reads == ["report-1"]
     assert STORE_CUBE_URN not in _stale_urns(second.source)
+
+
+def test_cube_whose_only_reader_failed_is_kept(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    datahub = _DataHub(mock_datahub_graph)
+    datahub.write(
+        _run(
+            mock_datahub_graph, server, "run-1", dataset_identity="per_report"
+        ).workunits
+    )
+    server.bump("ds-3")
+    server.failing_report_definitions.add("report-1")
+
+    second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+
+    assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
+    assert STORE_CUBE_URN in _stale_urns(second.source)
 
 
 def test_change_check_failures_read_the_objects(
@@ -2056,6 +2077,29 @@ def test_report_dataset_plan_drops_a_report_that_left_the_report_pass() -> None:
 
     assert plan.emits("REPORT-2")
     assert plan.kept_reports() == {}
+
+
+def test_kept_cube_keeps_the_readers_this_run_saw() -> None:
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={
+            "CUBE-1": ReportDatasetCheckpoint(
+                reader_report_ids=["REPORT-OLD", "REPORT-SKIPPED"]
+            ),
+            "REPORT-OLD": ReportDatasetCheckpoint(from_report_pass=True),
+            "REPORT-SKIPPED": ReportDatasetCheckpoint(from_report_pass=True),
+        },
+        candidates=[],
+        unchanged=set(),
+    )
+    # REPORT-OLD was re-read and no longer reads the cube; REPORT-NEW does.
+    plan.dirty.add("REPORT-OLD")
+    plan.note_registered_readers("CUBE-1", {"REPORT-NEW"})
+
+    assert plan.kept_reports()["CUBE-1"].reader_report_ids == [
+        "REPORT-NEW",
+        "REPORT-SKIPPED",
+    ]
 
 
 def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
