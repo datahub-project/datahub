@@ -2375,9 +2375,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 kept.add(normalize_object_id(report_id))
         return kept
 
-    def _failed_reader(
-        self, report_id: str, previous: ReportDatasetCheckpoint
-    ) -> bool:
+    def _failed_reader(self, report_id: str, previous: ReportDatasetCheckpoint) -> bool:
         # A dashboard or view report that failed to read may have been the
         # dataset's only embedder or reader, and a linked report whose lookup
         # failed was not read.
