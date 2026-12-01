@@ -30,6 +30,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MicroStrategyReadOutcome,
 )
 from datahub.ingestion.source.microstrategy.incremental import (
+    LiveUrns,
     ReportDatasetPlan,
     _Stamp,
     stamped_and_present,
@@ -52,6 +53,7 @@ from datahub.ingestion.source.state.checkpoint import Checkpoint, CheckpointStat
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.stateful_ingestion_base import StateProviderWrapper
 from datahub.metadata.schema_classes import (
+    ChangeAuditStampsClass,
     ChartInfoClass,
     DashboardInfoClass,
     DatasetPropertiesClass,
@@ -239,6 +241,10 @@ class _MicroStrategy:
             "ds-2": {"id": "ds-2", "name": "Cost Cube", "subtype": "776"},
             "report-1": {"id": "report-1", "name": "Orders Report", "subtype": "768"},
         }
+        self.metrics: Dict[str, Dict[str, object]] = {
+            metric_id: {"id": metric_id, "name": name, "type": "4", "version": "V1"}
+            for metric_id, name in (("metric-1", "Revenue"), ("metric-2", "Cost"))
+        }
         for object_id, obj in self.objects.items():
             obj.update(
                 type="3",
@@ -277,7 +283,11 @@ class _MicroStrategy:
         self.unexpected_requests: List[str] = []
 
     def bump(self, object_id: str, field: str = "version") -> None:
-        obj = self.dashboards.get(object_id) or self.objects[object_id]
+        obj = (
+            self.dashboards.get(object_id)
+            or self.objects.get(object_id)
+            or self.metrics[object_id]
+        )
         obj[field] = f"{obj[field]}-changed"
 
     def patches(self) -> List[AbstractContextManager[object]]:
@@ -313,6 +323,7 @@ class _MicroStrategy:
             fixed("delete_document_instance", True),
             faked("search_dashboards"),
             faked("search_reports"),
+            faked("search_metrics"),
             faked("get_object_info"),
             faked("get_object_dependencies"),
             faked("get_dossier_definition"),
@@ -341,6 +352,13 @@ class _MicroStrategy:
             raise MicroStrategyAPIError("search unavailable")
         return [
             MicroStrategyObject.model_validate(obj) for obj in self.dashboards.values()
+        ]
+
+    def search_metrics(
+        self, _client: MicroStrategyClient, project_id: str
+    ) -> List[MicroStrategyObject]:
+        return [
+            MicroStrategyObject.model_validate(obj) for obj in self.metrics.values()
         ]
 
     def search_reports(
@@ -2136,7 +2154,7 @@ def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
         urn: present for urn in batch
     }
 
-    assert stamped_and_present(graph, [*urns, "urn:li:tag:Measure"], stamp)
+    assert stamped_and_present(graph, [*urns, "urn:li:tag:Measure"], stamp, LiveUrns())
     # The stamp is read with the statuses, not in a request of its own.
     assert graph.get_entities.call_count == 2
     graph.get_aspect.assert_not_called()
@@ -2145,10 +2163,10 @@ def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
     last_missing.get_entities.side_effect = lambda _type, batch, aspects: {
         urn: present for urn in batch if urn != urns[-1]
     }
-    assert not stamped_and_present(last_missing, urns, stamp)
+    assert not stamped_and_present(last_missing, urns, stamp, LiveUrns())
 
     restamped = stamp.model_copy(update={"fingerprint": "other"})
-    assert not stamped_and_present(graph, urns, restamped)
+    assert not stamped_and_present(graph, urns, restamped, LiveUrns())
 
 
 def test_failed_embedders_keep_their_per_report_datasets_unstamped(
@@ -2327,3 +2345,66 @@ def test_unknown_references_keep_the_projects_metrics_from_the_last_run(
 
     add.assert_called_once_with("metric", this_project)
     assert source.report.metrics_kept_for_unknown_references == 1
+
+
+def test_changed_metric_reads_the_dashboards_using_it(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph)
+    # Editing a metric changes neither dashboard's own version.
+    first.server.bump("metric-1")
+
+    _run(mock_datahub_graph, first.server, "run-2")
+
+    assert first.server.definition_reads == ["dash-1"]
+
+
+def test_failed_linked_report_lookup_leaves_the_dashboard_unstamped(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    first = _first_run(mock_datahub_graph, include_personal_folders=False)
+    first.server.bump("dash-1")
+
+    # A failed lookup returns no object, after warning.
+    with patch.object(MicroStrategySource, "_linked_report_object", return_value=None):
+        second = _run(
+            mock_datahub_graph,
+            first.server,
+            "run-2",
+            include_personal_folders=False,
+        )
+
+    assert DASH_1_URN not in _stamped_urns(second.workunits)
+
+
+def test_entities_found_live_are_not_checked_again() -> None:
+    folder_urn = "urn:li:container:shared-folder"
+    graph = MagicMock()
+    graph.get_entities.side_effect = lambda entity_type, urns, aspects: {
+        urn: {
+            StatusClass.ASPECT_NAME: (StatusClass(removed=False),),
+            DashboardInfoClass.ASPECT_NAME: (
+                DashboardInfoClass(
+                    title="d",
+                    description="",
+                    lastModified=ChangeAuditStampsClass(),
+                    customProperties={MSTR_PROP_FINGERPRINT: "fp"},
+                ),
+            ),
+        }
+        for urn in urns
+    }
+    live_urns = LiveUrns()
+
+    for dashboard_id in ("dash-1", "dash-2"):
+        stamp = _Stamp(
+            urn=f"urn:li:dashboard:(microstrategy,{dashboard_id})",
+            aspect_class=DashboardInfoClass,
+            fingerprint="fp",
+        )
+        assert stamped_and_present(graph, [folder_urn], stamp, live_urns)
+
+    checked = [
+        urn for call in graph.get_entities.call_args_list for urn in call.args[1]
+    ]
+    assert checked.count(folder_urn) == 1
