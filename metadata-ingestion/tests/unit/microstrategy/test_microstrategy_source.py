@@ -272,7 +272,9 @@ def test_dashboard_report_chart_edges_are_filtered_by_report_pattern() -> None:
     ]
 
 
-@pytest.mark.parametrize("status_code, complete", [(403, True), (503, False)])
+@pytest.mark.parametrize(
+    "status_code, complete", [(403, True), (404, True), (500, False), (503, False)]
+)
 def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
     status_code: int, complete: bool
 ) -> None:
@@ -289,7 +291,7 @@ def test_refused_linked_report_lookup_leaves_the_dashboard_read_complete(
     ]
     checkpoint = CheckpointDraft()
 
-    # A 403 repeats every run; a 503 may pass next run.
+    # A 4xx repeats every run; a 5xx may pass next run.
     assert source._dashboard_report_chart_urns(_PROJECT, dashboard, checkpoint) == []
     assert (checkpoint.outcome == MicroStrategyReadOutcome.COMPLETE) is complete
 
@@ -1620,6 +1622,50 @@ def test_a_failing_cache_reset_does_not_skip_the_others() -> None:
     # Closing the project's spill file also empties the cache whose reset failed.
     _assert_project_caches_empty(source)
     assert source.report.cache_project_resets == 1
+
+
+def test_failed_cache_release_does_not_stop_later_projects() -> None:
+    source = _source(
+        {"extract_source_warehouses": False, "emit_semantic_model_entities": False}
+    )
+    second = Project.model_validate({"id": "project-2", "name": "Project Two"})
+    processed: List[str] = []
+
+    class FakeClient:
+        def list_projects(self) -> List[Project]:
+            return [_PROJECT, second]
+
+    def content(
+        project: Project, lineage_context: _LazyProjectLineage
+    ) -> Iterator[MetadataWorkUnit]:
+        processed.append(project.id)
+        yield from ()
+
+    source.client = FakeClient()  # type: ignore[assignment]
+    source._process_project_content = content  # type: ignore[method-assign]
+    lineage_resets: List[int] = []
+    with (
+        mock.patch.object(
+            source._spill_connection,
+            "close",
+            side_effect=[OSError("temp dir busy"), None],
+        ),
+        mock.patch.object(
+            source.lineage,
+            "reset_project_caches",
+            side_effect=lambda: lineage_resets.append(len(processed)),
+        ),
+    ):
+        list(source._process_projects())
+
+    assert processed == [_PROJECT.id, "project-2"]
+    # The other releases still ran for the project whose close failed, as
+    # often as for the project whose close succeeded.
+    assert lineage_resets.count(1) == lineage_resets.count(2) >= 1
+    assert any(
+        warning.title == "Failed to Release MicroStrategy Project Caches"
+        for warning in source.report.warnings
+    )
 
 
 def test_report_caches_are_released_when_project_content_raises() -> None:
@@ -6671,7 +6717,9 @@ def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> N
     install_client(source, ConnectionModelTablesClient([], fail_connection=True))
     datasource = _warehouse("AAA111", "wh", "snow_flake", connection_id="conn-1")
 
-    assert source.datasource_warehouse_context("project-1", datasource) is None
+    # Each table on the datasource looks it up again; it is counted once.
+    for _ in range(3):
+        assert source.datasource_warehouse_context("project-1", datasource) is None
     assert source.report.datasources_skipped_without_database == 1
 
 
