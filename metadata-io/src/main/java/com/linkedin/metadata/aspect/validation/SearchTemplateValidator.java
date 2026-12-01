@@ -321,15 +321,16 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
       try {
         SearchTemplateChecks.checkInheritedSections(merged);
         // A child's clauses minimum counts the should clauses of the body it composes, which a
-        // parent can change through its query, its clauses or a query fragment. Only that rule is
-        // rechecked, and only when this write causes it: a child already broken under its stored
-        // parents, or for any other reason, does not block the parent.
-        if (SearchTemplateChecks.clausesMinimumUnmatchable(
-                merged, operationContext, retrieverContext.getAspectRetriever())
-            && !wasUnmatchableBefore(operationContext, child, retrieverContext)) {
-          throw new SearchTemplateException(
-              "its clauses set minimum_should_match above the should clauses of the query it would"
-                  + " compose, so it would match no document");
+        // parent can change through its query, its clauses, a query fragment or the
+        // structured-property clauses it turns on. Only the minimum rules are rechecked, and only
+        // when this write causes a break: a child already broken under its stored parents, or for
+        // any other reason, does not block the parent.
+        String problem =
+            SearchTemplateChecks.clausesMinimumProblem(
+                merged, operationContext, retrieverContext.getAspectRetriever());
+        if (problem != null
+            && !hadMinimumProblemBefore(operationContext, child, retrieverContext)) {
+          throw new SearchTemplateException(problem);
         }
       } catch (SearchTemplateException e) {
         throw new SearchTemplateException(
@@ -340,19 +341,23 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     }
   }
 
-  /** Whether the stored child, under its stored parents, already asked for too many shoulds. */
-  private boolean wasUnmatchableBefore(
+  /** Whether the stored child, under its stored parents, already broke a minimum rule. */
+  private boolean hadMinimumProblemBefore(
       OperationFingerprint operationContext, Urn child, RetrieverContext retrieverContext) {
     SearchTemplateProperties stored = read(operationContext, child, retrieverContext);
     if (stored == null) {
       return false;
     }
     try {
-      return SearchTemplateChecks.clausesMinimumUnmatchable(
-          loader.preview(
-              operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored),
-          operationContext,
-          retrieverContext.getAspectRetriever());
+      return SearchTemplateChecks.clausesMinimumProblem(
+              loader.preview(
+                  operationContext,
+                  retrieverContext.getAspectRetriever(),
+                  child.toString(),
+                  stored),
+              operationContext,
+              retrieverContext.getAspectRetriever())
+          != null;
     } catch (RuntimeException e) {
       return false;
     }

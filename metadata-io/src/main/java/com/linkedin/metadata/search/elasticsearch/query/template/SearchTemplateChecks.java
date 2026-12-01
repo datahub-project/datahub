@@ -584,20 +584,22 @@ public final class SearchTemplateChecks {
   }
 
   /**
-   * Whether a merged template's clauses set a minimum_should_match above its composed query's
-   * should clause count, rendered with the write-time sample. Property references resolve as the
-   * write check resolves them. A reference that does not resolve, or a body or clauses that cannot
-   * be rendered or parsed, counts as false: the child's own write check reports that, not a
+   * What the merged write check would reject in a merged template's clauses minimum, or null: a
+   * minimum above its composed query's should clause count, rendered with the write-time sample, or
+   * a minimum other than 1 while its structured-property clauses run. Property references resolve
+   * as the write check resolves them. A reference that does not resolve, or a body or clauses that
+   * cannot be rendered or parsed, counts as null: the child's own write check reports that, not a
    * parent's.
    */
-  public static boolean clausesMinimumUnmatchable(
+  @Nullable
+  public static String clausesMinimumProblem(
       @Nonnull MergedSearchTemplate merged,
       @Nullable OperationFingerprint context,
       @Nullable AspectRetriever retriever) {
     String clauses = merged.getClauses();
     if (clauses == null
         || !SearchTemplateDialect.ELASTICSEARCH.name().equals(merged.getDialect())) {
-      return false;
+      return null;
     }
     try {
       String query = rewrite(merged.getQuery(), context, retriever);
@@ -618,20 +620,30 @@ public final class SearchTemplateChecks {
       String renderedQuery = render(query, searched);
       String renderedClauses = render(resolvedClauses, searched);
       if (renderedClauses == null) {
-        return false;
+        return null;
       }
       String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
       if (minimum == null) {
-        return false;
+        return null;
+      }
+      if (propertyClausesRun(merged.getStructuredPropertyQuery()) && !"1".equals(minimum.trim())) {
+        return "its clauses set minimum_should_match "
+            + minimum
+            + " while the structured-property clauses it inherits run, so it would also count"
+            + " those clauses";
       }
       QueryBuilder built =
           renderedQuery == null
               ? QueryBuilders.matchAllQuery()
               : SearchTemplateJson.parseQuery(renderedQuery);
-      return SearchTemplateJson.minimumUnmatchable(
-          SearchTemplateJson.mergeClauses(built, renderedClauses));
+      if (SearchTemplateJson.minimumUnmatchable(
+          SearchTemplateJson.mergeClauses(built, renderedClauses))) {
+        return "its clauses set minimum_should_match above the should clauses of the query it"
+            + " would compose, so it would match no document";
+      }
+      return null;
     } catch (RuntimeException e) {
-      return false;
+      return null;
     }
   }
 
@@ -662,12 +674,8 @@ public final class SearchTemplateChecks {
    */
   private static void rejectPropertyWrapperMinimum(
       @Nonnull final SearchTemplateProperties properties, @Nonnull final String renderedClauses) {
-    StructuredPropertyQuery query =
-        properties.hasStructuredPropertyQuery() ? properties.getStructuredPropertyQuery() : null;
-    if (query == null
-        || !(StructuredPropertyClauses.runs(query.getAnalyzedValue())
-            || StructuredPropertyClauses.runs(query.getExactValue())
-            || StructuredPropertyClauses.runs(query.getNameAndValue()))) {
+    if (!propertyClausesRun(
+        properties.hasStructuredPropertyQuery() ? properties.getStructuredPropertyQuery() : null)) {
       return;
     }
     String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(renderedClauses));
@@ -678,6 +686,13 @@ public final class SearchTemplateChecks {
               + " while its structured-property clauses run, so it would also count those"
               + " clauses. Use 1, or set the minimum in the body's own bool");
     }
+  }
+
+  private static boolean propertyClausesRun(@Nullable final StructuredPropertyQuery query) {
+    return query != null
+        && (StructuredPropertyClauses.runs(query.getAnalyzedValue())
+            || StructuredPropertyClauses.runs(query.getExactValue())
+            || StructuredPropertyClauses.runs(query.getNameAndValue()));
   }
 
   /**

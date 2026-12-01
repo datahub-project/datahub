@@ -36,6 +36,8 @@ import com.linkedin.search.template.SearchTemplateLadder;
 import com.linkedin.search.template.SearchTemplateProfiles;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRetrieval;
+import com.linkedin.search.template.StructuredPropertyClause;
+import com.linkedin.search.template.StructuredPropertyQuery;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
@@ -745,6 +747,46 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
                     SYSTEM,
                     ChangeType.UPSERT,
                     body("Custom", shouldOnly, null)))
+            .isEmpty());
+  }
+
+  /**
+   * A parent write that turns on structured-property clauses for a child whose clauses minimum is
+   * not 1 is rejected, since the child's minimum would then count those clauses too.
+   */
+  @Test
+  public void testAParentWriteThatTurnsOnPropertyClausesUnderAChildsMinimumIsRejected() {
+    String parent = "urn:li:searchTemplate:custom";
+    String twoShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } },"
+            + " { \"term\": { \"id\": \"{{unquoted}}\" } } ] } }";
+    store(parent, body("Custom", twoShould, null));
+    SearchTemplateProperties child = parentOf("Child", parent);
+    child.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 2 }");
+    store("urn:li:searchTemplate:child", child);
+
+    SearchTemplateProperties withProperties = body("Custom", twoShould, null);
+    StructuredPropertyQuery propertyQuery = new StructuredPropertyQuery();
+    propertyQuery.setExactValue(new StructuredPropertyClause());
+    withProperties.setStructuredPropertyQuery(propertyQuery);
+    SearchTemplateValidator validator = templateValidator();
+    RetrieverContext retrieverContext = holeContext();
+    assertFalse(
+        validate(
+                validator,
+                retrieverContext,
+                item(UrnUtils.getUrn(parent), SYSTEM, ChangeType.UPSERT, withProperties))
+            .isEmpty());
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(
+                    UrnUtils.getUrn(parent),
+                    SYSTEM,
+                    ChangeType.UPSERT,
+                    body("Custom", twoShould, null)))
             .isEmpty());
   }
 
