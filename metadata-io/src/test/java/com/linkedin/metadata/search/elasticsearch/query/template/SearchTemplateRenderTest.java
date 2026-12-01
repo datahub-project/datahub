@@ -359,6 +359,49 @@ public class SearchTemplateRenderTest {
     SearchTemplateChecks.check(zero, 1024);
   }
 
+  /**
+   * A search puts the template's parameters over the computed shape flags, so the write check does
+   * too: a should clause that a parameter keeps on is counted.
+   */
+  @Test
+  public void testTheWriteCheckCountsShouldClausesTheParametersKeep() {
+    SearchTemplateProperties properties =
+        template(
+            "ParameterKeepsShould",
+            "{ \"bool\": { \"should\": [ {{^longQuery}}{ \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + "{{/longQuery}} ] } }");
+    properties.setClauses(
+        "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"minimum_should_match\": 1 }");
+    properties.setParameters(new StringMap(Map.of("longQuery", "")));
+    SearchTemplateChecks.check(properties, 1024);
+    properties.removeParameters();
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+  }
+
+  /**
+   * A search sets the viewer and flags keys after the template's parameters, so a parameter named
+   * after one cannot hide a section from the write check that a search still renders.
+   */
+  @Test
+  public void testParametersCannotHideASectionTheViewerKeyRenders() {
+    for (String key : List.of("viewerUrn", "flags")) {
+      SearchTemplateProperties properties =
+          template(
+              "Hidden " + key,
+              "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                  + " {{#"
+                  + key
+                  + "}}, { \"script\": { \"script\": { \"source\": \"1\" } } }{{/"
+                  + key
+                  + "}} ] } }");
+      properties.setParameters(new StringMap(Map.of(key, "")));
+      SearchTemplateException rejected =
+          expectThrows(
+              SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+      assertTrue(rejected.getMessage().contains("script"), key + ": " + rejected.getMessage());
+    }
+  }
+
   /** A clauses key the merge does not read is rejected, so a misspelled minimum does not vanish. */
   @Test
   public void testAnUnknownClausesKeyIsRejected() {

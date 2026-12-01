@@ -30,6 +30,18 @@ public final class SearchTemplateChecks {
   private static final Set<String> CLAUSES_KEYS =
       Set.of("must", "must_not", "filter", "should", "minimum_should_match");
 
+  /**
+   * Keys a search sets after the template's parameters (see {@code SearchV3QueryBuilder}), so a
+   * parameter of the same name never reaches a search and must not reach the write-time sample.
+   */
+  private static final Set<String> SET_AFTER_PARAMETERS =
+      Set.of(
+          SearchTemplateViewer.URN,
+          SearchTemplateViewer.GROUPS,
+          SearchTemplateViewer.DOMAINS,
+          SearchTemplateViewer.DOMAIN_LIST,
+          SearchTemplateContextVariables.FLAGS);
+
   private SearchTemplateChecks() {}
 
   /** Checks the parent-merged template, which is the body that will render. */
@@ -474,6 +486,9 @@ public final class SearchTemplateChecks {
     // Sample values so a stored native mixed query renders to valid JSON at write time.
     mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
     mustache.put("embeddingField", "embeddings.vector");
+    if (properties.hasParameters()) {
+      putParameters(mustache, properties.getParameters());
+    }
     Map<String, Object> spliced = new LinkedHashMap<>(mustache);
     for (Map.Entry<String, String> entry : fragments.entrySet()) {
       String rendered = render(entry.getValue(), mustache);
@@ -595,6 +610,7 @@ public final class SearchTemplateChecks {
           new LinkedHashMap<>(SearchTemplateMustache.validationContext(source));
       mustache.put(SearchTemplateHoles.EMBEDDING_CLAUSES_JSON, "{ \"match_all\": {} }");
       mustache.put("embeddingField", "embeddings.vector");
+      putParameters(mustache, merged.getParameters());
       Map<String, Object> spliced = new LinkedHashMap<>(mustache);
       for (Map.Entry<String, String> entry : fragments.entrySet()) {
         String rendered = render(entry.getValue(), mustache);
@@ -703,6 +719,20 @@ public final class SearchTemplateChecks {
     SearchTemplateHoles.rejectUnescaped("sort", sort, holes);
     fragments.forEach(
         (name, value) -> SearchTemplateHoles.rejectUnescaped("queryFragments", value, holes));
+  }
+
+  /**
+   * Puts the template's parameters over the computed sample values, as a search does, except the
+   * viewer and flags keys a search sets after them.
+   */
+  private static void putParameters(
+      @Nonnull final Map<String, Object> mustache, @Nonnull final Map<String, String> parameters) {
+    parameters.forEach(
+        (key, value) -> {
+          if (!SET_AFTER_PARAMETERS.contains(key)) {
+            mustache.put(key, value);
+          }
+        });
   }
 
   private static void rejectForbidden(@Nullable String json, @Nonnull String section) {
