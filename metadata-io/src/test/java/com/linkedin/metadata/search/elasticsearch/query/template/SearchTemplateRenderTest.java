@@ -474,6 +474,25 @@ public class SearchTemplateRenderTest {
   }
 
   /**
+   * With a wildcard minimum of two characters, a one-character word has no wildcardTerm, and with
+   * one, the empty query of a blank search still has none, so that branch is checked either way.
+   */
+  @Test
+  public void testWriteChecksRenderAOneWordQueryWithoutAWildcardTerm() {
+    for (int minimum : List.of(1, 2)) {
+      SearchTemplateProperties dangling =
+          danglingOneWordBranch(List.of("{{^wildcardTerm}}", "{{/wildcardTerm}}"));
+      SearchTemplateNormalization normalization = new SearchTemplateNormalization();
+      normalization.setWildcardMinimumLength(minimum);
+      dangling.setNormalization(normalization);
+      assertThrows(
+          String.valueOf(minimum),
+          SearchTemplateException.class,
+          () -> SearchTemplateChecks.check(dangling, 10));
+    }
+  }
+
+  /**
    * A one-word query has no light fields, so a body that renders a clause only for them must still
    * be valid JSON without them, and its one-word branch is not counted with them.
    */

@@ -44,7 +44,7 @@ public final class SearchTemplateChecks {
    * with the most; {@link #oneWordContexts} lists the flags and the kinds.
    */
   @VisibleForTesting
-  static final List<String> FEWEST_FLAGS = List.of("ab", "a1", "a1!", "a1b2", "a1b2!");
+  static final List<String> FEWEST_FLAGS = List.of("", "a", "a1", "a1!", "a1b2", "a1b2!");
 
   @VisibleForTesting
   static final List<String> MOST_FLAGS =
@@ -581,14 +581,16 @@ public final class SearchTemplateChecks {
    * can have them or not.
    *
    * <p>The split flags take five combinations: no split, a split into two or three parts or into
-   * four or more, each an exact name or not, as {@code ab}, {@code a1}, {@code a1!}, {@code a1b2}
+   * four or more, each an exact name or not, as {@code a}, {@code a1}, {@code a1!}, {@code a1b2}
    * and {@code a1b2!}. Those words have the fewest other flags their kind can have, and no
-   * synonyms. {@code a.b.c.d-e_f}, {@code a1-b_c_d_e}, {@code a1.b.c.d-e_f}, {@code a1b2c3-d_e_f_g}
-   * and {@code a1b2c3.d.e.f-g_h} have the most, with synonyms: every other flag, except the dots an
-   * exact name cannot hold. Trailing letters, which change no other flag, lengthen them to the
-   * template's {@code wildcardMinimumLength}, so they have {@code wildcardTerm}. So every flag is
-   * checked both ways for each kind. A branch on two other flags one way each, such as {@code
-   * dotted} without {@code operatorEscaped}, is not checked, and the sample checks none either.
+   * synonyms; the empty query, from a blank search, is checked with them, since even one character
+   * has {@code wildcardTerm} when the template's minimum is one. {@code a.b.c.d-e_f}, {@code
+   * a1-b_c_d_e}, {@code a1.b.c.d-e_f}, {@code a1b2c3-d_e_f_g} and {@code a1b2c3.d.e.f-g_h} have the
+   * most, with synonyms: every other flag, except the dots an exact name cannot hold. Trailing
+   * letters, which change no other flag, lengthen them to the template's {@code
+   * wildcardMinimumLength}, so they have {@code wildcardTerm}. So every flag is checked both ways
+   * for each kind. A branch on two other flags one way each, such as {@code dotted} without {@code
+   * operatorEscaped}, is not checked, and the sample checks none either.
    */
   @Nonnull
   private static List<Map<String, Object>> oneWordContexts(
