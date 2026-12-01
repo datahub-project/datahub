@@ -1587,7 +1587,7 @@ def test_physical_table_fields_get_column_lineage_from_their_expressions() -> No
         ],
         "Revenue": [SchemaFieldUrn(warehouse_urn, "ORDER_AMT").urn()],
     }
-    assert mapper.report.semantic_model_column_lineage_edges == 2
+    assert mapper.report.semantic_model_column_lineage_fields == 2
 
 
 def test_logical_view_fields_get_column_lineage_through_its_sql() -> None:
@@ -1643,3 +1643,41 @@ def test_logical_view_fields_get_column_lineage_through_its_sql() -> None:
         "Region": [SchemaFieldUrn(customers, "region_name").urn()],
         "Revenue": [SchemaFieldUrn(orders, "order_amt").urn()],
     }
+
+
+def test_failed_warehouse_schema_lookup_leaves_existing_lineage_alone() -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    graph = mock.Mock()
+    graph.get_schema_metadata.side_effect = ConnectionError("gms unavailable")
+    mapper.graph = graph
+    context = WarehouseLineageContext(
+        platform="snowflake",
+        env="PROD",
+        database="sales_db",
+        schema="sales",
+        convert_urns_to_lowercase=True,
+        convert_column_urns_to_lowercase=False,
+    )
+    table = _table(
+        "ORDERS",
+        attributes=[],
+        facts=[_column_fact("FACT1", "Revenue", "ORDER_AMT")],
+    )
+
+    aspects = _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[table],
+                project_container_key=_project_container_key(),
+                table_context_resolver=lambda _: context,
+            )
+        )
+    )
+
+    dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.ORDERS,PROD)"
+    )
+    # No aspect at all, so the field lineage from an earlier run is kept.
+    assert "UpstreamLineageClass" not in aspects[dataset_urn]

@@ -323,16 +323,26 @@ class Metric(
             return []
         return [edge.destinationUrn for edge in upstreams.fieldUpstreams]
 
-    def set_upstream_fields(self, upstream_fields: Sequence[str]) -> None:
+    def set_upstream_fields(self, upstream_fields: Union[str, Sequence[str]]) -> None:
         """Set the schemaField URNs this metric reads from.
 
-        Each field's parent dataset must also be in ``upstream_datasets``; for
-        semantic-model-backed metrics these are Semantic Model Dataset fields.
-        Pass an empty list to clear stale column edges.
+        Each field's parent dataset must already be in ``upstream_datasets``
+        (GMS rejects the aspect otherwise); for semantic-model-backed metrics
+        these are Semantic Model Dataset fields. Pass an empty list to clear
+        stale column edges.
         """
+        fields = [
+            SchemaFieldUrn.from_string(field)
+            for field in as_input_list(upstream_fields)
+        ]
+        datasets = set(self.upstream_datasets)
+        missing = sorted({field.parent for field in fields} - datasets)
+        if missing:
+            raise ValueError(
+                f"Field upstreams need their datasets in upstream_datasets: {missing}"
+            )
         self._ensure_metric_upstreams().fieldUpstreams = [
-            EdgeClass(destinationUrn=str(SchemaFieldUrn.from_string(field)))
-            for field in upstream_fields
+            EdgeClass(destinationUrn=str(field)) for field in fields
         ]
 
     @property

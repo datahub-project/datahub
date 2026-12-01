@@ -435,17 +435,19 @@ class MicroStrategySemanticModelMapper:
             upstream_urn = self.lineage.warehouse_dataset_urn(
                 table_context, warehouse_name, self.graph
             )
+            field_upstreams: Dict[str, List[str]] = {}
+            for field_path, columns in field_columns.items():
+                urns = self.lineage.warehouse_field_urns(
+                    columns, upstream_urn, table_context, self.graph
+                )
+                if urns is None:
+                    # Writing table-only lineage here would replace the field
+                    # lineage DataHub already holds, so this run leaves it.
+                    return SqlViewLineage()
+                if urns:
+                    field_upstreams[field_path] = urns
             return SqlViewLineage(
-                upstream_urns=[upstream_urn],
-                field_upstreams={
-                    field_path: urns
-                    for field_path, columns in field_columns.items()
-                    if (
-                        urns := self.lineage.warehouse_field_urns(
-                            columns, upstream_urn, table_context, self.graph
-                        )
-                    )
-                },
+                upstream_urns=[upstream_urn], field_upstreams=field_upstreams
             )
         # The fallback alias is only a logical identity; a warehouse URN built
         # from it would be a guess that never joins.
@@ -463,21 +465,18 @@ class MicroStrategySemanticModelMapper:
         view_lineage = self.lineage.warehouse_lineage_from_sql(
             sql, table_context, view_columns, self.graph, label=f"logical view {alias}"
         )
+        view_field_upstreams: Dict[str, List[str]] = {}
+        for field_path, columns in field_columns.items():
+            column_urns = {
+                urn
+                for column in columns
+                for urn in view_lineage.field_upstreams.get(column, [])
+            }
+            if column_urns:
+                view_field_upstreams[field_path] = sorted(column_urns)
         return SqlViewLineage(
             upstream_urns=view_lineage.upstream_urns,
-            field_upstreams={
-                field_path: urns
-                for field_path, columns in field_columns.items()
-                if (
-                    urns := sorted(
-                        {
-                            urn
-                            for column in columns
-                            for urn in view_lineage.field_upstreams.get(column, [])
-                        }
-                    )
-                )
-            },
+            field_upstreams=view_field_upstreams,
         )
 
     @staticmethod
@@ -601,7 +600,7 @@ class MicroStrategySemanticModelMapper:
             for field_path, upstreams in sorted(table_info.field_upstreams.items())
         ]
         if fine_grained_lineages:
-            self.report.report_semantic_model_column_lineage_edges(
+            self.report.report_semantic_model_column_lineage_fields(
                 len(fine_grained_lineages)
             )
         return [*table_info.warehouse_urns, *fine_grained_lineages]

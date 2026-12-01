@@ -212,7 +212,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # Neither is emitted: such a URN never joins the warehouse dataset.
     sql_upstreams_skipped_unqualified: int = 0
     semantic_model_tables_without_warehouse_name: int = 0
-    semantic_model_column_lineage_edges: int = 0
+    semantic_model_column_lineage_fields: int = 0
     sql_statements_parsed: int = 0
     report_sql_fetched: int = 0
     schema_resolver: SchemaResolverReport = field(default_factory=SchemaResolverReport)
@@ -729,9 +729,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.semantic_model_tables_without_warehouse_name += 1
 
-    def report_semantic_model_column_lineage_edges(self, count: int) -> None:
+    def report_semantic_model_column_lineage_fields(self, count: int) -> None:
         with self._lock:
-            self.semantic_model_column_lineage_edges += count
+            self.semantic_model_column_lineage_fields += count
 
     def report_sql_parse_executed(self, statements: int) -> None:
         with self._lock:

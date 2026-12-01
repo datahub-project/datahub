@@ -117,7 +117,7 @@ def test_metric_upstream_fields() -> None:
         semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
         upstream_datasets=[smd_urn],
     )
-    metric.set_upstream_fields([field_urn])
+    metric.set_upstream_fields(field_urn)
     assert metric.upstream_fields == [field_urn]
     assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == [
         EdgeClass(destinationUrn=field_urn)
@@ -128,6 +128,10 @@ def test_metric_upstream_fields() -> None:
 
     with pytest.raises(InvalidUrnError):
         metric.set_upstream_fields([smd_urn])
+
+    other_field = "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.other,PROD),amount)"
+    with pytest.raises(ValueError):
+        metric.set_upstream_fields([other_field])
 
 
 def test_metric_name_defaults_to_id() -> None:

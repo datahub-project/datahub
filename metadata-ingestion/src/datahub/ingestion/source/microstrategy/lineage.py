@@ -1010,7 +1010,11 @@ class MicroStrategyLineageExtractor:
         upstream_dataset_urn: str,
         context: WarehouseLineageContext,
         graph: Optional[DataHubGraph],
-    ) -> List[str]:
+    ) -> Optional[List[str]]:
+        # None when DataHub's schema for the table could not be read, so the
+        # caller can tell a failed lookup from a field with no columns.
+        if self._warehouse_schema(upstream_dataset_urn, graph).lookup_failed:
+            return None
         return self._upstream_field_urns(
             field_names, upstream_dataset_urn, context.lowercase_columns, graph
         )
