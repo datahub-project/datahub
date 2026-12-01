@@ -33,6 +33,9 @@ public final class SnapshotRows {
             rows.stream()
                 .map(r -> UrnUtils.getUrn(r.getKey().getUrn()))
                 .collect(Collectors.toSet()));
+    // A substring check on the quoted key avoids deserializing every row's system metadata. The
+    // key only appears as a properties key written by the marker; false positives would only skip a
+    // row, and the key-row lookup above covers rows without the marker.
     final String markerToken = "\"" + VersionSnapshotMarker.SYSTEM_METADATA_KEY + "\"";
     return rows.stream()
         .filter(r -> !snapshots.contains(UrnUtils.getUrn(r.getKey().getUrn())))

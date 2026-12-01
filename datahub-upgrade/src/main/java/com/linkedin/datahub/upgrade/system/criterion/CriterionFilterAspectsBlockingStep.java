@@ -277,10 +277,6 @@ public class CriterionFilterAspectsBlockingStep implements UpgradeStep {
     return headers;
   }
 
-  private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    return SystemUpdateMetadata.fromStored(systemMetadata);
-  }
-
   /**
    * Builds the re-ingest item, or null when the stored value was written by a newer version (read
    * after a rollback) and fails validation in this one. That row is left as it is instead of
@@ -300,7 +296,7 @@ public class CriterionFilterAspectsBlockingStep implements UpgradeStep {
           .aspectSpec(prepared.getAspectSpec())
           .recordTemplate(prepared.getRecordTemplate())
           .auditStamp(prepared.getAuditStamp())
-          .systemMetadata(withAppSource(systemMetadata))
+          .systemMetadata(SystemUpdateMetadata.fromStored(systemMetadata))
           .headers(versionHeaders(systemMetadata.getVersion()))
           .build(opContext.getAspectRetriever());
     } catch (ValidationException e) {

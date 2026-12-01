@@ -18,7 +18,6 @@ import com.linkedin.metadata.entity.EntityUtils;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
-import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
@@ -156,29 +155,30 @@ public abstract class AbstractMCPStep implements UpgradeStep {
                           (skipSnapshots()
                                   ? SnapshotRows.withoutSnapshots(
                                       opContext, batch.collect(Collectors.toList()))
-                                  : batch.collect(Collectors.toList()))
-                              .stream()
-                                  .<SystemAspect>flatMap(
-                                      ebeanAspectV2 ->
-                                          EntityUtils.toSystemAspectFromEbeanAspects(
-                                              opContext,
-                                              opContext.getRetrieverContext(),
-                                              Set.of(ebeanAspectV2))
-                                              .stream())
-                                  .map(
-                                      systemAspect ->
-                                          ChangeItemImpl.builder()
-                                              .changeType(ChangeType.UPSERT)
-                                              .urn(systemAspect.getUrn())
-                                              .entitySpec(systemAspect.getEntitySpec())
-                                              .aspectName(systemAspect.getAspectName())
-                                              .aspectSpec(systemAspect.getAspectSpec())
-                                              .recordTemplate(systemAspect.getRecordTemplate())
-                                              .auditStamp(systemAspect.getAuditStamp())
-                                              .systemMetadata(
-                                                  withAppSource(systemAspect.getSystemMetadata()))
-                                              .build(opContext.getAspectRetriever()))
-                                  .collect(Collectors.toList());
+                                      .stream()
+                                  : batch)
+                              .<SystemAspect>flatMap(
+                                  ebeanAspectV2 ->
+                                      EntityUtils.toSystemAspectFromEbeanAspects(
+                                          opContext,
+                                          opContext.getRetrieverContext(),
+                                          Set.of(ebeanAspectV2))
+                                          .stream())
+                              .map(
+                                  systemAspect ->
+                                      ChangeItemImpl.builder()
+                                          .changeType(ChangeType.UPSERT)
+                                          .urn(systemAspect.getUrn())
+                                          .entitySpec(systemAspect.getEntitySpec())
+                                          .aspectName(systemAspect.getAspectName())
+                                          .aspectSpec(systemAspect.getAspectSpec())
+                                          .recordTemplate(systemAspect.getRecordTemplate())
+                                          .auditStamp(systemAspect.getAuditStamp())
+                                          .systemMetadata(
+                                              SystemUpdateMetadata.fromStored(
+                                                  systemAspect.getSystemMetadata()))
+                                          .build(opContext.getAspectRetriever()))
+                              .collect(Collectors.toList());
 
                       // Track last URN for progress regardless of validation outcome
                       Urn lastUrn =
@@ -268,9 +268,5 @@ public abstract class AbstractMCPStep implements UpgradeStep {
           prevResult.map(DataHubUpgradeResult::getState));
     }
     return previousRunFinal;
-  }
-
-  private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    return SystemUpdateMetadata.fromStored(systemMetadata);
   }
 }

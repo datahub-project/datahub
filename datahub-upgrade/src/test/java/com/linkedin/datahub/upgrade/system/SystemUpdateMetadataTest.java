@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.data.template.StringMap;
@@ -37,7 +38,7 @@ public class SystemUpdateMetadataTest {
   }
 
   @Test
-  public void fromStoredRowPassesTheRowsOwnMetadataThrough() {
+  public void restoredMarkedRowKeepsItsMarkerAndGetsSystemUpdateSource() {
     final EbeanAspectV2 row =
         new EbeanAspectV2(
             "urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)",
@@ -51,7 +52,7 @@ public class SystemUpdateMetadataTest {
                 + VersionSnapshotMarker.SYSTEM_METADATA_KEY
                 + "\":\"true\"}}");
 
-    final SystemMetadata sm = SystemUpdateMetadata.fromStoredRow(row);
+    final SystemMetadata sm = SystemUpdateMetadata.forRestoredRow(row);
 
     assertEquals(sm.getRunId(), "r1");
     assertTrue(VersionSnapshotMarker.hasMarker(sm));
@@ -59,7 +60,7 @@ public class SystemUpdateMetadataTest {
   }
 
   @Test
-  public void fromStoredRowWithoutMetadataFallsBackToFresh() {
+  public void restoredUnmarkedRowStaysNullLikeBeforeSnapshots() {
     final EbeanAspectV2 row =
         new EbeanAspectV2(
             "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)",
@@ -70,8 +71,28 @@ public class SystemUpdateMetadataTest {
             "urn:li:corpuser:test",
             null,
             null);
-    assertEquals(
-        SystemUpdateMetadata.fromStoredRow(row).getProperties().get(APP_SOURCE),
-        SYSTEM_UPDATE_SOURCE);
+    assertNull(SystemUpdateMetadata.forRestoredRow(row));
+  }
+
+  @Test
+  public void restoredRowWithMetadataButNoMarkerStaysNull() {
+    final EbeanAspectV2 row =
+        new EbeanAspectV2(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)",
+            "status",
+            0,
+            "{\"removed\":false}",
+            new Timestamp(0),
+            "urn:li:corpuser:test",
+            null,
+            "{\"runId\":\"r1\"}");
+    assertNull(SystemUpdateMetadata.forRestoredRow(row));
+  }
+
+  @Test
+  public void fromStoredNullIsPlainMetadataWithSystemUpdateSource() {
+    final SystemMetadata sm = SystemUpdateMetadata.fromStored(null);
+    assertEquals(sm.getProperties().get(APP_SOURCE), SYSTEM_UPDATE_SOURCE);
+    assertTrue(!sm.hasRunId());
   }
 }

@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 
 import com.linkedin.data.template.StringMap;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.SystemMetadata;
@@ -35,7 +36,7 @@ public final class SystemUpdateMetadata {
   @Nonnull
   public static SystemMetadata fromStored(@Nullable SystemMetadata stored) {
     if (stored == null) {
-      return fresh();
+      return withAppSource(new SystemMetadata());
     }
     try {
       return withAppSource(new SystemMetadata(stored.copy().data()));
@@ -45,16 +46,18 @@ public final class SystemUpdateMetadata {
   }
 
   /**
-   * As {@link #fromStored(SystemMetadata)}, from a stored row (backup restore): the row's own
-   * system metadata is passed through, never looked up, because the key row may not be restored
-   * yet.
+   * System metadata for restoring a backup row. Null (exactly as before snapshots existed) unless
+   * the row's stored system metadata carries the snapshot marker; then the stored metadata is
+   * passed through with {@code appSource=systemUpdate} so the write validator admits the rewrite
+   * and the marker survives. It is never looked up, because the key row may not be restored yet.
    */
-  @Nonnull
-  public static SystemMetadata fromStoredRow(@Nonnull EbeanAspectV2 row) {
-    return fromStored(
-        row.getSystemMetadata() == null || row.getSystemMetadata().isEmpty()
-            ? null
-            : SystemMetadataUtils.parseSystemMetadata(row.getSystemMetadata()));
+  @Nullable
+  public static SystemMetadata forRestoredRow(@Nonnull EbeanAspectV2 row) {
+    if (row.getSystemMetadata() == null || row.getSystemMetadata().isEmpty()) {
+      return null;
+    }
+    final SystemMetadata stored = SystemMetadataUtils.parseSystemMetadata(row.getSystemMetadata());
+    return stored != null && VersionSnapshotMarker.hasMarker(stored) ? fromStored(stored) : null;
   }
 
   @Nonnull

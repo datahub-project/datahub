@@ -246,7 +246,8 @@ public class ResyncDataProductAssetsStep implements UpgradeStep {
     return systemAspects.stream()
         .map(
             systemAspect -> {
-              SystemMetadata systemMetadata = withAppSource(systemAspect.getSystemMetadata());
+              SystemMetadata systemMetadata =
+                  SystemUpdateMetadata.fromStored(systemAspect.getSystemMetadata());
               GenericAspect serialized =
                   GenericRecordUtils.serializeAspect(systemAspect.getRecordTemplate());
               MetadataChangeLog mcl =
@@ -334,9 +335,5 @@ public class ResyncDataProductAssetsStep implements UpgradeStep {
       chunks.add(List.copyOf(items.subList(i, Math.min(i + size, items.size()))));
     }
     return chunks;
-  }
-
-  private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    return SystemUpdateMetadata.fromStored(systemMetadata);
   }
 }

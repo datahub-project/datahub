@@ -295,7 +295,8 @@ public class GenerateSchemaFieldsFromSchemaMetadataStep implements UpgradeStep {
     return systemAspects.stream()
         .map(
             systemAspect -> {
-              SystemMetadata systemMetadata = withAppSource(systemAspect.getSystemMetadata());
+              SystemMetadata systemMetadata =
+                  SystemUpdateMetadata.fromStored(systemAspect.getSystemMetadata());
               MetadataChangeLog mcl =
                   new MetadataChangeLog()
                       .setEntityUrn(systemAspect.getUrn())
@@ -414,9 +415,5 @@ public class GenerateSchemaFieldsFromSchemaMetadataStep implements UpgradeStep {
       chunks.add(List.copyOf(items.subList(i, Math.min(i + size, items.size()))));
     }
     return chunks;
-  }
-
-  private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    return SystemUpdateMetadata.fromStored(systemMetadata);
   }
 }
