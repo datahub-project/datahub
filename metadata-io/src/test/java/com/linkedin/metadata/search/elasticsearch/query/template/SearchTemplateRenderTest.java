@@ -336,6 +336,43 @@ public class SearchTemplateRenderTest {
                 1024));
   }
 
+  /** A clauses minimum above the composed should count is rejected, whatever form it takes. */
+  @Test
+  public void testAClausesMinimumAboveTheShouldCountIsRejected() {
+    String oneShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String disMax =
+        "{ \"dis_max\": { \"queries\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    String filter = "{ \"filter\": [ { \"term\": { \"removed\": false } } ], ";
+    SearchTemplateProperties two = template("TwoOfOne", oneShould);
+    two.setClauses(filter + "\"minimum_should_match\": 2 }");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(two, 1024));
+    SearchTemplateProperties one = template("OneOfOne", oneShould);
+    one.setClauses(filter + "\"minimum_should_match\": 1 }");
+    SearchTemplateChecks.check(one, 1024);
+    SearchTemplateProperties conditional = template("ConditionalOfNone", disMax);
+    conditional.setClauses(filter + "\"minimum_should_match\": \"-1<1\" }");
+    assertThrows(
+        SearchTemplateException.class, () -> SearchTemplateChecks.check(conditional, 1024));
+    SearchTemplateProperties zero = template("ZeroOfNone", disMax);
+    zero.setClauses(filter + "\"minimum_should_match\": \"2<50%\" }");
+    SearchTemplateChecks.check(zero, 1024);
+  }
+
+  /** A clauses key the merge does not read is rejected, so a misspelled minimum does not vanish. */
+  @Test
+  public void testAnUnknownClausesKeyIsRejected() {
+    String oneShould =
+        "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } } ] } }";
+    for (String key : List.of("minimumShouldMatch", "boost")) {
+      SearchTemplateProperties properties = template("Unknown " + key, oneShould);
+      properties.setClauses(
+          "{ \"filter\": [ { \"term\": { \"removed\": false } } ], \"" + key + "\": 1 }");
+      assertThrows(
+          key, SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, 1024));
+    }
+  }
+
   /** With structured-property clauses, a clauses minimum replaces the property wrapper's 1. */
   @Test
   public void testAClausesMinimumReplacesThePropertyWrappersOne() throws Exception {

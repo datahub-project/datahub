@@ -2,6 +2,8 @@ package com.linkedin.metadata.search.elasticsearch.query.v3;
 
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_MAPPING_FIELD;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.linkedin.metadata.config.search.ExactMatchConfiguration;
 import com.linkedin.metadata.config.search.PartialConfiguration;
 import com.linkedin.metadata.config.search.SearchConfiguration;
@@ -58,6 +60,7 @@ import com.linkedin.search.template.StructuredPropertyOperator;
 import com.linkedin.search.template.StructuredPropertyQuery;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -67,7 +70,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -85,7 +87,9 @@ import org.opensearch.search.sort.SortBuilder;
 /** Builds the Elasticsearch request for a resolved Search V3 template. */
 @Slf4j
 public class SearchV3QueryBuilder {
-  private static final Set<String> UNMATCHABLE_MINIMUM_WARNED = ConcurrentHashMap.newKeySet();
+  // Bounded, and each entry expires, so a template's warning repeats at most hourly.
+  private static final Cache<String, Boolean> UNMATCHABLE_MINIMUM_WARNED =
+      Caffeine.newBuilder().maximumSize(1_000).expireAfterWrite(Duration.ofHours(1)).build();
   private final SearchTemplateLoader loader;
   private final SearchConfiguration searchConfiguration;
   private final V3SearchQueryBuilder keywordQueryBuilder;
@@ -1074,12 +1078,12 @@ public class SearchV3QueryBuilder {
   /**
    * The write checks reject a clauses minimum with no should clause to count, but a template stored
    * before they did, or a should list this query's shape leaves empty, can still compose one. It
-   * matches no document, so it is counted, and logged once per template.
+   * matches no document, so it is counted, and logged at most once an hour per template.
    */
   private static void unmatchableMinimum(
       @Nonnull OperationContext opContext, @Nonnull String urn, @Nonnull QueryBuilder built) {
     SearchTemplateMetrics.unmatchableMinimum(opContext, urn);
-    if (UNMATCHABLE_MINIMUM_WARNED.add(urn)) {
+    if (UNMATCHABLE_MINIMUM_WARNED.asMap().putIfAbsent(urn, Boolean.TRUE) == null) {
       log.warn(
           "Search template {} sets minimum_should_match {} above its should clause count, so the"
               + " search matches no document",

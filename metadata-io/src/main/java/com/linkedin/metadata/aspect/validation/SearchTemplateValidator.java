@@ -320,17 +320,15 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
               overrides);
       try {
         SearchTemplateChecks.checkInheritedSections(merged);
-        // A child's clauses minimum counts the should clauses of the body it inherits, so a
-        // parent's
-        // query can leave it none. Only that rule is rechecked, only for a child that inherits its
-        // query or its clauses, and only when this write causes it: a child already broken under
-        // its stored parents, or for any other reason, does not block the parent.
-        if (!(childProperties.hasQuery() && childProperties.hasClauses())
-            && SearchTemplateChecks.clausesMinimumLacksShould(merged)
-            && !lackedShouldBefore(operationContext, child, retrieverContext)) {
+        // A child's clauses minimum counts the should clauses of the body it composes, which a
+        // parent can change through its query, its clauses or a query fragment. Only that rule is
+        // rechecked, and only when this write causes it: a child already broken under its stored
+        // parents, or for any other reason, does not block the parent.
+        if (SearchTemplateChecks.clausesMinimumUnmatchable(merged)
+            && !wasUnmatchableBefore(operationContext, child, retrieverContext)) {
           throw new SearchTemplateException(
-              "its clauses set minimum_should_match, but the query it would inherit has no should"
-                  + " clause, so it would match no document");
+              "its clauses set minimum_should_match above the should clauses of the query it would"
+                  + " compose, so it would match no document");
         }
       } catch (SearchTemplateException e) {
         throw new SearchTemplateException(
@@ -341,15 +339,15 @@ public class SearchTemplateValidator extends AspectPayloadValidator {
     }
   }
 
-  /** Whether the stored child, under its stored parents, already had no should clause to count. */
-  private boolean lackedShouldBefore(
+  /** Whether the stored child, under its stored parents, already asked for too many shoulds. */
+  private boolean wasUnmatchableBefore(
       OperationFingerprint operationContext, Urn child, RetrieverContext retrieverContext) {
     SearchTemplateProperties stored = read(operationContext, child, retrieverContext);
     if (stored == null) {
       return false;
     }
     try {
-      return SearchTemplateChecks.clausesMinimumLacksShould(
+      return SearchTemplateChecks.clausesMinimumUnmatchable(
           loader.preview(
               operationContext, retrieverContext.getAspectRetriever(), child.toString(), stored));
     } catch (RuntimeException e) {

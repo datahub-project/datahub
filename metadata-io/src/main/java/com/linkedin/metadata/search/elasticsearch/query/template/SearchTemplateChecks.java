@@ -1,6 +1,7 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
 import com.linkedin.data.template.StringMap;
@@ -10,6 +11,7 @@ import com.linkedin.search.template.SearchTemplateDefaultRoute;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRetrieval;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,8 +19,6 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
-import org.opensearch.common.lucene.search.Queries;
-import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 
@@ -27,6 +27,8 @@ import org.opensearch.index.query.QueryBuilders;
  * Elasticsearch bodies are parsed. Postgres bodies are rendered only.
  */
 public final class SearchTemplateChecks {
+  private static final Set<String> CLAUSES_KEYS =
+      Set.of("must", "must_not", "filter", "should", "minimum_should_match");
 
   private SearchTemplateChecks() {}
 
@@ -532,7 +534,15 @@ public final class SearchTemplateChecks {
     if (renderedSort != null) {
       SearchTemplateJson.parseSort(renderedSort);
     }
-    int leaves = composedLeaves(merged, renderedQuery, renderedClauses, renderedFunctionScore);
+    if (renderedClauses != null) {
+      rejectUnknownClausesKeys(renderedClauses);
+    }
+    QueryBuilder composed = composedQuery(renderedQuery, renderedClauses);
+    // One aspect without its own query inherits the body, so only the merged check knows it.
+    if (renderedClauses != null && (merged || renderedQuery != null)) {
+      rejectUnmatchableMinimum(composed, renderedClauses);
+    }
+    int leaves = composedLeaves(composed, renderedFunctionScore);
     leaves += SearchTemplateJson.rescoreLeaves(renderedRescore);
     if (leaves > maxLeafClauses) {
       throw new SearchTemplateException(
@@ -564,19 +574,13 @@ public final class SearchTemplateChecks {
     }
   }
 
-  private static boolean lacksShould(@Nonnull QueryBuilder built, @Nonnull String minimum) {
-    return built instanceof BoolQueryBuilder bool
-        && bool.should().isEmpty()
-        && Queries.calculateMinShouldMatch(0, minimum) > 0;
-  }
-
   /**
-   * Whether a merged template's clauses set a minimum_should_match that needs a should clause while
-   * its composed query has none, rendered with the write-time sample. Property references are left
+   * Whether a merged template's clauses set a minimum_should_match above its composed query's
+   * should clause count, rendered with the write-time sample. Property references are left
    * unresolved, which keeps every clause's shape. A body or clauses that cannot be rendered or
    * parsed counts as false: its own write check reports that, not a parent's.
    */
-  public static boolean clausesMinimumLacksShould(@Nonnull MergedSearchTemplate merged) {
+  public static boolean clausesMinimumUnmatchable(@Nonnull MergedSearchTemplate merged) {
     String clauses = merged.getClauses();
     if (clauses == null
         || !SearchTemplateDialect.ELASTICSEARCH.name().equals(merged.getDialect())) {
@@ -611,7 +615,8 @@ public final class SearchTemplateChecks {
           renderedQuery == null
               ? QueryBuilders.matchAllQuery()
               : SearchTemplateJson.parseQuery(renderedQuery);
-      return lacksShould(SearchTemplateJson.mergeClauses(built, renderedClauses), minimum);
+      return SearchTemplateJson.minimumUnmatchable(
+          SearchTemplateJson.mergeClauses(built, renderedClauses));
     } catch (RuntimeException e) {
       return false;
     }
@@ -623,35 +628,54 @@ public final class SearchTemplateChecks {
    * can add should clauses at search time, but only when such properties exist for the request, so
    * the template is rejected rather than matching nothing wherever they do not.
    */
-  private static void rejectMinimumWithoutShould(
+  private static void rejectUnmatchableMinimum(
       @Nonnull QueryBuilder built, @Nonnull String clauses) {
     String minimum = SearchTemplateJson.clausesMinimum(SearchTemplateJson.read(clauses));
-    if (minimum != null && lacksShould(built, minimum)) {
+    if (minimum != null && SearchTemplateJson.minimumUnmatchable(built)) {
       throw new SearchTemplateException(
           "Search template clauses set minimum_should_match "
               + minimum
-              + ", but the composed query has no should clause, so it would match no document."
-              + " Add a should clause or remove the minimum");
+              + ", more should clauses than the composed query has, so it would match no document."
+              + " Add should clauses or lower the minimum");
     }
   }
 
-  private static int composedLeaves(
-      boolean merged,
-      @Nullable String query,
-      @Nullable String clauses,
-      @Nullable String functionScore) {
-    if (query == null && clauses == null && functionScore == null) {
-      return 0;
+  /** A clauses key the merge does not read, such as a misspelled minimum, would do nothing. */
+  private static void rejectUnknownClausesKeys(@Nonnull String clauses) {
+    JsonNode parsed = SearchTemplateJson.read(clauses);
+    List<String> unknown = new ArrayList<>();
+    parsed
+        .fieldNames()
+        .forEachRemaining(
+            name -> {
+              if (!CLAUSES_KEYS.contains(name)) {
+                unknown.add(name);
+              }
+            });
+    if (!unknown.isEmpty()) {
+      throw new SearchTemplateException(
+          "Search template clauses accept must, must_not, filter, should and"
+              + " minimum_should_match, not "
+              + String.join(", ", unknown));
+    }
+  }
+
+  @Nullable
+  private static QueryBuilder composedQuery(@Nullable String query, @Nullable String clauses) {
+    if (query == null && clauses == null) {
+      return null;
     }
     QueryBuilder built =
         query == null ? QueryBuilders.matchAllQuery() : SearchTemplateJson.parseQuery(query);
-    if (clauses != null) {
-      built = SearchTemplateJson.mergeClauses(built, clauses);
-      // One aspect without its own query inherits the body, so only the merged check knows it.
-      if (merged || query != null) {
-        rejectMinimumWithoutShould(built, clauses);
-      }
+    return clauses == null ? built : SearchTemplateJson.mergeClauses(built, clauses);
+  }
+
+  private static int composedLeaves(
+      @Nullable QueryBuilder composed, @Nullable String functionScore) {
+    if (composed == null && functionScore == null) {
+      return 0;
     }
+    QueryBuilder built = composed == null ? QueryBuilders.matchAllQuery() : composed;
     if (functionScore != null) {
       built =
           SearchTemplateJson.wrapFunctionScore(
