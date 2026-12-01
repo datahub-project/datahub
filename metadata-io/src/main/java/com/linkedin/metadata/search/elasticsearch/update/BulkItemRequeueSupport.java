@@ -16,6 +16,12 @@ import org.opensearch.action.DocWriteRequest;
  */
 @Slf4j
 public class BulkItemRequeueSupport {
+  public enum RequeueResult {
+    ACCEPTED,
+    DECLINED,
+    REJECTED
+  }
+
   private final boolean enabled;
   @Getter private final int maxAttempts;
   private final ConcurrentMap<String, Integer> attemptsByKey = new ConcurrentHashMap<>();
@@ -37,8 +43,14 @@ public class BulkItemRequeueSupport {
    *     terminal for this failure
    */
   public boolean tryRequeue(@Nullable DocWriteRequest<?> request) {
+    return tryRequeueResult(request) == RequeueResult.ACCEPTED;
+  }
+
+  /** Distinguishes retry exhaustion from a submission that could not be accepted. */
+  @Nonnull
+  public RequeueResult tryRequeueResult(@Nullable DocWriteRequest<?> request) {
     if (!isEnabled() || request == null) {
-      return false;
+      return RequeueResult.DECLINED;
     }
     String key = attemptKey(request);
     int attempt = attemptsByKey.merge(key, 1, Integer::sum);
@@ -49,7 +61,7 @@ public class BulkItemRequeueSupport {
           request.index(),
           request.id(),
           maxAttempts);
-      return false;
+      return RequeueResult.DECLINED;
     }
     log.debug(
         "Requeueing bulk item index [{}] id [{}] attempt {}/{}",
@@ -60,17 +72,17 @@ public class BulkItemRequeueSupport {
     try {
       requeueCallback.accept(request);
     } catch (RuntimeException e) {
-      // Typically the processor closed during shutdown. Bulk callbacks must not throw, so the
-      // caller records the item as terminal instead.
+      // The processor may be closed or its queue full. The listener owns terminal accounting
+      // when the retry could not be accepted.
       attemptsByKey.remove(key);
       log.warn(
           "Bulk item requeue failed for index [{}] id [{}]: {}",
           request.index(),
           request.id(),
           e.toString());
-      return false;
+      return RequeueResult.REJECTED;
     }
-    return true;
+    return RequeueResult.ACCEPTED;
   }
 
   public void clearAttempts(@Nullable DocWriteRequest<?> request) {

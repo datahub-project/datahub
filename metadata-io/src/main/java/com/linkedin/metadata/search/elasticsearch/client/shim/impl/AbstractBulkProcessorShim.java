@@ -10,10 +10,11 @@ import com.linkedin.metadata.utils.metrics.MetricUtils;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,6 +35,8 @@ import org.opensearch.action.DocWriteRequest;
 public abstract class AbstractBulkProcessorShim<T> {
 
   private static final AtomicInteger REQUEUE_THREAD_ID = new AtomicInteger();
+  private static final int DEFAULT_REQUEUE_QUEUE_CAPACITY = 10_000;
+  private static final long DEFAULT_REQUEUE_DRAIN_TIMEOUT_MILLIS = 30_000;
 
   @Nullable private ExecutorService requeueExecutor;
   @Nullable protected MetricUtils metricUtils;
@@ -68,15 +71,22 @@ public abstract class AbstractBulkProcessorShim<T> {
   protected void initBulkProcessors(
       int threadCount, Function<BulkProcessorCompletionTracker, T> processorFactory) {
     this.threadCount = threadCount;
-    // A listener still owns the native in-flight permit. Never submit a retry on that thread.
+    // A listener still owns the native in-flight permit. Never run a retry on that thread,
+    // including when the queue is full. Fail closed rather than growing the heap without bound.
     this.requeueExecutor =
-        Executors.newSingleThreadExecutor(
+        new ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(requeueQueueCapacity()),
             task -> {
               Thread thread =
                   new Thread(task, "bulk-requeue-" + REQUEUE_THREAD_ID.incrementAndGet());
               thread.setDaemon(true);
               return thread;
-            });
+            },
+            new ThreadPoolExecutor.AbortPolicy());
     this.bulkItemRequeueSupport =
         new BulkItemRequeueSupport(
             itemRequeueEnabled, itemRequeueMaxAttempts, this::requeueFailedRequest);
@@ -91,6 +101,14 @@ public abstract class AbstractBulkProcessorShim<T> {
     this.bulkProcessors = processors;
     this.completionTrackers = trackers;
     lifecycle.set(Lifecycle.OPEN);
+  }
+
+  protected int requeueQueueCapacity() {
+    return DEFAULT_REQUEUE_QUEUE_CAPACITY;
+  }
+
+  protected long requeueDrainTimeoutMillis() {
+    return DEFAULT_REQUEUE_DRAIN_TIMEOUT_MILLIS;
   }
 
   public void configureBulkProcessorWriteOptions(
@@ -233,24 +251,9 @@ public abstract class AbstractBulkProcessorShim<T> {
    */
   public void closeBulkProcessor() {
     lifecycle.set(Lifecycle.CLOSED);
-    boolean interrupted = false;
-    try {
-      if (requeueExecutor != null) {
-        requeueExecutor.shutdown();
-        while (!requeueExecutor.isTerminated()) {
-          try {
-            requeueExecutor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
-          } catch (InterruptedException e) {
-            interrupted = true;
-          }
-        }
-      }
-      closeNativeProcessors();
-    } finally {
-      if (interrupted) {
-        Thread.currentThread().interrupt();
-      }
-    }
+    long deadlineNanos =
+        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(requeueDrainTimeoutMillis());
+    closeRequeuesAndNativeWithin(deadlineNanos);
   }
 
   /**
@@ -307,15 +310,18 @@ public abstract class AbstractBulkProcessorShim<T> {
     try {
       if (requeueExecutor != null) {
         requeueExecutor.shutdown();
-        boolean terminated = false;
-        try {
-          terminated =
-              requeueExecutor.awaitTermination(
-                  Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
-        } catch (InterruptedException e) {
-          interrupted = true;
+        while (!requeueExecutor.isTerminated()) {
+          long remainingNanos = deadlineNanos - System.nanoTime();
+          if (remainingNanos <= 0) {
+            break;
+          }
+          try {
+            requeueExecutor.awaitTermination(remainingNanos, TimeUnit.NANOSECONDS);
+          } catch (InterruptedException e) {
+            interrupted = true;
+          }
         }
-        if (!terminated) {
+        if (!requeueExecutor.isTerminated()) {
           // The same shutdown budget applies to requeues. Tasks that never started will not
           // receive native callbacks; settle them here. A running native add may still need the
           // upstream client close to unblock it.
@@ -386,25 +392,19 @@ public abstract class AbstractBulkProcessorShim<T> {
   }
 
   /**
-   * Requeue without {@code recordEnqueued}: the item is already pending from the original add. Once
-   * the shim accepts responsibility for a retry, it settles submission failures itself. Returning
-   * normally prevents the listener from counting the same failure a second time.
+   * Requeue without {@code recordEnqueued}: the item is already pending from the original add.
+   * Rejection before acceptance is reported to the listener, which settles the item. Once the shim
+   * accepts a retry, only the shim settles an asynchronous submission failure.
    */
   protected void requeueFailedRequest(@Nonnull DocWriteRequest<?> writeRequest) {
-    RequeueTask task = new RequeueTask(writeRequest);
     if (lifecycle.get() == Lifecycle.CLOSED
         || requeueExecutor == null
         || bulkProcessors == null
         || bulkProcessors.length == 0
         || completionTrackers == null) {
-      task.fail(new IllegalStateException("Bulk processors closed or not initialized"));
-      return;
+      throw new RejectedExecutionException("Bulk processors closed or not initialized");
     }
-    try {
-      requeueExecutor.execute(task);
-    } catch (RejectedExecutionException e) {
-      task.fail(e);
-    }
+    requeueExecutor.execute(new RequeueTask(writeRequest));
   }
 
   private interface AbandonableRequeue extends Runnable {
@@ -447,7 +447,7 @@ public abstract class AbstractBulkProcessorShim<T> {
         try {
           metricUtils.increment(BulkListener.class, "bulk_item_transfer_failure", 1);
         } catch (RuntimeException e) {
-          // A metrics failure must not escape into the listener and settle the item again.
+          // A metrics failure must not prevent other abandoned retries from being settled.
           log.warn("Failed to record bulk requeue transfer failure metric", e);
         }
       }

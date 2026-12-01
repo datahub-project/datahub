@@ -14,6 +14,7 @@ import com.linkedin.metadata.search.elasticsearch.update.BulkWriteResultTracker;
 import com.linkedin.metadata.search.elasticsearch.update.V3BulkWriteAccounting;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import java.util.Collections;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.bulk.BulkItemResponse;
@@ -86,6 +87,50 @@ public class BulkListenerFailureHandlingTest {
     // still pending while requeued
     assertEquals(tracker.getPendingItems(), 1);
     assertEquals(tracker.getUnrecoveredTransferFailures(), 0);
+  }
+
+  @Test
+  public void testRejectedConflictIsTransferFailureNotLww() {
+    BulkWriteResultTracker tracker = new BulkWriteResultTracker();
+    tracker.recordEnqueued(1);
+    MetricUtils metrics = mock(MetricUtils.class);
+    BulkItemRequeueSupport support =
+        new BulkItemRequeueSupport(
+            true,
+            1,
+            req -> {
+              throw new RejectedExecutionException("queue full");
+            });
+    BulkListener listener =
+        BulkListener.create(WriteRequest.RefreshPolicy.NONE, metrics, tracker, support);
+
+    IndexRequest indexRequest = new IndexRequest("idx").id("1").source(Collections.emptyMap());
+    BulkRequest bulkRequest = new BulkRequest().add(indexRequest);
+
+    BulkItemResponse.Failure failure = mock(BulkItemResponse.Failure.class);
+    when(failure.getStatus()).thenReturn(RestStatus.CONFLICT);
+    when(failure.getMessage()).thenReturn("version_conflict_engine_exception");
+
+    BulkItemResponse item = mock(BulkItemResponse.class);
+    when(item.isFailed()).thenReturn(true);
+    when(item.getFailure()).thenReturn(failure);
+    when(item.getFailureMessage()).thenReturn("version_conflict_engine_exception");
+    when(item.getOpType()).thenReturn(DocWriteRequest.OpType.INDEX);
+    when(item.status()).thenReturn(RestStatus.CONFLICT);
+
+    BulkResponse response = mock(BulkResponse.class);
+    when(response.hasFailures()).thenReturn(true);
+    when(response.getItems()).thenReturn(new BulkItemResponse[] {item});
+    when(response.getIngestTookInMillis()).thenReturn(BulkResponse.NO_INGEST_TOOK);
+    when(response.getTook()).thenReturn(org.opensearch.common.unit.TimeValue.timeValueMillis(1));
+    when(response.buildFailureMessage()).thenReturn("conflict");
+
+    listener.afterBulk(1L, bulkRequest, response);
+    assertEquals(tracker.getPendingItems(), 0);
+    assertEquals(tracker.getUnrecoveredTransferFailures(), 1);
+    verify(metrics).increment(BulkListener.class, "bulk_item_transfer_failure", 1);
+    verify(metrics, never()).increment(BulkListener.class, "bulk_item_requeue", 1);
+    verify(metrics, never()).increment(BulkListener.class, "bulk_item_lww_exhausted", 1);
   }
 
   @Test

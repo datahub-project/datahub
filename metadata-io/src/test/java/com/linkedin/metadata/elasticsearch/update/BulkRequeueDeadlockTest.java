@@ -121,8 +121,11 @@ public class BulkRequeueDeadlockTest {
         flushing.cancel(true);
       }
       callers.shutdownNow();
-      assertTrue(callers.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-      shim.closeBulkProcessor();
+      try {
+        assertTrue(callers.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+      } finally {
+        shim.closeBulkProcessor();
+      }
     }
   }
 
@@ -148,8 +151,11 @@ public class BulkRequeueDeadlockTest {
       assertEquals(calls.get(), 2);
     } finally {
       callers.shutdownNow();
-      assertTrue(callers.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-      shim.closeBulkProcessor();
+      try {
+        assertTrue(callers.awaitTermination(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+      } finally {
+        shim.closeBulkProcessor();
+      }
     }
   }
 
