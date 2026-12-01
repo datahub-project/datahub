@@ -31,9 +31,11 @@ from datahub.ingestion.source.microstrategy.checkpoint_state import CheckpointDr
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
+    MicroStrategyClient,
 )
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
+    ExecutionOutcome,
     MicroStrategyReadOutcome,
     ReportObjectLookupKind,
     UsageTargetKind,
@@ -54,9 +56,11 @@ from datahub.ingestion.source.microstrategy.models import (
     PredefinedFolderResolution,
     Project,
     ReportDefinition,
+    ReportPrompt,
     SqlView,
     object_cache_key,
 )
+from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import (
     MicroStrategySource,
     _LazyProjectLineage,
@@ -3707,10 +3711,12 @@ class _DocumentClient:
         documents: Optional[Dict[str, List[str]]] = None,
         failing_report_ids: Optional[Set[str]] = None,
         timing_out_report_ids: Optional[Set[str]] = None,
+        prompted_report_ids: Optional[Set[str]] = None,
     ) -> None:
         # Document id -> the ids of its datasets.
         self.documents = documents or {"doc-1": ["rep-1", "rep-2", "cube-1"]}
         self.failing_report_ids = failing_report_ids or set()
+        self.prompted_report_ids = prompted_report_ids or set()
         self.timing_out_report_ids = timing_out_report_ids or set()
         self.report_instances_created: List[str] = []
         self.report_sql_view_instances: List[str] = []
@@ -3803,6 +3809,8 @@ class _DocumentClient:
         self, project_id: str, report_id: str, instance_id: str
     ) -> SqlView:
         self.report_sql_view_instances.append(instance_id)
+        if report_id in self.prompted_report_ids:
+            raise MicroStrategyAPIError("406 Not Acceptable", status_code=406)
         table = report_id.replace("-", "_")
         return SqlView(sql_statement=f"select * from fact_{table}")
 
@@ -3924,6 +3932,16 @@ def test_document_dataset_failure_is_counted_and_the_rest_still_emitted() -> Non
         warning.title == "Failed to Create Report Instance for Warehouse Lineage"
         for warning in source.report.warnings
     )
+
+
+def test_prompted_document_dataset_skipped_by_design_is_no_failure() -> None:
+    source = _document_source({"extract_document_dataset_sql_lineage": True})
+    install_client(source, _DocumentClient(prompted_report_ids={"rep-1"}))
+
+    _run_dashboards(source)
+
+    assert source.report.prompted_report_sql_views == 1
+    assert source.report.document_dataset_sql_view_failures == 0
 
 
 def test_document_dataset_timeouts_count_towards_the_execution_limit() -> None:
@@ -6703,6 +6721,276 @@ def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> N
     for _ in range(3):
         assert source.datasource_warehouse_context("project-1", datasource) is None
     assert source.report.datasources_skipped_without_database == 1
+
+
+class _PromptedReportClient:
+    """A report whose SQL view is refused with 406 until its prompts are
+    answered."""
+
+    def __init__(
+        self,
+        prompts: List[ReportPrompt],
+        answer_error: Optional[MicroStrategyAPIError] = None,
+        list_error: Optional[MicroStrategyAPIError] = None,
+        answered_sql_error: Optional[MicroStrategyAPIError] = None,
+    ) -> None:
+        self.prompts = prompts
+        self.answer_error = answer_error
+        self.list_error = list_error
+        self.answered_sql_error = answered_sql_error
+        self.answered: List[List[ReportPrompt]] = []
+        self.deleted: List[str] = []
+
+    def create_report_instance(self, project_id: str, report_id: str) -> str:
+        return "instance-1"
+
+    def get_report_sql_view(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> SqlView:
+        if not self.answered:
+            raise MicroStrategyAPIError("406 Not Acceptable", status_code=406)
+        if self.answered_sql_error is not None:
+            raise self.answered_sql_error
+        return SqlView.model_validate({"sqlStatement": "select a from t"})
+
+    def get_report_instance_prompts(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> List[ReportPrompt]:
+        if self.list_error is not None:
+            raise self.list_error
+        return self.prompts
+
+    def answer_report_prompts_with_defaults(
+        self,
+        project_id: str,
+        report_id: str,
+        instance_id: str,
+        prompts: List[ReportPrompt],
+    ) -> None:
+        if self.answer_error is not None:
+            raise self.answer_error
+        self.answered.append(prompts)
+
+    def delete_report_instance(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> bool:
+        self.deleted.append(instance_id)
+        return True
+
+
+_DEFAULTED_PROMPT = ReportPrompt.model_validate(
+    {
+        "key": "P1",
+        "id": "prompt-1",
+        "type": "ELEMENTS",
+        "required": True,
+        "defaultAnswer": [{"id": "h1;elem", "name": "Elem"}],
+    }
+)
+
+
+def test_prompted_report_is_skipped_without_the_flag() -> None:
+    source = _source()
+    client = _PromptedReportClient([_DEFAULTED_PROMPT])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    # Skipped by design, so the read is complete and stamped.
+    assert outcome.skipped_by_design
+    assert outcome.execution is None
+    assert client.answered == []
+    assert client.deleted == ["instance-1"]
+    assert source.report.prompted_report_sql_views == 1
+    assert source.report.prompted_reports_answered == 0
+
+
+def test_prompted_report_is_read_after_answering_its_defaults() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql == "select a from t"
+    assert client.answered == [[_DEFAULTED_PROMPT]]
+    assert client.deleted == ["instance-1"]
+    assert source.report.prompted_reports_answered == 1
+
+
+def test_prompted_report_with_a_required_prompt_without_default_is_skipped() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient(
+        [
+            ReportPrompt.model_validate(
+                {"key": "P1", "type": "VALUE", "required": True, "name": "Region"}
+            )
+        ]
+    )
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+    assert outcome.sql is None
+    assert outcome.skipped_by_design
+    assert client.answered == []
+    assert client.deleted == ["instance-1"]
+    assert source.report.prompted_reports_without_defaults == 1
+
+
+def test_optional_prompt_without_default_is_left_unanswered() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    optional = ReportPrompt.model_validate(
+        {"key": "P2", "type": "VALUE", "required": False, "name": "Store"}
+    )
+    client = _PromptedReportClient([_DEFAULTED_PROMPT, optional])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql == "select a from t"
+    assert client.answered == [[_DEFAULTED_PROMPT]]
+
+
+def _timed_out() -> MicroStrategyAPIError:
+    error = MicroStrategyAPIError("read timed out")
+    error.__cause__ = requests.Timeout()
+    return error
+
+
+@pytest.mark.parametrize(
+    "answer_error, execution",
+    [
+        (_timed_out(), ExecutionOutcome.TIMED_OUT),
+        (MicroStrategyAPIError("bad answer", status_code=400), None),
+        # A 406 on the answer itself is a failed answer, not "still prompted".
+        (MicroStrategyAPIError("not acceptable", status_code=406), None),
+    ],
+)
+def test_failed_prompt_answer_is_not_a_successful_read(
+    answer_error: MicroStrategyAPIError,
+    execution: Optional[ExecutionOutcome],
+) -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], answer_error=answer_error)
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert outcome.execution == execution
+    assert client.answered == []
+    assert client.deleted == ["instance-1"]
+    assert source.report.report_sql_view_api_failures == 1
+    assert source.report.prompted_reports_answered == 0
+    assert source.report.prompted_reports_still_prompted == 0
+
+
+@pytest.mark.parametrize(
+    "sql_error",
+    [_timed_out(), MicroStrategyAPIError("server error", status_code=500)],
+)
+def test_failed_sql_view_after_answering_counts_as_an_execution(
+    sql_error: MicroStrategyAPIError,
+) -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], answered_sql_error=sql_error)
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    # The answer ran the report, so a slow or failed SQL view afterwards must
+    # not count toward max_consecutive_execution_timeouts.
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert outcome.execution == ExecutionOutcome.SUCCEEDED
+    assert source.report.prompted_reports_answered == 1
+    assert source.report.report_sql_view_api_failures == 1
+    assert client.deleted == ["instance-1"]
+
+
+def test_report_still_prompted_after_answering_is_skipped_by_design() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient(
+        [_DEFAULTED_PROMPT],
+        answered_sql_error=MicroStrategyAPIError("still prompted", status_code=406),
+    )
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert outcome.skipped_by_design
+    assert outcome.execution == ExecutionOutcome.SUCCEEDED
+    assert source.report.prompted_reports_still_prompted == 1
+    assert source.report.prompted_reports_without_defaults == 0
+
+
+def test_report_whose_prompts_have_no_defaults_is_skipped_by_design() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    optional = ReportPrompt.model_validate(
+        {"key": "P2", "type": "VALUE", "required": False, "name": "Store"}
+    )
+    client = _PromptedReportClient([optional])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.skipped_by_design
+    assert client.answered == []
+    assert source.report.prompted_reports_without_defaults == 1
+
+
+def test_empty_prompt_listing_is_read_again() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([])
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert client.answered == []
+    assert source.report.report_sql_view_api_failures == 1
+    assert source.report.prompted_reports_without_defaults == 0
+
+
+def test_failed_prompt_listing_records_no_execution() -> None:
+    source = _source({"answer_report_prompts_with_defaults": True})
+    client = _PromptedReportClient([_DEFAULTED_PROMPT], list_error=_timed_out())
+    source.client = client  # type: ignore[assignment]
+
+    outcome = source._report_sql_outcome("project-1", "report-1", "ctx")
+
+    assert outcome.sql is None
+    assert not outcome.skipped_by_design
+    assert outcome.execution is None
+    assert client.deleted == ["instance-1"]
+    assert source.report.report_sql_view_api_failures == 1
+
+
+def test_answering_defaults_sends_use_default_per_prompt() -> None:
+    client = MicroStrategyClient(
+        MicroStrategyConfig.model_validate(
+            {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
+        ),
+        MicroStrategyReport(),
+    )
+    with mock.patch.object(client, "_request") as request:
+        client.answer_report_prompts_with_defaults(
+            "project-1", "report-1", "instance-1", [_DEFAULTED_PROMPT]
+        )
+    method, path = request.call_args.args[:2]
+    assert (method, path) == (
+        "PUT",
+        "/api/reports/report-1/instances/instance-1/prompts/answers",
+    )
+    assert request.call_args.kwargs["json"] == {
+        "prompts": [
+            {"useDefault": True, "key": "P1", "id": "prompt-1", "type": "ELEMENTS"}
+        ]
+    }
 
 
 def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:

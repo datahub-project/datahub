@@ -138,6 +138,7 @@ from datahub.ingestion.source.microstrategy.models import (
     ProjectKey,
     ReportDefinition,
     ReportDerivedMetric,
+    SqlView,
     Visualization,
     extract_document_derived_metric_definitions,
     extract_embedded_metric_definitions,
@@ -204,6 +205,9 @@ _ERROR_SUMMARY_MAX_CHARS = 300
 # Modeling document answers that mean the whole project lacks access. 404 is
 # left out: the endpoint can answer it for a single unmodelled document.
 _MODEL_DOCUMENT_PROJECT_WIDE_STATUSES = frozenset({403, 501})
+# Strategy answers a report instance's SQL view with 406 Not Acceptable
+# while the report's prompts are unanswered.
+_PROMPTED_SQL_VIEW_STATUS = 406
 
 # Model tables answers that a second request will not change.
 _MODEL_TABLES_NON_RETRYABLE_STATUSES = frozenset({403, 501})
@@ -4186,9 +4190,9 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 # its lineage attached to each; a remembered failure is not
                 # retried and not counted again.
                 self.report.report_document_dataset_sql_view_reused()
-            elif sql_statement is None:
+            elif sql_statement is None and not fetched.skipped_by_design:
                 self.report.report_document_dataset_sql_view_failure()
-            if sql_statement is None:
+            if sql_statement is None and not fetched.skipped_by_design:
                 complete = False
             if not sql_statement:
                 continue
@@ -4334,7 +4338,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             project_id, object_cache_key(project_id, report_object.id), fetched
         )
         if fetched.sql is None:
-            return False
+            return fetched.skipped_by_design
         if not fetched.sql:
             return True
 
@@ -4369,11 +4373,11 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return _ReportSqlOutcome(execution=_execution_outcome(error))
 
         try:
-            sql_view = self.client.get_report_sql_view(
-                project_id=project_id,
-                report_id=report_id,
-                instance_id=instance_id,
+            sql_view = self._report_sql_view_answering_prompts(
+                project_id, report_id, instance_id, context
             )
+            if isinstance(sql_view, _ReportSqlOutcome):
+                return sql_view
         except (MicroStrategyAPIError, ValidationError) as error:
             # ValidationError: a response body that does not fit SqlView.
             self.report.report_report_sql_view_api_failure()
@@ -4395,6 +4399,135 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             sql=sql_statement,
             execution=ExecutionOutcome.SUCCEEDED,
         )
+
+    def _report_sql_view_answering_prompts(
+        self,
+        project_id: str,
+        report_id: str,
+        instance_id: str,
+        context: str,
+    ) -> Union[SqlView, "_ReportSqlOutcome"]:
+        """An outcome without SQL when a prompted report is skipped or its
+        answers fail (counted and warned here); other failures raise."""
+        try:
+            return self.client.get_report_sql_view(
+                project_id=project_id,
+                report_id=report_id,
+                instance_id=instance_id,
+            )
+        except MicroStrategyAPIError as error:
+            if error.status_code != _PROMPTED_SQL_VIEW_STATUS:
+                raise
+            refused = error
+        self.report.report_prompted_report_sql_view()
+        if not self.config.answer_report_prompts_with_defaults:
+            self.report.warning(
+                title="Prompted Report Skipped for Warehouse Lineage",
+                message=(
+                    "The report's SQL view needs its prompts answered; enable "
+                    "answer_report_prompts_with_defaults to answer them with "
+                    "their defaults."
+                ),
+                context=context,
+                exc=refused,
+            )
+            return _ReportSqlOutcome(skipped_by_design=True)
+        try:
+            prompts = self.client.get_report_instance_prompts(
+                project_id, report_id, instance_id
+            )
+        except (MicroStrategyAPIError, ValidationError) as error:
+            self.report.report_report_sql_view_api_failure()
+            self.report.warning(
+                title="Failed to List Report Prompts",
+                message="Skipping source warehouse lineage for this report.",
+                context=context,
+                exc=error,
+            )
+            # The instance stops at its prompts, so nothing was executed.
+            return _ReportSqlOutcome()
+        if not prompts:
+            # The 406 says prompts are waiting, so an empty list is a listing
+            # this connector could not read; the next run tries again.
+            self.report.report_report_sql_view_api_failure()
+            self.report.warning(
+                title="Failed to List Report Prompts",
+                message=(
+                    "The SQL view asked for prompts but none were listed. "
+                    "Skipping source warehouse lineage for this report."
+                ),
+                context=context,
+            )
+            return _ReportSqlOutcome()
+        unanswerable = [
+            prompt.label()
+            for prompt in prompts
+            if prompt.required and not prompt.has_default()
+        ]
+        # Only prompts with a default are answered; optional ones without a
+        # default are left out of the answer.
+        defaulted = [prompt for prompt in prompts if prompt.has_default()]
+        if unanswerable:
+            return self._prompted_report_without_defaults(
+                context, "a required prompt has no default answer", unanswerable
+            )
+        if not defaulted:
+            return self._prompted_report_without_defaults(
+                context,
+                "none of its prompts has a default answer",
+                [prompt.label() for prompt in prompts],
+            )
+        try:
+            self.client.answer_report_prompts_with_defaults(
+                project_id, report_id, instance_id, defaulted
+            )
+        except MicroStrategyAPIError as error:
+            self.report.report_report_sql_view_api_failure()
+            self.report.warning(
+                title="Failed to Answer Report Prompts",
+                message="Skipping source warehouse lineage for this report.",
+                context=context,
+                exc=error,
+            )
+            # The instance stops at its prompts, so answering them is the
+            # call that executes the report.
+            return _ReportSqlOutcome(execution=_execution_outcome(error))
+        self.report.report_prompted_report_answered()
+        try:
+            return self.client.get_report_sql_view(
+                project_id=project_id,
+                report_id=report_id,
+                instance_id=instance_id,
+            )
+        except MicroStrategyAPIError as error:
+            if error.status_code != _PROMPTED_SQL_VIEW_STATUS:
+                # The answer ran the report; the caller handles a failed SQL
+                # view read after that like any other.
+                raise
+            self.report.report_prompted_report_still_prompted()
+            self.report.warning(
+                title="Prompted Report Still Prompted After Answering",
+                message=(
+                    "Skipping warehouse lineage for this report: its SQL "
+                    "view still asks for prompts after their defaults "
+                    "were answered."
+                ),
+                context=context,
+            )
+            return _ReportSqlOutcome(
+                execution=ExecutionOutcome.SUCCEEDED, skipped_by_design=True
+            )
+
+    def _prompted_report_without_defaults(
+        self, context: str, reason: str, prompts: List[str]
+    ) -> "_ReportSqlOutcome":
+        self.report.report_prompted_report_without_defaults()
+        self.report.warning(
+            title="Prompted Report Has No Default Answers",
+            message=f"Skipping warehouse lineage for this report: {reason}.",
+            context=f"{context}, prompts={prompts}",
+        )
+        return _ReportSqlOutcome(skipped_by_design=True)
 
     def _dashboard_instance(
         self,
@@ -4844,6 +4977,10 @@ class _ReportSqlOutcome(BaseModel):
 
     sql: Optional[str] = None
     execution: Optional[ExecutionOutcome] = None
+    # A prompted report skipped by design (prompt answering off, or a required
+    # prompt without a default): it will not change until the recipe or the
+    # report does, so the read counts as complete.
+    skipped_by_design: bool = False
 
 
 class _LazyProjectLineage:
