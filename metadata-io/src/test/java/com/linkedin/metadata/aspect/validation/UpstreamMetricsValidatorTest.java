@@ -7,6 +7,8 @@ import static org.mockito.ArgumentMatchers.anySet;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.Edge;
 import com.linkedin.common.EdgeArray;
+import com.linkedin.common.FieldUpstreamMetrics;
+import com.linkedin.common.FieldUpstreamMetricsArray;
 import com.linkedin.common.UpstreamMetrics;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -118,6 +120,63 @@ public class UpstreamMetricsValidatorTest {
         .put(METRIC_UPSTREAMS_ASPECT_NAME, new Aspect(metricUpstreams.data()));
 
     Assert.assertFalse(validateUpsert(DATASET_URN, upstreamMetrics(METRIC_URN)).isEmpty());
+  }
+
+  @Test
+  public void testAcceptsFieldMetricOnOwnFieldListedInMetrics() {
+    Assert.assertTrue(
+        validateUpsert(
+                DATASET_URN, withFieldMetric(upstreamMetrics(METRIC_URN), field(DATASET_URN)))
+            .isEmpty());
+  }
+
+  @Test
+  public void testRejectsFieldMetricOnAnotherEntitysField() {
+    Urn otherDataset =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.other,PROD)");
+    Assert.assertFalse(
+        validateUpsert(
+                DATASET_URN, withFieldMetric(upstreamMetrics(METRIC_URN), field(otherDataset)))
+            .isEmpty());
+  }
+
+  @Test
+  public void testRejectsFieldMetricMissingFromMetrics() {
+    Urn otherMetric =
+        UrnUtils.getUrn("urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.sales,margin)");
+    UpstreamMetrics aspect = upstreamMetrics(METRIC_URN);
+    aspect.setFieldMetrics(
+        new FieldUpstreamMetricsArray(
+            new FieldUpstreamMetrics()
+                .setField(field(DATASET_URN))
+                .setMetrics(new EdgeArray(edge(otherMetric)))));
+    Assert.assertFalse(validateUpsert(DATASET_URN, aspect).isEmpty());
+  }
+
+  @Test
+  public void testRejectsFieldMetricCycle() {
+    // The metric reads the chart's own field, which would also read the metric.
+    MetricUpstreams metricUpstreams =
+        new MetricUpstreams().setFieldUpstreams(new EdgeArray(edge(field(CHART_URN))));
+    currentAspects
+        .computeIfAbsent(METRIC_URN, u -> new HashMap<>())
+        .put(METRIC_UPSTREAMS_ASPECT_NAME, new Aspect(metricUpstreams.data()));
+
+    Assert.assertFalse(
+        validateUpsert(CHART_URN, withFieldMetric(upstreamMetrics(METRIC_URN), field(CHART_URN)))
+            .isEmpty());
+  }
+
+  private static Urn field(Urn parent) {
+    return UrnUtils.getUrn("urn:li:schemaField:(" + parent + ",revenue)");
+  }
+
+  private static UpstreamMetrics withFieldMetric(UpstreamMetrics aspect, Urn fieldUrn) {
+    return aspect.setFieldMetrics(
+        new FieldUpstreamMetricsArray(
+            new FieldUpstreamMetrics()
+                .setField(fieldUrn)
+                .setMetrics(new EdgeArray(aspect.getMetrics().get(0)))));
   }
 
   private List<AspectValidationException> validateUpsert(Urn consumerUrn, UpstreamMetrics aspect) {

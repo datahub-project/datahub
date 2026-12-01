@@ -316,6 +316,11 @@ public class GraphFiltersTest {
             "schemafield",
             new LineageRegistry.EdgeInfo(
                 "DownstreamOf", RelationshipDirection.INCOMING, "schemaField")));
+    expectedTriplets.add(
+        Pair.of(
+            "schemafield",
+            new LineageRegistry.EdgeInfo(
+                "ConsumesMetric", RelationshipDirection.OUTGOING, "metric")));
 
     assertEquals(triplets, expectedTriplets);
   }
@@ -338,12 +343,22 @@ public class GraphFiltersTest {
           "Expected schemaField DownstreamOf schemaField (" + direction + ") in lineage triplets");
     }
 
+    // Field -> metric from upstreamMetrics.fieldMetrics points from the downstream field, so only
+    // that orientation is added; the metric's own consumer edges stay out.
+    assertTrue(
+        triplets.contains(
+            Pair.of(
+                "schemafield",
+                new LineageRegistry.EdgeInfo(
+                    "ConsumesMetric", RelationshipDirection.OUTGOING, "metric"))));
     assertTrue(
         triplets.stream()
             .filter(p -> p.getKey().equals("schemafield"))
             .allMatch(
                 p ->
-                    p.getValue().getType().equals("DownstreamOf")
-                        && p.getValue().getOpposingEntityType().equals("schemaField")));
+                    (p.getValue().getType().equals("DownstreamOf")
+                            && p.getValue().getOpposingEntityType().equals("schemaField"))
+                        || (p.getValue().getType().equals("ConsumesMetric")
+                            && p.getValue().getDirection() == RelationshipDirection.OUTGOING)));
   }
 }
