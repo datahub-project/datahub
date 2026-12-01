@@ -112,22 +112,53 @@ public class SearchTemplateSynonymTest {
   }
 
   /**
-   * Template lists compare words, as the analyzers split them, so a phrase is found whatever
-   * separates its words, in the whole query and in each of its tokens.
+   * Template lists compare words, as the analyzers split them, so the whole query finds a phrase
+   * whatever separates its words, and keeps another spelling of it, which a keyword clause compares
+   * as another value. A token is looked up only when it is one word, as before word keys.
    */
   @Test
   public void templateListsFindAPhraseByItsWords() {
+    Map<String, List<String>> mfa =
+        SearchTemplateSynonyms.lastLines(List.of("mfa, multi-factor authentication, 2fa"));
     assertEquals(
-        SearchTemplateSynonyms.lastLines(List.of("mfa, multi-factor authentication, 2fa"))
-            .get("multi factor authentication"),
-        List.of("mfa", "2fa"));
-    List<String> phrase = SearchTemplateSynonyms.wholeQuery("data platform");
-    assertFalse(phrase.isEmpty());
-    assertEquals(SearchTemplateSynonyms.wholeQuery("Data-Platform"), phrase);
-    assertEquals(SearchTemplateSynonyms.wholeQuery("\"data platform\""), phrase);
-    assertTrue(SearchTemplateSynonyms.expansions("data-platform team").contains("dataplatform"));
+        SearchTemplateSynonyms.others(mfa, "multi-factor authentication"), List.of("mfa", "2fa"));
+    assertEquals(
+        SearchTemplateSynonyms.others(mfa, "multi factor authentication"),
+        List.of("mfa", "multi-factor authentication", "2fa"));
+    assertEquals(SearchTemplateSynonyms.wholeQuery("data platform"), List.of("dataplatform"));
+    assertEquals(
+        SearchTemplateSynonyms.wholeQuery("Data-Platform"),
+        List.of("data platform", "dataplatform"));
+    assertTrue(SearchTemplateSynonyms.wholeQuery("\"data platform\"").contains("dataplatform"));
+    assertFalse(SearchTemplateSynonyms.expansions("data-platform team").contains("dataplatform"));
     assertTrue(SearchTemplateSynonyms.wholeQuery("s3").contains("s_3"));
     assertTrue(SearchTemplateSynonyms.wholeQuery("s_3").contains("s3"));
+  }
+
+  /**
+   * A line that lists two spellings of a phrase gives each spelling the other, whichever comes
+   * last, as the lists did before word keys: a keyword clause compares them as different values.
+   */
+  @Test
+  public void templateListsGiveEachSpellingOfAPhraseTheOther() {
+    for (String line :
+        List.of(
+            "mfa, multi-factor authentication, multi factor authentication",
+            "mfa, multi factor authentication, multi-factor authentication")) {
+      Map<String, List<String>> catalog = SearchTemplateSynonyms.lastLines(List.of(line));
+      assertEquals(
+          Set.copyOf(SearchTemplateSynonyms.others(catalog, "multi-factor authentication")),
+          Set.of("mfa", "multi factor authentication"),
+          line);
+      assertEquals(
+          Set.copyOf(SearchTemplateSynonyms.others(catalog, "multi factor authentication")),
+          Set.of("mfa", "multi-factor authentication"),
+          line);
+      assertEquals(
+          Set.copyOf(SearchTemplateSynonyms.others(catalog, "mfa")),
+          Set.of("multi-factor authentication", "multi factor authentication"),
+          line);
+    }
   }
 
   /**
@@ -138,7 +169,8 @@ public class SearchTemplateSynonymTest {
   public void templateListsKeepATermsLastLine() {
     List<String> lines = List.of("org, organization", "organization, organisation");
     assertEquals(
-        SearchTemplateSynonyms.lastLines(lines).get("organization"), List.of("organisation"));
+        SearchTemplateSynonyms.others(SearchTemplateSynonyms.lastLines(lines), "organization"),
+        List.of("organisation"));
     assertEquals(
         SearchTemplateSynonyms.parse(lines).get("organization"), List.of("org", "organisation"));
     assertTrue(

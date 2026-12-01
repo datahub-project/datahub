@@ -259,6 +259,21 @@ public class SearchTemplateRenderTest {
     assertEquals(rendered("urn:li:searchTemplate:noList", "prod dev").synonyms(), List.of());
   }
 
+  /**
+   * A token is looked up only when it is one word, as before word keys, so data-platform team, like
+   * data platform team, gives the shipped templates no synonym of data platform.
+   */
+  @Test
+  public void testAHyphenatedTokenTakesNoPhraseSynonymInTheShippedTemplates() {
+    harness.installShippedTemplates();
+    for (String urn : List.of(SEARCH_TEMPLATE_FULLTEXT_URN, "urn:li:searchTemplate:light")) {
+      for (String query : List.of("data-platform team", "data platform team")) {
+        String rendered = render(urn, query, true);
+        assertFalse(rendered.contains("dataplatform"), urn + " " + query);
+      }
+    }
+  }
+
   @Test
   public void testNameOnlySectionFollowsTheTypedWords() {
     SearchTemplateProperties properties =

@@ -138,18 +138,21 @@ public final class SearchTemplateSynonyms {
     }
   }
 
-  /** Other members of the equivalence class for the query and for each of its tokens. */
+  /** Other members of the equivalence class for the query and for each of its one-word tokens. */
   @Nonnull
   public static List<String> expansions(@Nonnull String query) {
     String text = normalize(query);
     if (text.isEmpty()) {
       return List.of();
     }
-    Set<String> found = new LinkedHashSet<>();
     Map<String, List<String>> templates = current().templates();
-    addOthers(found, templates, wordKey(text));
+    Set<String> found = new LinkedHashSet<>(others(templates, text));
     for (String token : text.split("\\s+")) {
-      addOthers(found, templates, wordKey(token));
+      // As before word keys, a token is looked up only when it is one word with nothing around
+      // it, so data-platform team does not take the synonyms of data platform
+      if (token.equals(wordKey(token))) {
+        found.addAll(others(templates, token));
+      }
     }
     found.remove(text);
     return List.copyOf(found);
@@ -163,13 +166,7 @@ public final class SearchTemplateSynonyms {
   @Nonnull
   public static List<String> wholeQuery(@Nonnull String query) {
     String text = normalize(query);
-    if (text.isEmpty()) {
-      return List.of();
-    }
-    Set<String> found = new LinkedHashSet<>();
-    addOthers(found, current().templates(), wordKey(text));
-    found.remove(text);
-    return List.copyOf(found);
+    return text.isEmpty() ? List.of() : others(current().templates(), text);
   }
 
   /**
@@ -252,11 +249,15 @@ public final class SearchTemplateSynonyms {
     return WHITESPACE.matcher(query.toLowerCase(Locale.ROOT).trim()).replaceAll(" ");
   }
 
-  private static void addOthers(Set<String> found, Map<String, List<String>> catalog, String term) {
-    List<String> others = catalog.get(term);
-    if (others != null) {
-      found.addAll(others);
-    }
+  /**
+   * The terms of the last line that lists the words of {@code text}, without {@code text} itself.
+   * Another spelling of the same words stays: a keyword clause compares it as another value.
+   */
+  @VisibleForTesting
+  @Nonnull
+  static List<String> others(@Nonnull Map<String, List<String>> catalog, @Nonnull String text) {
+    List<String> terms = catalog.getOrDefault(wordKey(text), List.of());
+    return terms.stream().filter(term -> !term.equals(text)).toList();
   }
 
   @Nonnull
@@ -286,17 +287,19 @@ public final class SearchTemplateSynonyms {
   }
 
   /**
-   * Each term's members from the last line that lists it, as the template lists read them, keyed by
-   * the term's words.
+   * The terms of the last line that lists a term, as the template lists read them, keyed by the
+   * term's words. Each spelling of a term on the line is kept, so a lookup can leave out only its
+   * own.
    */
   @Nonnull
   static Map<String, List<String>> lastLines(@Nonnull List<String> lines) {
     Map<String, List<String>> map = new LinkedHashMap<>();
     for (List<String> terms : equivalenceLines(lines)) {
-      for (String term : terms) {
+      List<String> line = List.copyOf(new LinkedHashSet<>(terms));
+      for (String term : line) {
         String key = wordKey(term);
         if (!key.isEmpty()) {
-          map.put(key, terms.stream().filter(other -> !other.equals(term)).toList());
+          map.put(key, line);
         }
       }
     }
