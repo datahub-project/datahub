@@ -521,8 +521,21 @@ public class AspectResourceTest {
     keyPartsMismatch.setAspectName(STATUS_ASPECT_NAME);
     keyPartsMismatch.setChangeType(ChangeType.UPSERT);
     keyPartsMismatch.setAspect(GenericRecordUtils.serializeAspect(new com.linkedin.common.Status()));
+    // A patch is built through a different item type; it must be rejected the same way.
+    MetadataChangeProposal keyPartsMismatchPatch = new MetadataChangeProposal();
+    keyPartsMismatchPatch.setEntityType("assertion");
+    keyPartsMismatchPatch.setEntityUrn(keyPartsMismatch.getEntityUrn());
+    keyPartsMismatchPatch.setAspectName(STATUS_ASPECT_NAME);
+    keyPartsMismatchPatch.setChangeType(ChangeType.PATCH);
+    keyPartsMismatchPatch.setAspect(
+        new GenericAspect()
+            .setContentType("application/json")
+            .setValue(
+                com.linkedin.data.ByteString.copyAvroString(
+                    "[{\"op\":\"add\",\"path\":\"/removed\",\"value\":true}]", false)));
 
-    for (MetadataChangeProposal invalid : List.of(invalidOrigin, keyPartsMismatch)) {
+    for (MetadataChangeProposal invalid :
+        List.of(invalidOrigin, keyPartsMismatch, keyPartsMismatchPatch)) {
       for (String async : List.of("true", "false")) {
         RestLiServiceException single =
             org.testng.Assert.expectThrows(
