@@ -88,7 +88,7 @@ class HasTermsPatch(MetadataPatchProposal):
         term_urns: Iterable[Union[str, GlossaryTermUrn]],
         attribution_source: Union[str, Urn],
         *,
-        actor: str = "urn:li:corpuser:datahub",
+        actor: Union[str, Urn] = "urn:li:corpuser:datahub",
         attribution_time: int = 0,
         source_detail: Optional[Dict[str, str]] = None,
         remove_unattributed: bool = False,
@@ -136,6 +136,10 @@ class HasTermsPatch(MetadataPatchProposal):
             raise ValueError(
                 f"attribution_source must be a URN, got {attribution_source!r}"
             ) from e
+        try:
+            actor_urn = str(Urn.from_string(str(actor)))
+        except InvalidUrnError as e:
+            raise ValueError(f"actor must be a URN, got {actor!r}") from e
         terms: List[str] = []
         for term in term_urns:
             try:
@@ -146,7 +150,7 @@ class HasTermsPatch(MetadataPatchProposal):
 
         attribution = MetadataAttributionClass(
             time=attribution_time,
-            actor=actor,
+            actor=actor_urn,
             source=source,
             sourceDetail=source_detail,
         )
