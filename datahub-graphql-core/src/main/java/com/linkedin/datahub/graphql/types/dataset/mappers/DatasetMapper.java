@@ -44,6 +44,7 @@ import com.linkedin.datahub.graphql.types.common.mappers.SiblingsMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.StatusMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.SubTypesMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.UpstreamLineagesMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.UpstreamMetricsMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.util.MappingHelper;
 import com.linkedin.datahub.graphql.types.common.mappers.util.SystemMetadataUtils;
@@ -126,6 +127,12 @@ public class DatasetMapper implements ModelMapper<EntityResponse, Dataset> {
     mappingHelper.mapToResult(
         VIEW_PROPERTIES_ASPECT_NAME,
         (entity, dataMap) -> mapViewProperties(context, entity, dataMap, entityUrn));
+    mappingHelper.mapToResult(
+        UPSTREAM_METRICS_ASPECT_NAME,
+        (dataset, dataMap) ->
+            dataset.setUpstreamMetrics(
+                UpstreamMetricsMapper.map(
+                    context, new com.linkedin.common.UpstreamMetrics(dataMap))));
     mappingHelper.mapToResult(
         SEMANTIC_MODEL_PROPERTIES_ASPECT_NAME,
         (dataset, dataMap) ->

@@ -11,6 +11,7 @@ import com.linkedin.common.DataJobUrnArray;
 import com.linkedin.common.DatasetUrnArray;
 import com.linkedin.common.Edge;
 import com.linkedin.common.EdgeArray;
+import com.linkedin.common.FieldUpstreamMetricsArray;
 import com.linkedin.common.UpstreamMetrics;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.DatasetUrn;
@@ -194,6 +195,15 @@ public class LineageService {
 
     metrics.removeIf(edge -> metricsToRemove.contains(edge.getDestinationUrn()));
     upstreamMetrics.setMetrics(metrics);
+    // Field-level edges to a removed metric would no longer be in metrics, which is rejected.
+    if (upstreamMetrics.hasFieldMetrics() && !metricsToRemove.isEmpty()) {
+      final FieldUpstreamMetricsArray fieldMetrics = upstreamMetrics.getFieldMetrics();
+      fieldMetrics.forEach(
+          field ->
+              field.getMetrics().removeIf(e -> metricsToRemove.contains(e.getDestinationUrn())));
+      fieldMetrics.removeIf(field -> field.getMetrics().isEmpty());
+      upstreamMetrics.setFieldMetrics(fieldMetrics);
+    }
 
     return buildMetadataChangeProposal(
         consumerUrn, Constants.UPSTREAM_METRICS_ASPECT_NAME, upstreamMetrics);

@@ -202,6 +202,10 @@ public class LineageRegistry {
     if (direction == LineageDirection.UPSTREAM) {
       schemaFieldEdges.add(
           new EdgeInfo("DownstreamOf", RelationshipDirection.OUTGOING, SCHEMA_FIELD_ENTITY_NAME));
+      // Built by GraphIndexUtils from upstreamMetrics.fieldMetrics on the field's parent. Kept
+      // off the metric's derived edges so a metric walk never fans out into columns.
+      schemaFieldEdges.add(
+          new EdgeInfo("ConsumesMetric", RelationshipDirection.OUTGOING, METRIC_ENTITY_NAME));
     } else {
       schemaFieldEdges.add(
           new EdgeInfo("DownstreamOf", RelationshipDirection.INCOMING, SCHEMA_FIELD_ENTITY_NAME));

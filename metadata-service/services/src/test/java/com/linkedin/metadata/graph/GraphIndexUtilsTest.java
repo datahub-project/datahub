@@ -4,6 +4,10 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.EdgeArray;
+import com.linkedin.common.FieldUpstreamMetrics;
+import com.linkedin.common.FieldUpstreamMetricsArray;
+import com.linkedin.common.UpstreamMetrics;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
@@ -14,6 +18,7 @@ import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.models.graph.Edge;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.RelationshipFieldSpec;
 import com.linkedin.metadata.models.annotation.RelationshipAnnotation;
 import com.linkedin.metadata.utils.GenericRecordUtils;
@@ -47,6 +52,47 @@ public class GraphIndexUtilsTest {
     datasetUrn = UrnUtils.getUrn(DATASET_URN_STRING);
     upstreamUrn = UrnUtils.getUrn(UPSTREAM_URN_STRING);
     actorUrn = UrnUtils.getUrn(ACTOR_URN_STRING);
+  }
+
+  @Test
+  public void testFieldMetricsBecomeFieldToMetricEdgesOwnedByTheConsumer() {
+    Urn metricUrn = UrnUtils.getUrn("urn:li:metric:(urn:li:dataPlatform:mysql,sales,revenue)");
+    Urn fieldUrn = UrnUtils.getUrn("urn:li:schemaField:(" + DATASET_URN_STRING + ",revenue)");
+    UpstreamMetrics upstreamMetrics =
+        new UpstreamMetrics()
+            .setMetrics(new EdgeArray(new com.linkedin.common.Edge().setDestinationUrn(metricUrn)))
+            .setFieldMetrics(
+                new FieldUpstreamMetricsArray(
+                    new FieldUpstreamMetrics()
+                        .setField(fieldUrn)
+                        .setMetrics(
+                            new EdgeArray(
+                                new com.linkedin.common.Edge()
+                                    .setDestinationUrn(metricUrn)
+                                    .setCreated(
+                                        new AuditStamp().setTime(1000L).setActor(actorUrn))))));
+    AspectSpec aspectSpec = mock(AspectSpec.class);
+    when(aspectSpec.getName()).thenReturn(Constants.UPSTREAM_METRICS_ASPECT_NAME);
+    when(aspectSpec.getRelationshipFieldSpecs()).thenReturn(Collections.emptyList());
+
+    var result =
+        GraphIndexUtils.getEdgesAndRelationshipTypesFromAspect(
+            datasetUrn,
+            aspectSpec,
+            upstreamMetrics,
+            createBasicEvent(upstreamMetrics, true),
+            true,
+            Collections.emptyList(),
+            null);
+
+    assertEquals(result.getFirst().size(), 1);
+    Edge edge = result.getFirst().get(0);
+    assertEquals(edge.getSource(), fieldUrn);
+    assertEquals(edge.getDestination(), metricUrn);
+    assertEquals(edge.getRelationshipType(), "ConsumesMetric");
+    assertEquals(edge.getLifecycleOwner(), datasetUrn);
+    assertEquals(edge.getCreatedOn(), Long.valueOf(1000L));
+    assertEquals(result.getSecond().get(fieldUrn), Set.of("ConsumesMetric"));
   }
 
   @Test
