@@ -18,7 +18,9 @@ from typing import (
     TypeVar,
 )
 
+import sqlglot
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlglot import exp
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigurationError
@@ -47,12 +49,8 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
-    MSTR_SQL_CREATED_TABLE_RE,
     MSTR_SQL_EXPRESSION_KEYWORDS,
-    MSTR_SQL_FROM_ARGUMENT_FUNCTIONS,
     MSTR_SQL_IDENTIFIER_RE,
-    MSTR_SQL_SOURCE_TABLE_RE,
-    MSTR_SQL_TRAILING_NAME_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
     MSTR_WHITESPACE_RE,
 )
@@ -667,7 +665,7 @@ class MicroStrategyLineageExtractor:
         graph: Optional[DataHubGraph],
         label: str,
     ) -> _ParsedSqlView:
-        statements = _sql_statements(sql, context)
+        statements = _sql_statements(sql, context.platform)
         if not statements:
             return _NO_STATEMENTS
 
@@ -1122,10 +1120,10 @@ def _failed_parse(failed_lookups: List[str]) -> _ParsedSqlView:
     )
 
 
-def _sql_statements(sql: str, context: WarehouseLineageContext) -> List[str]:
+def _sql_statements(sql: str, platform: str) -> List[str]:
     statements = split_statements(
         MSTR_ENGINE_COMMENTARY_RE.sub("", sql),
-        dialect=get_dialect_str(context.platform),
+        dialect=get_dialect_str(platform),
     )
     return [
         statement
@@ -1831,38 +1829,64 @@ def _created_table_leaf_names(statements: List[str]) -> Set[str]:
     return names
 
 
-def sql_source_table_leaf_names(sql: str) -> Set[str]:
-    """Lowercased leaf names of the tables an engine-generated SQL view reads,
-    without the intermediate tables it creates. Only picks the connection the
-    SQL runs on; the lineage itself comes from the full parse."""
-    created = {
-        _leaf_identifier(name.replace(" ", ""))
-        for name in MSTR_SQL_CREATED_TABLE_RE.findall(sql)
-    }
-    return {
-        _leaf_identifier(match.group(1).replace(" ", ""))
-        for match in MSTR_SQL_SOURCE_TABLE_RE.finditer(sql)
-        if not _is_function_argument_from(sql, match.start())
-    } - created
+class SqlSourceTable(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    # Lowercased and unquoted; schema is None when the SQL leaves it implicit.
+    schema_name: Optional[str]
+    name: str
 
 
-def _is_function_argument_from(sql: str, position: int) -> bool:
-    depth = 0
-    for index in range(position - 1, -1, -1):
-        char = sql[index]
-        if char == ")":
-            depth += 1
-        elif char == "(":
-            if depth == 0:
-                function = MSTR_SQL_TRAILING_NAME_RE.search(
-                    sql[max(0, index - 64) : index]
-                )
-                return (
-                    function is not None
-                    and function.group(1).lower() in MSTR_SQL_FROM_ARGUMENT_FUNCTIONS
-                )
-            depth -= 1
-    return False
+def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
+    """Tables an engine-generated SQL view reads in `platform`'s dialect,
+    without the intermediate tables it creates. None when a statement does not
+    parse, so a dialect that cannot read the SQL never narrows the choice."""
+    dialect = get_dialect_str(platform)
+    read: Set[SqlSourceTable] = set()
+    created: Set[str] = set()
+    for statement in _sql_statements(sql, platform):
+        try:
+            tree = sqlglot.parse_one(statement, dialect=dialect)
+        except sqlglot.errors.SqlglotError:
+            return None
+        targets = {
+            id(node.this if isinstance(node.this, exp.Table) else node.this.this)
+            for node in tree.find_all(exp.Create, exp.Insert)
+            if isinstance(node.this, (exp.Table, exp.Schema))
+        }
+        cte_names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
+        for table in tree.find_all(exp.Table):
+            name = table.name.lower()
+            if not name:
+                continue
+            if id(table) in targets:
+                if isinstance(tree, exp.Create):
+                    created.add(name)
+                continue
+            if not table.db and name in cte_names:
+                continue
+            read.add(SqlSourceTable(schema_name=table.db.lower() or None, name=name))
+    return {table for table in read if table.name not in created}
+
+
+def model_table_read_by_sql(
+    table: Dict[str, object], sql_tables: Set[SqlSourceTable]
+) -> bool:
+    physical = table.get("physicalTable")
+    if not isinstance(physical, dict):
+        return False
+    name = _clean_identifier_part(physical.get("tableName"))
+    if not name:
+        return False
+    prefix = _clean_identifier_part(physical.get("tablePrefix"))
+    leaf = _leaf_identifier(name)
+    schema = _leaf_identifier(prefix) if prefix else None
+    # A schema on both sides must agree; otherwise the leaf name decides.
+    return any(
+        sql_table.name == leaf
+        and (schema is None or sql_table.schema_name in (None, schema))
+        for sql_table in sql_tables
+    )
 
 
 # Public reuse surface for other MicroStrategy modules (the semantic-model
@@ -1874,12 +1898,6 @@ def object_id(value: object) -> Optional[str]:
 
 def coerce_dicts(value: object) -> List[Dict[str, object]]:
     return _coerce_dicts(value)
-
-
-def physical_table_leaf_name(table: Dict[str, object]) -> Optional[str]:
-    physical = table.get("physicalTable")
-    name = physical.get("tableName") if isinstance(physical, dict) else None
-    return _leaf_identifier(name) if isinstance(name, str) and name else None
 
 
 def physical_table_name(
