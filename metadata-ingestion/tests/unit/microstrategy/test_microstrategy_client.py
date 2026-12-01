@@ -1388,34 +1388,6 @@ def test_get_dossier_visualization_retries_without_limit_on_bad_request(
     assert error is None
 
 
-def test_get_dossier_visualization_keeps_the_limit_when_the_retry_also_fails(
-    monkeypatch: MonkeyPatch,
-) -> None:
-    client, _ = _make_client()
-    calls: List[Optional[Dict[str, Any]]] = []
-
-    def fake_get_json(
-        path: str,
-        project_id: Optional[str] = None,
-        params: Optional[Dict[str, Any]] = None,
-        uncounted_statuses: Optional[Set[int]] = None,
-    ) -> Dict[str, Any]:
-        calls.append(params)
-        if path.endswith("/BAD"):
-            raise MicroStrategyAPIError("bad key", status_code=400)
-        return {"definition": {}}
-
-    monkeypatch.setattr(client, "_get_json", fake_get_json)
-
-    with pytest.raises(MicroStrategyAPIError):
-        client.get_dossier_visualization(
-            "project-1", "dossier-1", "inst-1", "K1", "BAD"
-        )
-    client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
-
-    assert calls == [{"limit": 0}, None, {"limit": 0}]
-
-
 def test_get_dossier_visualization_stops_sending_limit_once_rejected(
     monkeypatch: MonkeyPatch,
 ) -> None:
@@ -1460,6 +1432,34 @@ def test_retry_wait_with_a_stop_event_wakes_when_auth_is_lost() -> None:
     client._wait_before_retry(60.0, stop, "GET", "/api/model/metrics/m-1")
 
     assert time.monotonic() - started < 5
+
+
+def test_get_dossier_visualization_keeps_the_limit_when_the_retry_also_fails(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    calls: List[Optional[Dict[str, Any]]] = []
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        calls.append(params)
+        if path.endswith("/BAD"):
+            raise MicroStrategyAPIError("bad key", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    with pytest.raises(MicroStrategyAPIError):
+        client.get_dossier_visualization(
+            "project-1", "dossier-1", "inst-1", "K1", "BAD"
+        )
+    client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
+
+    assert calls == [{"limit": 0}, None, {"limit": 0}]
 
 
 def test_retry_backoff_wakes_when_another_worker_loses_auth(

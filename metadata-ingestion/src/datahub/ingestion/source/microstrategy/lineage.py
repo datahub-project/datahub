@@ -32,6 +32,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_CREATE_TABLE_NAME_RE,
     MSTR_DEFAULT_QUALIFIED_NAME_PARTS,
     MSTR_DUMMY_TABLE_PLATFORMS,
+    MSTR_ENGINE_COMMENTARY_RE,
     MSTR_HEX_OBJECT_ID_RE,
     MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE,
     MSTR_LINEAGE_STOP_WORDS,
@@ -1055,11 +1056,13 @@ def _failed_parse(failed_lookups: List[str]) -> _ParsedSqlView:
 
 
 def _sql_statements(sql: str, context: WarehouseLineageContext) -> List[str]:
+    statements = split_statements(
+        MSTR_ENGINE_COMMENTARY_RE.sub("", sql),
+        dialect=get_dialect_str(context.platform),
+    )
     return [
         statement
-        for statement in split_statements(
-            sql, dialect=get_dialect_str(context.platform)
-        )
+        for statement in statements
         if statement.strip() and not _is_lineage_irrelevant_statement(statement)
     ]
 

@@ -11,6 +11,7 @@ from datahub.ingestion.source.microstrategy.config import (
     MicroStrategyConfig,
 )
 from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_ENGINE_COMMENTARY_RE,
     MSTR_SQLGLOT_SUPPRESSED_PREFIXES,
 )
 from datahub.ingestion.source.microstrategy.lineage import (
@@ -493,6 +494,33 @@ def test_warehouse_lineage_reports_error_carried_in_parse_result() -> None:
 
     assert upstreams == []
     assert len(extractor.report.sql_parse_failures) == 1
+
+
+@pytest.mark.parametrize(
+    "closer",
+    [
+        "\t1.  Perform cross-tabbing\n]\n",
+        "\t1.  Perform cross-tabbing]\n",
+        "\t1.  Perform cross-tabbing\r\n]\r\n",
+        "\t1.  Perform cross-tabbing]\r",
+    ],
+    ids=["own_line", "after_last_step", "crlf", "cr"],
+)
+def test_engine_commentary_after_the_last_pass_does_not_hide_its_tables(
+    closer: str,
+) -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n"
+        "ORDER BY 1\n\n"
+        "[Analytical engine calculation steps:\n" + closer
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
+    assert result.field_upstreams["Region"] == [
+        f"urn:li:schemaField:({_FACT_SALES},region_number)"
+    ]
 
 
 def test_warehouse_upstream_urns_from_multipass_sql_excludes_intermediates() -> None:
@@ -2485,6 +2513,31 @@ def test_schema_qualified_platforms_never_take_the_default_database(
     )
 
 
+def test_engine_commentary_naming_a_bracketed_object_is_removed_whole() -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate metric: [Revenue]\n"
+        "\t2.  Perform cross-tabbing\n"
+        "]\n"
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
+
+
+def test_truncated_engine_commentary_never_removes_tsql_brackets() -> None:
+    sql = (
+        "select a.region from [sales_db].[dbo].[fact_sales] a\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate WJXBFS1\n"
+        "select b.region from [sales_db].[dbo].[region_dim]"
+    )
+
+    assert MSTR_ENGINE_COMMENTARY_RE.sub("", sql) == sql
+
+
 @pytest.mark.parametrize("platform", ["athena", "teradata"])
 def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
     platform: str,
@@ -2515,6 +2568,19 @@ def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
         {"tableName": "orders", "tablePrefix": "finance"}, context
     )
     assert prefixed == "finance.orders"
+
+
+def test_engine_commentary_before_the_parameters_trailer_is_removed() -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate WJXBFS1]\n\n"
+        "with parameters:\n\t1"
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
 
 
 @pytest.mark.parametrize("platform", ["athena", "teradata"])

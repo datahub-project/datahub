@@ -341,6 +341,20 @@ MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE = re.compile(
     r"^\s*(drop\s|\[|with\s+parameters\s*:)",
     re.IGNORECASE,
 )
+# The same commentary glued to the end of the last SQL pass (the statement
+# splitter only breaks before a new SQL keyword), where it makes sqlglot read
+# the whole statement as unparseable and return no tables. The block is the
+# trailer: numbered step lines, closed by "]" after the last step or on its own
+# line, at the end of the text or before the "with parameters:" trailer that
+# can follow it. A step naming a bracketed object does not end it early, and a
+# truncated block followed by SQL is left alone.
+MSTR_ENGINE_COMMENTARY_RE = re.compile(
+    r"^[ \t]*\[Analytical engine calculation steps:[ \t]*(?:\r\n|\r|\n)"
+    r"(?:[ \t]*\d+\.[^\r\n]*(?:\r\n|\r|\n))*"
+    r"(?:[ \t]*\d+\.[^\r\n]*)?\][ \t]*\s*"
+    r"(?:with[ \t]+parameters[ \t]*:[\s\S]*)?\Z",
+    re.IGNORECASE | re.MULTILINE,
+)
 # Captures the target name of a CREATE ... TABLE statement, tolerating any
 # modifiers between CREATE and TABLE (VOLATILE, MULTISET, SET, GLOBAL TEMPORARY,
 # TEMP, ...). Group 1 is the (optionally dotted/quoted) created table name; its

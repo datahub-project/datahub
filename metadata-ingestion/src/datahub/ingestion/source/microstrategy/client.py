@@ -140,7 +140,8 @@ class MicroStrategyClient:
         # Held across a re-login instead of _auth_lock, so the login's own
         # retries only hold up workers that also need a new session.
         self._relogin_lock = threading.Lock()
-        # An event, so retry backoff on every worker wakes as soon as auth dies.
+        # An event, not a flag, so workers backing off before a retry wake up
+        # as soon as auth dies instead of holding up the pool's shutdown.
         self._auth_dead = threading.Event()
         self.session = requests.Session()
         pool_size = http_pool_size(config.max_workers)
