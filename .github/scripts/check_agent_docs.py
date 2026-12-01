@@ -470,11 +470,12 @@ def lint_file(path: Path, root: Path, index: TrackedIndex) -> list[Finding]:
             [c for c in candidates if not index.under_symlink(c)],
         )
 
-    # git refuses to look "beyond a symbolic link", tracked or not, so a
-    # candidate that passes through one is probed as the symlink path itself.
+    # git refuses to look "beyond a symbolic link", tracked or not, and that
+    # includes `link/`, so a candidate that passes through one is probed as
+    # the bare symlink path only.
     def probe_paths(candidate: str) -> list[str]:
-        target = _symlink_ancestor(root, candidate) or candidate
-        return [target, target + "/"]
+        link = _symlink_ancestor(root, candidate)
+        return [link] if link else [candidate, candidate + "/"]
 
     probes = [
         form
