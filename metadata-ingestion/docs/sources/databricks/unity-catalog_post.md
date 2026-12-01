@@ -113,7 +113,7 @@ A field's description (`comment`), display name, synonyms and format are read fr
 
 In this mode:
 
-- Previously ingested `Metric View` datasets are removed by stateful ingestion. Edits made to them in DataHub are not moved to the new entities.
+- Previously ingested `Metric View` datasets are removed by stateful ingestion. Edits made to them in DataHub are not moved to the new entities. The `Dimension`, `Measure` and `Window Measure` tags this source added to metric view fields are removed with the old datasets, along with their links to any other assets.
 - Usage statistics and profiling are not collected for metric views.
 - Lineage that points at a metric view, from Unity Catalog table lineage, Genie agents and notebooks, points at its logical datasets instead. Column-level lineage from a dimension moves to the dimension's field; column-level lineage from a measure is dropped, since a measure is a Metric rather than a dataset field.
 - A metric view whose YAML cannot be read is still emitted as a `Metric View` dataset, and the report says so.

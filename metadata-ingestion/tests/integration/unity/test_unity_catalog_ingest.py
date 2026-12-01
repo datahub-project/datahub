@@ -2004,3 +2004,116 @@ def test_metric_view_real_payload_field_metadata(
     )
     assert _aspects_by_urn(mcps, "metricInfo")[revenue]["name"] == "Revenue (USD)"
     assert _aspects_by_urn(mcps, "aiContext")[revenue]["synonyms"]
+
+
+def _run_metric_view_pipeline(
+    tmp_path: Path,
+    requests_mock: Any,
+    run_name: str,
+    **config: Any,
+) -> List[Dict[str, Any]]:
+    register_mock_api(request_mock=requests_mock)
+    output_path = tmp_path / f"{run_name}.json"
+    with patch(
+        "datahub.ingestion.source.unity.connection.WorkspaceClient"
+    ) as mock_client:
+        workspace_client: mock.MagicMock = mock.MagicMock()
+        mock_client.return_value = workspace_client
+        register_metric_view_mock_data(workspace_client)
+        pipeline = Pipeline.create(
+            {
+                "run_id": f"unity-catalog-metric-view-{run_name}",
+                "pipeline_name": "unity-catalog-metric-view-flip-pipeline",
+                "source": {
+                    "type": "unity-catalog",
+                    "config": {
+                        "workspace_url": "https://dummy.cloud.databricks.com",
+                        "token": "fake",
+                        "include_metric_views": True,
+                        "include_hive_metastore": False,
+                        "include_ownership": False,
+                        "include_notebooks": False,
+                        "include_usage_statistics": False,
+                        "include_tags": False,
+                        "include_table_lineage": False,
+                        "include_column_lineage": True,
+                        **config,
+                    },
+                },
+                "sink": {"type": "file", "config": {"filename": str(output_path)}},
+            }
+        )
+        pipeline.run()
+        pipeline.raise_from_status()
+    return json.loads(output_path.read_text())
+
+
+def _soft_deleted(mcps: List[Dict[str, Any]]) -> set:
+    return {
+        urn
+        for urn, status in _aspects_by_urn(mcps, "status").items()
+        if status["removed"]
+    }
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_flag_flip_soft_deletes_legacy_tags(
+    pytestconfig: pytest.Config, tmp_path: Path, requests_mock: Any
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    stateful: Dict[str, Any] = {
+        "stateful_ingestion": {
+            "enabled": True,
+            "remove_stale_metadata": True,
+            "fail_safe_threshold": 100,
+            "state_provider": {
+                "type": "file",
+                "config": {"filename": str(tmp_path / "checkpoint.json")},
+            },
+        }
+    }
+    metric_view_dataset = (
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,"
+        "metric_catalog.analytics.revenue_metrics,PROD)"
+    )
+    legacy_tags = {
+        "urn:li:tag:Dimension",
+        "urn:li:tag:Measure",
+        "urn:li:tag:Window Measure",
+    }
+
+    legacy = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "legacy",
+        emit_semantic_model_entities=False,
+        **stateful,
+    )
+    assert legacy_tags | {metric_view_dataset} <= {m["entityUrn"] for m in legacy}
+    assert not _soft_deleted(legacy)
+
+    # The tags were only ever attached by the `Metric View` dataset path, so the
+    # switch retires them along with the dataset.
+    semantic = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "semantic",
+        emit_semantic_model_entities=True,
+        **stateful,
+    )
+    assert _soft_deleted(semantic) == legacy_tags | {metric_view_dataset}
+
+    again = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "semantic_again",
+        emit_semantic_model_entities=True,
+        **stateful,
+    )
+    assert not _soft_deleted(again)
