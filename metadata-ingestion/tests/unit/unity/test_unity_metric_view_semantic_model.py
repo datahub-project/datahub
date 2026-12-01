@@ -918,8 +918,9 @@ def test_failed_view_is_not_counted_as_processed(source: UnityCatalogSource) -> 
         list(source.process_tables(schema))
 
     for entity_report in (source.report.tables, source.report.metric_views):
+        # Neither processed nor filtered: the failure warning and counter cover it.
         assert failing.id not in entity_report.processed_entities
-        assert failing.id in entity_report.dropped_entities
+        assert failing.id not in entity_report.dropped_entities
         assert healthy.id in entity_report.processed_entities
 
 

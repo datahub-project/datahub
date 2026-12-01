@@ -987,18 +987,13 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     # datasets are registered before mapping and kept from the
                     # previous run, so the notebook edge does not change.
                     self._add_notebook_upstreams(table)
+                    # A view that failed to map is neither processed nor
+                    # filtered; its warning and failure counter account for it.
                     if mapped:
                         self.report.tables.processed(
                             table.id, f"table ({table.table_type})"
                         )
                         self.report.metric_views.processed(table.id)
-                    else:
-                        self.report.tables.dropped(
-                            table.id, "metric view (could not be mapped)"
-                        )
-                        self.report.metric_views.dropped(
-                            table.id, "metric view (could not be mapped)"
-                        )
                     continue
                 if self._metric_view_semantic_model_mapper is not None:
                     self.report.num_metric_views_semantic_model_fallback += 1
