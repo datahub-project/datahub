@@ -45,6 +45,7 @@
     "inviteToken.copyTooltip": "Kopier invitasjonslenke.",
     "inviteToken.createError": "Kunne ikke opprette invitasjonstoken for rollen {{roleName}}: \n {{error}}",
     "inviteToken.footerText": "Kopier en invitasjonslenke og send den til brukerne dine. Når de blir med, tildeles de automatisk den valgte rollen.",
+    "inviteToken.footerTextNoRole": "Kopier en invitasjonslenke og send den til brukerne dine. De kan opprette en konto, men blir ikke tildelt noen rolle.",
     "inviteToken.generateNewLinkTooltip": "Generer en ny lenke. Gamle lenker vil ikke lenger være gyldige.",
     "inviteToken.generateSuccess": "Ny invitasjonslenke generert",
     "inviteToken.modalTitle": "Del invitasjonslenke",
@@ -118,6 +119,7 @@
     "users.columns.name": "Navn",
     "users.columns.role": "Rolle",
     "users.columns.status": "Status",
+    "users.copyUrn": "Kopier URN",
     "users.deleteUser": "Slett bruker",
     "users.emptyTitle": "Ingen brukere!",
     "users.groups.overflowTitle": "Grupper",
@@ -146,5 +148,6 @@
     "users.statusFilter.placeholder": "Status",
     "users.statusFilter.suspended": "Suspendert",
     "users.statusInactive": "Inaktiv",
-    "users.statusNoUrn": "Ingen URN"
+    "users.statusNoUrn": "Ingen URN",
+    "users.urnCopied": "URN kopiert til utklippstavlen"
 }

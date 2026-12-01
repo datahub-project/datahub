@@ -3,13 +3,25 @@ import re
 from base64 import b32decode
 from collections import defaultdict
 from dataclasses import replace
-from typing import Dict, Iterable, List, Optional, Set, Tuple, Type, Union, cast
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Type,
+    Union,
+    cast,
+)
 
 from google.cloud.bigquery.table import TableListItem
 
 from datahub.api.entities.platformresource.platform_resource import PlatformResource
 from datahub.configuration.pattern_utils import is_schema_allowed, is_tag_allowed
 from datahub.emitter.mce_builder import (
+    get_sys_time,
     make_dataset_urn_with_platform_instance,
     make_schema_field_urn,
     make_tag_urn,
@@ -31,9 +43,6 @@ from datahub.ingestion.source.bigquery_v2.bigquery_audit import (
 )
 from datahub.ingestion.source.bigquery_v2.bigquery_config import BigQueryV2Config
 from datahub.ingestion.source.bigquery_v2.bigquery_data_reader import BigQueryDataReader
-from datahub.ingestion.source.bigquery_v2.bigquery_helper import (
-    unquote_and_decode_unicode_escape_seq,
-)
 from datahub.ingestion.source.bigquery_v2.bigquery_platform_resource_helper import (
     BigQueryLabel,
     BigQueryLabelInfo,
@@ -60,12 +69,14 @@ from datahub.ingestion.source.bigquery_v2.common import (
     BigQueryIdentifierBuilder,
 )
 from datahub.ingestion.source.bigquery_v2.profiling.profiler import BigqueryProfiler
+from datahub.ingestion.source.bigquery_v2.queries import BigqueryTableType
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     DatasetSubTypes,
 )
 from datahub.ingestion.source.sql.sql_utils import (
     add_table_to_schema_container,
+    check_table_with_profile_pattern,
     gen_database_container,
     gen_schema_container,
     get_domain_wu,
@@ -101,7 +112,10 @@ from datahub.metadata.com.linkedin.pegasus2avro.schema import (
 )
 from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
+    DatasetProfileClass,
     GlobalTagsClass,
+    PartitionSpecClass,
+    PartitionTypeClass,
     TagAssociationClass,
 )
 from datahub.metadata.urns import TagUrn
@@ -124,6 +138,19 @@ logger: logging.Logger = logging.getLogger(__name__)
 # See https://cloud.google.com/bigquery/docs/table-snapshots-intro.
 SNAPSHOT_TABLE_REGEX = re.compile(r"^(.+)@(\d{13})$")
 CLUSTERING_COLUMN_TAG = "CLUSTERING_COLUMN"
+
+# Upper bound on the number of materialized views for which we fetch stats via
+# tables.get within a single (project, dataset). Materialized views are
+# structurally rare, but this caps the serial metadata fetch on the schema
+# critical path for estates with an unusually large number of MVs. Beyond this
+# limit the fetch is skipped and a warning is emitted; the views are still
+# ingested, just without row count / size stats.
+_MAX_MV_STATS_PER_DATASET = 1000
+# After this many consecutive tables.get failures in one (project, dataset),
+# skip stats fetches for the rest of that dataset: a systematic error
+# (permissions, quota) fails every call, and retry=None only bounds each
+# failure's duration, not how many we attempt.
+_MV_STATS_MAX_CONSECUTIVE_FAILURES = 5
 
 # Dynamic batch sizing constants for sharded table optimization
 # For datasets with many tables, we increase batch size to reduce API calls
@@ -228,6 +255,9 @@ class BigQuerySchemaGenerator:
         shard_matcher: BigQueryShardPatternMatcher,
         graph: Optional[DataHubGraph] = None,
         sharing_handler: Optional[BigQuerySharingHandler] = None,
+        *,
+        # Default: every project counts as ingested before, so the failure stays.
+        project_in_last_state: Callable[[str], bool] = lambda _: True,
     ):
         self.config = config
         self.report = report
@@ -240,6 +270,9 @@ class BigQuerySchemaGenerator:
         self.shard_matcher = shard_matcher
         self.graph = graph
         self.sharing_handler = sharing_handler
+        self.project_in_last_state = project_in_last_state
+        # Read by queries extraction, which starts after every project is processed.
+        self.projects_without_bigquery: Set[str] = set()
 
         self.classification_handler = ClassificationHandler(self.config, self.report)
         self.data_reader: Optional[BigQueryDataReader] = None
@@ -247,6 +280,17 @@ class BigQuerySchemaGenerator:
             self.data_reader = BigQueryDataReader.create(
                 self.config.get_bigquery_client()
             )
+
+        # Per-(project, dataset) bookkeeping for materialized-view stats fetches.
+        # The rate limiter is NOT built here: it is the per-dataset limiter
+        # `_process_schema` builds for `get_columns_for_dataset`, threaded
+        # through to the fetch so `requests_per_min` means per-dataset on both
+        # paths (a second, __init__-scoped limiter would add its bucket to this
+        # one and make the config mean two different things at once).
+        self._mv_stats_fetch_count: Dict[str, int] = defaultdict(int)
+        self._mv_stats_cap_warned: Set[str] = set()
+        self._mv_stats_consecutive_failures: Dict[str, int] = defaultdict(int)
+        self._mv_stats_consecutive_warned: Set[str] = set()
 
         # Global store of table identifiers for lineage filtering
         self.table_refs: Set[str] = set()
@@ -432,10 +476,29 @@ class BigQuerySchemaGenerator:
                 ),
             )
         except Exception as e:
-            if self.config.project_ids and "not enabled BigQuery." in str(e):
+            bigquery_off = "not enabled BigQuery." in str(e)
+            if bigquery_off:
+                self.projects_without_bigquery.add(project_id)
+            if self.config.project_ids and bigquery_off:
                 action_mesage = (
                     "The project has not enabled BigQuery API. "
                     "Did you mistype project id in recipe ?"
+                )
+            elif bigquery_off and not self.project_in_last_state(project_id):
+                self.report.warning(
+                    title="BigQuery API not enabled for project",
+                    message="Skipped: the BigQuery API is not enabled in this project. "
+                    "Add it to `project_id_pattern.deny` to stop this warning.",
+                    context=project_id,
+                    exc=e,
+                )
+                return None
+            elif bigquery_off:
+                # A warning would let stale-entity removal soft-delete its old entities.
+                action_mesage = (
+                    "The BigQuery API is not enabled in this project, but its metadata "
+                    "was ingested before. Add the project to `project_id_pattern.deny` "
+                    "to retire it, or enable the BigQuery API again."
                 )
             else:
                 action_mesage = (
@@ -479,10 +542,8 @@ class BigQuerySchemaGenerator:
         self.report.num_project_datasets_to_scan[project_id] = len(
             bigquery_project.datasets
         )
-        if self.sharing_handler is not None and self.config.include_schema_metadata:
-            # Must precede the fan-out: it writes the shared lookup the per-dataset workers
-            # read. Gated on include_schema_metadata, without which its get_dataset calls
-            # would buy nothing.
+        if self.sharing_handler is not None:
+            # Must precede the fan-out: it writes the shared lookup the per-dataset workers read.
             self.sharing_handler.populate_for_project(
                 project_id, bigquery_project.datasets
             )
@@ -548,7 +609,7 @@ class BigQuerySchemaGenerator:
     ) -> None:
         """Add a table to table_refs if it passes pattern filtering."""
         table_id = table_item.table_id
-        table_type = getattr(table_item, "table_type", "UNKNOWN")
+        table_type = getattr(table_item, "table_type", None)
 
         identifier = BigqueryTableIdentifier(
             project_id=project_id,
@@ -558,8 +619,29 @@ class BigQuerySchemaGenerator:
 
         logger.debug(f"Processing {table_type}: {identifier.raw_table_name()}")
 
-        if not self.config.table_pattern.allowed(identifier.raw_table_name()):
-            logger.debug(f"Dropped by table_pattern: {identifier.raw_table_name()}")
+        # table_refs feeds the COPY edge, queries-v2, audit-log lineage, and usage, so gating a
+        # linked dataset's views/snapshots here affects all four. list_tables spells MVs with "_".
+        pattern = self.config.table_pattern
+        pattern_name = "table_pattern"
+        if (
+            self.sharing_handler is not None
+            and self.sharing_handler.get_info(project_id, dataset_name) is not None
+        ):
+            normalized_type = (table_type or "").replace("_", " ")
+            # include_views / include_table_snapshots mean "ingest this object's schema"
+            # (sql_config.py:87-89), not "include it in lineage", so they don't gate this path.
+            if normalized_type in (
+                BigqueryTableType.VIEW,
+                BigqueryTableType.MATERIALIZED_VIEW,
+            ):
+                pattern, pattern_name = self.config.view_pattern, "view_pattern"
+            elif normalized_type == BigqueryTableType.SNAPSHOT:
+                pattern, pattern_name = (
+                    self.config.table_snapshot_pattern,
+                    "table_snapshot_pattern",
+                )
+        if not pattern.allowed(identifier.raw_table_name()):
+            logger.debug(f"Dropped by {pattern_name}: {identifier.raw_table_name()}")
             self.report.report_dropped(identifier.raw_table_name())
             return
 
@@ -618,24 +700,7 @@ class BigQuerySchemaGenerator:
                 max_calls=self.config.requests_per_min, period=60
             )
 
-        if self.config.include_schema_metadata:
-            columns = self.schema_api.get_columns_for_dataset(
-                project_id=project_id,
-                dataset_name=dataset_name,
-                column_limit=self.config.column_limit,
-                run_optimized_column_query=self.config.run_optimized_column_query,
-                extract_policy_tags_from_catalog=self.config.extract_policy_tags_from_catalog,
-                report=self.report,
-                rate_limiter=rate_limiter,
-            )
-            if (
-                self.config.include_table_constraints
-                and bigquery_dataset.supports_table_constraints()
-            ):
-                constraints = self.schema_api.get_table_constraints_for_dataset(
-                    project_id=project_id, dataset_name=dataset_name, report=self.report
-                )
-        elif self.store_table_refs:
+        if not self.config.include_schema_metadata and self.store_table_refs:
             # Need table_refs to calculate lineage and usage
             logger.debug(
                 f"Lightweight table discovery for dataset {dataset_name} in project {project_id}"
@@ -687,81 +752,110 @@ class BigQuerySchemaGenerator:
                 self._add_table_to_refs(table_item, project_id, dataset_name)
             return
 
-        if self.config.include_tables:
-            db_tables[dataset_name] = list(
-                self.get_tables_for_dataset(project_id, bigquery_dataset)
-            )
-
-            for table in db_tables[dataset_name]:
-                table_columns = columns.get(table.name, []) if columns else []
-                table_constraints = (
-                    constraints.get(table.name, []) if constraints else []
-                )
-
-                table.constraints = table_constraints
-                table_wu_generator = self._process_table(
-                    table=table,
-                    columns=table_columns,
+        # `columns` is a file-backed dict holding a temp sqlite file; acquire and
+        # consume it inside the try so any failure - fetching columns/constraints
+        # or downstream processing - still closes the temp file deterministically.
+        try:
+            if self.config.include_schema_metadata:
+                columns = self.schema_api.get_columns_for_dataset(
                     project_id=project_id,
                     dataset_name=dataset_name,
+                    column_limit=self.config.column_limit,
+                    run_optimized_column_query=self.config.run_optimized_column_query,
+                    extract_policy_tags_from_catalog=self.config.extract_policy_tags_from_catalog,
+                    report=self.report,
+                    rate_limiter=rate_limiter,
                 )
-                yield from classification_workunit_processor(
-                    table_wu_generator,
-                    self.classification_handler,
-                    self.data_reader,
-                    [project_id, dataset_name, table.name],
-                    data_reader_kwargs=dict(
-                        sample_size_percent=(
-                            self.config.classification.sample_size
-                            * SAMPLE_SIZE_MULTIPLIER
-                            / table.rows_count
-                            if table.rows_count
-                            else None
-                        )
-                    ),
+                if (
+                    self.config.include_table_constraints
+                    and bigquery_dataset.supports_table_constraints()
+                ):
+                    constraints = self.schema_api.get_table_constraints_for_dataset(
+                        project_id=project_id,
+                        dataset_name=dataset_name,
+                        report=self.report,
+                    )
+
+            if self.config.include_tables:
+                db_tables[dataset_name] = list(
+                    self.get_tables_for_dataset(project_id, bigquery_dataset)
                 )
 
-        # Views/snapshots get last_altered/row/size only from the undocumented __TABLES__
-        # (PARTITIONS does not cover them), so gate that solely on the legacy opt-in.
-        fetch_legacy_table_stats = self.config.use_legacy_table_stats
+                for table in db_tables[dataset_name]:
+                    table_columns = (
+                        columns.get(table.name, []) if columns is not None else []
+                    )
+                    table_constraints = (
+                        constraints.get(table.name, []) if constraints else []
+                    )
 
-        if self.config.include_views:
-            db_views[dataset_name] = list(
-                self.schema_api.get_views_for_dataset(
-                    project_id,
-                    dataset_name,
-                    fetch_legacy_table_stats,
-                    self.report,
+                    table.constraints = table_constraints
+                    table_wu_generator = self._process_table(
+                        table=table,
+                        columns=table_columns,
+                        project_id=project_id,
+                        dataset_name=dataset_name,
+                    )
+                    yield from classification_workunit_processor(
+                        table_wu_generator,
+                        self.classification_handler,
+                        self.data_reader,
+                        [project_id, dataset_name, table.name],
+                        data_reader_kwargs=dict(
+                            sample_size_percent=(
+                                self.config.classification.sample_size
+                                * SAMPLE_SIZE_MULTIPLIER
+                                / table.rows_count
+                                if table.rows_count
+                                else None
+                            )
+                        ),
+                    )
+
+            # Views/snapshots get last_altered/row/size only from the undocumented __TABLES__
+            # (PARTITIONS does not cover them), so gate that solely on the legacy opt-in.
+            fetch_legacy_table_stats = self.config.use_legacy_table_stats
+
+            if self.config.include_views:
+                db_views[dataset_name] = list(
+                    self.schema_api.get_views_for_dataset(
+                        project_id,
+                        dataset_name,
+                        fetch_legacy_table_stats,
+                        self.report,
+                    )
                 )
-            )
-
-            for view in db_views[dataset_name]:
-                view_columns = columns.get(view.name, []) if columns else []
-                yield from self._process_view(
-                    view=view,
-                    columns=view_columns,
+                yield from self._process_views_for_dataset(
                     project_id=project_id,
                     dataset_name=dataset_name,
+                    views=db_views[dataset_name],
+                    columns=columns,
+                    rate_limiter=rate_limiter,
                 )
 
-        if self.config.include_table_snapshots:
-            db_snapshots[dataset_name] = list(
-                self.schema_api.get_snapshots_for_dataset(
-                    project_id,
-                    dataset_name,
-                    fetch_legacy_table_stats,
-                    self.report,
+            if self.config.include_table_snapshots:
+                db_snapshots[dataset_name] = list(
+                    self.schema_api.get_snapshots_for_dataset(
+                        project_id,
+                        dataset_name,
+                        fetch_legacy_table_stats,
+                        self.report,
+                    )
                 )
-            )
 
-            for snapshot in db_snapshots[dataset_name]:
-                snapshot_columns = columns.get(snapshot.name, []) if columns else []
-                yield from self._process_snapshot(
-                    snapshot=snapshot,
-                    columns=snapshot_columns,
-                    project_id=project_id,
-                    dataset_name=dataset_name,
-                )
+                for snapshot in db_snapshots[dataset_name]:
+                    snapshot_columns = (
+                        columns.get(snapshot.name, []) if columns is not None else []
+                    )
+                    yield from self._process_snapshot(
+                        snapshot=snapshot,
+                        columns=snapshot_columns,
+                        project_id=project_id,
+                        dataset_name=dataset_name,
+                    )
+        finally:
+            if columns is not None:
+                columns.close()
 
     def _dataset_container_properties(
         self, project_id: str, dataset_name: str, bigquery_dataset: BigqueryDataset
@@ -833,6 +927,162 @@ class BigQuerySchemaGenerator:
         yield from self.gen_table_dataset_workunits(
             table, columns, project_id, dataset_name
         )
+
+    def _mv_stats_in_profile_pattern(
+        self, project_id: str, dataset_name: str, table_name: str
+    ) -> bool:
+        """Single predicate for both the fetch and the emit side.
+
+        These two must agree: gating only the emit side means an excluded view
+        still costs a tables.get whose result is then discarded. `view_pattern`
+        is checked here (not just in `_process_view`) because the fetch runs
+        before `_process_view` applies it, so an excluded materialized view
+        would otherwise consume a tables.get call and count toward the
+        per-dataset cap before being dropped.
+        """
+        table_name_fqn = f"{project_id}.{dataset_name}.{table_name}"
+        return self.config.view_pattern.allowed(table_name_fqn) and (
+            check_table_with_profile_pattern(
+                self.config.profile_pattern,
+                table_name_fqn,
+            )
+        )
+
+    def _enrich_materialized_view_stats(
+        self,
+        view: BigqueryView,
+        project_id: str,
+        dataset_name: str,
+        rate_limiter: Optional[RateLimiter] = None,
+    ) -> None:
+        """Populate row count / size / last-altered for a materialized view via tables.get.
+
+        No-op when the legacy `__TABLES__` path already supplied stats (so the two
+        configs never duplicate work). Bounded per (project, dataset) to avoid a
+        serial fetch dominating the schema critical path on estates with many MVs.
+
+        `rate_limiter` is the per-dataset limiter from `_process_schema` (shared
+        with `get_columns_for_dataset`); None when `rate_limit` is off.
+
+        Note this also fills `last_altered`, which flows into
+        `DatasetProperties.lastModified` — so enabling MV stats changes that field
+        too, not just the emitted `datasetProfile`.
+        """
+        if not self.config.include_materialized_view_stats:
+            return
+        if not self._mv_stats_in_profile_pattern(project_id, dataset_name, view.name):
+            return
+        if view.rows_count is not None:
+            self.report.num_mv_stats_skipped_legacy += 1
+            return
+
+        cap_key = f"{project_id}.{dataset_name}"
+        # A systematic error (permissions, quota) fails every call; after K in a
+        # row, skip the rest of this dataset so the schema path isn't dominated
+        # by per-call timeouts on a broken estate.
+        if (
+            self._mv_stats_consecutive_failures[cap_key]
+            >= _MV_STATS_MAX_CONSECUTIVE_FAILURES
+        ):
+            self.report.num_mv_stats_skipped_consecutive += 1
+            if cap_key not in self._mv_stats_consecutive_warned:
+                self._mv_stats_consecutive_warned.add(cap_key)
+                self.report.warning(
+                    title="Materialized view stats skipped",
+                    message=(
+                        f"Skipped materialized view stats for the rest of {cap_key} "
+                        f"after {_MV_STATS_MAX_CONSECUTIVE_FAILURES} consecutive "
+                        f"tables.get failures; remaining MVs in this dataset will "
+                        f"be ingested without row count / size stats. Fix the "
+                        f"failure (see prior warnings) rather than raising this "
+                        f"threshold."
+                    ),
+                    context=cap_key,
+                )
+            return
+        if self._mv_stats_fetch_count[cap_key] >= _MAX_MV_STATS_PER_DATASET:
+            self.report.num_mv_stats_skipped_cap += 1
+            if cap_key not in self._mv_stats_cap_warned:
+                self._mv_stats_cap_warned.add(cap_key)
+                # The cap counts attempts, not successes — a failed call still
+                # costs up to the request timeout, so it is work the cap exists
+                # to bound. But an operator who hits the cap purely because every
+                # call failed needs pointing at the failure, not at the cap, so
+                # say which it was.
+                failed = self.report.num_mv_stats_failed
+                self.report.warning(
+                    title="Materialized view stats skipped",
+                    message=(
+                        "Reached the per-dataset materialized view stats cap; "
+                        "remaining materialized views in this dataset will be "
+                        "ingested without row count / size stats."
+                        + (
+                            f" Note {failed} fetch(es) failed — if that accounts "
+                            "for most of the cap, fix the failure rather than "
+                            "raising the cap."
+                            if failed
+                            else ""
+                        )
+                    ),
+                    context=cap_key,
+                )
+            return
+
+        self._mv_stats_fetch_count[cap_key] += 1
+
+        table = self.schema_api.get_materialized_views_metadata(
+            project_id,
+            dataset_name,
+            view.name,
+            self.report,
+            rate_limiter=rate_limiter,
+        )
+        if table is None:
+            self._mv_stats_consecutive_failures[cap_key] += 1
+            return
+        # A successful call resets the streak; a no-stats result is not a failure.
+        self._mv_stats_consecutive_failures[cap_key] = 0
+
+        # Use is-not-None checks so a zero-row / zero-byte MV still records 0.
+        if view.rows_count is None and table.num_rows is not None:
+            view.rows_count = table.num_rows
+        if view.size_in_bytes is None and table.num_bytes is not None:
+            view.size_in_bytes = table.num_bytes
+        # Count the fetch only if it actually yielded stats. Counting every
+        # non-None table resource reported "1000 fetched, 0 emitted" with no
+        # counter explaining the gap and num_mv_stats_failed sitting at 0.
+        if view.rows_count is not None or view.size_in_bytes is not None:
+            self.report.num_mv_stats_fetched += 1
+        else:
+            self.report.num_mv_stats_no_data += 1
+        # `Table.modified` is the table-resource last-modified time (same clock the
+        # legacy __TABLES__ path reports); keep parity, do not use lastRefreshTime.
+        if view.last_altered is None and table.modified is not None:
+            view.last_altered = table.modified
+
+    def _process_views_for_dataset(
+        self,
+        project_id: str,
+        dataset_name: str,
+        views: List[BigqueryView],
+        columns: Optional[FileBackedDict[List[BigqueryColumn]]],
+        rate_limiter: Optional[RateLimiter] = None,
+    ) -> Iterable[MetadataWorkUnit]:
+        for view in views:
+            if view.materialized and self.config.include_materialized_view_stats:
+                self._enrich_materialized_view_stats(
+                    view=view,
+                    project_id=project_id,
+                    dataset_name=dataset_name,
+                    rate_limiter=rate_limiter,
+                )
+            view_columns = columns.get(view.name, []) if columns is not None else []
+            yield from self._process_view(
+                view=view,
+                columns=view_columns,
+                project_id=project_id,
+                dataset_name=dataset_name,
+            )
 
     def _process_view(
         self,
@@ -996,17 +1246,19 @@ class BigQuerySchemaGenerator:
         if table.partition_info:
             custom_properties["partition_info"] = str(table.partition_info)
 
-        if table.size_in_bytes:
-            custom_properties["size_in_bytes"] = str(table.size_in_bytes)
+        # A collapsed sharded table reports the totals of all its shards.
+        stats = table.sharded_table_stats or table
+        if stats.size_in_bytes:
+            custom_properties["size_in_bytes"] = str(stats.size_in_bytes)
 
-        if table.active_billable_bytes:
+        if stats.active_billable_bytes:
             custom_properties["billable_bytes_active"] = str(
-                table.active_billable_bytes
+                stats.active_billable_bytes
             )
 
-        if table.long_term_billable_bytes:
+        if stats.long_term_billable_bytes:
             custom_properties["billable_bytes_long_term"] = str(
-                table.long_term_billable_bytes
+                stats.long_term_billable_bytes
             )
 
         if table.max_partition_id:
@@ -1127,6 +1379,36 @@ class BigQuerySchemaGenerator:
             aspect=view_properties_aspect,
         ).as_workunit()
 
+        if (
+            view.materialized
+            and self.config.include_materialized_view_stats
+            and (view.rows_count is not None or view.size_in_bytes is not None)
+            and self._mv_stats_in_profile_pattern(project_id, dataset_name, table.name)
+        ):
+            yield MetadataChangeProposalWrapper(
+                entityUrn=self.identifiers.gen_dataset_urn(
+                    project_id, dataset_name, table.name
+                ),
+                aspect=DatasetProfileClass(
+                    # Stamped at emission, matching every other source that emits
+                    # datasetProfile (sql_generic_profiler, unity, salesforce, …).
+                    timestampMillis=get_sys_time(),
+                    rowCount=view.rows_count,
+                    sizeInBytes=view.size_in_bytes,
+                    # Set explicitly for readability; DatasetProfileClass
+                    # already defaults to exactly this. It matters because the
+                    # UI's latestFullTableProfile alias filters on
+                    # partitionSpec.partition START_WITH
+                    # ["FULL_TABLE_SNAPSHOT","SAMPLE"] — so the value is load
+                    # bearing even though setting it here is redundant.
+                    partitionSpec=PartitionSpecClass(
+                        partition="FULL_TABLE_SNAPSHOT",
+                        type=PartitionTypeClass.FULL_TABLE,
+                    ),
+                ),
+            ).as_workunit()
+            self.report.num_mv_stats_emitted += 1
+
     def gen_snapshot_dataset_workunits(
         self,
         table: BigqueryTableSnapshot,
@@ -1190,11 +1472,7 @@ class BigQuerySchemaGenerator:
 
         dataset_properties = DatasetProperties(
             name=datahub_dataset_name.get_table_display_name(),
-            description=(
-                unquote_and_decode_unicode_escape_seq(table.comment)
-                if table.comment
-                else ""
-            ),
+            description=table.comment if table.comment else "",
             qualifiedName=str(datahub_dataset_name),
             created=(
                 TimeStamp(time=int(table.created.timestamp() * 1000))
@@ -1415,8 +1693,12 @@ class BigQuerySchemaGenerator:
 
             # We get the list of tables in the dataset to get core table properties and to be able to process the tables in batches
             # We collect only the latest shards from sharded tables (tables with _YYYYMMDD suffix) and ignore temporary tables
+            shard_families: Dict[str, List[str]] = {}
             table_items = self.get_core_table_details(
-                dataset.name, project_id, self.config.temp_table_dataset_prefix
+                dataset.name,
+                project_id,
+                self.config.temp_table_dataset_prefix,
+                shard_families=shard_families,
             )
 
             if with_partitions:
@@ -1434,38 +1716,104 @@ class BigQuerySchemaGenerator:
             for table_item in table_items:
                 items_to_get[table_item] = table_items[table_item]
                 if len(items_to_get) % max_batch_size == 0:
-                    yield from self.schema_api.get_tables_for_dataset(
+                    yield from self._get_table_batch(
                         project_id,
                         dataset.name,
                         items_to_get,
-                        with_partitions=with_partitions,
-                        use_legacy_table_stats=self.config.use_legacy_table_stats,
-                        report=self.report,
+                        with_partitions,
+                        shard_families,
                     )
                     items_to_get.clear()
 
             if items_to_get:
-                yield from self.schema_api.get_tables_for_dataset(
+                yield from self._get_table_batch(
                     project_id,
                     dataset.name,
                     items_to_get,
-                    with_partitions=with_partitions,
-                    use_legacy_table_stats=self.config.use_legacy_table_stats,
-                    report=self.report,
+                    with_partitions,
+                    shard_families,
                 )
 
         self.report.metadata_extraction_sec[f"{project_id}.{dataset.name}"] = (
             timer.elapsed_seconds(digits=2)
         )
 
+    def _get_table_batch(
+        self,
+        project_id: str,
+        dataset_name: str,
+        items_to_get: Dict[str, TableListItem],
+        with_partitions: bool,
+        shard_families: Dict[str, List[str]],
+    ) -> Iterable[BigqueryTable]:
+        tables = self.schema_api.get_tables_for_dataset(
+            project_id,
+            dataset_name,
+            items_to_get,
+            with_partitions=with_partitions,
+            use_legacy_table_stats=self.config.use_legacy_table_stats,
+            report=self.report,
+        )
+        # Only the latest shard of a collapsed sharded table is queried above, so its
+        # stats cover that one shard. Sum the whole family separately.
+        families = {
+            name: shard_families[name]
+            for name in items_to_get
+            if name in shard_families
+        }
+        if not with_partitions or not families:
+            yield from tables
+            return
+
+        try:
+            totals = self.schema_api.get_sharded_table_stats(
+                project_id, dataset_name, families
+            )
+        except Exception as e:
+            totals = {}
+            self.report.warning(
+                title="Failed to sum sharded table stats",
+                message="Sharded tables keep the stats of their latest shard only",
+                context=f"{project_id}.{dataset_name}",
+                exc=e,
+            )
+        for table in tables:
+            table.sharded_table_stats = totals.get(table.name)
+            yield table
+
+    @staticmethod
+    def _collides_with_base_table(
+        project_id: str, dataset_name: str, table_id: str, base_name: str
+    ) -> bool:
+        """Whether collapsing the shard suffix off `table_id` yields the same DataHub
+        name as the un-suffixed `base_name` table, i.e. the two would share a URN."""
+        shard = BigqueryTableIdentifier(project_id, dataset_name, table_id)
+        base = BigqueryTableIdentifier(project_id, dataset_name, base_name)
+        return shard.get_table_name() == base.get_table_name()
+
     def get_core_table_details(
-        self, dataset_name: str, project_id: str, temp_table_dataset_prefix: str
+        self,
+        dataset_name: str,
+        project_id: str,
+        temp_table_dataset_prefix: str,
+        shard_families: Optional[Dict[str, List[str]]] = None,
     ) -> Dict[str, TableListItem]:
+        """List the dataset's tables, keeping only the latest shard of each sharded
+        table. If shard_families is given, it is filled with each kept latest shard
+        mapped to every shard of its family, for families of more than one shard."""
         table_items: Dict[str, TableListItem] = {}
         sharded_tables: Dict[str, Tuple[TableListItem, str]] = {}
+        shard_ids: Dict[str, List[str]] = defaultdict(list)
+        # Every table id in the dataset, including ones dropped by the filters below.
+        # Whether an un-suffixed table physically exists is a fact about BigQuery, so
+        # it must not depend on which tables the recipe happens to select. Otherwise an
+        # un-suffixed view hidden by include_views/view_pattern would let the copies
+        # take its URN, and they would lose it again once the view is ingested.
+        all_table_ids: Set[str] = set()
 
         for table in self.schema_api.list_tables(dataset_name, project_id):
             table_id = table.table_id
+            all_table_ids.add(table_id)
 
             match = self.shard_matcher.match(table_id)
 
@@ -1474,6 +1822,8 @@ class BigQuerySchemaGenerator:
                     table_id, dataset_name, match
                 )
                 shard = match[3]
+
+                self.report.num_sharded_tables_scanned += 1
 
                 if table.table_type == "VIEW":
                     table_identifier = BigqueryTableIdentifier(
@@ -1493,12 +1843,14 @@ class BigQuerySchemaGenerator:
                         self.report.report_dropped(qualified_base)
                         continue
 
+                shard_ids[base_name].append(table_id)
                 if base_name not in sharded_tables:
                     sharded_tables[base_name] = (table, shard)
                 else:
                     stored_shard = sharded_tables[base_name][1]
                     if is_shard_newer(shard, stored_shard):
                         sharded_tables[base_name] = (table, shard)
+                    self.report.num_sharded_tables_deduped += 1
                 continue
 
             table_identifier = BigqueryTableIdentifier(
@@ -1530,8 +1882,44 @@ class BigQuerySchemaGenerator:
 
             table_items[table_id] = table
 
-        table_items.update(
-            {value[0].table_id: value[0] for value in sharded_tables.values()}
-        )
+        for base_name, (table, _shard) in sharded_tables.items():
+            # A genuine sharded set has no un-suffixed member: `events_20251121` is a
+            # shard of the wildcard table `events_*`, and no table named `events`
+            # exists. When one does, the date-suffixed tables are separate physical
+            # tables (a dated copy, a backup) that merely look like shards.
+            #
+            # That only causes harm if collapsing lands them on the base table's URN,
+            # where their schema and profile overwrite the real table's. Compare the
+            # names rather than reading the config: with
+            # enable_legacy_sharded_table_support disabled the shard keeps a
+            # `_yyyymmdd` suffix and stays a dataset of its own, so it is safe to
+            # ingest and dropping it would lose metadata.
+            if base_name in all_table_ids and self._collides_with_base_table(
+                project_id, dataset_name, table.table_id, base_name
+            ):
+                self.report.num_sharded_tables_shadowed_by_base_table += len(
+                    shard_ids[base_name]
+                )
+                self.report.warning(
+                    title="Date-suffixed tables skipped",
+                    message="Table(s) with a date suffix were skipped because a table "
+                    "of the same name without the suffix exists, so they are copies "
+                    "rather than shards, and ingesting them would overwrite the "
+                    "un-suffixed table's schema and profile. Rename them, or set "
+                    "enable_legacy_sharded_table_support to false to give sharded "
+                    "tables their own URNs, if they should be ingested.",
+                    context=f"{project_id}.{dataset_name}.{base_name}",
+                )
+                continue
+
+            table_items[table.table_id] = table
+            # INFORMATION_SCHEMA.PARTITIONS has no rows for views, so a view family
+            # would only cost a query that returns nothing.
+            if (
+                shard_families is not None
+                and table.table_type != "VIEW"
+                and len(shard_ids[base_name]) > 1
+            ):
+                shard_families[table.table_id] = shard_ids[base_name]
 
         return table_items
