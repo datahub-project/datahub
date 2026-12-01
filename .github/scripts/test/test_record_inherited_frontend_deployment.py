@@ -1,17 +1,17 @@
-#!/usr/bin/env python3
 """Unit tests for record_inherited_frontend_deployment."""
 
 from __future__ import annotations
 
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 from urllib.request import Request
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import record_inherited_frontend_deployment as inherited  # noqa: E402
+import record_inherited_frontend_deployment as inherited
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PAGES_URL = "https://abc123.datahub-project-web-react.pages.dev"
@@ -193,9 +193,7 @@ def test_does_not_reuse_current_sha_or_non_https_url() -> None:
     assert client.created == []
 
 
-CLOUDFLARE_LOG = (
-    "https://dash.cloudflare.com/account/pages/view/datahub-project-web-react/abc"
-)
+CLOUDFLARE_LOG = "https://dash.cloudflare.com/account/pages/view/datahub-project-web-react/abc"
 
 
 def test_copies_the_pages_dashboard_url() -> None:
@@ -489,9 +487,7 @@ def test_list_deployments_encodes_environment_name(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(inherited.urllib.request, "urlopen", fake_urlopen)
     client = inherited.UrllibDeploymentClient("token", "https://api.github.com")
     assert (
-        client.list_deployments(
-            "acme/datahub", environment=inherited.RECORD_ENVIRONMENT, sha=None
-        )
+        client.list_deployments("acme/datahub", environment=inherited.RECORD_ENVIRONMENT, sha=None)
         == []
     )
     assert captured["method"] == "GET"

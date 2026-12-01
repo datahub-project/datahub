@@ -25,8 +25,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, Sequence
+from typing import Any, Protocol
 
 # Preview is the environment Meticulous actually records base runs from.
 # Production is where master publishes are recorded today; either can hold the
@@ -172,7 +173,7 @@ def record_inherited_deployment(
     sha = sha.lower()
     existing = client.list_deployments(repo, environment=environment, sha=sha)
 
-    candidates: list[Mapping[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
     for source_environment in source_environments:
         for deployment in client.list_deployments(repo, environment=source_environment, sha=None):
             if _long_lived(deployment, sha):
