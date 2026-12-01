@@ -174,11 +174,10 @@ can be lost.
 
 ## Which Connectors Write Metric Column Lineage
 
-Databricks Unity Catalog and MicroStrategy write metric column lineage
-(`fieldUpstreams`): each metric points at the columns of its logical datasets that it
-reads. The other connectors that emit semantic models and metrics (Snowflake, dbt and
-Cube) write table-level metric lineage only. No connector writes metric readers
-(`upstreamMetrics`) yet. You can add column lineage and metric readers yourself with
+Connectors that emit semantic models and metrics (Snowflake, dbt, Databricks Unity
+Catalog, Cube and MicroStrategy) write table-level metric lineage. Whether a connector
+also writes metric column lineage (`fieldUpstreams`) is described on its own source page.
+You can always add column lineage and metric readers (`upstreamMetrics`) yourself with
 the SDK.
 
 ## API Reference

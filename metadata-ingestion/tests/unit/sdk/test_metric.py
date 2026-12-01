@@ -489,6 +489,15 @@ def test_remove_derived_from() -> None:
     assert metric.derived_from == []
 
 
+def test_derived_from_rejects_non_metric_input() -> None:
+    with pytest.raises(InvalidUpstreamUrnError, match="upstream_datasets"):
+        _metric(derived_from=[_ORDERS])
+    metric = _metric()
+    for mutate in (metric.add_derived_from, metric.remove_derived_from):
+        with pytest.raises(InvalidUpstreamUrnError):
+            mutate("not-a-urn")
+
+
 def test_metric_external_url_subtype_and_browse_path() -> None:
     metric = _metric(
         external_url="https://example.com/metrics/revenue",

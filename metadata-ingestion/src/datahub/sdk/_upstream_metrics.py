@@ -58,12 +58,17 @@ class HasUpstreamMetrics(Entity):
         return self._setdefault_aspect(UpstreamMetricsClass(metrics=[])).metrics
 
     def set_upstream_metrics(self, metrics: UpstreamMetricsInputType) -> None:
+        # Reuse the existing edge for a metric that stays, so a graph-hydrated
+        # entity does not lose the edge's created/properties on re-emit.
+        current = self._get_aspect(UpstreamMetricsClass)
+        existing = {e.destinationUrn: e for e in (current.metrics if current else [])}
         edges: List[EdgeClass] = []
         for metric in as_input_list(metrics):
+            urn = str(_metric_urn_from_input(metric))
             add_list_unique(
                 edges,
                 key=_edge_key,
-                item=EdgeClass(destinationUrn=str(_metric_urn_from_input(metric))),
+                item=existing.get(urn) or EdgeClass(destinationUrn=urn),
             )
         self._set_aspect(UpstreamMetricsClass(metrics=edges))
 
