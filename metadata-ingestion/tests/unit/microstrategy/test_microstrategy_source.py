@@ -7684,6 +7684,10 @@ def test_engine_sql_source_tables_leave_out_select_into_and_insert_targets(
     assert _names(sql, platform) == {("sales", "orders")}
 
 
+def test_engine_sql_source_tables_unknown_dialect_is_none() -> None:
+    assert sql_source_tables("select * from SALES.ORDERS", "not_a_platform") is None
+
+
 def test_engine_sql_source_tables_unparseable_in_dialect_is_none() -> None:
     assert sql_source_tables("select from from where", "snowflake") is None
 

@@ -2682,6 +2682,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 return
         available_objects: MicroStrategyDict = {}
         definition_failed = False
+        definition_failed_transiently = False
         try:
             available_objects = ReportDefinition.from_api_response(
                 source_id,
@@ -2692,6 +2693,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             raise
         except MicroStrategyAPIError as error:
             definition_failed = True
+            definition_failed_transiently = _is_transient_failure(error)
             self._note_failure(project_id, source_id, error)
             self.report.warning(
                 title="Cube definition unavailable",
@@ -2717,6 +2719,10 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             # failed read that registered first must not hide the schema.
             if entry.dataset.definition_unread and not definition_failed:
                 entry.dataset = dataset
+            elif definition_failed_transiently and entry.dataset.definition_unread:
+                # The schema-less cube must not be stamped, or it stays empty
+                # until the cube changes.
+                entry.incomplete = True
             entry.referenced_by_report = True
             entry.reader_report_ids.add(reader_id)
 

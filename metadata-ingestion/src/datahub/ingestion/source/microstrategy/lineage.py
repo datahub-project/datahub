@@ -1749,13 +1749,19 @@ def sql_source_tables(sql: str, platform: str) -> Optional[Set[SqlSourceTable]]:
     """Tables an engine-generated SQL view reads in `platform`'s dialect,
     without the intermediate tables it creates. None when a statement does not
     parse, so a dialect that cannot read the SQL never narrows the choice."""
-    dialect = get_dialect_str(platform)
     read: Set[SqlSourceTable] = set()
     created: Set[str] = set()
-    for statement in _sql_statements(sql, platform):
-        try:
-            tree = sqlglot.parse_one(statement, dialect=dialect)
-        except sqlglot.errors.SqlglotError:
+    try:
+        dialect = get_dialect_str(platform)
+        statements = list(_sql_statements(sql, platform))
+        trees = [
+            sqlglot.parse_one(statement, dialect=dialect) for statement in statements
+        ]
+    except (sqlglot.errors.SqlglotError, ValueError):
+        # Includes a platform sqlglot has no dialect for.
+        return None
+    for tree in trees:
+        if tree is None:
             return None
         targets = {
             id(node.this if isinstance(node.this, exp.Table) else node.this.this)

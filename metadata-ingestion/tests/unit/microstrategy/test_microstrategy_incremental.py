@@ -277,6 +277,8 @@ class _MicroStrategy:
         # Fields only the search result carries, e.g. a date the object endpoint disagrees with.
         self.search_report_fields: Dict[str, object] = {}
         self.searched_report_ids: List[str] = ["report-1"]
+        self.failing_cube_definition = False
+        self.cube_definition_reads: List[str] = []
         self.failing_connection = False
         self.failing_metric_models: Dict[str, int] = {}
         self.definition_reads: List[str] = []
@@ -318,7 +320,7 @@ class _MicroStrategy:
             fixed("get_dossier_datasets_sql", []),
             fixed("get_model_document", {}),
             fixed("get_cube_sql_view", ""),
-            fixed("get_cube_definition", {"id": "ds-3", "name": "Store Cube"}),
+            faked("get_cube_definition"),
             fixed("delete_dossier_instance", True),
             fixed("delete_report_instance", True),
             fixed("create_report_instance", "ri-1"),
@@ -458,6 +460,18 @@ class _MicroStrategy:
         if visualization_key == "viz-2":
             return COMPOUND_GRID
         return {"key": visualization_key}
+
+    def get_cube_definition(
+        self, _client: MicroStrategyClient, project_id: str, cube_id: str
+    ) -> Dict[str, object]:
+        self.cube_definition_reads.append(cube_id)
+        if self.failing_cube_definition:
+            raise MicroStrategyAPIError("cube definition timed out")
+        return {
+            "id": cube_id,
+            "name": "Store Cube",
+            "availableObjects": {"metrics": [{"id": "metric-1", "name": "Revenue"}]},
+        }
 
     def get_report_definition(
         self, _client: MicroStrategyClient, project_id: str, report_id: str
@@ -2537,3 +2551,29 @@ def test_cube_the_report_pass_lists_is_kept_when_its_reader_leaves(
 
     assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
     assert STORE_CUBE_URN in _stale_urns(second.source)
+
+
+def test_cube_whose_definition_read_timed_out_is_read_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    datahub = _DataHub(mock_datahub_graph)
+    datahub.write(
+        _run(
+            mock_datahub_graph, server, "run-1", dataset_identity="per_report"
+        ).workunits
+    )
+    server.bump("ds-3")
+    server.failing_cube_definition = True
+    datahub.write(
+        _run(
+            mock_datahub_graph, server, "run-2", dataset_identity="per_report"
+        ).workunits
+    )
+    server.failing_cube_definition = False
+    server.cube_definition_reads.clear()
+
+    _run(mock_datahub_graph, server, "run-3", dataset_identity="per_report")
+
+    # Nothing changed since, so only a read left incomplete is read again.
+    assert server.cube_definition_reads == ["ds-3"]
