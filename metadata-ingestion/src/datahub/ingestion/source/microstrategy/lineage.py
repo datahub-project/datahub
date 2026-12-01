@@ -725,12 +725,13 @@ class MicroStrategyLineageExtractor:
             skipped = set(failed_lookups) | dropped
             for column_lineage in result.column_lineage or []:
                 # Without the upstream schema the column casing is a guess.
-                upstream_urns = [
-                    urn
-                    for ref in column_lineage.upstreams
-                    if ref.table not in skipped and ref.column
-                    if (urn := self._column_urn(ref, context, graph, known(ref.table)))
-                ]
+                upstream_urns: List[str] = []
+                for ref in column_lineage.upstreams:
+                    if ref.table in skipped or not ref.column:
+                        continue
+                    urn = self._column_urn(ref, context, graph, known(ref.table))
+                    if urn:
+                        upstream_urns.append(urn)
                 if upstream_urns:
                     column_upstreams.setdefault(
                         column_lineage.downstream.column.lower(), []
