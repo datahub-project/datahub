@@ -2336,7 +2336,7 @@
     "duration": "0.438s"
   },
   {
-    "testId": "tests.integration.mode.test_mode_threading::test_threading_speedup",
+    "testId": "tests.integration.mode.test_mode_threading::test_threading_overlaps_requests",
     "duration": "3.268s"
   },
   {
