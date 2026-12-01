@@ -677,6 +677,17 @@ On Team and Enterprise plans, an Owner adds the connector for everyone under **O
 </details>
 
 <details>
+  <summary>ChatGPT</summary>
+
+In the ChatGPT app, open **Settings > Plugins**, select **Add**, then **Add MCP server**:
+
+1. Enter a name, such as `DataHub`, choose **Streamable HTTP** as the type, and enter the URL: `<your-datahub-url>/mcp`.
+2. When GMS authentication is on, under **Headers**, add `Authorization` with the value `Bearer <your-access-token>`. When it is off, leave **Bearer token env var** and **Headers** empty.
+3. Save the server, then turn it on in a conversation.
+
+</details>
+
+<details>
   <summary>Codex</summary>
 
 Add to `~/.codex/config.toml`:
