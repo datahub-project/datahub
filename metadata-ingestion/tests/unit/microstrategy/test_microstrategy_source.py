@@ -27,6 +27,7 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.microstrategy import spill_cache
+from datahub.ingestion.source.microstrategy.checkpoint_state import CheckpointDraft
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
     MicroStrategyAuthError,
@@ -35,6 +36,7 @@ from datahub.ingestion.source.microstrategy.client import (
 from datahub.ingestion.source.microstrategy.config import MicroStrategyConfig
 from datahub.ingestion.source.microstrategy.constants import (
     ExecutionOutcome,
+    MicroStrategyReadOutcome,
     ReportObjectLookupKind,
     UsageTargetKind,
 )
@@ -7139,13 +7141,15 @@ def test_cube_entries_sort_before_the_reports_that_read_them() -> None:
 class _CubeSqlClient:
     def __init__(self, fail: bool = False) -> None:
         self.fail = fail
+        self.status_code = 400
         self.calls: List[str] = []
 
     def get_cube_sql_view(self, project_id: str, cube_id: str) -> str:
         self.calls.append(cube_id)
         if self.fail:
             raise MicroStrategyAPIError(
-                "Live Intelligent Cubes cannot be published", status_code=400
+                "Live Intelligent Cubes cannot be published",
+                status_code=self.status_code,
             )
         return "select region, amount from finance.dbo.orders"
 
@@ -7194,6 +7198,51 @@ def test_unmapped_cube_sql_is_not_read() -> None:
 
     assert client.calls == []
     assert dataset.warehouse_upstream_urns == []
+
+
+def test_mapping_wins_over_lineage_a_dossier_already_settled() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    source.client = _CubeSqlClient()  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    dataset.warehouse_upstream_urns = [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,finance.dbo.orders,PROD)"
+    ]
+    entry = _ReportDatasetEntry(dataset=dataset, lineage_resolved=True)
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT, entry)
+
+    assert dataset.warehouse_upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,salon.finance.dbo.orders,PROD)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "status_code, outcome",
+    [
+        (503, MicroStrategyReadOutcome.INCOMPLETE),
+        (400, MicroStrategyReadOutcome.COMPLETE),
+    ],
+)
+def test_transient_cube_sql_failure_leaves_the_checkpoint_incomplete(
+    status_code: int, outcome: MicroStrategyReadOutcome
+) -> None:
+    source = _cube_mapping_source("Orders Cube")
+    client = _CubeSqlClient(fail=True)
+    client.status_code = status_code
+    source.client = client  # type: ignore[assignment]
+    checkpoints = [CheckpointDraft(), CheckpointDraft()]
+
+    for checkpoint in checkpoints:
+        source._attach_cube_sql_lineage(
+            _PROJECT.id,
+            DatasetObject(id="cube-1", name="Orders Cube"),
+            _CUBE_OBJECT,
+            checkpoint=checkpoint,
+        )
+
+    # The second dataset reads the cached failure and is flagged the same way.
+    assert [checkpoint.outcome for checkpoint in checkpoints] == [outcome, outcome]
+    assert client.calls == ["cube-1"]
 
 
 def test_mapped_live_cube_without_sql_is_warned() -> None:
