@@ -245,7 +245,12 @@ class MicroStrategyStateHandler(
     def previous_report_dataset(
         self, project_id: str, report_id: str
     ) -> Optional[ReportDatasetCheckpoint]:
-        return self.previous_report_datasets(project_id).get(
+        # Looked up in place: copying the project's records per dataset would
+        # make a project's checks quadratic.
+        last = self._trusted_last()
+        if last is None:
+            return None
+        return last.report_datasets.get(normalize_object_id(project_id), {}).get(
             normalize_object_id(report_id)
         )
 
