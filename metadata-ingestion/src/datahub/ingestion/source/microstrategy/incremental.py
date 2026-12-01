@@ -232,6 +232,26 @@ class ProjectSalt(BaseModel):
     folder_labels: Dict[str, str]
     hidden_folders: List[str]
     model_tables: Optional[str]
+    # The connection's database and schema shape every table URN but are not
+    # part of the datasource listing.
+    connections: List[str]
+
+
+class LiveUrns:
+    """Entities this project's change checks found live in DataHub, so shared
+    folders and cubes are checked once rather than for every dashboard."""
+
+    def __init__(self) -> None:
+        self._urns: Set[str] = set()
+        self._lock = threading.Lock()
+
+    def __contains__(self, urn: str) -> bool:
+        with self._lock:
+            return urn in self._urns
+
+    def update(self, urns: Sequence[str]) -> None:
+        with self._lock:
+            self._urns.update(urns)
 
 
 class ProjectFingerprinter:
@@ -240,6 +260,7 @@ class ProjectFingerprinter:
         self._salt_source = salt
         self._salt: Optional[str] = None
         self._lock = threading.Lock()
+        self.live_urns = LiveUrns()
 
     def _project_salt(self) -> str:
         # Built on first use: a project whose objects need no fingerprint never
@@ -303,14 +324,20 @@ class _Stamp(BaseModel):
 
 
 def stamped_and_present(
-    graph: DataHubGraph, urns: Sequence[str], stamp: _Stamp
+    graph: DataHubGraph,
+    urns: Sequence[str],
+    stamp: _Stamp,
+    live_urns: LiveUrns,
 ) -> bool:
     """Whether DataHub holds the stamped fingerprint and every entity is live.
 
     The stamp is read in the same request as its entity's status. Status also
-    catches entities the sink failed to write."""
+    catches entities the sink failed to write. Entities in `live_urns` are not
+    checked again; it gains the ones checked here when all are live."""
     by_type: Dict[str, List[str]] = {}
     for urn in [stamp.urn, *urns]:
+        if urn != stamp.urn and urn in live_urns:
+            continue
         entity_type = guess_entity_type(urn)
         if entity_type not in SHARED_REFERENCE_ENTITY_TYPES:
             typed = by_type.setdefault(entity_type, [])
@@ -335,6 +362,8 @@ def stamped_and_present(
                     return False
                 if urn == stamp.urn and not _carries(found, stamp):
                     return False
+    for typed_urns in by_type.values():
+        live_urns.update(typed_urns)
     return True
 
 
@@ -366,6 +395,7 @@ class MicroStrategyChangeDetector:
         source_warehouses: Sequence[Datasource],
         predefined_folders: PredefinedFolderResolution,
         model_tables: Callable[[], Optional[Sequence[Mapping[str, object]]]],
+        connections: Callable[[], List[str]],
     ) -> ProjectFingerprinter:
         return ProjectFingerprinter(
             project_id,
@@ -387,6 +417,7 @@ class MicroStrategyChangeDetector:
                 folder_labels=predefined_folders.labels,
                 hidden_folders=sorted(predefined_folders.hidden_ids),
                 model_tables=_rows_digest(model_tables()),
+                connections=connections(),
             ),
         )
 
@@ -423,6 +454,7 @@ class MicroStrategyChangeDetector:
                     aspect_class=stamped_aspect,
                     fingerprint=fingerprint,
                 ),
+                fingerprinter.live_urns,
             )
 
         return self._checked(fingerprinter.project_id, mstr_object.id, unchanged)
@@ -460,6 +492,7 @@ class MicroStrategyChangeDetector:
                     aspect_class=DatasetPropertiesClass,
                     fingerprint=fingerprint,
                 ),
+                fingerprinter.live_urns,
             )
 
         return self._checked(fingerprinter.project_id, report_id, unchanged)
