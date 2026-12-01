@@ -28,6 +28,7 @@ import com.linkedin.metric.MetricUpstreams;
 import com.linkedin.util.Pair;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -134,12 +135,15 @@ public class UpstreamMetricsValidator extends AspectPayloadValidator {
       UpstreamMetrics proposed,
       Map<Urn, Map<String, Aspect>> metricAspects,
       ValidationExceptionCollection exceptions) {
-    if (proposed == null || !proposed.hasMetrics() || proposed.getMetrics() == null) {
+    if (proposed == null) {
       return;
     }
 
+    // Field metrics are still checked when metrics is absent, so each is reported missing.
+    List<Edge> metricEdges =
+        proposed.hasMetrics() && proposed.getMetrics() != null ? proposed.getMetrics() : List.of();
     Set<Urn> destinationMetrics = new HashSet<>();
-    for (Edge edge : proposed.getMetrics()) {
+    for (Edge edge : metricEdges) {
       Urn destination = edge.getDestinationUrn();
       if (destination == null) {
         exceptions.addException(
