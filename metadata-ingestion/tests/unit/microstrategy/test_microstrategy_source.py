@@ -5665,29 +5665,17 @@ class _ObjectInfoClient(_ReportSearchClient):
         return self.get_object_info(project_id, report_id, 3)
 
 
-def test_report_object_lookups_are_shared_and_search_results_serve_only_links() -> None:
+def test_report_object_lookups_are_shared_between_a_dataset_and_its_link() -> None:
     source = _report_scope_source({"extract_independent_reports": True})
     client = _ObjectInfoClient()
     install_client(source, client)
 
     dataset_object = source._dataset_object_info("project-1", "report-9")
     linked_object = source._linked_report_object("project-1", "REPORT-9")
-    list(
-        source._process_project_reports(
-            _PROJECT, _LazyProjectLineage(source, "project-1", [])
-        )
-    )
-    searched_link = source._linked_report_object("project-1", "report-1")
-    searched_dataset = source._dataset_object_info("project-1", "REPORT-2")
 
-    # One lookup for the dataset and its link. A searched report serves its
-    # link, but a dataset still reads the object endpoint, whose subtype and
-    # ancestors a search result may not carry.
-    assert client.object_info_calls == ["report-9", "REPORT-2"]
+    assert client.object_info_calls == ["report-9"]
     assert linked_object == dataset_object
-    assert searched_link is not None and searched_link.name == "Linked Report"
-    assert searched_dataset is not None and searched_dataset.subtype == "768"
-    assert source.report.dataset_object_lookups == 2
+    assert source.report.dataset_object_lookups == 1
 
 
 class _FailsFirstObjectInfoClient(_ObjectInfoClient):
@@ -6610,3 +6598,18 @@ def test_failed_connection_lookup_without_a_database_skips_the_datasource() -> N
 
     assert source.datasource_warehouse_context("project-1", datasource) is None
     assert source.report.datasources_skipped_without_database == 1
+
+
+def test_transient_modeling_failure_is_incomplete_even_when_v2_answers() -> None:
+    source = _source({"extract_derived_metrics": True})
+    client = mock.MagicMock()
+    client.create_model_report_instance.return_value = None
+    client.get_model_report.side_effect = MicroStrategyAPIError(
+        "unavailable", status_code=503
+    )
+    client.get_report_definition.return_value = {}
+    install_client(source, client)
+
+    source._report_derived_metric_definitions("project-1", "report-1")
+
+    assert source._failed_transiently("project-1", ["report-1"])

@@ -1,6 +1,6 @@
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from unittest import mock
 
 import pytest
@@ -871,6 +871,28 @@ def test_borrowed_token_rejected_still_gets_its_own_relogin(
     assert report.sessions_reauthenticated == 1
 
 
+def test_replays_on_tokens_other_workers_refreshed_are_bounded(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _report = _make_client(
+        {"auth": {"type": "password", "username": "svc", "password": "secret"}}
+    )
+    client.session.headers["X-MSTR-AuthToken"] = "token-0"
+    calls: List[str] = []
+
+    def fake_request(**kwargs: Any) -> StatusResponse:
+        calls.append(kwargs["url"].replace(client.base_url, ""))
+        # Every rejection finds a token another worker has just refreshed.
+        client.session.headers["X-MSTR-AuthToken"] = f"token-{len(calls)}"
+        return StatusResponse(401)
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+
+    with pytest.raises(MicroStrategyAPIError):
+        client._get_json("/api/projects")
+    assert len(calls) == 4
+
+
 def test_second_401_after_relogin_kills_auth(monkeypatch: MonkeyPatch) -> None:
     client, _report, calls = _reauth_client(
         monkeypatch,
@@ -1293,6 +1315,7 @@ def test_get_dossier_visualization_requests_no_result_rows(
         path: str,
         project_id: Optional[str] = None,
         params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         captured.update(path=path, project_id=project_id, params=params)
         return {"definition": {}}
@@ -1317,6 +1340,7 @@ def _visualization_client(
         path: str,
         project_id: Optional[str] = None,
         params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         seen.append(params)
         if params and failure:
@@ -1351,6 +1375,7 @@ def test_get_dossier_visualization_keeps_the_limit_when_the_retry_also_fails(
         path: str,
         project_id: Optional[str] = None,
         params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         calls.append(params)
         if path.endswith("/BAD"):
@@ -1378,6 +1403,7 @@ def test_get_dossier_visualization_stops_sending_limit_once_rejected(
         path: str,
         project_id: Optional[str] = None,
         params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         seen.append(params)
         if params:
