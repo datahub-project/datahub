@@ -2,6 +2,8 @@ from typing import List, Tuple, Type, TypeVar
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
+from databricks.sdk.core import DatabricksError
+from databricks.sdk.errors import OperationFailed
 from databricks.sdk.service.catalog import TableType
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
@@ -308,6 +310,69 @@ class TestUnityCatalogSource:
         # Verify they are EntityFilterReport objects
         assert isinstance(source.report.ml_models, EntityFilterReport)
         assert isinstance(source.report.ml_model_versions, EntityFilterReport)
+
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_start_warehouse_timeout_reported_as_failure(
+        self, mock_hive_proxy, mock_unity_proxy
+    ):
+        """A network timeout while starting the warehouse should surface as a
+        structured failure, not an uncaught pipeline exception."""
+        # The Databricks SDK raises a plain TimeoutError once its retry budget is
+        # exhausted (e.g. workspace host unreachable at the network layer).
+        mock_unity_proxy.return_value.start_warehouse.side_effect = TimeoutError(
+            "Timed out after 0:05:00"
+        )
+
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": True,
+            }
+        )
+        source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+
+        workunits = list(source.get_workunits_internal())
+
+        assert workunits == []
+        assert len(source.report.failures) == 1
+        assert "warehouse" in source.report.failures[0].message.lower()
+
+    @pytest.mark.parametrize(
+        "waiter_error",
+        [
+            OperationFailed("failed to reach RUNNING, got STOPPED"),
+            TimeoutError("timed out after 0:20:00"),
+            DatabricksError("warehouse failed to start"),
+        ],
+    )
+    @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
+    @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
+    def test_warehouse_start_failure_reported(
+        self, mock_hive_proxy, mock_unity_proxy, waiter_error
+    ):
+        """A warehouse that never reaches RUNNING surfaces as a structured failure."""
+        wait = MagicMock()
+        wait.result.side_effect = waiter_error
+        mock_unity_proxy.return_value.start_warehouse.return_value = wait
+
+        config = UnityCatalogSourceConfig.model_validate(
+            {
+                "token": "test_token",
+                "workspace_url": "https://test.databricks.com",
+                "warehouse_id": "test_warehouse",
+                "include_hive_metastore": True,
+            }
+        )
+        source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
+
+        workunits = list(source.get_workunits_internal())
+
+        assert workunits == []
+        assert len(source.report.failures) == 1
+        assert "warehouse" in source.report.failures[0].message.lower()
 
     def test_test_connection_with_ml_model_configs(self):
         """Test that test_connection properly handles ML model configs."""
