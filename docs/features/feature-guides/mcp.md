@@ -106,7 +106,7 @@ Document tools (`search_documents`, `grep_documents`) are automatically hidden i
 <details>
   <summary>Tools</summary>
 
-`get_dataset_assertions` — List a dataset's assertions (freshness, volume, column, SQL, schema and custom checks) with their definitions and recent run results. Filter by column, assertion type, or status. Available on DataHub Cloud; off unless `DATA_QUALITY_TOOLS_ENABLED=true` is set (see [Tool Switches](#tool-switches)).
+`get_dataset_assertions` _(DataHub Cloud only)_ — List a dataset's assertions (freshness, volume, column, SQL, schema and custom checks) with their definitions and recent run results. Filter by column, assertion type, or status.
 
 </details>
 
@@ -857,7 +857,6 @@ These environment variables on `datahub-ai-service` (or the stdio server) choose
 | `SAVE_DOCUMENT_ORGANIZE_BY_USER` | `false`  | `true` puts each user's saved documents in their own sub-folder                         |
 | `LIST_SCHEMA_FIELDS_ENABLED`     | `true`   | `list_schema_fields`                                                                    |
 | `GREP_ENTITIES_ENABLED`          | `true`   | `grep_entities`                                                                         |
-| `DATA_QUALITY_TOOLS_ENABLED`     | `false`  | `get_dataset_assertions` (DataHub Cloud only)                                           |
 | `INGESTION_TOOLS_ENABLED`        | `true`   | `false` removes the [ingestion tools](#ingestion-tools)                                 |
 | `ENTITY_VERSIONING_ENABLED`      | GMS      | Overrides GMS's entity versioning flag for the glossary term version tools (see below)  |
 | `SEMANTIC_SEARCH_ENABLED`        | `false`  | `true` adds semantic search to `search_documents`; GMS must have semantic search set up |
