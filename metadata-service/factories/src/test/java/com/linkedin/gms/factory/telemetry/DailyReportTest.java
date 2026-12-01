@@ -4,16 +4,21 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
 import com.datahub.context.OperationFingerprint;
+import com.datahub.telemetry.MixpanelEventSender;
+import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.analytics.service.AnalyticsService;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
+import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
+import com.linkedin.metadata.utils.elasticsearch.SearchClusterAccess;
 import com.linkedin.metadata.version.GitVersion;
+import com.linkedin.telemetry.TelemetryClientId;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SearchContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -24,6 +29,7 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.search.SearchHits;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -60,6 +66,9 @@ public class DailyReportTest {
     // Set up the operation context chain
     when(mockOperationContext.getSearchContext()).thenReturn(mockSearchContext);
     when(mockSearchContext.getIndexConvention()).thenReturn(mockIndexConvention);
+    SearchClusterAccess clusterAccess = SearchClusterAccess.fixed(mockElasticClient);
+    when(mockSearchContext.getSearchClusterAccess()).thenReturn(clusterAccess);
+    when(mockSearchContext.requireSearchClusterAccess()).thenReturn(clusterAccess);
     when(mockOperationContext.getEntityRegistry())
         .thenReturn(TestOperationContexts.defaultEntityRegistry());
     // A distinct index per entity name, mirroring the real convention. AnalyticsService
@@ -68,6 +77,12 @@ public class DailyReportTest {
     when(mockIndexConvention.getEntityIndexName(any(OperationFingerprint.class), anyString()))
         .thenAnswer(invocation -> invocation.getArgument(1) + "index_v2");
     when(mockGitVersion.getVersion()).thenReturn("test-version");
+  }
+
+  @AfterMethod
+  public void tearDown() {
+    // Constructing a DailyReport caches the stubbed client id process-wide.
+    TelemetryUtils.resetClientIdCache();
   }
 
   /**
@@ -188,10 +203,34 @@ public class DailyReportTest {
   private DailyReport createDailyReportForTesting() {
     return new DailyReport(
         mockOperationContext,
-        mockElasticClient,
         mockConfigurationProvider,
         mockEntityService,
-        mockGitVersion);
+        mockGitVersion,
+        mock(MixpanelEventSender.class));
+  }
+
+  @Test
+  public void testProfileUpdateAndPingAreHandedToTheSender() {
+    when(mockEntityService.getLatestAspect(
+            any(OperationContext.class), any(Urn.class), anyString()))
+        .thenReturn(new TelemetryClientId().setClientId("test-client-id"));
+    MixpanelEventSender sender = mock(MixpanelEventSender.class);
+
+    DailyReport dailyReport =
+        new DailyReport(
+            mockOperationContext,
+            mockConfigurationProvider,
+            mockEntityService,
+            mockGitVersion,
+            sender);
+    // The startup profile update is queued on the sender, never sent from the constructor.
+    verify(sender, times(1)).submit(any(JSONObject.class));
+
+    dailyReport.ping("service-daily", new JSONObject());
+    verify(sender, times(2)).submit(any(JSONObject.class));
+
+    dailyReport.close();
+    verify(sender).close();
   }
 
   @Test
@@ -475,10 +514,7 @@ public class DailyReportTest {
     Map<String, Integer> counts =
         dailyReport.collectEntityCounts(
             new AnalyticsService(
-                mockElasticClient,
-                mockIndexConvention,
-                TestOperationContexts.defaultEntityRegistry(),
-                null));
+                mockIndexConvention, TestOperationContexts.defaultEntityRegistry(), null));
 
     org.mockito.ArgumentCaptor<SearchRequest> captor =
         org.mockito.ArgumentCaptor.forClass(SearchRequest.class);
@@ -506,10 +542,7 @@ public class DailyReportTest {
     Map<String, Integer> counts =
         dailyReport.collectEntityCounts(
             new AnalyticsService(
-                mockElasticClient,
-                mockIndexConvention,
-                TestOperationContexts.defaultEntityRegistry(),
-                null));
+                mockIndexConvention, TestOperationContexts.defaultEntityRegistry(), null));
 
     assertEquals(counts.size(), 1, "only the non-zero type should be reported");
     assertTrue(counts.containsKey("DATASET"));
@@ -537,10 +570,7 @@ public class DailyReportTest {
     Map<String, Integer> counts =
         dailyReport.collectEntityCounts(
             new AnalyticsService(
-                mockElasticClient,
-                mockIndexConvention,
-                TestOperationContexts.defaultEntityRegistry(),
-                null));
+                mockIndexConvention, TestOperationContexts.defaultEntityRegistry(), null));
 
     org.mockito.ArgumentCaptor<SearchRequest> captor =
         org.mockito.ArgumentCaptor.forClass(SearchRequest.class);
@@ -695,6 +725,9 @@ public class DailyReportTest {
         .thenReturn(response);
 
     when(mockIndexConvention.getIndexName(any(OperationFingerprint.class), anyString()))
+        .thenReturn("datahub_usage_event");
+    when(mockIndexConvention.getIndexName(
+            any(OperationFingerprint.class), any(SearchComponent.class), anyString()))
         .thenReturn("datahub_usage_event");
 
     com.linkedin.metadata.config.DataHubConfiguration dataHub =

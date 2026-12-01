@@ -15,6 +15,7 @@
 
 import { test } from '../../fixtures/base-test';
 import { GlossaryPage } from '../../pages/glossary.page';
+import { DomainTag, TestTag } from '../../utils/test-tags';
 
 test.use({ featureName: 'glossary' });
 
@@ -42,14 +43,14 @@ test.describe('glossary term entity operations', () => {
     });
   });
 
-  test('can search related entities by query', async () => {
+  test('can search related entities by query', { tag: [TestTag.P0, DomainTag.Catalog] }, async () => {
     await glossaryPage.navigateToGlossaryTermByUrn(SEARCH_TERM_URN);
     await glossaryPage.openRelatedAssetsTab();
     await glossaryPage.searchWithinEntityPage(SEARCH_DATASET);
     await glossaryPage.expectPreviewEntityByUrn(SEARCH_DATASET_URN);
   });
 
-  test('can apply filters on related entities', async () => {
+  test('can apply filters on related entities', { tag: [DomainTag.Catalog] }, async () => {
     test.setTimeout(90000);
     await glossaryPage.navigateToGlossaryTermByUrn(FILTER_TERM_URN);
     await glossaryPage.openRelatedAssetsTab();
@@ -57,13 +58,17 @@ test.describe('glossary term entity operations', () => {
     await glossaryPage.expectPreviewEntityByUrn(FILTER_DATASET_URN);
   });
 
-  test('can search related entities by a specific tag using advanced search', async () => {
-    test.setTimeout(90000);
-    await glossaryPage.navigateToGlossaryTermByUrn(TAGGED_TERM_URN);
-    await glossaryPage.openRelatedAssetsTab();
-    await glossaryPage.filterRelatedAssetsByTag(GLOSSARY_TAG);
-    await glossaryPage.expectPreviewEntityByUrn(TAGGED_DATASET_URN);
-    await glossaryPage.searchWithinEntityPage(TAGGED_DATASET);
-    await glossaryPage.expectPreviewEntityByUrn(TAGGED_DATASET_URN);
-  });
+  test(
+    'can search related entities by a specific tag using advanced search',
+    { tag: [DomainTag.Catalog] },
+    async () => {
+      test.setTimeout(90000);
+      await glossaryPage.navigateToGlossaryTermByUrn(TAGGED_TERM_URN);
+      await glossaryPage.openRelatedAssetsTab();
+      await glossaryPage.filterRelatedAssetsByTag(GLOSSARY_TAG);
+      await glossaryPage.expectPreviewEntityByUrn(TAGGED_DATASET_URN);
+      await glossaryPage.searchWithinEntityPage(TAGGED_DATASET);
+      await glossaryPage.expectPreviewEntityByUrn(TAGGED_DATASET_URN);
+    },
+  );
 });

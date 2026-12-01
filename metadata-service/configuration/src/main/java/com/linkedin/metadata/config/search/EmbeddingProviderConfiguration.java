@@ -1,5 +1,8 @@
 package com.linkedin.metadata.config.search;
 
+import java.util.List;
+import java.util.Locale;
+import java.util.function.Function;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -7,7 +10,7 @@ import lombok.NoArgsConstructor;
 /**
  * Configuration for embedding providers used to generate query embeddings for semantic search.
  *
- * <p>Supports six providers:
+ * <p>Supports seven providers:
  *
  * <ul>
  *   <li><b>aws-bedrock</b>: AWS Bedrock Runtime API with Cohere/Titan models
@@ -16,6 +19,8 @@ import lombok.NoArgsConstructor;
  *   <li><b>local</b>: Any locally-running OpenAI-compatible server (Ollama, LM Studio, etc.)
  *   <li><b>vertex_ai</b>: Google Vertex AI Embeddings API with Gemini embedding models
  *   <li><b>onnx</b>: In-process ONNX Runtime inference (no external server required)
+ *   <li><b>classical</b>: Deterministic in-process lexical hashing (no external service or model
+ *       files)
  * </ul>
  */
 @Data
@@ -25,7 +30,7 @@ public class EmbeddingProviderConfiguration {
 
   /**
    * Type of embedding provider. Supported values: "openai", "aws-bedrock", "cohere", "local",
-   * "vertex_ai", "onnx". Defaults to "openai".
+   * "vertex_ai", "onnx", "classical". Defaults to "openai".
    */
   private String type = "openai";
 
@@ -53,6 +58,9 @@ public class EmbeddingProviderConfiguration {
   /** Configuration for in-process ONNX embedding provider. */
   private OnnxConfig onnx = new OnnxConfig();
 
+  /** Configuration for the classical (deterministic hashing) embedding provider. */
+  private ClassicalConfig classical = new ClassicalConfig();
+
   /**
    * Returns the model ID for the configured provider type, pulling from the appropriate sub-config.
    */
@@ -60,7 +68,7 @@ public class EmbeddingProviderConfiguration {
     if (type == null) {
       return null;
     }
-    switch (type.toLowerCase()) {
+    switch (type.toLowerCase(Locale.ROOT)) {
       case "openai":
         return openai != null ? openai.getModel() : null;
       case "cohere":
@@ -73,9 +81,16 @@ public class EmbeddingProviderConfiguration {
         return vertexai != null ? vertexai.getModel() : null;
       case "onnx":
         return onnx != null ? onnx.getModelName() : null;
+      case "classical":
+        return classical != null ? classical.getModel() : null;
       default:
         return null;
     }
+  }
+
+  private static String environmentValue(String name) {
+    String value = System.getenv(name);
+    return value == null || value.isBlank() ? System.getProperty(name) : value;
   }
 
   /** AWS Bedrock-specific configuration. */
@@ -85,9 +100,37 @@ public class EmbeddingProviderConfiguration {
   public static class BedrockConfig {
     /**
      * AWS region where Bedrock is available (e.g., "us-west-2", "us-east-1"). Required for
-     * aws-bedrock provider.
+     * aws-bedrock provider. A blank bound value counts as unset.
      */
     private String awsRegion = "us-west-2";
+
+    /**
+     * Spring binds through this setter. A blank value is unset, so the same chain as {@code
+     * application.yaml} decides: {@code BEDROCK_EMBEDDING_AWS_REGION}, then {@code
+     * BEDROCK_AWS_REGION}, then {@code AWS_REGION}, then {@code us-west-2}. Callers that read
+     * {@code getAwsRegion()} then see one resolved value.
+     */
+    public void setAwsRegion(String awsRegion) {
+      this.awsRegion = boundRegion(awsRegion, EmbeddingProviderConfiguration::environmentValue);
+    }
+
+    void setAwsRegion(String awsRegion, Function<String, String> environment) {
+      this.awsRegion = boundRegion(awsRegion, environment);
+    }
+
+    static String boundRegion(String configured, Function<String, String> environment) {
+      if (configured != null && !configured.isBlank()) {
+        return configured.trim();
+      }
+      for (String name :
+          List.of("BEDROCK_EMBEDDING_AWS_REGION", "BEDROCK_AWS_REGION", "AWS_REGION")) {
+        String value = environment.apply(name);
+        if (value != null && !value.isBlank()) {
+          return value.trim();
+        }
+      }
+      return "us-west-2";
+    }
 
     /**
      * Bedrock model ID for embeddings. Defaults to "cohere.embed-english-v3" (1024 dimensions).
@@ -259,5 +302,27 @@ public class EmbeddingProviderConfiguration {
      * "}. Empty (the default) disables prefixing for symmetric models.
      */
     private String queryInstruction = "";
+  }
+
+  /** Classical (deterministic hashing) provider configuration. */
+  @Data
+  @NoArgsConstructor
+  @AllArgsConstructor
+  public static class ClassicalConfig {
+    /**
+     * Model name in the form {@code hash-v1-<dims>} (dims 1..4096). It fixes the algorithm version
+     * and the vector width, and derives the {@code semanticSearch.models} key ({@code hash_v1_2048}
+     * for the default), which must exist with the same {@code vectorDimension} and a cosine space
+     * type. Ingestion must be configured with the same model name so document and query vectors
+     * match. Defaults to "hash-v1-2048".
+     */
+    private String model = "hash-v1-2048";
+
+    /**
+     * The provider ranks by hashed lexical overlap, not meaning, and exists for CI, smoke tests and
+     * quickstarts. Startup refuses {@code type: classical} unless this is true, so a deployment
+     * cannot land on it without reading what it is. Defaults to false.
+     */
+    private boolean acknowledgeLexicalOnly = false;
   }
 }

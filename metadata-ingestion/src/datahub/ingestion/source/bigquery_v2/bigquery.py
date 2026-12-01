@@ -1,7 +1,6 @@
 import logging
 from typing import Iterable, Optional
 
-from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -21,6 +20,7 @@ from datahub.ingestion.source.bigquery_v2.bigquery_audit import (
 )
 from datahub.ingestion.source.bigquery_v2.bigquery_config import (
     EXTRACT_COLUMN_LINEAGE_IGNORED_MESSAGE,
+    LINKED_DATASET_LINEAGE_NEEDS_TABLE_LINEAGE_MESSAGE,
     BigQueryV2Config,
 )
 from datahub.ingestion.source.bigquery_v2.bigquery_report import BigQueryV2Report
@@ -49,11 +49,15 @@ from datahub.ingestion.source.bigquery_v2.queries_extractor import (
 )
 from datahub.ingestion.source.bigquery_v2.usage import BigQueryUsageExtractor
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
+from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.profiling_state_handler import ProfilingHandler
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantLineageRunSkipHandler,
     RedundantQueriesRunSkipHandler,
     RedundantUsageRunSkipHandler,
+)
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StaleEntityRemovalHandler,
 )
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
@@ -106,6 +110,10 @@ logger: logging.Logger = logging.getLogger(__name__)
     "Enabled by default, partition keys and clustering keys are supported.",
 )
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
+@capability(
+    SourceCapability.PROBE,
+    "Check what a recipe would ingest before running it, with `datahub recipe probe`",
+)
 class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
     def __init__(self, ctx: PipelineContext, config: BigQueryV2Config):
         super().__init__(config, ctx)
@@ -214,6 +222,7 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
             self.shard_matcher,
             self.ctx.graph,
             self.sharing_handler,
+            project_in_last_state=self._project_in_last_state,
         )
 
         self.add_config_to_report()
@@ -274,7 +283,7 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
             self.config.match_fully_qualified_names is not None
             and not self.config.match_fully_qualified_names
             and self.config.schema_pattern is not None
-            and self.config.schema_pattern != AllowDenyPattern.allow_all()
+            and not self.config.schema_pattern.is_allow_all()
         ):
             self.report.warning(
                 message="Please update `schema_pattern` to match against fully qualified schema name `<database_name>.<schema_name>` and set config `match_fully_qualified_names : True`."
@@ -329,23 +338,15 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
                 title="Analytics Hub subscriptions will not be extracted",
                 log=False,
             )
-        if self.config.include_linked_dataset_lineage:
-            if not self.config.include_table_lineage:
-                self.report.warning(
-                    message="`include_linked_dataset_lineage` is set but "
-                    "`include_table_lineage` is False; the linked-dataset COPY lineage "
-                    "(the feature's main output) will not be emitted.",
-                    title="Linked-dataset COPY lineage will not be emitted",
-                    log=False,
-                )
-            if not self.config.include_schema_metadata:
-                self.report.warning(
-                    message="`include_linked_dataset_lineage` is set but "
-                    "`include_schema_metadata` is False; linked datasets are detected "
-                    "during the schema pass, so with it disabled the feature is inert.",
-                    title="Linked datasets will not be detected",
-                    log=False,
-                )
+        if (
+            self.config.include_linked_dataset_lineage
+            and not self.config.include_table_lineage
+        ):
+            self.report.warning(
+                message=LINKED_DATASET_LINEAGE_NEEDS_TABLE_LINEAGE_MESSAGE,
+                title="Linked-dataset COPY lineage will not be emitted",
+                log=False,
+            )
 
     def _build_queries_extractor_config(self) -> BigQueryQueriesExtractorConfig:
         return BigQueryQueriesExtractorConfig(
@@ -358,12 +359,40 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
             include_operations=self.config.usage.include_operational_stats,
             include_queries=self.config.include_queries,
             include_query_usage_statistics=self.config.include_query_usage_statistics,
+            capture_job_labels_as_query_properties=self.config.capture_job_labels_as_query_properties,
             top_n_queries=self.config.usage.top_n_queries,
             format_sql_queries=self.config.usage.format_sql_queries,
             include_top_n_queries=self.config.usage.include_top_n_queries,
             queries_character_limit=self.config.usage.queries_character_limit,
             region_qualifiers=self.config.region_qualifiers,
             region_qualifiers_auto_discovery=self.config.region_qualifiers_auto_discovery,
+        )
+
+    def _project_in_last_state(self, project_id: str) -> bool:
+        stateful = self.config.stateful_ingestion
+        if not (stateful and stateful.remove_stale_metadata):
+            return False
+        try:
+            last = self.state_provider.get_last_checkpoint(
+                StaleEntityRemovalHandler.compute_job_id(self.platform),
+                GenericCheckpointState,
+            )
+        except Exception as e:
+            # Don't abort the run on a state read error; a failure blocks soft-deletes.
+            logger.warning(
+                "Could not read the last stale-entity checkpoint; "
+                f"treating {project_id} as previously ingested: {e}"
+            )
+            return True
+        if last is None:
+            return False
+        container_urn = self.bq_schema_extractor.gen_project_id_key(project_id).as_urn()
+        dataset_prefix = (
+            f"urn:li:dataset:(urn:li:dataplatform:{self.platform},{project_id}.".lower()
+        )
+        return any(
+            urn == container_urn or urn.lower().startswith(dataset_prefix)
+            for urn in last.state.urns
         )
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
@@ -428,6 +457,7 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
                     schema_resolver=self.sql_parser_schema_resolver,
                     discovered_tables=self.bq_schema_extractor.table_refs,
                     discovered_locations=self.bq_schema_extractor.discovered_locations,
+                    skip_project_ids=self.bq_schema_extractor.projects_without_bigquery,
                 ) as queries_extractor,
             ):
                 self.report.queries_extractor = queries_extractor.report

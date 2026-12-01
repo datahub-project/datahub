@@ -181,7 +181,7 @@ def test_snowflake_no_tables_causes_pipeline_failure(
                 SnowflakeQuery.tables_for_schema(
                     "TEST_SCHEMA",
                     "TEST_DB",
-                    table_types={"BASE TABLE", "EXTERNAL TABLE"},
+                    table_types={"BASE TABLE", "EXTERNAL TABLE", "INTERACTIVE TABLE"},
                 )
             ],
             [],
@@ -237,7 +237,7 @@ def test_snowflake_no_tables_warns_on_no_datasets(
                 SnowflakeQuery.tables_for_schema(
                     "TEST_SCHEMA",
                     "TEST_DB",
-                    table_types={"BASE TABLE", "EXTERNAL TABLE"},
+                    table_types={"BASE TABLE", "EXTERNAL TABLE", "INTERACTIVE TABLE"},
                 )
             ],
             [],
@@ -494,7 +494,7 @@ def test_snowflake_dynamic_table_missing_monitor_privilege_raises_pipeline_warni
         assert report.num_dynamic_tables_missing_definition == 1
         assert any(
             w.title
-            == "Dynamic table definition unavailable — column-level lineage skipped"
+            == "Dynamic table definition unavailable: column-level lineage skipped"
             for w in report.infos
         )
 

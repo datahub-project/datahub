@@ -9,6 +9,7 @@
 import { test, expect } from '../../fixtures/login-test';
 import { users } from '../../data/users';
 import { NETWORK_IDLE_TIMEOUT } from '../../utils/constants';
+import { DomainTag, TestTag } from '../../utils/test-tags';
 
 test.describe('Login', () => {
   test.beforeEach(async ({ page }) => {
@@ -17,22 +18,26 @@ test.describe('Login', () => {
     });
   });
 
-  test('logs in successfully with valid credentials', async ({ page, loginPage }) => {
-    const { username, password } = users.admin;
-    await loginPage.navigateToLogin();
-    await loginPage.login(username, password);
-    await expect(page.getByText(/Good (morning|afternoon|evening)/)).toBeVisible({ timeout: NETWORK_IDLE_TIMEOUT });
-    await expect(page).toHaveURL(/\/$|\/home/);
-  });
+  test(
+    'logs in successfully with valid credentials',
+    { tag: [TestTag.P0, DomainTag.Catalog] },
+    async ({ page, loginPage }) => {
+      const { username, password } = users.admin;
+      await loginPage.navigateToLogin();
+      await loginPage.login(username, password);
+      await expect(page.getByText(/Good (morning|afternoon|evening)/)).toBeVisible({ timeout: NETWORK_IDLE_TIMEOUT });
+      await expect(page).toHaveURL(/\/$|\/home/);
+    },
+  );
 
-  test('displays login form elements', async ({ loginPage }) => {
+  test('displays login form elements', { tag: [DomainTag.Catalog] }, async ({ loginPage }) => {
     await loginPage.navigateToLogin();
     await expect(loginPage.usernameInput).toBeVisible();
     await expect(loginPage.passwordInput).toBeVisible();
     await expect(loginPage.loginButton).toBeVisible();
   });
 
-  test('shows error for invalid credentials', async ({ page, loginPage }) => {
+  test('shows error for invalid credentials', { tag: [TestTag.P0, DomainTag.Catalog] }, async ({ page, loginPage }) => {
     await loginPage.navigateToLogin();
     await loginPage.usernameInput.fill('invalid_user');
     await loginPage.passwordInput.fill('invalid_password');
@@ -40,21 +45,21 @@ test.describe('Login', () => {
     await expect(page.getByText(/Invalid credentials|Login failed/i)).toBeVisible({ timeout: 5000 });
   });
 
-  test('disables login button when username is empty', async ({ page, loginPage }) => {
+  test('disables login button when username is empty', { tag: [DomainTag.Catalog] }, async ({ page, loginPage }) => {
     await loginPage.navigateToLogin();
     await loginPage.passwordInput.fill('datahub');
     await expect(loginPage.loginButton).toBeDisabled();
     await expect(page).toHaveURL(/\/login/);
   });
 
-  test('disables login button when password is empty', async ({ page, loginPage }) => {
+  test('disables login button when password is empty', { tag: [DomainTag.Catalog] }, async ({ page, loginPage }) => {
     await loginPage.navigateToLogin();
     await loginPage.usernameInput.fill('datahub');
     await expect(loginPage.loginButton).toBeDisabled();
     await expect(page).toHaveURL(/\/login/);
   });
 
-  test('redirects to home page after successful login', async ({ page, loginPage }) => {
+  test('redirects to home page after successful login', { tag: [DomainTag.Catalog] }, async ({ page, loginPage }) => {
     const { username, password } = users.admin;
     await loginPage.navigateToLogin();
     await loginPage.login(username, password);
