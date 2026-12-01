@@ -21,11 +21,13 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
+import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -153,6 +155,13 @@ public class DomainReferenceDetachSideEffect extends MCPSideEffect {
               .map(SearchEntity::getEntity)
               .filter(Objects::nonNull)
               .collect(Collectors.toList());
+      // This scan sees every version; version snapshots are immutable and must not be patched.
+      if (operationContext instanceof OperationContext) {
+        candidates =
+            new ArrayList<>(
+                VersionSnapshotMarkers.dropSnapshots(
+                    (OperationContext) operationContext, candidates));
+      }
       Map<Urn, Map<String, Aspect>> persisted =
           latestDomains(operationContext, candidates, retrieverContext);
 

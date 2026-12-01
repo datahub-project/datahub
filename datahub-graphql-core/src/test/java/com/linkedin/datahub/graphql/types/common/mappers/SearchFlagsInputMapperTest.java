@@ -45,6 +45,18 @@ public class SearchFlagsInputMapperTest {
   }
 
   @Test
+  public void testUseHeadInsteadOfLatestSnapshotMappedThroughAndUnsetWhenNull() {
+    SearchFlags input = new SearchFlags();
+    input.setUseHeadInsteadOfLatestSnapshot(false);
+    assertEquals(
+        SearchFlagsInputMapper.map(null, input).isUseHeadInsteadOfLatestSnapshot(), Boolean.FALSE);
+
+    // Unset stays unset, so the schema default (true) applies
+    assertFalse(
+        SearchFlagsInputMapper.map(null, new SearchFlags()).hasUseHeadInsteadOfLatestSnapshot());
+  }
+
+  @Test
   public void testHighlightFieldsMappedThrough() {
     HighlightFieldOverrides overrides = new HighlightFieldOverrides();
     overrides.setAdd(List.of("name"));

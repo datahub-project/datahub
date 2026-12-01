@@ -290,6 +290,20 @@ public class ESBrowseDAO {
     applyDefaultSearchFilters(
         opContext, List.of(entityName), null, queryBuilder, searchConfiguration.getEntityIndex());
 
+    if (Boolean.TRUE.equals(
+        opContext.getSearchContext().getSearchFlags().isFilterNonLatestVersions())) {
+      // Hide superseded versions and, by default, version snapshots (only HEADs are browsable).
+      queryBuilder.filter(
+          QueryBuilders.boolQuery()
+              .should(QueryBuilders.termQuery("isLatest", true))
+              .should(QueryBuilders.boolQuery().mustNot(QueryBuilders.existsQuery("isLatest")))
+              .minimumShouldMatch(1));
+      if (!Boolean.FALSE.equals(
+          opContext.getSearchContext().getSearchFlags().isUseHeadInsteadOfLatestSnapshot())) {
+        queryBuilder.mustNot(QueryBuilders.termQuery("isSnapshot", true));
+      }
+    }
+
     if (!path.isEmpty()) {
       queryBuilder.filter(QueryBuilders.termQuery(BROWSE_PATH, path));
     }

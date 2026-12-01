@@ -235,6 +235,13 @@ public abstract class GenericEntitiesController<
           Boolean skipCache,
       @RequestParam(value = "includeSoftDelete", required = false, defaultValue = "false")
           Boolean includeSoftDelete,
+      @Parameter(
+              schema = @Schema(nullable = true),
+              description =
+                  "When true (default) results are live entities only: version snapshots are hidden."
+                      + " When false, HEAD and the latest snapshot of a version set are returned.")
+          @RequestParam(value = "useHeadInsteadOfLatestSnapshot", required = false)
+          Boolean useHeadInsteadOfLatestSnapshot,
       @RequestParam(value = "sliceId", required = false) Integer sliceId,
       @RequestParam(value = "sliceMax", required = false) Integer sliceMax,
       @Parameter(
@@ -304,6 +311,8 @@ public abstract class GenericEntitiesController<
                             flags
                                 .setSkipCache(skipCache)
                                 .setIncludeSoftDeleted(includeSoftDelete)
+                                .setUseHeadInsteadOfLatestSnapshot(
+                                    useHeadInsteadOfLatestSnapshot, SetMode.IGNORE_NULL)
                                 .setSliceOptions(
                                     sliceId != null && sliceMax != null
                                         ? new SliceOptions().setId(sliceId).setMax(sliceMax)
