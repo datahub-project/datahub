@@ -96,6 +96,10 @@ ABCTL_INSTALL_BUDGET_SECONDS = 1200
 ABCTL_FIRST_INSTALL_TIMEOUT_SECONDS = 750
 ABCTL_MIN_RETRY_SECONDS = 300
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# abctl's spinner redraws its current step many times a second, e.g.
+# "▄  Installing 'airbyte/airbyte' ... (6m2s)". Reduced to the step text, each
+# step is kept once and the real error lines further down are not pushed out.
+_SPINNER_FRAME = re.compile(r"^[▀▄]\s+(.*?)(?:\s+\(\d+[hms\d]*\))?$")
 
 AIRBYTE_API_URL: str = f"http://{AIRBYTE_API_HOST}:{AIRBYTE_API_PORT}/api/v1"
 
@@ -968,7 +972,7 @@ def install_abctl(test_resources_dir: Path) -> Path:
 
 
 def _output_tail(*outputs: object, max_lines: int = 40) -> str:
-    """Last distinct lines of abctl output, without its spinner redraws."""
+    """Last distinct lines of abctl output, with spinner redraws reduced to one line per step."""
     # On a timeout subprocess hands back raw bytes even with text=True.
     text = "\n".join(
         o.decode(errors="replace") if isinstance(o, bytes) else o
@@ -978,6 +982,9 @@ def _output_tail(*outputs: object, max_lines: int = 40) -> str:
     lines: List[str] = []
     for line in re.split(r"[\r\n]+", _ANSI_ESCAPE.sub("", text)):
         line = line.strip()
+        frame = _SPINNER_FRAME.match(line)
+        if frame:
+            line = frame.group(1)
         if line and (not lines or lines[-1] != line):
             lines.append(line)
     return "\n".join(lines[-max_lines:])
