@@ -123,7 +123,9 @@ class Metric(
         expression: Optional[MetricExpressionInputType] = None,
         derived_from: Optional[Sequence[DerivedFromInputType]] = None,
         upstream_datasets: Optional[Sequence[UpstreamDatasetInputType]] = None,
-        upstream_fields: Optional[Sequence[UpstreamFieldInputType]] = None,
+        upstream_fields: Optional[
+            Union[UpstreamFieldInputType, Sequence[UpstreamFieldInputType]]
+        ] = None,
         ai_context: Optional[AiContextInput] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,

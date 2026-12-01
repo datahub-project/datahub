@@ -3196,6 +3196,7 @@ class _LazyProjectLineage:
         self._table_context_resolver_resolved = False
         # Object identity: the cached table list is shared by both passes.
         self._counted_tables: Set[int] = set()
+        self._warned_unresolved_table = False
 
     def _resolve(self, part: str, fetch: Callable[[], _T]) -> Optional[_T]:
         """Run a project-level lookup once. An unexpected error is reported
@@ -3262,7 +3263,8 @@ class _LazyProjectLineage:
         return context
 
     def _report_unresolved_table(self) -> None:
-        if not self._source.report.model_tables_without_warehouse_context:
+        if not self._warned_unresolved_table:
+            self._warned_unresolved_table = True
             self._source.report.warning(
                 title="MicroStrategy Logical Tables Without Source Warehouse",
                 message=(

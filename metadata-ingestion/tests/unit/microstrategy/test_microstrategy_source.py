@@ -5753,6 +5753,30 @@ def test_mixed_warehouse_project_resolves_model_lineage_per_table(
     assert source.report.model_tables_without_warehouse_context == 2
 
 
+def test_each_mixed_warehouse_project_warns_about_its_unresolved_tables(
+    mixed_datasources: List[Datasource],
+) -> None:
+    source = _source({"extract_model_lineage": True})
+    source.client = _ModelTablesClient(  # type: ignore[assignment]
+        [_model_table("unlinked_orders", "fact-1", None)]
+    )
+    for project_id in ("project-1", "project-2"):
+        assert (
+            _LazyProjectLineage(
+                source, project_id, mixed_datasources
+            ).model_lineage_index
+            is not None
+        )
+
+    warned = [
+        str(w.context)
+        for w in source.report.warnings
+        if "Logical Tables Without Source Warehouse" in str(w.title)
+    ]
+    assert any("project-1" in context for context in warned)
+    assert any("project-2" in context for context in warned)
+
+
 def test_mixed_warehouse_project_warning_names_platforms_and_mapping(
     mixed_datasources: List[Datasource],
 ) -> None:
