@@ -2461,9 +2461,16 @@ def test_schema_qualified_platforms_agree_across_sql_and_model_paths(
     sql_lineage = extractor.warehouse_lineage_from_sql(
         "select * from orders", context, []
     )
+    qualified_sql_lineage = extractor.warehouse_lineage_from_sql(
+        "select * from sales.orders join finance.ledger on 1 = 1", context, []
+    )
     model_name = physical_table_name({"tableName": "orders"}, context)
 
     assert sql_lineage.upstream_urns == [expected]
+    assert sorted(qualified_sql_lineage.upstream_urns) == [
+        f"urn:li:dataset:(urn:li:dataPlatform:{platform},finance.ledger,PROD)",
+        expected,
+    ]
     assert model_name is not None
     assert extractor.warehouse_dataset_urn(context, model_name) == expected
     # A table prefix is that table's own database there, on both paths.

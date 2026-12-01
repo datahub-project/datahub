@@ -1273,9 +1273,10 @@ def _sql_defaults_for_platform(
     context: WarehouseLineageContext,
 ) -> Tuple[Optional[str], Optional[str]]:
     # Same rule as _qualify_for_platform: on these platforms the table's
-    # database is what MicroStrategy calls its schema.
+    # database is what MicroStrategy calls its schema. The parser fills the
+    # schema slot of a bare table name and leaves a schema.table name alone.
     if context.platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
-        return context.schema, None
+        return None, context.schema
     return context.database, context.schema
 
 
