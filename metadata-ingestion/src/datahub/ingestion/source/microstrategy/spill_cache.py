@@ -47,7 +47,7 @@ class _PendingLoad:
 
 
 class SpillCache(Closeable, Generic[_V]):
-    # The parallel extraction workers share these caches, and FileBackedDict is
+    # Callers may share these caches across threads, and FileBackedDict is
     # not thread-safe, so every access holds the connection's lock. A loader
     # runs outside it; concurrent callers of the same key wait.
     def __init__(
@@ -126,6 +126,9 @@ class SpillCache(Closeable, Generic[_V]):
         store, self._store = self._store, None
         if store is None or store.closed:
             return
+        # close() flushes dirty in-memory entries to SQLite, and the table is
+        # dropped right after, so that serialization would be thrown away.
+        store._active_object_cache.clear()
         try:
             store.close()
         finally:
