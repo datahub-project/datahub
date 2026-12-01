@@ -744,7 +744,9 @@ class ConfluentJDBCSourceConnector(BaseConnector):
             )
             return []
         names = {f"{table.schema}.{table.table}": table for table in tables}
-        excluded = set(JavaRegexMatcher().filter_matches(patterns, list(names)))
+        excluded = set(
+            JavaRegexMatcher(self.report).filter_matches(patterns, list(names))
+        )
         return [table for name, table in names.items() if name not in excluded]
 
     def _predict_managed_postgres_topics(
@@ -2461,7 +2463,7 @@ class DebeziumSourceConnector(BaseConnector):
 
         This differs from Snowflake Source connectors which use simple wildcard matching.
         """
-        return JavaRegexMatcher()
+        return JavaRegexMatcher(self.report)
 
     def get_server_name(self, connector_manifest: ConnectorManifest) -> str:
         """Get the server name (topic prefix) for Debezium connectors.

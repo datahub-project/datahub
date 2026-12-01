@@ -645,6 +645,22 @@ class KafkaConnectSourceReport(StaleEntityRemovalSourceReport):
     def report_dropped(self, connector: str) -> None:
         self.filtered.append(connector)
 
+    # Plain set, not a LossySet: one that evicts would let a pattern warn again.
+    _java_regex_unavailable_patterns: Set[str] = field(default_factory=set)
+
+    def report_java_regex_unavailable(self, pattern: str) -> None:
+        # Matchers run per topic or table, so warn once per pattern, not per call.
+        if pattern in self._java_regex_unavailable_patterns:
+            return
+        self._java_regex_unavailable_patterns.add(pattern)
+        self.warning(
+            title="Java regex unavailable",
+            message="No JVM is available, so a Java regex from a connector config could "
+            "not be evaluated and was treated as matching nothing. Lineage that depends on "
+            "it may be missing; install a JDK on the ingestion host to fix this.",
+            context=f"pattern={pattern}",
+        )
+
     def report_catalog_lineage_fallback(self, connector: str) -> None:
         self.catalog_lineage_fallbacks.append(connector)
         self.warning(
@@ -1763,7 +1779,7 @@ class BaseConnector:
         Returns:
             List of topics matching the regex pattern
         """
-        matcher = JavaRegexMatcher()
+        matcher = JavaRegexMatcher(self.report)
 
         # Distinguish None (unavailable -> try DataHub) from [] (empty cluster).
         if available_topics is not None:

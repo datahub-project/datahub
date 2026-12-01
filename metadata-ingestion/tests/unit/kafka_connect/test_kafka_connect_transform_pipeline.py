@@ -16,6 +16,7 @@ from datahub.ingestion.source.kafka_connect.transform_plugins import (
     TransformConfig,
     TransformPipeline,
     TransformPluginRegistry,
+    _java_pattern_class,
     get_transform_pipeline,
 )
 
@@ -188,6 +189,25 @@ class TestRegexRouterPlugin:
 
         with pytest.raises(ValueError, match="RegexRouter transform requires JPype"):
             plugin.apply_forward(["test-topic"], config)
+
+
+def test_java_pattern_class_tolerates_jvm_start_race() -> None:
+    # Another thread can start the JVM between isJVMStarted() and startJVM(),
+    # which then raises OSError("JVM is already started"). The JVM is running,
+    # so RegexRouter must still get Java's Pattern rather than be skipped.
+    _java_pattern_class.cache_clear()
+    try:
+        with (
+            patch.object(jpype, "isJVMStarted", side_effect=[False, True]),
+            patch.object(
+                jpype, "startJVM", side_effect=OSError("JVM is already started")
+            ),
+        ):
+            pattern_class = _java_pattern_class()
+        assert pattern_class is not None
+        assert pattern_class.compile("user-(.*)").matcher("user-events").matches()
+    finally:
+        _java_pattern_class.cache_clear()
 
 
 class TestByLogicalTableRouterPlugin:

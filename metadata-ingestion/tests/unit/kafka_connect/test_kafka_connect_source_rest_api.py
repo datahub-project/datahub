@@ -5,6 +5,9 @@ degrades when parts of the API fail, and how the Confluent Cloud topic list
 is located and read.
 """
 
+import builtins
+import logging
+import sys
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +20,7 @@ from datahub.ingestion.source.kafka_connect.common import (
     ConnectorManifest,
     KafkaConnectLineage,
     KafkaConnectSourceConfig,
+    KafkaConnectSourceReport,
     ProvidedConfig,
 )
 from datahub.ingestion.source.kafka_connect.confluent_catalog import (
@@ -25,6 +29,7 @@ from datahub.ingestion.source.kafka_connect.confluent_catalog import (
 from datahub.ingestion.source.kafka_connect.kafka_connect import (
     KafkaConnectSource,
     SinkTopicFilter,
+    start_jvm_for_java_regex,
 )
 from datahub.metadata.schema_classes import DataJobInputOutputClass
 from datahub.sql_parsing.schema_resolver_provider import SchemaResolverProvider
@@ -222,6 +227,39 @@ class TestJvmUnavailable:
 
         assert source.report.failures == []
         jpype_stub.startJVM.assert_called_once()
+
+    def test_jvm_started_by_another_thread_counts_as_started(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Another thread can start the JVM between the isJVMStarted() check and
+        startJVM(), which then raises OSError("JVM is already started"). That is a
+        running JVM: no warning, and `from java...` imports must still be enabled."""
+        jpype_stub = MagicMock()
+        jpype_stub.isJVMStarted.side_effect = [False, True]
+        jpype_stub.startJVM.side_effect = OSError("JVM is already started")
+        real_import = builtins.__import__
+        imported: List[str] = []
+
+        def recording_import(name: str, *args: Any, **kwargs: Any) -> Any:
+            imported.append(name)
+            return real_import(name, *args, **kwargs)
+
+        with (
+            caplog.at_level(logging.WARNING),
+            patch(
+                "datahub.ingestion.source.kafka_connect.kafka_connect.jpype",
+                jpype_stub,
+            ),
+            patch(
+                "datahub.ingestion.source.kafka_connect.kafka_connect.prepare_jvm_settings",
+                return_value=(),
+            ),
+            patch("builtins.__import__", side_effect=recording_import),
+        ):
+            start_jvm_for_java_regex()
+
+        assert "jpype.imports" in imported
+        assert "Could not start a JVM" not in caplog.text
 
 
 class TestConfluentCloudInit:
@@ -453,6 +491,55 @@ class TestSinkTopicFilter:
             ["orders", "users", "audit"], {"topics.regex": "(orders|users)"}
         )
         assert topics == ["orders", "users"]
+
+    def test_regex_subscription_without_java_uses_python_regex(self) -> None:
+        """A host without a JDK must not fail the run on a sink's topics.regex:
+        the filter falls back to Python regex and says so in the report."""
+        report = KafkaConnectSourceReport()
+        with patch.dict(sys.modules, {"java.util.regex": None}):
+            topics = SinkTopicFilter(report).filter_stale_topics(
+                ["orders", "users", "audit"], {"topics.regex": "(orders|users)"}
+            )
+
+        assert topics == ["orders", "users"]
+        assert [w.title for w in report.warnings] == [
+            "Sink topics.regex evaluated with Python regex"
+        ]
+
+    def test_regex_python_cannot_compile_keeps_runtime_topics(self) -> None:
+        report = KafkaConnectSourceReport()
+        with patch.dict(sys.modules, {"java.util.regex": None}):
+            topics = SinkTopicFilter(report).filter_stale_topics(
+                ["orders", "users"], {"topics.regex": "orders\\p{Alpha}"}
+            )
+
+        assert topics == ["orders", "users"]
+        assert [w.title for w in report.warnings] == ["Sink topics.regex not evaluated"]
+
+    def test_regex_sink_without_java_does_not_fail_the_run(self) -> None:
+        with requests_mock.Mocker() as m:
+            source = self_hosted_source(m)
+            mock_connector(
+                m,
+                "s3-sink",
+                {
+                    "type": "sink",
+                    "config": {
+                        "connector.class": "io.confluent.connect.s3.S3SinkConnector",
+                        "s3.bucket.name": "my-bucket",
+                        "topics.regex": "orders.*",
+                    },
+                    "tasks": [],
+                },
+                topics=["orders", "orders_v2", "stale"],
+            )
+            with patch.dict(sys.modules, {"java.util.regex": None}):
+                manifests = list(source.get_connectors_manifest())
+
+        assert [manifest.topic_names for manifest in manifests] == [
+            ["orders", "orders_v2"]
+        ]
+        assert source.report.failures == []
 
     def test_missing_subscription_keeps_runtime_topics(self) -> None:
         runtime = ["orders", "users"]

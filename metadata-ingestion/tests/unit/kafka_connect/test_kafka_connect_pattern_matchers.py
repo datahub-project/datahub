@@ -266,6 +266,24 @@ class TestJavaRegexUnavailable:
                 == []
             )
 
+    def test_unavailable_java_is_reported_once_per_pattern(self) -> None:
+        """Losing lineage to a missing JVM must show in the ingestion report, not
+        only in the log, without one report context per topic or table checked."""
+        report = KafkaConnectSourceReport()
+        matcher = JavaRegexMatcher(report)
+        with patch.dict(sys.modules, {"java.util.regex": None}):
+            matcher.matches("public\\..*", "public.users")
+            matcher.matches("public\\..*", "public.orders")
+            JavaRegexMatcher(report).filter_matches(
+                ["public\\..*", "audit\\..*"], ["public.users"]
+            )
+
+        assert [w.title for w in report.warnings] == ["Java regex unavailable"]
+        assert list(report.warnings[0].context) == [
+            "pattern=public\\..*",
+            "pattern=audit\\..*",
+        ]
+
     def test_unparseable_pattern_does_not_hide_other_matches(self) -> None:
         matched = JavaRegexMatcher().filter_matches(
             ["(unclosed", "public\\..*"], ["public.users", "audit.log"]

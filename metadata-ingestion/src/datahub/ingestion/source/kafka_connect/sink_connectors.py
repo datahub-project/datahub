@@ -573,7 +573,7 @@ class BigQuerySinkConnector(BaseConnector):
         )
 
         topicregex_dataset_map: Dict[str, str] = dict(self.get_list(parser.datasets))  # type: ignore
-        matcher = JavaRegexMatcher()
+        matcher = JavaRegexMatcher(self.report)
 
         for pattern, dataset in topicregex_dataset_map.items():
             if matcher.matches(pattern, topic):
@@ -620,7 +620,7 @@ class BigQuerySinkConnector(BaseConnector):
                 topicregex_table_map: Dict[str, str] = dict(
                     self.get_list(parser.topicsToTables)  # type: ignore
                 )
-                matcher = JavaRegexMatcher()
+                matcher = JavaRegexMatcher(self.report)
 
                 for pattern, tbl in topicregex_table_map.items():
                     if matcher.matches(pattern, topic):

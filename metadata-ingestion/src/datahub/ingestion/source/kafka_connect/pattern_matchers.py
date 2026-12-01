@@ -8,7 +8,12 @@ common filtering logic.
 
 import fnmatch
 import logging
-from typing import List, Protocol
+from typing import TYPE_CHECKING, List, Optional, Protocol
+
+if TYPE_CHECKING:
+    from datahub.ingestion.source.kafka_connect.common import (
+        KafkaConnectSourceReport,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +71,16 @@ class JavaRegexMatcher:
         ".*\\.fact_.*" matches all fact_ tables in any schema
         "reporting\\.dim_[0-9]+" matches dim_1, dim_2, etc. in reporting schema
 
-    Note: Requires JPype and Java runtime. If Java is unavailable, matching will fail
-    and log warnings rather than silently producing incorrect results.
+    Note: Requires JPype and Java runtime. If Java is unavailable, nothing matches
+    and, when a report is given, a warning is added to it once per pattern.
     """
+
+    def __init__(self, report: Optional["KafkaConnectSourceReport"] = None) -> None:
+        self.report = report
+
+    def _report_java_unavailable(self, pattern: str) -> None:
+        if self.report is not None:
+            self.report.report_java_regex_unavailable(pattern)
 
     def matches(self, pattern: str, text: str) -> bool:
         """Check if text matches Java regex pattern.
@@ -92,6 +104,7 @@ class JavaRegexMatcher:
                 f"Cannot match pattern '{pattern}' against '{text}'. "
                 f"Debezium uses Java regex and Python regex is not compatible."
             )
+            self._report_java_unavailable(pattern)
             return False
         except Exception as e:
             logger.warning(
@@ -118,6 +131,8 @@ class JavaRegexMatcher:
                 f"Debezium uses Java regex and Python regex is not compatible. "
                 f"Returning empty list."
             )
+            for pattern in patterns:
+                self._report_java_unavailable(pattern)
             return []
 
         matched_texts_set = set()

@@ -1,5 +1,6 @@
 import base64
 import logging
+import re
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any, Dict, Iterable, List, Optional
@@ -114,13 +115,16 @@ def start_jvm_for_java_regex() -> None:
     if not jpype.isJVMStarted():
         try:
             jpype.startJVM(*prepare_jvm_settings())
-        except (RuntimeError, ValueError) as e:
+        except (OSError, RuntimeError, ValueError) as e:
             # Degrade like transform_plugins does on first use instead of failing the
-            # source. ValueError covers jpype's JVMNotFoundException.
-            logger.warning(
-                f"Could not start a JVM: {e}. Java-regex matching will be skipped."
-            )
-            return
+            # source. ValueError covers jpype's JVMNotFoundException. OSError is
+            # either a JVM that cannot be restarted or another thread winning the
+            # race to start it ("JVM is already started"), which is success.
+            if not jpype.isJVMStarted():
+                logger.warning(
+                    f"Could not start a JVM: {e}. Java-regex matching will be skipped."
+                )
+                return
     # Enables `from java... import`. Only safe once a JVM is running: jpype.imports
     # claims top-level packages such as `com` and `org`, and without a JVM it fails
     # every import under them, including protobuf-generated `com/..._pb2` modules.
@@ -614,7 +618,7 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
             # For sink connectors, filter out stale topics
             # The /topics API returns all topics ever used, but connector config specifies current topics
             if connector_manifest.type == SINK and topics:
-                sink_filter = SinkTopicFilter()
+                sink_filter = SinkTopicFilter(self.report)
                 if sink_filter.has_topic_config(connector_manifest.config):
                     filtered_topics = sink_filter.filter_stale_topics(
                         topics, connector_manifest.config
@@ -1269,6 +1273,9 @@ class KafkaConnectSource(StatefulIngestionSourceBase):
 class SinkTopicFilter:
     """Helper class to filter Kafka Connect topics based on configuration."""
 
+    def __init__(self, report: Optional[KafkaConnectSourceReport] = None) -> None:
+        self.report = report
+
     def filter_stale_topics(
         self,
         processed_topics: List[str],
@@ -1328,7 +1335,10 @@ class SinkTopicFilter:
         self, processed_topics: List[str], regex_pattern: str
     ) -> List[str]:
         """Filter topics based on regex pattern from config."""
-        from java.util.regex import Pattern
+        try:
+            from java.util.regex import Pattern
+        except ImportError as e:
+            return self._filter_by_python_regex(processed_topics, regex_pattern, e)
 
         regex_matcher = Pattern.compile(regex_pattern)
 
@@ -1337,3 +1347,31 @@ class SinkTopicFilter:
             for topic in processed_topics
             if regex_matcher.matcher(topic).matches()
         ]
+
+    def _filter_by_python_regex(
+        self, processed_topics: List[str], regex_pattern: str, exc: ImportError
+    ) -> List[str]:
+        # No JVM: Python re agrees with Java regex on the patterns topics.regex
+        # usually holds, and a best-effort filter beats failing the whole run.
+        try:
+            python_regex = re.compile(regex_pattern)
+        except re.error as e:
+            if self.report is not None:
+                self.report.warning(
+                    title="Sink topics.regex not evaluated",
+                    message="No JVM is available and Python regex cannot compile this "
+                    "topics.regex, so stale runtime topics were kept for the sink.",
+                    context=f"topics.regex={regex_pattern}",
+                    exc=e,
+                )
+            return processed_topics
+        if self.report is not None:
+            self.report.warning(
+                title="Sink topics.regex evaluated with Python regex",
+                message="No JVM is available, so a sink's topics.regex was evaluated with "
+                "Python regex instead of Java regex. Install a JDK on the ingestion host "
+                "for exact Kafka Connect matching.",
+                context=f"topics.regex={regex_pattern}",
+                exc=exc,
+            )
+        return [topic for topic in processed_topics if python_regex.fullmatch(topic)]

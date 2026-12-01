@@ -34,7 +34,13 @@ def _java_pattern_class() -> Optional[Any]:
         import jpype
 
         if not jpype.isJVMStarted():
-            jpype.startJVM(*prepare_jvm_settings())
+            try:
+                jpype.startJVM(*prepare_jvm_settings())
+            except OSError:
+                # Another thread started the JVM after the check above ("JVM is
+                # already started"): carry on. Re-raise anything else.
+                if not jpype.isJVMStarted():
+                    raise
         # Enables `from java... import`. Imported only after the JVM starts: without
         # one, jpype.imports fails every import under `com`, `org` and other Java
         # top-level packages, including protobuf-generated modules.
@@ -44,6 +50,8 @@ def _java_pattern_class() -> Optional[Any]:
         return Pattern
     except (
         ImportError,
+        # A JVM that was shut down cannot be restarted.
+        OSError,
         RuntimeError,
         # startJVM raises jpype's JVMNotFoundException/JVMNotSupportedException when
         # no usable JVM exists; both subclass ValueError. They cannot be named here:
