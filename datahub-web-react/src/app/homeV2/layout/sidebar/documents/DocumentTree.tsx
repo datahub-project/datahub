@@ -15,11 +15,17 @@ import {
     NO_FILTER_SELECTION,
     filterDocumentNodes,
 } from '@app/document/utils/documentTreeFilters';
-import { DocumentSourceGroup, partitionRootNodesByLayer } from '@app/document/utils/documentTreeGrouping';
+import {
+    DocumentSourceGroup,
+    partitionRootNodesByLayer,
+    resolveDocumentSourceSection,
+} from '@app/document/utils/documentTreeGrouping';
 import { ChildLoadMoreTrigger } from '@app/homeV2/layout/sidebar/documents/ChildLoadMoreTrigger';
+import { RootDropZone } from '@app/homeV2/layout/sidebar/documents/DocumentTree.components';
+import DocumentTreeDragDropProvider from '@app/homeV2/layout/sidebar/documents/DocumentTreeDragDropProvider';
 import { DocumentTreeItem } from '@app/homeV2/layout/sidebar/documents/DocumentTreeItem';
 import useSelectedView from '@app/searchV2/searchBarV2/hooks/useSelectedView';
-import Loading from '@app/shared/Loading';
+import Loading from '@app/sharedV2/Loading';
 import { TreeSectionHeader } from '@app/sharedV2/sidebar/HierarchicalBrowseSidebar/TreeSectionHeader';
 
 // Section id for the built-in "DataHub" (native docs) group. Platform groups use
@@ -142,6 +148,8 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
     // row mounts. Skip in picker/selection mode (move dialog, etc.).
     // Does not page the root list — sorted roots always start at the top.
     const isNavigationMode = !onSelectDocument && !multiSelect;
+    // Drag-to-move mirrors the ⋮ Move action, so it is off wherever that action is hidden.
+    const isDragEnabled = isNavigationMode && !hideActions && !hideActionsMenu;
     useRevealDocumentInTree({
         loadChildren,
         loadMoreChildren,
@@ -210,8 +218,9 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
         const rootNode = getNode(rootUrn);
         if (!rootNode) return;
 
-        if (rootNode.isExternal && rootNode.platform?.urn) {
-            const platformUrn = rootNode.platform.urn;
+        const section = resolveDocumentSourceSection(rootNode);
+        if (section.kind === 'platform') {
+            const { platformUrn } = section;
             setCollapsedPlatformUrns((prev) => {
                 if (!prev.has(platformUrn)) return prev;
                 const next = new Set(prev);
@@ -260,6 +269,7 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
                         parentUrn={node.parentUrn}
                         multiSelect={multiSelect}
                         suppressSelectionScroll={suppressSelectionScroll}
+                        isDraggable={isDragEnabled}
                     />
                     {isExpanded && visibleChildren.length > 0 && (
                         <>
@@ -296,6 +306,7 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
             multiSelect,
             checkedUrns,
             suppressSelectionScroll,
+            isDragEnabled,
         ],
     );
 
@@ -367,25 +378,27 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
         );
     }
 
-    return (
+    const tree = (
         <TreeContainer>
             {nativeRootNodes.length > 0 && (
                 <>
-                    <TreeSectionHeader
-                        level={0}
-                        label={t('context.tree.dataHubSection')}
-                        isExpanded={isNativeExpanded}
-                        onToggle={() => setIsNativeExpanded((v) => !v)}
-                        testId="document-tree-datahub-section"
-                        onToggleExpandAll={() => {
-                            if (!isSectionExpanded(nativeRootNodes)) setIsNativeExpanded(true);
-                            toggleSectionExpandAll(NATIVE_SECTION_ID, nativeRootNodes);
-                        }}
-                        isAllExpanded={isSectionExpanded(nativeRootNodes)}
-                        expandAllLoading={isSectionExpanding(NATIVE_SECTION_ID)}
-                        expandAllLabel={expandAllLabel}
-                        collapseAllLabel={collapseAllLabel}
-                    />
+                    <RootDropZone enabled={isDragEnabled}>
+                        <TreeSectionHeader
+                            level={0}
+                            label={t('context.tree.dataHubSection')}
+                            isExpanded={isNativeExpanded}
+                            onToggle={() => setIsNativeExpanded((v) => !v)}
+                            testId="document-tree-datahub-section"
+                            onToggleExpandAll={() => {
+                                if (!isSectionExpanded(nativeRootNodes)) setIsNativeExpanded(true);
+                                toggleSectionExpandAll(NATIVE_SECTION_ID, nativeRootNodes);
+                            }}
+                            isAllExpanded={isSectionExpanded(nativeRootNodes)}
+                            expandAllLoading={isSectionExpanding(NATIVE_SECTION_ID)}
+                            expandAllLabel={expandAllLabel}
+                            collapseAllLabel={collapseAllLabel}
+                        />
+                    </RootDropZone>
                     {isNativeExpanded && nativeRootNodes.map((node) => renderTreeNode(node.urn, 0))}
                 </>
             )}
@@ -394,4 +407,6 @@ export const DocumentTree: React.FC<DocumentTreeProps> = ({
             {loadingMoreRoots && <Loading height={12} marginTop={0} />}
         </TreeContainer>
     );
+
+    return isDragEnabled ? <DocumentTreeDragDropProvider>{tree}</DocumentTreeDragDropProvider> : tree;
 };
