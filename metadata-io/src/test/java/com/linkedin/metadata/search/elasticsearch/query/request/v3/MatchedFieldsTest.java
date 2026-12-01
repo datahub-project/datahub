@@ -448,6 +448,17 @@ public class MatchedFieldsTest {
   }
 
   /**
+   * A short query with no synonym compares only whole values, so a value longer than the query is
+   * no match and its words are not read, but a value that folds longer, such as ß for ss, still is.
+   */
+  @Test
+  public void testAShortQueryComparesOnlyValuesThatCanFoldToIt() {
+    MatchedFields ss = new MatchedFields("ss", 3, List.of());
+    assertEquals(names(ss.find(Map.of("name", "ß"), List.of("name"))), List.of("name"));
+    assertTrue(ss.find(Map.of("name", "ss ".repeat(70_000)), List.of("name")).isEmpty());
+  }
+
+  /**
    * Words fold as the analyzers fold them: ASCII folding keeps the vowel signs of an Indic word and
    * turns ß into ss.
    */

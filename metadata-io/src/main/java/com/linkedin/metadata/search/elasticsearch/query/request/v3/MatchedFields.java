@@ -407,6 +407,9 @@ public final class MatchedFields {
       if (equalsKeywordQuery(text)) {
         return new WordMatch(Level.TYPED_WORD, 0);
       }
+      if (synonymStems.isEmpty()) {
+        return null;
+      }
       top = Level.SYNONYM_WORD.ordinal();
     }
     WordMatch found = null;
@@ -424,7 +427,14 @@ public final class MatchedFields {
 
   /** Whether the whole value, folded, equals the query, as a keyword clause compares them. */
   private boolean equalsKeywordQuery(@Nonnull final String text) {
-    return !keywordQuery.isEmpty() && ESUtils.keywordNormalize(text.trim()).equals(keywordQuery);
+    if (keywordQuery.isEmpty()) {
+      return false;
+    }
+    final String trimmed = text.trim();
+    // Folding and lower case never shorten a value, so a longer one cannot equal the query, and a
+    // long value is not folded for nothing
+    return trimmed.length() <= keywordQuery.length()
+        && ESUtils.keywordNormalize(trimmed).equals(keywordQuery);
   }
 
   /**
