@@ -57,5 +57,8 @@ mutation UpdateMcpServers($input: UpdateMcpSettingsInput!) {
 query GetMcpEnabled {
     mcpSettings {
         enabled
+        defaultMcpServerOverrides {
+            enabled
+        }
     }
 }

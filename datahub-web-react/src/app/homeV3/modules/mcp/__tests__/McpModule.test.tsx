@@ -46,9 +46,10 @@ vi.mock('@app/homeV3/module/components/LargeModule', () => ({
     ),
 }));
 
-function mockMcpEnabled(enabled: boolean | undefined) {
+function mockMcpEnabled(enabled: boolean | undefined, defaultServerEnabled?: boolean) {
+    const defaultMcpServerOverrides = defaultServerEnabled === undefined ? null : { enabled: defaultServerEnabled };
     vi.mocked(useGetMcpEnabledQuery).mockReturnValue({
-        data: enabled === undefined ? undefined : { mcpSettings: { enabled } },
+        data: enabled === undefined ? undefined : { mcpSettings: { enabled, defaultMcpServerOverrides } },
         loading: false,
     } as ReturnType<typeof useGetMcpEnabledQuery>);
 }
@@ -79,6 +80,14 @@ describe('McpModule', () => {
         expect(screen.queryByTestId('mcp-client-claude')).not.toBeInTheDocument();
         fireEvent.click(screen.getByText('Open MCP settings'));
         expect(mockPush).toHaveBeenCalledWith('/settings/ai/mcp-servers');
+    });
+
+    it('shows the placeholder when only the default server is turned off', () => {
+        mockMcpEnabled(true, false);
+        renderModule();
+
+        expect(screen.getByText('MCP is turned off')).toBeInTheDocument();
+        expect(screen.queryByTestId('mcp-client-claude')).not.toBeInTheDocument();
     });
 
     it('offers Claude, ChatGPT, Cursor and Other, in that order and with their logos, while the MCP setting is unknown', () => {

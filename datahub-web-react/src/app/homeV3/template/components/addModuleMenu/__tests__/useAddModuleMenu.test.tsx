@@ -626,6 +626,21 @@ describe('useAddModuleMenu', () => {
             expect(keys).toContain('mcp');
         });
 
+        it('adds the MCP module when it is clicked', () => {
+            mockUseIsMcpEnabled.mockReturnValue({ isMcpEnabled: true, loading: false });
+            const { result } = renderHook(() => useAddModuleMenu(mockPosition, mockCloseMenu));
+
+            // @ts-expect-error SubMenuItem should have children
+            const mcpItem = result.current.items?.[1]?.children?.find((child) => child.key === 'mcp');
+            mcpItem.onClick?.({} as any);
+
+            expect(mockAddModule).toHaveBeenCalledWith({
+                module: expect.objectContaining({ urn: 'urn:li:dataHubPageModule:mcp' }),
+                position: mockPosition,
+            });
+            expect(mockCloseMenu).toHaveBeenCalled();
+        });
+
         it('does not offer the MCP module while MCP is off', () => {
             const { result } = renderHook(() => useAddModuleMenu(mockPosition, mockCloseMenu));
 

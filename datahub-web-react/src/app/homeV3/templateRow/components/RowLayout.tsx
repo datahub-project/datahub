@@ -74,6 +74,15 @@ function RowLayout({ rowIndex, modulePositions, shouldDisableDropZones, isSmallR
         [modulePositions, hiddenModuleKeys, isModuleHidden],
     );
 
+    // A hidden module stays with the module before it (or with the row's start), so a drop next to
+    // it lands after it, and it shows in the same place once it un-hides.
+    const visibleIndices = useMemo(
+        () => modulePositions.flatMap(({ module }, index) => (isModuleHidden(module) ? [] : [index])),
+        [modulePositions, isModuleHidden],
+    );
+    const insertIndexAfter = (moduleIndex: number) =>
+        visibleIndices.find((index) => index > moduleIndex) ?? modulePositions.length;
+
     return (
         <RowWrapper $isHidden={isRowHidden} data-testid={`template-row-${rowIndex}`}>
             {showAddButtons && <AddModuleButton orientation="vertical" rowIndex={rowIndex} rowSide="left" />}
@@ -81,13 +90,13 @@ function RowLayout({ rowIndex, modulePositions, shouldDisableDropZones, isSmallR
             {/* Drop zone at the beginning of the row */}
             <ModuleDropZone
                 rowIndex={rowIndex}
-                moduleIndex={0}
+                moduleIndex={visibleIndices[0] ?? 0}
                 disabled={shouldDisableDropZones}
                 isSmall={isSmallRow}
             />
 
             {modulePositions.map(({ module, position, key }, moduleIndex) =>
-                // A hidden module and the drop zone after it take no space; positions still count it.
+                // A hidden module takes no space; positions still count it.
                 isModuleHidden(module) ? null : (
                     <React.Fragment key={key}>
                         <ModuleWrapper
@@ -99,7 +108,7 @@ function RowLayout({ rowIndex, modulePositions, shouldDisableDropZones, isSmallR
                         {/* Drop zone after each module */}
                         <ModuleDropZone
                             rowIndex={rowIndex}
-                            moduleIndex={moduleIndex + 1}
+                            moduleIndex={insertIndexAfter(moduleIndex)}
                             disabled={shouldDisableDropZones}
                             isSmall={isSmallRow}
                         />
