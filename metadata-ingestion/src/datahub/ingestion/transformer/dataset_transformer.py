@@ -1,5 +1,5 @@
 import logging
-from abc import ABCMeta
+from abc import ABCMeta, abstractmethod
 from typing import List, Optional, cast
 
 from datahub.configuration.common import (
@@ -11,11 +11,39 @@ from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.transformer.base_transformer import (
     BaseTransformer,
     SingleAspectTransformer,
+    SourcePatchAwareTransformer,
 )
-from datahub.metadata.schema_classes import GlobalTagsClass
+from datahub.metadata.schema_classes import (
+    GlobalTagsClass,
+    GlossaryTermAssociationClass,
+    MetadataChangeProposalClass,
+)
+from datahub.specific.aspect_helpers.terms import HasTermsPatch
 from datahub.utilities.dedup_list import deduplicate_list
 
 log = logging.getLogger(__name__)
+
+
+class AddsTermsByPatch(SourcePatchAwareTransformer, metaclass=ABCMeta):
+    """Adds a transformer's terms by PATCH to an entity whose source patched its
+    glossaryTerms, so the source's terms are kept."""
+
+    @abstractmethod
+    def terms_to_add(self, entity_urn: str) -> List[GlossaryTermAssociationClass]:
+        """The terms this transformer adds to the entity, without terms already
+        on it."""
+
+    def patch_for_patched_entity(
+        self, entity_urn: str
+    ) -> Optional[MetadataChangeProposalClass]:
+        terms = self.terms_to_add(entity_urn)
+        if not terms:
+            return None
+        patch = HasTermsPatch(entity_urn)
+        for term in terms:
+            patch.add_term(term)
+        (mcp,) = patch.build()
+        return mcp
 
 
 class DatasetTransformer(BaseTransformer, SingleAspectTransformer, metaclass=ABCMeta):
@@ -133,7 +161,7 @@ class DatasetTagsTransformer(DatasetTransformer, metaclass=ABCMeta):
         return cast(Aspect, out_global_tags_aspect)
 
 
-class DatasetTermsTransformer(DatasetTransformer, metaclass=ABCMeta):
+class DatasetTermsTransformer(DatasetTransformer, AddsTermsByPatch, metaclass=ABCMeta):
     def aspect_name(self) -> str:
         return "glossaryTerms"
 
@@ -163,7 +191,7 @@ class DatasetUsageStatisticsTransformer(DatasetTransformer, metaclass=ABCMeta):
         return "datasetUsageStatistics"
 
 
-class TagsToTermTransformer(TagTransformer, metaclass=ABCMeta):
+class TagsToTermTransformer(TagTransformer, AddsTermsByPatch, metaclass=ABCMeta):
     def aspect_name(self) -> str:
         return "glossaryTerms"
 

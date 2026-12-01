@@ -66,6 +66,9 @@ class AddDatasetTerms(DatasetTermsTransformer):
 
         return glossary_terms_aspect
 
+    def terms_to_add(self, entity_urn: str) -> List[GlossaryTermAssociationClass]:
+        return self.config.get_terms_to_add(entity_urn) or []
+
     def transform_aspect(
         self, entity_urn: str, aspect_name: str, aspect: Optional[Aspect]
     ) -> Optional[Aspect]:
@@ -87,9 +90,7 @@ class AddDatasetTerms(DatasetTermsTransformer):
             out_glossary_terms.terms.extend(in_glossary_terms.terms)
             out_glossary_terms.auditStamp = in_glossary_terms.auditStamp
 
-        terms_to_add = self.config.get_terms_to_add(entity_urn)
-        if terms_to_add is not None:
-            out_glossary_terms.terms.extend(terms_to_add)
+        out_glossary_terms.terms.extend(self.terms_to_add(entity_urn))
 
         out_glossary_terms.terms = deduplicate_list(
             out_glossary_terms.terms, key=lambda term: term.urn, keep="last"
