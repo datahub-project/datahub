@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 from unittest import mock
 
 import pytest
@@ -1222,3 +1222,97 @@ def test_other_searches_keep_the_configured_timeout(
     list(client.search_reports("project-1"))
 
     assert timeouts == [None, None]
+
+
+def test_get_dossier_visualization_requests_no_result_rows(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    captured: Dict[str, Any] = {}
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        captured.update(path=path, project_id=project_id, params=params)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
+
+    assert captured["path"] == (
+        "/api/v2/dossiers/dossier-1/instances/inst-1/chapters/K1/visualizations/K2"
+    )
+    assert captured["params"] == {"limit": 0}
+
+
+def test_get_dossier_visualization_retries_without_limit_on_http_400(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    calls: List[Optional[Dict[str, Any]]] = []
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        calls.append(params)
+        if params:
+            raise MicroStrategyAPIError("bad request", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    for _ in range(2):
+        assert client.get_dossier_visualization(
+            "project-1", "dossier-1", "inst-1", "K1", "K2"
+        ) == {"definition": {}}
+
+    assert calls == [{"limit": 0}, None, None]
+
+
+def test_get_dossier_visualization_keeps_the_limit_when_the_retry_also_fails(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+    calls: List[Optional[Dict[str, Any]]] = []
+
+    def fake_get_json(
+        path: str,
+        project_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        uncounted_statuses: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        calls.append(params)
+        if path.endswith("/BAD"):
+            raise MicroStrategyAPIError("bad key", status_code=400)
+        return {"definition": {}}
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    with pytest.raises(MicroStrategyAPIError):
+        client.get_dossier_visualization(
+            "project-1", "dossier-1", "inst-1", "K1", "BAD"
+        )
+    client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
+
+    assert calls == [{"limit": 0}, None, {"limit": 0}]
+
+
+def test_get_dossier_visualization_does_not_retry_other_errors(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    client, _ = _make_client()
+
+    def fake_get_json(path: str, **kwargs: object) -> Dict[str, Any]:
+        raise MicroStrategyAPIError("forbidden", status_code=403)
+
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    with pytest.raises(MicroStrategyAPIError):
+        client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")

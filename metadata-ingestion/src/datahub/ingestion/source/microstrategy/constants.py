@@ -357,13 +357,28 @@ MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM = {
 
 # Number of parts a warehouse table's fully-qualified name carries on each
 # platform, so model-derived table urns match the native connector's. Most
-# warehouses use database.schema.table (3); MySQL/MariaDB use database.table (2)
-# because they have no schema layer. Platforms absent here default to 3.
+# warehouses use database.schema.table (3); MySQL/MariaDB, Athena and Teradata
+# use database.table (2) because they have no schema layer. Platforms absent
+# here default to 3.
 MSTR_PLATFORM_QUALIFIED_NAME_PARTS = {
-    "mysql": 2,
+    "athena": 2,
     "mariadb": 2,
+    "mysql": 2,
+    "teradata": 2,
 }
 MSTR_DEFAULT_QUALIFIED_NAME_PARTS = 3
+# Two-part platforms whose MicroStrategy table prefix names the database.
+MSTR_PREFIX_DATABASE_PLATFORMS = frozenset({"athena", "teradata"})
+# Fewest parts a warehouse table name needs to be able to join a native
+# dataset: Teradata and Athena name tables database.table, and the Oracle
+# source defaults to schema.table, so two parts are complete there.
+MSTR_PLATFORM_MIN_NAME_PARTS = {
+    "athena": 2,
+    "mariadb": 2,
+    "mysql": 2,
+    "oracle": 2,
+    "teradata": 2,
+}
 
 # Keywords and function names excluded when extracting column identifiers from
 # model expression text (e.g. `SUM(QTY_SOLD * UNIT_PRICE)` must yield only the
@@ -539,6 +554,15 @@ MSTR_CHAPTER_PAGE_STRUCTURED_PROPERTIES: Tuple[Tuple[str, str, str, str], ...] =
         "number",
         "1-based position of the visualization's page within its chapter.",
     ),
+)
+
+MSTR_MODEL_TABLE_FIELDS = "information,physicalTable,attributes,facts"
+# Requested only for a project with several warehouses.
+MSTR_MODEL_TABLE_DATASOURCE_FIELD = "primaryDataSource"
+MSTR_UNKNOWN_DATASOURCE_TYPE = "unknown"
+MSTR_DATASOURCE_MAPPING_HINT = (
+    "Set datasource_platform_mapping, keyed by connection or datasource name, "
+    "for datasources of a type the connector does not recognize."
 )
 
 

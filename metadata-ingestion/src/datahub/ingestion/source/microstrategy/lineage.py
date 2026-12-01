@@ -1,9 +1,11 @@
 import contextlib
 import hashlib
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
+    Callable,
     Dict,
+    FrozenSet,
     Iterable,
     Iterator,
     List,
@@ -32,11 +34,14 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE,
     MSTR_LINEAGE_STOP_WORDS,
     MSTR_METRIC_REFERENCE_RE,
+    MSTR_MODEL_TABLE_DATASOURCE_FIELD,
     MSTR_NAME_TOKEN_RE,
     MSTR_NON_ALNUM_RE,
     MSTR_PARSE_LABEL_HASH_CHARS,
     MSTR_PARSE_LABEL_PREFIX,
+    MSTR_PLATFORM_MIN_NAME_PARTS,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
+    MSTR_PREFIX_DATABASE_PLATFORMS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_EXPRESSION_KEYWORDS,
@@ -89,6 +94,68 @@ class WarehouseLineageContext:
     database: Optional[str] = None
     schema: Optional[str] = None
     convert_urns_to_lowercase: bool = True
+    # The connection lookup failed, so database and schema may be missing.
+    connection_unavailable: bool = False
+    convert_column_urns_to_lowercase: Optional[bool] = None
+
+    @property
+    def lowercase_columns(self) -> bool:
+        if self.convert_column_urns_to_lowercase is None:
+            return self.convert_urns_to_lowercase
+        return self.convert_column_urns_to_lowercase
+
+
+class ProjectWarehouseContexts(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    supported: FrozenSet[WarehouseLineageContext]
+    # A datasource with no platform makes the project mixed, so its tables must
+    # not inherit another datasource's platform.
+    has_unsupported: bool
+
+    @property
+    def single(self) -> Optional[WarehouseLineageContext]:
+        if self.has_unsupported or len(self.supported) != 1:
+            return None
+        return next(iter(self.supported))
+
+    @property
+    def has_several(self) -> bool:
+        return len(self.supported) + int(self.has_unsupported) > 1
+
+
+def project_warehouse_contexts(
+    datasource_contexts: Iterable[Optional[WarehouseLineageContext]],
+) -> ProjectWarehouseContexts:
+    contexts = list(datasource_contexts)
+    # A failed connection lookup must not make an otherwise identical warehouse
+    # count twice; the merged context stays flagged if any lookup failed. Unset
+    # column casing and the same explicit value are one warehouse.
+    first_by_warehouse: Dict[WarehouseLineageContext, WarehouseLineageContext] = {}
+    unavailable_by_warehouse: Dict[WarehouseLineageContext, bool] = {}
+    for context in contexts:
+        if context is None:
+            continue
+        warehouse = replace(
+            context,
+            connection_unavailable=False,
+            convert_column_urns_to_lowercase=context.lowercase_columns,
+        )
+        first_by_warehouse.setdefault(warehouse, context)
+        unavailable_by_warehouse[warehouse] = (
+            unavailable_by_warehouse.get(warehouse, False)
+            or context.connection_unavailable
+        )
+    return ProjectWarehouseContexts(
+        supported=frozenset(
+            replace(
+                first_by_warehouse[warehouse],
+                connection_unavailable=unavailable_by_warehouse[warehouse],
+            )
+            for warehouse in first_by_warehouse
+        ),
+        has_unsupported=any(context is None for context in contexts),
+    )
 
 
 @dataclass(frozen=True)
@@ -148,6 +215,17 @@ class _WarehouseSchema(BaseModel):
 
 _NO_STATEMENTS = _ParsedSqlView(status=_SqlViewParseStatus.NO_STATEMENTS)
 _PARSE_FAILED = _ParsedSqlView(status=_SqlViewParseStatus.FAILED)
+
+
+TableContextResolver = Callable[[Dict[str, object]], Optional[WarehouseLineageContext]]
+
+
+def resolve_table_context(
+    table: Dict[str, object],
+    context: Optional[WarehouseLineageContext],
+    table_context_resolver: Optional[TableContextResolver],
+) -> Optional[WarehouseLineageContext]:
+    return table_context_resolver(table) if table_context_resolver else context
 
 
 class _EvictingSchemaResolver(SchemaResolver):
@@ -655,8 +733,9 @@ class MicroStrategyLineageExtractor:
     def model_lineage_index_from_tables(
         self,
         model_tables: List[Dict[str, object]],
-        context: WarehouseLineageContext,
+        context: Optional[WarehouseLineageContext],
         graph: Optional[DataHubGraph] = None,
+        table_context_resolver: Optional[TableContextResolver] = None,
     ) -> ModelLineageIndex:
         fact_upstreams: Dict[str, List[ModelFieldLineage]] = {}
         attribute_upstreams: Dict[str, List[ModelFieldLineage]] = {}
@@ -668,13 +747,19 @@ class MicroStrategyLineageExtractor:
             physical_table = table.get("physicalTable")
             if not isinstance(physical_table, dict):
                 continue
-            physical_table_name = _physical_table_name(physical_table, context)
+            table_context = resolve_table_context(
+                table, context, table_context_resolver
+            )
+            if table_context is None:
+                continue
+            physical_table_name = _physical_table_name(physical_table, table_context)
             if not physical_table_name:
                 continue
-            upstream_dataset_urn = self.warehouse_dataset_urn(
-                context,
-                physical_table_name,
+            upstream_dataset_urn = self.model_table_dataset_urn(
+                table_context, physical_table_name
             )
+            if upstream_dataset_urn is None:
+                continue
 
             for fact in _coerce_dicts(table.get("facts")):
                 fact_id = _object_id(fact.get("information"))
@@ -683,7 +768,7 @@ class MicroStrategyLineageExtractor:
                 field_urns = self._upstream_field_urns(
                     _model_expression_field_names(fact),
                     upstream_dataset_urn,
-                    context.convert_urns_to_lowercase,
+                    table_context.lowercase_columns,
                     graph,
                 )
                 if field_urns:
@@ -702,7 +787,7 @@ class MicroStrategyLineageExtractor:
                     field_urns = self._upstream_field_urns(
                         _model_expression_field_names(form),
                         upstream_dataset_urn,
-                        context.convert_urns_to_lowercase,
+                        table_context.lowercase_columns,
                         graph,
                     )
                     if not field_urns:
@@ -728,6 +813,28 @@ class MicroStrategyLineageExtractor:
             attribute_upstreams=attribute_upstreams,
             attribute_form_upstreams=attribute_form_upstreams,
         )
+
+    def model_table_dataset_urn(
+        self,
+        context: WarehouseLineageContext,
+        table_name: str,
+        count_skip: bool = True,
+    ) -> Optional[str]:
+        # A name missing its database or schema (schema.table on Snowflake)
+        # would become a URN no ingested dataset has, so emit no lineage instead.
+        qualified = qualify_table_name(
+            table_name,
+            database=context.database,
+            schema=context.schema,
+            name_parts=_platform_name_parts(context.platform),
+        )
+        if len([part for part in qualified.split(".") if part]) < _min_name_parts(
+            context.platform
+        ):
+            if count_skip:
+                self.report.report_model_table_without_schema_skipped()
+            return None
+        return self.warehouse_dataset_urn(context, table_name)
 
     def warehouse_dataset_urn(
         self,
@@ -919,18 +1026,36 @@ def _detail_for_names(
     return None
 
 
-def warehouse_context_from_datasources(
+def datasource_for_model_table(
+    table: Dict[str, object],
     datasources: List[Datasource],
-    env: str,
-    mapping: DatasourcePlatformMapping = None,
-) -> Optional[WarehouseLineageContext]:
-    resolved = (
-        warehouse_context_from_datasource(datasource, env, mapping)
-        for datasource in datasources
+) -> Optional[Datasource]:
+    # Exact id first, else exact name; an ambiguous match resolves to nothing.
+    reference = table.get(MSTR_MODEL_TABLE_DATASOURCE_FIELD)
+    if not isinstance(reference, dict):
+        return None
+    reference_name = reference.get("name")
+    return matching_datasource(
+        _object_id(reference),
+        reference_name if isinstance(reference_name, str) else None,
+        datasources,
     )
-    contexts = {context for context in resolved if context is not None}
-    if len(contexts) == 1:
-        return next(iter(contexts))
+
+
+def matching_datasource(
+    datasource_id: Optional[str],
+    name: Optional[str],
+    datasources: List[Datasource],
+) -> Optional[Datasource]:
+    # Exact id first, else exact name; an ambiguous match resolves to nothing.
+    if datasource_id:
+        wanted = normalize_object_id(datasource_id)
+        by_id = [d for d in datasources if normalize_object_id(d.id) == wanted]
+        if by_id:
+            return by_id[0] if len(by_id) == 1 else None
+    if name:
+        by_name = [d for d in datasources if d.name == name]
+        return by_name[0] if len(by_name) == 1 else None
     return None
 
 
@@ -954,21 +1079,10 @@ def warehouse_context_from_datasource(
         convert_urns_to_lowercase=(
             detail.convert_urns_to_lowercase if detail else True
         ),
+        convert_column_urns_to_lowercase=(
+            detail.convert_column_urns_to_lowercase if detail else None
+        ),
     )
-
-
-def matching_datasource_for_context(
-    datasources: List[Datasource],
-    context: WarehouseLineageContext,
-    mapping: DatasourcePlatformMapping = None,
-) -> Optional[Datasource]:
-    for datasource in datasources:
-        if (
-            warehouse_context_from_datasource(datasource, context.env, mapping)
-            == context
-        ):
-            return datasource
-    return None
 
 
 def warehouse_context_with_connection(
@@ -995,6 +1109,12 @@ def warehouse_context_with_connection(
             if detail
             else context.convert_urns_to_lowercase
         ),
+        convert_column_urns_to_lowercase=(
+            detail.convert_column_urns_to_lowercase
+            if detail
+            else context.convert_column_urns_to_lowercase
+        ),
+        connection_unavailable=context.connection_unavailable,
     )
 
 
@@ -1098,6 +1218,10 @@ def _platform_name_parts(platform: str) -> int:
     )
 
 
+def _min_name_parts(platform: str) -> int:
+    return MSTR_PLATFORM_MIN_NAME_PARTS.get(platform, _platform_name_parts(platform))
+
+
 def _physical_table_name(
     physical_table: Dict[str, object],
     context: WarehouseLineageContext,
@@ -1109,15 +1233,21 @@ def _physical_table_name(
             table_name = _clean_identifier_part(information.get("name"))
     if not table_name:
         return None
-    # The warehouse context carries the real database (from the JDBC
-    # connection); MicroStrategy's table "namespace" is a logical namespace
-    # (e.g. "SALES_DM_1" with a dedup suffix), so it is only a last resort.
+    # MicroStrategy's table "namespace" is a logical namespace (e.g.
+    # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
+    # the warehouse context supplies one.
+    prefix = _clean_identifier_part(physical_table.get("tablePrefix"))
+    # On Athena and Teradata the table's own prefix is its database (Glue
+    # database, Teradata database), more precise than the connection default.
+    database = (
+        prefix or context.database
+        if context.platform in MSTR_PREFIX_DATABASE_PLATFORMS
+        else context.database
+    )
     return qualify_table_name(
         table_name,
-        database=context.database
-        or _clean_identifier_part(physical_table.get("namespace")),
-        schema=_clean_identifier_part(physical_table.get("tablePrefix"))
-        or context.schema,
+        database=database,
+        schema=prefix or context.schema,
         name_parts=_platform_name_parts(context.platform),
     )
 

@@ -28,6 +28,11 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     metric_expression_api_failures: int = 0
     model_tables_scanned: int = 0
     model_lineage_api_failures: int = 0
+    # Set only in projects with several source warehouses, where each logical
+    # table takes its warehouse from its primary datasource; tables whose
+    # datasource is missing or unmapped get no warehouse lineage.
+    model_tables_resolved_by_datasource: int = 0
+    model_tables_without_warehouse_context: int = 0
     model_lineage_edges: int = 0
     warehouse_lineage_sql_views_scanned: int = 0
     warehouse_lineage_edges: int = 0
@@ -133,6 +138,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     sql_views_parsed: int = 0
     sql_view_rows_unmatched: int = 0
     sql_view_rows_without_context: int = 0
+    model_tables_without_schema_skipped: int = 0
     sql_views_without_statement: int = 0
     # Report Services document datasets read through report instances
     # (extract_document_dataset_sql_lineage): datasets given a SQL view, those
@@ -217,6 +223,12 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
 
     def report_model_tables_scanned(self, count: int) -> None:
         self.model_tables_scanned += count
+
+    def report_model_table_resolved_by_datasource(self) -> None:
+        self.model_tables_resolved_by_datasource += 1
+
+    def report_model_table_without_warehouse_context(self) -> None:
+        self.model_tables_without_warehouse_context += 1
 
     def report_model_lineage_api_failure(self) -> None:
         self.model_lineage_api_failures += 1
@@ -402,6 +414,9 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
 
     def report_sql_view_row_without_context(self) -> None:
         self.sql_view_rows_without_context += 1
+
+    def report_model_table_without_schema_skipped(self) -> None:
+        self.model_tables_without_schema_skipped += 1
 
     def report_sql_view_without_statement(self) -> None:
         self.sql_views_without_statement += 1
