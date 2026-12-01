@@ -865,7 +865,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             return
         for urn in last_checkpoint.state.urns:
             if keep(urn):
-                current_state.add_checkpoint_urn(type=AiAgentUrn.ENTITY_TYPE, urn=urn)
+                current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
 
     def process_metastores(self) -> Iterable[MetadataWorkUnit]:
         metastore: Optional[Metastore] = None
@@ -2437,12 +2437,33 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         )
         # Table lineage covers YAML sources that cannot be read as a table name
         # and finds the notebooks that query the view.
-        yield from self._metric_view_semantic_model_mapper.gen_workunits(
-            table,
-            spec,
-            context,
-            table_lineage_upstreams=self._fetch_table_lineage(table),
-        )
+        table_lineage_upstreams = self._fetch_table_lineage(table)
+        mapper = self._metric_view_semantic_model_mapper
+        try:
+            # Built in full before yielding, so a failure part-way through a view
+            # emits none of its entities.
+            workunits = list(
+                mapper.gen_workunits(
+                    table,
+                    spec,
+                    context,
+                    table_lineage_upstreams=table_lineage_upstreams,
+                )
+            )
+        except Exception as e:
+            self.report.num_metric_views_semantic_model_failed += 1
+            self.report.warning(
+                title="Metric view could not be mapped to a semantic model",
+                message="The metric view was skipped. Entities a previous run "
+                "ingested for it are kept rather than removed as stale. It is not "
+                "emitted as a `Metric View` dataset, so its type does not change "
+                "between runs.",
+                context=table.ref.qualified_table_name,
+                exc=e,
+            )
+            self._carry_forward_checkpoint_urns(mapper.view_urn_matcher(table.ref))
+            return
+        yield from workunits
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
         entries: List[BrowsePathEntryClass] = []

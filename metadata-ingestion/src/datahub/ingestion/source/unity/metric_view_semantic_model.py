@@ -41,7 +41,12 @@ from datahub.metadata.schema_classes import (
     UpstreamClass,
     UpstreamLineageClass,
 )
-from datahub.metadata.urns import SchemaFieldUrn, SemanticModelUrn
+from datahub.metadata.urns import (
+    DatasetUrn,
+    MetricUrn,
+    SchemaFieldUrn,
+    SemanticModelUrn,
+)
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     AiContextInput,
@@ -51,6 +56,8 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
@@ -351,6 +358,42 @@ class UnityMetricViewSemanticModelMapper:
         self.report.semantic_models_emitted += 1
         self.report.semantic_model_datasets_emitted += len(datasets)
         self.report.metrics_emitted += len(metrics)
+
+    def view_urn_matcher(self, view_ref: TableReference) -> Callable[[str], bool]:
+        """True for the URNs this mapper emits for one metric view.
+
+        Covers its semanticModel, its metrics and its logical datasets, but not
+        the view's own dataset, which belongs to the `Metric View` path.
+        """
+        model_path = self._model_path(view_ref)
+        model_urn = str(
+            SemanticModelUrn(platform=PLATFORM, path=model_path, id=view_ref.table)
+        )
+        metric_path = f"{model_path}.{view_ref.table}"
+        # Built the same way as the logical datasets, so platform_instance and
+        # env are part of the comparison.
+        probe = DatasetUrn.from_string(self._logical_dataset_urn(view_ref, "_"))
+        dataset_prefix = probe.name.rsplit(".", 1)[0]
+
+        def matches(urn: str) -> bool:
+            entity_type = guess_entity_type(urn)
+            try:
+                if entity_type == SemanticModelUrn.ENTITY_TYPE:
+                    return urn == model_urn
+                if entity_type == MetricUrn.ENTITY_TYPE:
+                    return MetricUrn.from_string(urn).path == metric_path
+                if entity_type == DatasetUrn.ENTITY_TYPE:
+                    dataset = DatasetUrn.from_string(urn)
+                    return (
+                        dataset.platform == probe.platform
+                        and dataset.env == probe.env
+                        and dataset.name.rsplit(".", 1)[0] == dataset_prefix
+                    )
+            except InvalidUrnError:
+                return False
+            return False
+
+        return matches
 
     def _model_path(self, view_ref: TableReference) -> str:
         # The semanticModel key has no platform_instance field, so the instance is

@@ -7,9 +7,13 @@ import pytest
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.genie import GenieSpaceExtractor
 from datahub.ingestion.source.unity.genie_client import GenieSpace, GenieSpaceClient
+from datahub.ingestion.source.unity.metric_view_semantic_model import (
+    UnityMetricViewSemanticModelMapper,
+)
 from datahub.ingestion.source.unity.proxy_types import (
     Catalog,
     Column,
@@ -722,6 +726,80 @@ def test_join_without_cardinality_has_no_cardinality_property(
     root = _aspects(workunits, DatasetPropertiesClass)[_dataset("source")]
     assert isinstance(root, DatasetPropertiesClass)
     assert not any(key.startswith("metric_view.join.") for key in root.customProperties)
+
+
+def _entity_urns(workunits: List[MetadataWorkUnit]) -> List[str]:
+    return [
+        str(wu.metadata.entityUrn)
+        for wu in workunits
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+    ]
+
+
+def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    failing, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+    healthy, _ = _table(
+        "revenue_extra", TableType.METRIC_VIEW, STAR_SCHEMA, ("order_date",)
+    )
+    proxy = Mock()
+    proxy.tables.return_value = [failing, healthy]
+    source.unity_catalog_api_proxy = proxy
+
+    failing_urns = [
+        "urn:li:semanticModel:(urn:li:dataPlatform:databricks,c.s,revenue)",
+        _metric("revenue"),
+        _dataset("source"),
+        _dataset("customer"),
+    ]
+    unrelated_urns = [
+        # The view's own dataset belongs to the `Metric View` path, and a view
+        # whose name only starts with this one's is a different view.
+        _physical(VIEW),
+        _physical("c.s.revenue_old.source"),
+        "urn:li:metric:(urn:li:dataPlatform:databricks,c.s.revenue_old,revenue)",
+    ]
+    current = Mock(state=GenericCheckpointState())
+    last = Mock(state=GenericCheckpointState(urns=failing_urns + unrelated_urns))
+
+    original = UnityMetricViewSemanticModelMapper._metrics
+
+    def fail_for_first_view(
+        self: UnityMetricViewSemanticModelMapper, *args: object, **kwargs: object
+    ) -> object:
+        table = kwargs["table"]
+        assert isinstance(table, Table)
+        if table.ref.table == "revenue":
+            raise ValueError("boom")
+        return original(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    with (
+        patch.object(
+            UnityMetricViewSemanticModelMapper, "_metrics", fail_for_first_view
+        ),
+        patch.object(
+            source.state_provider, "get_current_checkpoint", return_value=current
+        ),
+        patch.object(source.state_provider, "get_last_checkpoint", return_value=last),
+    ):
+        workunits = list(source.process_tables(schema))
+
+    urns = _entity_urns(workunits)
+    assert not [urn for urn in urns if "c.s.revenue," in urn or "c.s.revenue." in urn]
+    assert (
+        "urn:li:semanticModel:(urn:li:dataPlatform:databricks,c.s,revenue_extra)"
+        in urns
+    )
+    assert source.report.num_metric_views_semantic_model_failed == 1
+    failures = [
+        w
+        for w in source.report.warnings
+        if w.title == "Metric view could not be mapped to a semantic model"
+    ]
+    assert len(failures) == 1
+    assert any("boom" in context for context in failures[0].context)
+    assert sorted(current.state.urns) == sorted(failing_urns)
 
 
 def test_semantic_model_setting_without_metric_views_warns() -> None:
