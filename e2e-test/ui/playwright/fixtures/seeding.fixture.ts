@@ -57,8 +57,6 @@ import { DATAHUB_GRAPHQL_PATH, gmsUrl } from '../utils/constants';
 import {
   extractUrn,
   normalizeMcp,
-  extractComplexAspects,
-  ingestComplexAspects,
   withArtifactLock,
   writeJsonAtomic,
   waitForSeededWritesToSettle,
@@ -173,10 +171,7 @@ function dataFilePath(featureName: string): string {
 }
 
 /**
- * Ingest MCPs from a data file into the GMS.
- *
- * @param throwOnFailure - When true (default), throws if any entity fails.
- *   Set to false for optional/global data where partial ingestion is acceptable.
+ * Ingest MCPs from a data file into the GMS. Throws, naming each failed URN, if any record is rejected.
  */
 async function ingestMcps(
   featureName: string,
@@ -184,7 +179,6 @@ async function ingestMcps(
   gmsBaseUrl: string,
   logger: DataHubLogger,
   explicitDataFile?: string,
-  throwOnFailure = true,
 ): Promise<void> {
   const dataFile = explicitDataFile ?? dataFilePath(featureName);
   if (!fs.existsSync(dataFile)) {
@@ -195,6 +189,13 @@ async function ingestMcps(
   // that the GMS REST API accepts the snapshot format in current DataHub versions.
   const raw = fs.readFileSync(dataFile, 'utf-8').replace(/com\.linkedin\.pegasus2avro\./g, 'com.linkedin.');
   const mcps = JSON.parse(raw) as Mcp[];
+  const legacy = mcps.filter((m) => m.proposedSnapshot);
+  if (legacy.length > 0) {
+    throw new Error(
+      `${dataFile} has ${legacy.length} MCE (proposedSnapshot) entries. Fixtures are MCP-only; ` +
+        `convert with scripts/mce_to_mcp.py (see e2e-test/ui/playwright/README.md).`,
+    );
+  }
   logger.info(`seeding '${featureName}'`, { entityCount: mcps.length });
 
   const apiContext = await request.newContext({
@@ -218,21 +219,14 @@ async function ingestMcps(
         continue;
       }
 
-      // Normalise the MCP: strip explicit nulls (RestLi rejects null for optional fields)
-      // and convert "aspect.json: {...}" shorthand to the required GenericAspect format.
+      // Strip explicit nulls (RestLi rejects null for optional fields) and convert
+      // "aspect.json: {...}" shorthand to the required GenericAspect format.
       const normalized = normalizeMcp(mcp);
 
-      // Legacy snapshot format uses /entities?action=ingest;
-      // new MCP format (with entityUrn but no proposedSnapshot) uses /aspects?action=ingestProposal.
-      const response = normalized.proposedSnapshot
-        ? await apiContext.post(`${gmsBaseUrl}/entities?action=ingest`, {
-            data: { entity: { value: normalized.proposedSnapshot } },
-            failOnStatusCode: false,
-          })
-        : await apiContext.post(`${gmsBaseUrl}/aspects?action=ingestProposal`, {
-            data: { proposal: normalized },
-            failOnStatusCode: false,
-          });
+      const response = await apiContext.post(`${gmsBaseUrl}/aspects?action=ingestProposal`, {
+        data: { proposal: normalized },
+        failOnStatusCode: false,
+      });
 
       if (!response.ok()) {
         const body = await response.text();
@@ -244,22 +238,7 @@ async function ingestMcps(
     }
 
     if (failures.length > 0) {
-      const msg = `Seeding '${featureName}' had ${failures.length} failed entities:\n${failures.join('\n')}`;
-      if (throwOnFailure) {
-        throw new Error(msg);
-      } else {
-        logger.warn(msg);
-      }
-    }
-
-    // Second pass: re-ingest aspects that /entities?action=ingest silently drops
-    // (Avro union types, null optional fields, enum union formats). extractComplexAspects
-    // pulls only the affected aspects from the already-parsed MCPs and ingestComplexAspects
-    // posts them via /aspects?action=ingestProposal which accepts them correctly.
-    const complexAspects = extractComplexAspects(mcps);
-    if (complexAspects.length > 0) {
-      logger.info(`re-ingesting ${complexAspects.length} complex aspects via MCP endpoint`);
-      await ingestComplexAspects(apiContext, gmsToken, complexAspects, logger);
+      throw new Error(`Seeding '${featureName}' had ${failures.length} failed entities:\n${failures.join('\n')}`);
     }
 
     // Wait for the search index to catch up BEFORE marking this seed complete.
@@ -270,7 +249,6 @@ async function ingestMcps(
     logger.info('seeded writes settled', settled);
 
     // Write state file so other workers (and next runs) skip re-seeding.
-    // Written even on partial failures (when throwOnFailure=false) so we don't retry endlessly.
     const state: SeedState = {
       featureName,
       seededAt: new Date().toISOString(),
@@ -321,8 +299,7 @@ export const seedingFixture = base.extend<{}, SeedingFixtureOptions>({
       if (fs.existsSync(GLOBAL_DATA_FILE)) {
         const globalStateFile = stateFilePath(GLOBAL_FEATURE_NAME);
         await withArtifactLock(globalStateFile, () =>
-          // throwOnFailure=false: global data has mixed-format MCPs; partial failures are non-blocking.
-          ingestMcps(GLOBAL_FEATURE_NAME, gmsToken, gmsUrl(), logger, GLOBAL_DATA_FILE, false),
+          ingestMcps(GLOBAL_FEATURE_NAME, gmsToken, gmsUrl(), logger, GLOBAL_DATA_FILE),
         );
         const state = JSON.parse(fs.readFileSync(globalStateFile, 'utf-8')) as SeedState;
         logger.info('global data ready', { seededAt: state.seededAt, entityCount: state.entityCount });
