@@ -58,7 +58,8 @@ jobs:
           GMS: ${{ matrix.gms }}
         run: |
           if [[ "$GMS" == "latest-release" ]]; then
-            GMS=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            # Upstream's releases: a fork's own dispatch has none of its own.
+            GMS=$(gh release view --repo datahub-project/datahub --json tagName --jq .tagName)
           fi
           echo "GMS, system-update and consumers: ${GMS}" | tee -a "$GITHUB_STEP_SUMMARY"
           {

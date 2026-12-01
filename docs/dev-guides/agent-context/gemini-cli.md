@@ -37,7 +37,7 @@ Or add it directly to your `settings.json` (`~/.gemini/settings.json` for user-l
 
 ## DataHub Core
 
-DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI. Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart):
+DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI, once the MCP server is [turned on](../../features/feature-guides/mcp.md#turn-it-on) (`MCP_SERVER_ENABLED=true`). Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart):
 
 ```bash
 gemini mcp add --transport http \

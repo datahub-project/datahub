@@ -74,7 +74,7 @@ The fastest way to connect any agent to DataHub is through the [MCP server](../.
 
 - **DataHub Cloud** — point your agent at the hosted endpoint: `https://<tenant>.acryl.io/mcp`
 - **Self-hosted (DataHub Core)** — DataHub serves MCP itself at `<your-datahub-url>/mcp` (e.g. `http://localhost:9002/mcp` on a quickstart), each agent with its own DataHub token when authentication is on ([setup](../../features/feature-guides/mcp.md#self-hosted-mcp-server-usage))
-  - **Local (stdio)** — `uvx --from datahub-core-mcp-tools datahub-mcp-stdio`, launched by your agent and configured with `DATAHUB_GMS_URL` ([setup](../../features/feature-guides/mcp.md#run-locally-over-stdio))
+  - **Local (stdio)** — `uvx --from datahub-core-mcp-tools datahub-mcp-stdio`, launched by your agent and configured with `DATAHUB_GMS_URL`, plus `DATAHUB_GMS_TOKEN` when authentication is on ([setup](../../features/feature-guides/mcp.md#run-locally-over-stdio))
 
 See the [MCP Server Guide](../../features/feature-guides/mcp.md) for authentication and setup.
 

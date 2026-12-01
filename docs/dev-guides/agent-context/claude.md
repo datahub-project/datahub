@@ -51,11 +51,12 @@ claude mcp add --transport http \
 
 ### DataHub Core
 
-DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI. Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart):
+DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI, once the MCP server is [turned on](../../features/feature-guides/mcp.md#turn-it-on) (`MCP_SERVER_ENABLED=true`). Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart), and export your token first so it stays out of your shell history:
 
 ```bash
+export DATAHUB_TOKEN=<your-datahub-token>
 claude mcp add --transport http datahub <your-datahub-url>/mcp \
-  --header "Authorization: Bearer <your-datahub-token>"
+  --header "Authorization: Bearer $DATAHUB_TOKEN"
 ```
 
 Leave out the `--header` line when Metadata Service Authentication is off, as on a quickstart. To run the tools locally over stdio instead, see [Run Locally over stdio](../../features/feature-guides/mcp.md#run-locally-over-stdio).

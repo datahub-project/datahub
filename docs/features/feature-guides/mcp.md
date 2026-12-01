@@ -588,7 +588,7 @@ Still running the standalone `mcp-server-datahub`? See [Migrating from `mcp-serv
 
 ### Turn It On {#turn-it-on}
 
-The MCP server is off until you turn it on with `MCP_SERVER_ENABLED=true` on GMS (`datahub-gms`). While it is off, `/mcp` returns 404 and the UI hides the MCP settings page and the Connect AI Tools home page module. The `datahub-ai-service` container still runs, serving only `/health`. After changing the flag, restart GMS; the service notices within a minute.
+The MCP server is off until you turn it on with `MCP_SERVER_ENABLED=true` on GMS (`datahub-gms`). While it is off, `/mcp` returns 404 and the UI hides the MCP settings page and the Connect AI Tools home page module. The `datahub-ai-service` container still runs, serving `/health` and `/metrics` but no MCP. After changing the flag, restart GMS; the service notices within a minute.
 
 - **Quickstart:** `MCP_SERVER_ENABLED=true datahub docker quickstart`
 - **Helm:** add `MCP_SERVER_ENABLED: "true"` to the GMS environment (`datahub-gms.extraEnvs`).

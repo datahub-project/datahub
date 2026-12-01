@@ -341,8 +341,10 @@ needs no token and every call runs as DataHub's system user. Anyone who can reac
 of your metadata through it.
 
 - Use an auth-off quickstart on your own machine only.
-- Turn on Metadata Service Authentication (`METADATA_SERVICE_AUTH_ENABLED=true`) before you expose port 9002 to
-  anyone else, including through a tunnel or port forward. Each MCP client then needs its own
+- Turn on Metadata Service Authentication before you expose port 9002 to anyone else, including through a tunnel or
+  port forward. The quickstart compose file sets `METADATA_SERVICE_AUTH_ENABLED: 'false'` on `datahub-gms`, so change
+  it to `'true'` in a copy of that file and start quickstart with it
+  (`datahub docker quickstart --quickstart-compose-file <your-file>`). Each MCP client then needs its own
   [personal access token](./authentication/personal-access-tokens.md) and acts with that user's privileges.
 - To refuse token-free MCP entirely, set `DATAHUB_AI_AUTH_MODE=required` on `datahub-ai-service`.
 - An agent with write tools can be steered by text it reads. Descriptions, documents and query text in your catalog
