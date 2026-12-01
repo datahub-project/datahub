@@ -332,6 +332,8 @@ views. Lineage from tables, notebooks and Genie agents that read a metric view p
 logical datasets, and column-level lineage from a measure is dropped. **Action:** on DataHub Cloud, to keep `Metric View` datasets, set
 `emit_semantic_model_entities: false` in the Databricks recipe.
 
+### dbt semantic model warning title ([#21745](https://github.com/datahub-project/datahub/pull/21745))
+
 The dbt source's warning for an `emit_semantic_model_entities` request the server refuses is now
 titled `emit_semantic_model_entities forced off`, as in the Unity Catalog and Snowflake sources
 ([PR #21745](https://github.com/datahub-project/datahub/pull/21745)). It used to be titled
