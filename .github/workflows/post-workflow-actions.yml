@@ -196,11 +196,14 @@ jobs:
   # Notify Slack on CI failure on protected branches.
   # Fires when:
   #   - workflow_dispatch with notify_slack=true (manual testing)
-  #   - workflow_run that failed or timed out,
+  #   - workflow_run that failed, timed out, or was cancelled on a rerun,
   #       - triggered by schedule/release
   #       - or a push to a protected branch (default, release/*)
   # Skipped when retry-on-failure has rerun the failed jobs: the rerun's
   # completion notifies instead, so a retried run sends one failure alert.
+  # A cancelled rerun also notifies, since its failed first attempt did not.
+  # Nightly Docker Test's concurrency group cancels its rerun when another
+  # nightly run starts.
   notify-slack-failure:
     name: Notify Slack on CI failure
     needs: [retry-on-failure]
@@ -209,7 +212,9 @@ jobs:
       && needs.retry-on-failure.outputs.rerun_requested != 'true'
       && ((github.event_name == 'workflow_dispatch' && inputs.notify_slack == true)
           || (github.event_name == 'workflow_run'
-              && contains(fromJSON('["failure","timed_out"]'), github.event.workflow_run.conclusion)
+              && (contains(fromJSON('["failure","timed_out"]'), github.event.workflow_run.conclusion)
+                  || (github.event.workflow_run.conclusion == 'cancelled'
+                      && github.event.workflow_run.run_attempt > 1))
               && (contains(fromJSON('["schedule","release"]'), github.event.workflow_run.event)
                   || (github.event.workflow_run.event == 'push'
                       && (github.event.workflow_run.head_branch == github.event.repository.default_branch
