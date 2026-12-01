@@ -75,13 +75,16 @@ class ConnectionPlatformConfig(ConfigModel):
     )
     default_database: Optional[str] = Field(
         default=None,
-        description="Database to qualify table names with when the MicroStrategy datasource "
-        "or connection does not name one.",
+        description="Database to qualify table names with when neither the MicroStrategy "
+        "connection nor the datasource names one. On platforms whose names are "
+        "database.schema.table, such as Snowflake, logical table lineage needs one. "
+        "Ignored for Athena, whose names are schema.table. On Teradata it "
+        "qualifies bare table names when no schema is set.",
     )
     default_schema: Optional[str] = Field(
         default=None,
-        description="Schema to qualify table names with when the MicroStrategy datasource "
-        "or connection does not name one.",
+        description="Schema to qualify table names with when neither the MicroStrategy "
+        "connection nor the datasource names one.",
     )
 
 
@@ -403,14 +406,11 @@ class MicroStrategyConfig(
     answer_report_prompts_with_defaults: bool = Field(
         default=False,
         description=(
-            "Whether to answer a prompted report's prompts with their default "
-            "answers when its SQL view is refused (HTTP 406) because prompts "
-            "are unanswered, then read the SQL view again. Without it a "
-            "prompted report's dataset gets no warehouse lineage. A report "
-            "with a required prompt that has no default is still skipped. Off "
-            "by default: Strategy does not document whether answering the last "
-            "prompt of a report instance starts the report's execution against "
-            "the warehouse."
+            "Answer a prompted report's prompts with their default answers when "
+            "its SQL view is refused (HTTP 406) for unanswered prompts, so the "
+            "report gets warehouse lineage. Reports with a required prompt that "
+            "has no default are still skipped. Off by default because answering "
+            "prompts may start the report's execution against the warehouse."
         ),
     )
     dashboard_instance_resolve_only: bool = Field(
@@ -590,8 +590,10 @@ class MicroStrategyConfig(
             "warehouse platform (for example a prod and a dev Snowflake account), so "
             "keying by connection name lets each resolve to the right instance. Entries "
             "are matched against the datasource's connection name first, then its "
-            "datasource name. Datasources with no entry auto-detect their platform and "
-            "use this connector's `env`, no platform instance, and lowercase URNs."
+            "datasource name. `default_database` and `default_schema` fill in names that "
+            "MicroStrategy leaves out. Datasources with no entry auto-detect their "
+            "platform and use this connector's `env`, no platform instance, and "
+            "lowercase URNs."
         ),
     )
 
