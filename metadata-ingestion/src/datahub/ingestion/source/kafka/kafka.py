@@ -1396,36 +1396,12 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             all_tags += self._schema_tags(document_meta.props, dataset_name)
 
             if self.source_config.enable_meta_mapping:
-                meta_aspects = self.meta_processor.process(document_meta.props)
-
-                meta_owners_aspect = meta_aspects.get(Constants.ADD_OWNER_OPERATION)
-                if meta_owners_aspect:
-                    if patch_with_graph:
-                        meta_owners_aspect = merge_owners(
-                            patch_with_graph,
-                            dataset_urn,
-                            meta_owners_aspect,
-                            OwnershipSourceTypeClass.SERVICE,
-                        )
-                    extra_aspects.append(meta_owners_aspect)
-
-                meta_terms_aspect = meta_aspects.get(Constants.ADD_TERM_OPERATION)
-                if meta_terms_aspect:
-                    if patch_with_graph:
-                        meta_terms_aspect = merge_terms(
-                            patch_with_graph, dataset_urn, meta_terms_aspect
-                        )
-                    extra_aspects.append(meta_terms_aspect)
-
-                meta_tags_aspect = meta_aspects.get(Constants.ADD_TAG_OPERATION)
-                if meta_tags_aspect:
-                    all_tags += [
-                        tag_association.tag[len("urn:li:tag:") :]
-                        for tag_association in meta_tags_aspect.tags
-                    ]
-
-                structured_properties = meta_aspects.get(
-                    Constants.ADD_STRUCTURED_PROPERTY_OPERATION
+                meta_owners_aspect, structured_properties = self._apply_meta_mapping(
+                    document_meta.props,
+                    dataset_urn,
+                    patch_with_graph,
+                    extra_aspects,
+                    all_tags,
                 )
 
         catalog = _CatalogTopicMetadata()
@@ -1496,6 +1472,52 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             last_modified=catalog.last_modified,
             domain=domain_urn,
             extra_aspects=extra_aspects,
+        )
+
+    def _apply_meta_mapping(
+        self,
+        props: Dict[str, Any],
+        dataset_urn: str,
+        patch_with_graph: Optional[DataHubGraph],
+        extra_aspects: List,
+        all_tags: List[str],
+    ) -> Tuple[Optional[OwnershipClass], Optional[StructuredPropertiesClass]]:
+        """Apply meta_mapping to the document schema's annotations.
+
+        Appends the owners and terms aspects to `extra_aspects` and the mapped tags to
+        `all_tags`, and returns the owners aspect (so catalog owners can join it) and
+        the structured properties.
+        """
+        meta_aspects = self.meta_processor.process(props)
+
+        meta_owners_aspect = meta_aspects.get(Constants.ADD_OWNER_OPERATION)
+        if meta_owners_aspect:
+            if patch_with_graph:
+                meta_owners_aspect = merge_owners(
+                    patch_with_graph,
+                    dataset_urn,
+                    meta_owners_aspect,
+                    OwnershipSourceTypeClass.SERVICE,
+                )
+            extra_aspects.append(meta_owners_aspect)
+
+        meta_terms_aspect = meta_aspects.get(Constants.ADD_TERM_OPERATION)
+        if meta_terms_aspect:
+            if patch_with_graph:
+                meta_terms_aspect = merge_terms(
+                    patch_with_graph, dataset_urn, meta_terms_aspect
+                )
+            extra_aspects.append(meta_terms_aspect)
+
+        meta_tags_aspect = meta_aspects.get(Constants.ADD_TAG_OPERATION)
+        if meta_tags_aspect:
+            all_tags += [
+                tag_association.tag[len("urn:li:tag:") :]
+                for tag_association in meta_tags_aspect.tags
+            ]
+
+        return meta_owners_aspect, meta_aspects.get(
+            Constants.ADD_STRUCTURED_PROPERTY_OPERATION
         )
 
     def _patch_with_graph(self) -> Optional[DataHubGraph]:
