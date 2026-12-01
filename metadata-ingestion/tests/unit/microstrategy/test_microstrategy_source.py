@@ -7760,6 +7760,14 @@ def test_emitted_cube_keeps_previous_readers_not_read_again(with_plan: bool) -> 
     assert readers == (failed | {"REPORT-5"} if with_plan else failed)
 
 
+def test_cube_is_kept_when_its_reader_lookup_failed() -> None:
+    source = _per_report_source()
+    source._changes.unread_linked_reports.add("REPORT-1")
+    previous = ReportDatasetCheckpoint(reader_report_ids=["REPORT-1"])
+
+    assert source._failed_reader("CUBE-1", previous)
+
+
 def test_report_sourced_from_another_report_registers_nothing() -> None:
     source = _per_report_source()
     source.client = _CubeDefinitionClient()  # type: ignore[assignment]
