@@ -5,7 +5,6 @@ from enum import Enum, auto
 from typing import Any, Dict, Iterable, List, Optional
 
 import jpype
-import jpype.imports
 import requests
 from requests.adapters import HTTPAdapter
 from typing_extensions import LiteralString
@@ -112,16 +111,20 @@ def start_jvm_for_java_regex() -> None:
     """Start the JVM that Java-regex matching (topics.regex, Debezium include/exclude
     lists, RegexRouter transforms) runs on, if it is not running yet. Nothing starts
     it at import time, so callers that evaluate those regexes must call this first."""
-    if jpype.isJVMStarted():
-        return
-    try:
-        jpype.startJVM(*prepare_jvm_settings())
-    except (RuntimeError, ValueError) as e:
-        # Degrade like transform_plugins does on first use instead of failing the
-        # source. ValueError covers jpype's JVMNotFoundException.
-        logger.warning(
-            f"Could not start a JVM: {e}. Java-regex matching will be skipped."
-        )
+    if not jpype.isJVMStarted():
+        try:
+            jpype.startJVM(*prepare_jvm_settings())
+        except (RuntimeError, ValueError) as e:
+            # Degrade like transform_plugins does on first use instead of failing the
+            # source. ValueError covers jpype's JVMNotFoundException.
+            logger.warning(
+                f"Could not start a JVM: {e}. Java-regex matching will be skipped."
+            )
+            return
+    # Enables `from java... import`. Only safe once a JVM is running: jpype.imports
+    # claims top-level packages such as `com` and `org`, and without a JVM it fails
+    # every import under them, including protobuf-generated `com/..._pb2` modules.
+    import jpype.imports as _java_imports  # noqa: F401
 
 
 @platform_name("Kafka Connect")
