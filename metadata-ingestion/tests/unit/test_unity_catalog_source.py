@@ -3,6 +3,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 from databricks.sdk.core import DatabricksError
+from databricks.sdk.errors import OperationFailed
 from databricks.sdk.service.catalog import TableType
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
@@ -339,13 +340,22 @@ class TestUnityCatalogSource:
         assert len(source.report.failures) == 1
         assert "warehouse" in source.report.failures[0].message.lower()
 
+    @pytest.mark.parametrize(
+        "waiter_error",
+        [
+            OperationFailed("failed to reach RUNNING, got STOPPED"),
+            TimeoutError("timed out after 0:20:00"),
+            DatabricksError("warehouse failed to start"),
+        ],
+    )
     @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
     @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
-    def test_warehouse_start_failure_reported(self, mock_hive_proxy, mock_unity_proxy):
-        """A warehouse that starts but never reaches a running state (waiter raises
-        DatabricksError or TimeoutError) should surface as a structured failure."""
+    def test_warehouse_start_failure_reported(
+        self, mock_hive_proxy, mock_unity_proxy, waiter_error
+    ):
+        """A warehouse that never reaches RUNNING surfaces as a structured failure."""
         wait = MagicMock()
-        wait.result.side_effect = DatabricksError("warehouse failed to start")
+        wait.result.side_effect = waiter_error
         mock_unity_proxy.return_value.start_warehouse.return_value = wait
 
         config = UnityCatalogSourceConfig.model_validate(

@@ -26,6 +26,7 @@ import sqlglot.expressions as sqlglot_exp
 import yaml
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import DatabricksError
+from databricks.sdk.errors import OperationFailed
 from databricks.sdk.service.catalog import TableType
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
@@ -640,13 +641,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         return cls(ctx=ctx, config=config)
 
     def _start_warehouse_or_report_failure(self) -> bool:
-        """Start the SQL warehouse and block until it is running.
-
-        Returns True once the warehouse is running. If the warehouse is missing,
-        the workspace is unreachable, or the warehouse fails to start, records a
-        structured failure and returns False so ingestion stops with an actionable
-        message instead of an uncaught traceback.
-        """
+        """Start the warehouse and wait for it; report a failure and return False."""
         warehouse_id = self.config.profiling.warehouse_id
         try:
             wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
@@ -672,12 +667,15 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         try:
             # Waits (can take several minutes) for the warehouse to reach a running state.
             wait_on_warehouse.result()
-        except (TimeoutError, DatabricksError) as e:
+        # OperationFailed (a RuntimeError, not a DatabricksError) is raised when the
+        # warehouse lands in a failure state such as STOPPED or DELETED.
+        except (TimeoutError, DatabricksError, OperationFailed) as e:
             self.report.failure(
                 message="Failed to start the Databricks SQL warehouse",
                 context=(
                     f"SQL warehouse {warehouse_id} did not reach a running state "
-                    "(it may be slow to start, or the workspace may be unreachable)"
+                    "(it may have stopped or been deleted, be slow to start, or the "
+                    "workspace may be unreachable)"
                 ),
                 exc=e,
             )
