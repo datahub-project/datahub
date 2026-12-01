@@ -17,7 +17,13 @@ from datahub.metadata.schema_classes import (
     MetricUpstreamsClass,
     StatusClass,
 )
-from datahub.metadata.urns import DatasetUrn, MetricUrn, SemanticModelUrn, Urn
+from datahub.metadata.urns import (
+    DatasetUrn,
+    MetricUrn,
+    SchemaFieldUrn,
+    SemanticModelUrn,
+    Urn,
+)
 from datahub.sdk._semantic_shared import (
     AiContextInput,
     DialectExpressionInput,
@@ -308,6 +314,25 @@ class Metric(
         self._ensure_metric_upstreams().datasetUpstreams = [
             EdgeClass(destinationUrn=str(DatasetUrn.from_string(str(ds))))
             for ds in as_input_list(upstream_datasets)
+        ]
+
+    @property
+    def upstream_fields(self) -> List[str]:
+        upstreams = self._get_aspect(MetricUpstreamsClass)
+        if upstreams is None or upstreams.fieldUpstreams is None:
+            return []
+        return [edge.destinationUrn for edge in upstreams.fieldUpstreams]
+
+    def set_upstream_fields(self, upstream_fields: Sequence[str]) -> None:
+        """Set the schemaField URNs this metric reads from.
+
+        Each field's parent dataset must also be in ``upstream_datasets``; for
+        semantic-model-backed metrics these are Semantic Model Dataset fields.
+        Pass an empty list to clear stale column edges.
+        """
+        self._ensure_metric_upstreams().fieldUpstreams = [
+            EdgeClass(destinationUrn=str(SchemaFieldUrn.from_string(field)))
+            for field in upstream_fields
         ]
 
     @property

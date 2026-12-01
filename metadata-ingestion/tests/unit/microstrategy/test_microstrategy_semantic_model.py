@@ -620,6 +620,9 @@ def test_base_metric_gets_upstream_datasets_and_no_derived_from() -> None:
         "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.SALES,PROD)"
     )
     assert upstreams.datasetUpstreams[0].destinationUrn == dataset_urn
+    assert [edge.destinationUrn for edge in upstreams.fieldUpstreams or []] == [
+        SchemaFieldUrn(dataset_urn, "Revenue").urn()
+    ]
     relationships = aspects[metric_urn]["MetricRelationshipsClass"]
     assert isinstance(relationships, MetricRelationshipsClass)
     assert relationships.derivedFrom == []
@@ -1515,3 +1518,128 @@ def test_metric_links_are_only_rewritten_when_every_metric_is_accounted_for(
     # An unknown metric may still be linked, so links are not rewritten.
     assert mapper.metrics_complete is complete
     assert (_BROKEN_METRIC_URN in mapper.metric_urns.values()) is complete
+
+
+def _column_fact(object_id: str, name: str, column: str) -> Dict[str, Any]:
+    return {**_fact(object_id, name), "expression": {"text": column}}
+
+
+def _column_attribute(object_id: str, name: str, *columns: str) -> Dict[str, Any]:
+    attribute = _attribute(object_id, name)
+    attribute["forms"] = [
+        {"name": f"form{index}", "expression": {"text": column}}
+        for index, column in enumerate(columns)
+    ]
+    return attribute
+
+
+def _fine_grained_by_field(
+    lineage: UpstreamLineageClass, dataset_urn: str
+) -> Dict[str, List[str]]:
+    prefix = f"urn:li:schemaField:({dataset_urn},"
+    return {
+        downstream[len(prefix) : -1]: sorted(fine_grained.upstreams or [])
+        for fine_grained in lineage.fineGrainedLineages or []
+        for downstream in fine_grained.downstreams or []
+    }
+
+
+def test_physical_table_fields_get_column_lineage_from_their_expressions() -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    context = WarehouseLineageContext(
+        platform="snowflake",
+        env="PROD",
+        database="sales_db",
+        schema="sales",
+        convert_column_urns_to_lowercase=False,
+    )
+    table = _table(
+        "ORDERS",
+        attributes=[
+            _column_attribute("ATTR1", "Region", "REGION_ID", "REGION_NAME"),
+            _attribute("ATTR2", "Channel"),
+        ],
+        facts=[_column_fact("FACT1", "Revenue", "ORDER_AMT")],
+    )
+
+    aspects = _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[table],
+                project_container_key=_project_container_key(),
+                table_context_resolver=lambda _: context,
+            )
+        )
+    )
+
+    dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.ORDERS,PROD)"
+    )
+    lineage = aspects[dataset_urn]["UpstreamLineageClass"]
+    assert isinstance(lineage, UpstreamLineageClass)
+    [warehouse_urn] = [upstream.dataset for upstream in lineage.upstreams]
+    assert _fine_grained_by_field(lineage, dataset_urn) == {
+        "Region": [
+            SchemaFieldUrn(warehouse_urn, "REGION_ID").urn(),
+            SchemaFieldUrn(warehouse_urn, "REGION_NAME").urn(),
+        ],
+        "Revenue": [SchemaFieldUrn(warehouse_urn, "ORDER_AMT").urn()],
+    }
+    assert mapper.report.semantic_model_column_lineage_edges == 2
+
+
+def test_logical_view_fields_get_column_lineage_through_its_sql() -> None:
+    mapper = _mapper(FakeSemanticModelClient())
+    context = WarehouseLineageContext(
+        platform="snowflake",
+        env="PROD",
+        database="sales_db",
+        schema="public",
+        convert_column_urns_to_lowercase=False,
+    )
+    view = _table(
+        "Regional Orders",
+        attributes=[_column_attribute("ATTR1", "Region", "region")],
+        facts=[_column_fact("FACT1", "Revenue", "amount")],
+    )
+    view["physicalTable"] = {
+        "type": "sql",
+        "sqlStatement": (
+            "select c.region_name as region, o.order_amt as amount "
+            "from sales.orders o join sales.customers c on o.customer_id = c.id"
+        ),
+        "information": {"objectId": "TBL-VIEW", "name": "Regional Orders"},
+    }
+
+    aspects = _aspects_by_urn(
+        list(
+            mapper.emit(
+                project_id="project-1",
+                project_name="Project One",
+                model_tables=[view],
+                project_container_key=_project_container_key(),
+                table_context_resolver=lambda _: context,
+            )
+        )
+    )
+
+    dataset_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:microstrategy,"
+        "project-1.Regional Orders,PROD)"
+    )
+    lineage = aspects[dataset_urn]["UpstreamLineageClass"]
+    assert isinstance(lineage, UpstreamLineageClass)
+    orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.sales.orders,PROD)"
+    customers = (
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.sales.customers,PROD)"
+    )
+    assert sorted(upstream.dataset for upstream in lineage.upstreams) == [
+        customers,
+        orders,
+    ]
+    assert _fine_grained_by_field(lineage, dataset_urn) == {
+        "Region": [SchemaFieldUrn(customers, "region_name").urn()],
+        "Revenue": [SchemaFieldUrn(orders, "order_amt").urn()],
+    }

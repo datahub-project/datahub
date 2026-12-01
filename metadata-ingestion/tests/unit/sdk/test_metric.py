@@ -31,6 +31,7 @@ from datahub.sdk.semantic_model import (
     AiContextInput,
     DialectExpressionInput,
 )
+from datahub.utilities.urns.error import InvalidUrnError
 
 
 def _aspects_by_name(entity: Entity) -> dict[str, Any]:
@@ -104,6 +105,29 @@ def test_metric_upstream_datasets() -> None:
         EdgeClass(destinationUrn=smd_urn),
         EdgeClass(destinationUrn=customers_urn),
     ]
+
+
+def test_metric_upstream_fields() -> None:
+    smd_urn = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD)"
+    field_urn = f"urn:li:schemaField:({smd_urn},amount)"
+    metric = Metric(
+        platform="snowflake",
+        path="analytics",
+        id="total_revenue",
+        semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
+        upstream_datasets=[smd_urn],
+    )
+    metric.set_upstream_fields([field_urn])
+    assert metric.upstream_fields == [field_urn]
+    assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == [
+        EdgeClass(destinationUrn=field_urn)
+    ]
+
+    metric.set_upstream_fields([])
+    assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == []
+
+    with pytest.raises(InvalidUrnError):
+        metric.set_upstream_fields([smd_urn])
 
 
 def test_metric_name_defaults_to_id() -> None:

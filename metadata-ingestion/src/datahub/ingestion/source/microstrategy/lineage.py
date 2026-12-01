@@ -1003,6 +1003,17 @@ class MicroStrategyLineageExtractor:
         self.report.report_warehouse_urn_casing_matched()
         return matches.pop()
 
+    def warehouse_field_urns(
+        self,
+        field_names: List[str],
+        upstream_dataset_urn: str,
+        context: WarehouseLineageContext,
+        graph: Optional[DataHubGraph],
+    ) -> List[str]:
+        return self._upstream_field_urns(
+            field_names, upstream_dataset_urn, context.lowercase_columns, graph
+        )
+
     def _upstream_field_urns(
         self,
         field_names: List[str],
@@ -1855,6 +1866,10 @@ def physical_table_leaf_name(table: Dict[str, object]) -> Optional[str]:
     physical = table.get("physicalTable")
     name = physical.get("tableName") if isinstance(physical, dict) else None
     return _leaf_identifier(name) if isinstance(name, str) and name else None
+
+
+def model_expression_field_names(item: Dict[str, object]) -> List[str]:
+    return _model_expression_field_names(item)
 
 
 def physical_table_name(
