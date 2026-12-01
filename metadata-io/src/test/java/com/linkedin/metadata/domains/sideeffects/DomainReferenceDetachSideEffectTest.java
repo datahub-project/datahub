@@ -105,7 +105,7 @@ public class DomainReferenceDetachSideEffectTest {
   }
 
   private List<MCPItem> run(MCLItem item) {
-    return run(OperationFingerprint.EMPTY, item);
+    return run(SnapshotMarkerTestContexts.withSnapshotDatasets(), item);
   }
 
   private List<MCPItem> run(OperationFingerprint fingerprint, MCLItem item) {
@@ -172,7 +172,7 @@ public class DomainReferenceDetachSideEffectTest {
   @Test
   public void testSnapshotsFoundByTheAllVersionsScanAreNotPatched() {
     final Urn snapshot =
-        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.table~1,PROD)");
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,my_table~1,PROD)");
     ScrollResult scroll = new ScrollResult();
     SearchEntity head = new SearchEntity();
     head.setEntity(DATASET_URN);

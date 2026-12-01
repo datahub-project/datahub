@@ -22,6 +22,7 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.elasticsearch.SearchClients;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntitySearchIndexResolver;
+import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.SearchUtil;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import io.datahubproject.metadata.context.OperationContext;
@@ -570,7 +571,10 @@ public class AnalyticsService {
     return getFilteredAggregation(ImmutableMap.of(), ImmutableMap.of(), Optional.empty());
   }
 
-  /** As {@link #defaultFilteredAggregation} but excluding soft-deleted entities. */
+  /**
+   * As {@link #defaultFilteredAggregation} but excluding soft-deleted entities and version
+   * snapshots.
+   */
   private AggregationBuilder nonRemovedFilteredAggregation() {
     return getFilteredAggregation(
         ImmutableMap.of(),
@@ -578,7 +582,7 @@ public class AnalyticsService {
             REMOVED,
             ImmutableList.of(TRUE),
             // Version snapshots are not counted: highlights describe live entities only.
-            "isSnapshot",
+            ESUtils.IS_SNAPSHOT_FIELD_NAME,
             ImmutableList.of(TRUE)),
         Optional.empty());
   }

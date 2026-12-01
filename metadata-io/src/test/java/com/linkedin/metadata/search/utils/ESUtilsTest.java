@@ -262,14 +262,42 @@ public class ESUtilsTest {
                   return useHead == null ? flags : flags.setUseHeadInsteadOfLatestSnapshot(useHead);
                 });
     return ESUtils.buildFilterQuery(
-            filter, false, new HashMap<>(), opContext, QueryFilterRewriteChain.EMPTY)
+            filter,
+            false,
+            Map.of("isSnapshot", Set.of(SearchableAnnotation.FieldType.BOOLEAN)),
+            opContext,
+            QueryFilterRewriteChain.EMPTY)
         .toString();
+  }
+
+  private static String compact(String json) {
+    return json.replaceAll("\\s+", "");
   }
 
   @Test
   public void testLatestVersionClauseHidesSnapshotsByDefaultAndWhenFlagTrue() {
-    assertTrue(filterQueryWithLatestFlags(null, null).contains("isSnapshot"));
-    assertTrue(filterQueryWithLatestFlags(null, true).contains("isSnapshot"));
+    for (Boolean useHead : new Boolean[] {null, true}) {
+      String query = compact(filterQueryWithLatestFlags(null, useHead));
+      assertTrue(
+          query.matches(".*\"must_not\":\\[.*\"term\":\\{\"isSnapshot\":\\{\"value\":true.*"),
+          query);
+    }
+  }
+
+  @Test
+  public void testSnapshotClauseAlsoAppliesNextToANonEmptyFilter() {
+    Filter filter =
+        new Filter()
+            .setOr(
+                new ConjunctiveCriterionArray(
+                    new ConjunctiveCriterion()
+                        .setAnd(
+                            new CriterionArray(
+                                buildCriterion(
+                                    "platform", Condition.EQUAL, "urn:li:dataPlatform:hive")))));
+    String query = compact(filterQueryWithLatestFlags(filter, null));
+    assertTrue(query.contains("\"isSnapshot\":{\"value\":true"), query);
+    assertTrue(query.contains("dataPlatform:hive"), query);
   }
 
   @Test
@@ -281,7 +309,7 @@ public class ESUtilsTest {
 
   @Test
   public void testExplicitUrnBypassesLatestAndSnapshotClauses() {
-    String urn = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)";
+    String urn = "urn:li:dataset:(urn:li:dataPlatform:hive,my_table~1,PROD)";
     Filter named = urnFilter(urn);
     QueryBuilder clause =
         ESUtils.buildLatestVersionClause(

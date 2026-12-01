@@ -2060,7 +2060,13 @@ public class ESUtils {
   }
 
   private static final String SCHEMA_FIELD_ALIASES_KEYWORD = "schemaFieldAliases.keyword";
-  private static final String IS_SNAPSHOT_FIELD_NAME = "isSnapshot";
+  public static final String IS_SNAPSHOT_FIELD_NAME = "isSnapshot";
+
+  /** Raw term for {@code isSnapshot=true}, for callers that add it as a {@code must_not}. */
+  @Nonnull
+  public static QueryBuilder snapshotTermQuery() {
+    return QueryBuilders.termQuery(IS_SNAPSHOT_FIELD_NAME, true);
+  }
 
   /**
    * URNs (or schema field aliases) a filter names positively. Only EQUAL/IN criteria that are not
@@ -2152,6 +2158,7 @@ public class ESUtils {
     if (named.isEmpty()) {
       return visible;
     }
+    // The named URNs are sent twice (in the filter and here); accepted to keep the admit local.
     final BoolQueryBuilder withAdmit = QueryBuilders.boolQuery().should(visible);
     named.forEach((field, values) -> withAdmit.should(QueryBuilders.termsQuery(field, values)));
     return withAdmit.minimumShouldMatch(1);

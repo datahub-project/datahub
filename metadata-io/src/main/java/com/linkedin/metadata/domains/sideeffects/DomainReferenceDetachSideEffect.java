@@ -156,12 +156,8 @@ public class DomainReferenceDetachSideEffect extends MCPSideEffect {
               .filter(Objects::nonNull)
               .collect(Collectors.toList());
       // This scan sees every version; version snapshots are immutable and must not be patched.
-      if (operationContext instanceof OperationContext) {
-        candidates =
-            new ArrayList<>(
-                VersionSnapshotMarkers.dropSnapshots(
-                    (OperationContext) operationContext, candidates));
-      }
+      candidates.removeAll(
+          VersionSnapshotMarkers.snapshotsAmong((OperationContext) operationContext, candidates));
       Map<Urn, Map<String, Aspect>> persisted =
           latestDomains(operationContext, candidates, retrieverContext);
 

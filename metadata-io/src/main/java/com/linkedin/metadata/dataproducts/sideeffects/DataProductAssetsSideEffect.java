@@ -325,14 +325,12 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
 
         // This scan sees every version; version snapshots are immutable and must not be patched.
         final Set<Urn> snapshots =
-            operationContext instanceof OperationContext
-                ? VersionSnapshotMarkers.snapshotsAmong(
-                    (OperationContext) operationContext,
-                    scrollResult.getEntities().stream()
-                        .map(SearchEntity::getEntity)
-                        .filter(Objects::nonNull)
-                        .collect(Collectors.toList()))
-                : Set.of();
+            VersionSnapshotMarkers.snapshotsAmong(
+                (OperationContext) operationContext,
+                scrollResult.getEntities().stream()
+                    .map(SearchEntity::getEntity)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toList()));
         for (SearchEntity hit : scrollResult.getEntities()) {
           Urn assetUrn = hit.getEntity();
           if (assetUrn == null
