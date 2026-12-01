@@ -183,15 +183,34 @@ def test_one_source_masks_credentials_in_its_stored_environment(
     config = source["config"]
     assert isinstance(config, dict)
     config["extraArgs"] = [
-        {"key": "extra_env_vars", "value": '{"PG_PASSWORD": "pw", "REGION": "eu"}'},
+        {
+            "key": "extra_env_vars",
+            "value": '{"PG_PASSWORD": "pw", "DB_PASS": "pw2", "REGION": "eu"}',
+        },
         {"key": "extra_pip_requirements", "value": '["x"]'},
     ]
     backend.sources[SOURCE_URN] = source
 
     args = list_ingestion_sources(source_urn=SOURCE_URN)["config"]["extraArgs"]
 
-    assert json.loads(args[0]["value"]) == {"PG_PASSWORD": "********", "REGION": "eu"}
+    assert json.loads(args[0]["value"]) == {
+        "PG_PASSWORD": "********",
+        "DB_PASS": "********",
+        "REGION": "eu",
+    }
     assert args[1] == {"key": "extra_pip_requirements", "value": '["x"]'}
+
+
+def test_update_refuses_to_write_under_a_value(
+    graph: MagicMock, backend: _Sources
+) -> None:
+    backend.sources[SOURCE_URN] = _stored(
+        {"source": {"type": "postgres", "config": {"profiling": False}}}
+    )
+
+    with pytest.raises(ToolError, match="profiling"):
+        update_ingestion_source(SOURCE_URN, config_updates={"profiling.enabled": True})
+    graph.execute_graphql.assert_not_called()
 
 
 def test_update_can_clear_the_schedule(graph: MagicMock, backend: _Sources) -> None:

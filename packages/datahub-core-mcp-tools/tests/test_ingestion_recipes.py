@@ -34,6 +34,10 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
                 "pin_password": 1234,
                 "sqlalchemy_uri": "postgresql://reader:hunter2@db:5432/app",
                 "connection_string": "postgresql://reader:${PG_PASSWORD}@db:5432/app",
+                "jdbc_url": "jdbc:postgresql://reader:hunter2@db:5432/app",
+                "odbc": "Server=db;Database=app;Uid=reader;Pwd=hunter2;",
+                "api_token": "${API_TOKEN:-fallback}",
+                "meta_sync_token_expires_in": 3600,
                 "token": "${API_TOKEN}",
                 "private_key_path": "/keys/rsa.p8",
                 "options": {"connect_args": {"client_secret": "s3cret"}},
@@ -48,6 +52,9 @@ def test_literal_secret_paths_flags_only_literal_credentials() -> None:
         "source.config.aws_secret_access_key",
         "source.config.pin_password",
         "source.config.sqlalchemy_uri",
+        "source.config.jdbc_url",
+        "source.config.odbc",
+        "source.config.api_token",
         "source.config.options.connect_args.client_secret",
         "sink.config.servers[0].api_key",
     ]
@@ -72,6 +79,8 @@ def test_recipe_dates_stay_text_and_non_json_values_are_refused() -> None:
 
     with pytest.raises(ToolError, match="JSON cannot store"):
         checked_recipe("source:\n  type: file\n  config:\n    blob: !!binary aGk=\n")
+    with pytest.raises(ToolError, match="JSON cannot store"):
+        checked_recipe("source:\n  type: file\n  config:\n    ratio: .nan\n")
 
 
 def test_list_connector_types_filters_by_name() -> None:

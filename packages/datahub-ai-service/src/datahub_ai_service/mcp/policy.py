@@ -185,7 +185,11 @@ class McpPolicyMiddleware(Middleware):
         policy = current_policy()
         name = getattr(context.message, "name", None)
         if name and context.fastmcp_context:
-            tool = await context.fastmcp_context.fastmcp.get_tool(name)
+            try:
+                tool = await context.fastmcp_context.fastmcp.get_tool(name)
+            except Exception:
+                # No such tool: FastMCP's own unknown-tool error follows.
+                tool = None
             if tool is not None and not is_tool_allowed(tool, policy):
                 raise ToolError(
                     f"{name} is turned off for this DataHub MCP server in DataHub's "

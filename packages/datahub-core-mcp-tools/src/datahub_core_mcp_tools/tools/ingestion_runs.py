@@ -12,6 +12,7 @@ import time
 from typing import Optional, cast
 
 from fastmcp.exceptions import ToolError
+from loguru import logger
 from pydantic import JsonValue
 
 from .. import graphql_helpers
@@ -184,12 +185,26 @@ def _test_connection(
     execution_urn = result.get("createTestConnectionRequest")
     if not execution_urn:
         raise ToolError("createTestConnectionRequest returned no execution URN.")
+    out: dict = {"test_source_connection": True, "execution_urn": execution_urn}
+    try:
+        return _connection_test_result(execution_urn, timeout_seconds, out)
+    except Exception as e:
+        # The test is running: hand back its URN so the agent can follow it.
+        logger.warning(f"Could not read connection test {execution_urn}: {e}")
+        return {
+            **out,
+            "status": "UNKNOWN",
+            "message": "The connection test started, but its result could not be "
+            "read. Read it with "
+            f"list_ingestion_runs(execution_urn={execution_urn!r}).",
+        }
+
+
+def _connection_test_result(
+    execution_urn: str, timeout_seconds: int, out: dict
+) -> dict:
     status = _wait_for_test(execution_urn, timeout_seconds)
-    out: dict = {
-        "test_source_connection": True,
-        "execution_urn": execution_urn,
-        "status": status or "PENDING",
-    }
+    out["status"] = status or "PENDING"
     if status is None or status in _RUNNING:
         out["message"] = (
             "The connection test has not finished yet (the executor may still be "
@@ -335,7 +350,10 @@ def list_ingestion_runs(
             # Only the latest window is read, so say how far the filter looked.
             out["searched_runs"] = len(rows)
             rows = [r for r in rows if _result(r).get("status") == wanted][:limit]
-        out["runs"] = rows
+        # The same snake_case fields a single run's summary uses.
+        out["runs"] = [
+            {"execution_urn": r.get("urn"), **summarize_run(r)} for r in rows
+        ]
         return out
 
     assert execution_urn is not None
@@ -372,8 +390,21 @@ def list_ingestion_run_entities(run_id: str, start: int = 0, count: int = 100) -
     """
     rid = _run_id(run_id)
     count = min(max(1, count), MAX_RUN_ENTITY_ROWS)
-    rows = get_read_backend().ingestion_run_rows(rid, max(0, start), count)
-    return {"run_id": rid, "rows": [_row(r) for r in rows], "count": len(rows)}
+    backend = get_read_backend()
+    rows = backend.ingestion_run_rows(rid, max(0, start), count)
+    out: dict = {"run_id": rid, "rows": [_row(r) for r in rows], "count": len(rows)}
+    if not rows and start <= 0:
+        # GMS answers an unknown run id with no rows, the same as a run that
+        # wrote nothing.
+        if run_id.strip().startswith(EXECUTION_URN_PREFIX):
+            if backend.execution_request(_execution_urn(run_id), report=False) is None:
+                raise ToolError(f"No run exists at {run_id.strip()}.")
+        else:
+            out["message"] = (
+                "No aspects were recorded for this run id. Check the id: a run that "
+                "wrote nothing and an unknown run id look the same."
+            )
+    return out
 
 
 @destructive

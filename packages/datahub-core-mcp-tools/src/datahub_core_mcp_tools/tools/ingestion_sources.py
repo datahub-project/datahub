@@ -8,6 +8,7 @@ DataHub's Manage Metadata Ingestion privilege.
 
 import copy
 import json
+import re
 from typing import Optional, cast
 
 import yaml
@@ -20,6 +21,7 @@ from ..read_backend import get_read_backend
 from ..version_requirements import destructive, idempotent, read_only
 from .ingestion_recipes import (
     checked_recipe,
+    is_secret_reference,
     literal_secret_paths,
     recipe_source_type,
     require_secret_references,
@@ -40,6 +42,11 @@ _MASKED = "********"
 # `datahub ingest deploy --extra-env` stores the run's environment, which can hold
 # credentials, as a JSON object under this extraArgs key.
 _EXTRA_ENV_ARG = "extra_env_vars"
+# Environment variable names that hold a credential: DB_PASS and MYSQL_PWD as well
+# as the recipe-style names.
+_SECRET_ENV_NAME_RE = re.compile(
+    r"pass|pwd|secret|token|key|credential|auth", re.IGNORECASE
+)
 _FIND_SOURCES = "Call list_ingestion_sources to find its URN."
 
 
@@ -86,12 +93,23 @@ def _masked_extra_args(extra_args: JsonValue) -> JsonValue:
                 env = None
             arg = {
                 **arg,
-                "value": json.dumps(masked_secrets(env))
+                "value": json.dumps(_masked_env(env))
                 if isinstance(env, dict)
                 else _MASKED,
             }
         masked.append(arg)
     return masked
+
+
+def _masked_env(env: dict) -> dict:
+    return {
+        name: _MASKED
+        if isinstance(value, str)
+        and _SECRET_ENV_NAME_RE.search(str(name))
+        and not is_secret_reference(value)
+        else value
+        for name, value in env.items()
+    }
 
 
 def existing_source(source_urn: str) -> JsonObject:
@@ -177,10 +195,7 @@ def list_ingestion_sources(
                 "name": listed_source.get("name"),
                 "type": listed_source.get("type"),
                 "schedule": listed_source.get("schedule"),
-                "latest_run": {
-                    "execution_urn": latest.get("urn"),
-                    **(result if isinstance(result, dict) else {}),
-                }
+                "latest_run": _latest_run(latest, result)
                 if isinstance(latest, dict)
                 else None,
             }
@@ -242,14 +257,35 @@ def create_ingestion_source(
     return {"urn": urn, "name": name.strip(), "type": source_type, **out}
 
 
+def _latest_run(latest: dict, result: object) -> dict:
+    """A source's latest run in the same snake_case fields as list_ingestion_runs."""
+    fields = result if isinstance(result, dict) else {}
+    run = {
+        "execution_urn": latest.get("urn"),
+        "status": fields.get("status"),
+        "start_time_ms": fields.get("startTimeMs"),
+        "duration_ms": fields.get("durationMs"),
+    }
+    return {k: v for k, v in run.items() if v is not None}
+
+
 def _set_dotted(target: dict, path: str, value: JsonValue) -> None:
     parts = path.split(".")
     node = target
+    walked: list[str] = []
     for part in parts[:-1]:
+        walked.append(part)
         child = node.get(part)
-        if not isinstance(child, dict):
+        if child is None:
             child = {}
             node[part] = child
+        elif not isinstance(child, dict):
+            # profiling: false holds a value; writing under it would drop it.
+            raise ToolError(
+                f"config_updates: `{path}` goes through `{'.'.join(walked)}`, which "
+                f"holds {child!r}, not an object. Set `{'.'.join(walked)}` itself, "
+                "or remove it first."
+            )
         node = child
     node[parts[-1]] = value
 

@@ -50,10 +50,23 @@ _NON_SECRET_KEY_SUFFIXES = (
     "_env",
     "_id",
     "_type",
+    # Settings about a token, not the token (meta_sync_token_expires_in).
+    "_expires_in",
+    "_expiry",
+    "_ttl",
+    "_timeout",
+    "_header",
 )
-_SECRET_REFERENCE_RE = re.compile(r"^\$\{[^}]+\}$")
+# A bare ${NAME}: a default such as ${PW:-hunter2} carries a literal fallback.
+_SECRET_REFERENCE_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
 # A URI with a password in it (sqlalchemy_uri, connection_string), whatever its key.
-_URI_PASSWORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://[^/@:\s]*:([^@/\s]+)@")
+_URI_PASSWORD_RE = re.compile(
+    r"^(?:jdbc:)?[A-Za-z][A-Za-z0-9+.-]*://[^/@:\s]*:([^@/\s]+)@"
+)
+# A key=value connection string (Server=...;Password=...).
+_CONNECTION_STRING_PASSWORD_RE = re.compile(
+    r"(?:^|;)\s*(?:password|pwd)\s*=\s*([^;]+)", re.IGNORECASE
+)
 # Validation resolves ${...} references to this, never to this server's own
 # environment, which holds its credentials.
 _SECRET_PLACEHOLDER = "secret-reference-placeholder"
@@ -98,9 +111,18 @@ def literal_secret_paths(value: object, path: str = "") -> list[str]:
     return found
 
 
+def is_secret_reference(value: str) -> bool:
+    """Whether ``value`` is a bare ${SECRET_NAME} reference."""
+    return _SECRET_REFERENCE_RE.match(value.strip()) is not None
+
+
 def _uri_has_literal_password(value: str) -> bool:
-    match = _URI_PASSWORD_RE.match(value.strip())
-    return match is not None and not _SECRET_REFERENCE_RE.match(match.group(1))
+    """A connection URI or connection string with a literal password in it."""
+    stripped = value.strip()
+    match = _URI_PASSWORD_RE.match(stripped) or _CONNECTION_STRING_PASSWORD_RE.search(
+        stripped
+    )
+    return match is not None and not _SECRET_REFERENCE_RE.match(match.group(1).strip())
 
 
 def require_secret_references(value: object, what: str) -> None:
@@ -138,7 +160,7 @@ def parse_recipe(recipe: str) -> JsonObject:
     if not isinstance(parsed, dict):
         raise ToolError("The recipe must be a mapping with a `source` block.")
     try:
-        json.dumps(parsed)
+        json.dumps(parsed, allow_nan=False)
     except (TypeError, ValueError) as e:
         raise ToolError(
             f"The recipe holds a value JSON cannot store ({e}). Write it as plain "

@@ -143,6 +143,16 @@ async def test_group_selection_filters_the_list_and_direct_calls(
     assert me.data["data"]["corpUser"]["urn"] == "urn:li:corpuser:alice"
 
 
+async def test_an_unknown_tool_gets_the_normal_unknown_tool_error(
+    gms: FakeGms,
+) -> None:
+    async with serve(_app(gms)) as url, _client(url) as client:
+        with pytest.raises(ToolError, match="made_up_tool") as e:
+            await client.call_tool("made_up_tool")
+
+    assert "turned off" not in str(e.value)
+
+
 async def test_a_tool_ref_overrides_its_group(gms: FakeGms) -> None:
     gms.mcp_settings = _default_server(
         tools=[

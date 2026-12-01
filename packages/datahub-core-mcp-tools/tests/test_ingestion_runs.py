@@ -173,6 +173,34 @@ def test_a_connection_test_of_a_source_uses_its_recipe_and_version(
     assert test_input["version"] == "1.6.0"
 
 
+def test_a_connection_test_whose_result_cannot_be_read_keeps_its_urn(
+    graph: MagicMock, backend: _Runs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graph.execute_graphql.return_value = {"createTestConnectionRequest": EXECUTION_URN}
+
+    def unreachable(urn: str, *, report: bool = True) -> None:
+        raise ConnectionError("GMS went away")
+
+    monkeypatch.setattr(backend, "execution_request", unreachable)
+
+    result = run_ingestion(recipe=RECIPE, test_source_connection=True)
+
+    assert result["execution_urn"] == EXECUTION_URN
+    assert result["status"] == "UNKNOWN"
+    assert f"list_ingestion_runs(execution_urn='{EXECUTION_URN}')" in result["message"]
+
+
+def test_an_unknown_run_is_not_shown_as_empty(
+    graph: MagicMock, backend: _Runs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backend, "execution_request", lambda urn, *, report=True: None)
+    with pytest.raises(ToolError, match="No run exists"):
+        list_ingestion_run_entities(EXECUTION_URN)
+
+    # A CLI run id has no execution to check, so the empty answer says so.
+    assert "Check the id" in list_ingestion_run_entities("my-cli-run")["message"]
+
+
 def test_an_unfinished_connection_test_says_where_to_read_it(
     graph: MagicMock, backend: _Runs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -250,7 +278,11 @@ def test_a_status_filter_reads_the_widest_window(
     result = list_ingestion_runs(source_urn=SOURCE_URN, status="failure", limit=1)
 
     assert backend.executions_calls == [(SOURCE_URN, 0, ingestion_runs.MAX_LISTED_RUNS)]
-    assert [r["urn"] for r in result["runs"]] == ["urn:li:dataHubExecutionRequest:2"]
+    assert [r["execution_urn"] for r in result["runs"]] == [
+        "urn:li:dataHubExecutionRequest:2"
+    ]
+    # The same snake_case fields as one run's summary.
+    assert result["runs"][0]["status"] == "FAILURE"
     # The filter looked at the latest runs only, out of every run the source has.
     assert (result["searched_runs"], result["total_runs"]) == (4, 120)
 
