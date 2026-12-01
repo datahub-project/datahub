@@ -89,7 +89,9 @@ class ParsePytestFailuresTests(unittest.TestCase):
             failures = sender.parse_pytest_failures(xml_file)
 
         self.assertEqual(len(failures), 1)
-        self.assertEqual(failures[0].name, "tests/e2e/foo/test_bar.py::test_it")
+        self.assertEqual(
+            failures[0].name, "tests/e2e/foo/test_bar.py::test_it"
+        )
         self.assertEqual(
             failures[0].custom_properties,
             {"domains": ["catalog", "ingestion"]},
@@ -113,7 +115,9 @@ class ParsePytestFailuresTests(unittest.TestCase):
             failures = sender.parse_pytest_failures(xml_file)
 
         self.assertEqual(len(failures), 1)
-        self.assertEqual(failures[0].custom_properties, {"owner": "catalog-team"})
+        self.assertEqual(
+            failures[0].custom_properties, {"owner": "catalog-team"}
+        )
 
 
 class SendPostHogEventTests(unittest.TestCase):
@@ -125,9 +129,7 @@ class SendPostHogEventTests(unittest.TestCase):
             error_message="assert False",
             custom_properties={"domains": ["catalog", "ingestion"]},
         )
-        config = sender.PostHogConfig(
-            api_key="phc_test", host="https://app.posthog.com"
-        )
+        config = sender.PostHogConfig(api_key="phc_test", host="https://app.posthog.com")
         metadata = {
             "github_repository": "datahub-project/datahub",
             "workflow_name": "Docker Build, Scan, Test",
@@ -157,16 +159,12 @@ class SendPostHogEventTests(unittest.TestCase):
             name="tests/e2e/foo/test_bar.py::test_it",
             test_type="pytest",
         )
-        config = sender.PostHogConfig(
-            api_key="phc_test", host="https://app.posthog.com"
-        )
+        config = sender.PostHogConfig(api_key="phc_test", host="https://app.posthog.com")
 
         with patch.object(
             sender.urllib.request, "urlopen", side_effect=_fake_urlopen(captured)
         ):
-            ok = sender.send_posthog_event(
-                config, test, {"github_repository": "org/repo"}
-            )
+            ok = sender.send_posthog_event(config, test, {"github_repository": "org/repo"})
 
         self.assertTrue(ok)
         self.assertNotIn("custom_properties", captured["payload"]["properties"])
@@ -174,43 +172,31 @@ class SendPostHogEventTests(unittest.TestCase):
 
 class BuildWorkflowMetadataTests(unittest.TestCase):
     def _args(self, *extra: str):
-        with (
-            patch.object(
-                sys,
-                "argv",
-                [
-                    "send_failed_tests_to_posthog.py",
-                    "--input-dir",
-                    "x",
-                    "--posthog-api-key",
-                    "phc_test",
-                    "--repository",
-                    "org/repo",
-                    "--workflow-name",
-                    "wf",
-                    "--branch",
-                    "feature",
-                    "--run-id",
-                    "1",
-                    *extra,
-                ],
-            ),
-            patch.object(sender, "process_and_send_failures") as process,
-            patch.object(sender.Path, "exists", return_value=True),
-            patch.object(sender.Path, "is_dir", return_value=True),
-        ):
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "send_failed_tests_to_posthog.py",
+                "--input-dir", "x",
+                "--posthog-api-key", "phc_test",
+                "--repository", "org/repo",
+                "--workflow-name", "wf",
+                "--branch", "feature",
+                "--run-id", "1",
+                *extra,
+            ],
+        ), patch.object(sender, "process_and_send_failures") as process, patch.object(
+            sender.Path, "exists", return_value=True
+        ), patch.object(sender.Path, "is_dir", return_value=True):
             with self.assertRaises(SystemExit):
                 sender.main()
         return process.call_args.args[2]
 
     def test_smart_args_land_in_metadata(self) -> None:
         metadata = self._args(
-            "--smart-mode",
-            "shadow",
-            "--smart-selection",
-            "canary",
-            "--smart-confidence",
-            "MEDIUM",
+            "--smart-mode", "shadow",
+            "--smart-selection", "canary",
+            "--smart-confidence", "MEDIUM",
         )
         self.assertEqual(metadata["smart_mode"], "shadow")
         self.assertEqual(metadata["smart_selection"], "canary")

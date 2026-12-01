@@ -129,9 +129,7 @@ def _completed(stdout: str, returncode: int = 0) -> subprocess.CompletedProcess[
     "result",
     [
         # A spec that no longer loads, e.g. it imports a deleted helper.
-        _completed(
-            json.dumps({"suites": [], "errors": [{"message": "Cannot find module"}]}), 1
-        ),
+        _completed(json.dumps({"suites": [], "errors": [{"message": "Cannot find module"}]}), 1),
         _completed(json.dumps({"suites": [], "errors": []}), 1),
         _completed("not json", 1),
     ],
@@ -144,9 +142,7 @@ def test_playwright_list_raises_when_listing_fails(
         plan.playwright_list(Path("."))
 
 
-def test_playwright_list_returns_an_empty_listing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_playwright_list_returns_an_empty_listing(monkeypatch: pytest.MonkeyPatch) -> None:
     # --only-changed matching nothing exits 0 with no suites: a valid "no tests affected".
     listing = {"suites": [], "errors": []}
     monkeypatch.setattr(
@@ -187,25 +183,10 @@ def test_shard_count_fills_shards_to_the_target_time() -> None:
         )
 
     # 12 specs x 100 s x 1.4 = 1680 s: 4 shards of at most 480 s, not 12.
-    assert (
-        plan.shard_count(
-            selection(12), {f"s{i}.spec.ts": 100.0 for i in range(12)}, 20
-        )[0]
-        == 4
-    )
+    assert plan.shard_count(selection(12), {f"s{i}.spec.ts": 100.0 for i in range(12)}, 20)[0] == 4
     # Capped at the suite's shard count and at one spec file per shard.
-    assert (
-        plan.shard_count(
-            selection(12), {f"s{i}.spec.ts": 1000.0 for i in range(12)}, 10
-        )[0]
-        == 10
-    )
-    assert (
-        plan.shard_count(
-            selection(2), {"s0.spec.ts": 1000.0, "s1.spec.ts": 1000.0}, 10
-        )[0]
-        == 2
-    )
+    assert plan.shard_count(selection(12), {f"s{i}.spec.ts": 1000.0 for i in range(12)}, 10)[0] == 10
+    assert plan.shard_count(selection(2), {"s0.spec.ts": 1000.0, "s1.spec.ts": 1000.0}, 10)[0] == 2
     assert plan.shard_count(plan.Selection("full", "x"), {}, 10) == (0, 0.0)
 
 
@@ -353,10 +334,7 @@ def test_plan_json_runs_the_smart_selection_and_records_a_shadow_one() -> None:
         shadow=smart,
     )
     assert shadow["runMode"] == "p0"
-    assert shadow["smartShadow"]["specs"] == [
-        "lineage/graph.spec.ts",
-        "search/search.spec.ts",
-    ]
+    assert shadow["smartShadow"]["specs"] == ["lineage/graph.spec.ts", "search/search.spec.ts"]
 
 
 def test_telemetry_counts_describe_the_planned_selection() -> None:

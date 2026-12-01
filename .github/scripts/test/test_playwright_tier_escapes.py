@@ -172,9 +172,7 @@ def test_main_writes_the_summary_and_warns_on_false_negatives(
         )
         == 0
     )
-    assert (
-        "2 of 4 failing test(s) are outside the smart selection" in summary.read_text()
-    )
+    assert "2 of 4 failing test(s) are outside the smart selection" in summary.read_text()
     out = capsys.readouterr().out
     assert out.startswith("::warning title=Playwright smart selection::")
     assert "lineage/graph.spec.ts › Suite › draws" in out

@@ -22,9 +22,7 @@ def _args(version: str = "1.1.0", message: str = "hello", emoji: str = ""):
 
 def test_main_posts_to_derived_channel(monkeypatch) -> None:
     monkeypatch.setenv("SLACK_BOT_TOKEN", "tok")
-    monkeypatch.setattr(
-        sys, "argv", ["notify_release_channel.py", *_args(emoji=":rocket:")]
-    )
+    monkeypatch.setattr(sys, "argv", ["notify_release_channel.py", *_args(emoji=":rocket:")])
 
     with patch.object(slack_client, "post_message", return_value="123.45") as mock_post:
         assert n.main() == 0
@@ -43,9 +41,7 @@ def test_main_requires_token(monkeypatch) -> None:
 
 def test_main_rejects_unparseable_version(monkeypatch) -> None:
     monkeypatch.setenv("SLACK_BOT_TOKEN", "tok")
-    monkeypatch.setattr(
-        sys, "argv", ["notify_release_channel.py", *_args(version="garbage")]
-    )
+    monkeypatch.setattr(sys, "argv", ["notify_release_channel.py", *_args(version="garbage")])
     assert n.main() == 2
 
 

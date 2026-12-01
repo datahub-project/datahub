@@ -83,12 +83,7 @@ def test_missing_classifier_outputs_default_to_empty() -> None:
         k: v
         for k, v in BASE_ENV.items()
         if k
-        not in (
-            "FAILSAFE_REASON",
-            "PROPOSED_TAGS",
-            "CLASSIFIER_DURATION_S",
-            "TEST_LANE",
-        )
+        not in ("FAILSAFE_REASON", "PROPOSED_TAGS", "CLASSIFIER_DURATION_S", "TEST_LANE")
     }
     props = sender.build_properties(env, None)
     assert props["lane"] == ""

@@ -50,9 +50,7 @@ def _relative_to_test_dir(path: str, test_dir: str) -> str | None:
     return rel.replace(os.sep, "/")
 
 
-def discover_spec_files(
-    glob_pattern: str, exclude_globs: list[str], test_dir: str
-) -> list[str]:
+def discover_spec_files(glob_pattern: str, exclude_globs: list[str], test_dir: str) -> list[str]:
     """Spec file paths relative to test_dir, matching the junit reporter's testsuite name."""
     excluded = {
         _canonical(p)
@@ -96,9 +94,7 @@ def spec_weights(specs: list[str], weights: dict[str, float]) -> dict[str, float
     return {spec: weights.get(spec, fallback) for spec in specs}
 
 
-def scaled_spec_weights(
-    test_counts: dict[str, tuple[int, int]], weights: dict[str, float]
-) -> dict[str, float]:
+def scaled_spec_weights(test_counts: dict[str, tuple[int, int]], weights: dict[str, float]) -> dict[str, float]:
     """Seconds per spec for a run that selects only some of each file's tests.
 
     ``test_counts`` maps a spec to (selected tests, all tests in the file). Weights are
@@ -124,10 +120,7 @@ def bin_pack(weighted: dict[str, float], total: int) -> list[list[str]]:
 
 
 def build_plan(
-    specs: list[str],
-    weights: dict[str, float],
-    total: int,
-    all_specs: list[str] | None = None,
+    specs: list[str], weights: dict[str, float], total: int, all_specs: list[str] | None = None
 ) -> dict:
     """Pack every spec into ``total`` shards and describe the result.
 
@@ -144,9 +137,7 @@ def build_plan(
     for index, bucket in enumerate(buckets):
         shard = plan_for_shard(bucket, weighted)
         shard["index"] = index
-        shard["diagnostics"]["unweightedSpecFiles"] = sum(
-            1 for s in bucket if s not in weights
-        )
+        shard["diagnostics"]["unweightedSpecFiles"] = sum(1 for s in bucket if s not in weights)
         shards.append(shard)
     predicted = [shard["diagnostics"]["predictedSeconds"] for shard in shards]
     return {
@@ -186,27 +177,15 @@ def plan_for_shard(specs: list[str], weighted: dict[str, float]) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Assign individual Playwright spec files to one shard."
-    )
-    parser.add_argument(
-        "--split-index", "-i", type=int, help="Required unless --dump-plan is set."
-    )
+    parser = argparse.ArgumentParser(description="Assign individual Playwright spec files to one shard.")
+    parser.add_argument("--split-index", "-i", type=int, help="Required unless --dump-plan is set.")
     parser.add_argument("--split-total", "-t", type=int, required=True)
     parser.add_argument("--glob", "-g", default="**/*.spec.ts")
     parser.add_argument("--exclude-glob", "-e", action="append", default=[])
-    parser.add_argument(
-        "--weights", help="Path to committed playwright_test_weights.json."
-    )
-    parser.add_argument(
-        "--test-dir",
-        default="tests",
-        help="Playwright testDir (relative to --repo-root).",
-    )
+    parser.add_argument("--weights", help="Path to committed playwright_test_weights.json.")
+    parser.add_argument("--test-dir", default="tests", help="Playwright testDir (relative to --repo-root).")
     parser.add_argument("--repo-root", default=".")
-    parser.add_argument(
-        "--output-args", help="Write spec file paths one-per-line to this file."
-    )
+    parser.add_argument("--output-args", help="Write spec file paths one-per-line to this file.")
     parser.add_argument(
         "--tier-plan",
         help="PR P0 tier: pack only the specs in this plan (plan_playwright_tier.py), weighted by "
@@ -229,9 +208,7 @@ def main() -> int:
     if args.split_index is not None and not (0 <= args.split_index < args.split_total):
         parser.error("--split-index must be in [0, --split-total)")
     if args.split_index is not None and args.dump_plan == "-":
-        parser.error(
-            "--dump-plan - cannot be combined with --split-index (both write to stdout)"
-        )
+        parser.error('--dump-plan - cannot be combined with --split-index (both write to stdout)')
     repo_root = os.path.abspath(args.repo_root)
     test_dir = os.path.join(repo_root, args.test_dir)
 
@@ -244,15 +221,9 @@ def main() -> int:
             tier_specs = {spec["path"]: spec for spec in json.load(fh)["specs"]}
         missing = sorted(set(tier_specs) - set(all_specs))
         if missing:
-            print(
-                f"split_playwright_tests: plan specs not on disk: {', '.join(missing[:5])}",
-                file=sys.stderr,
-            )
+            print(f"split_playwright_tests: plan specs not on disk: {', '.join(missing[:5])}", file=sys.stderr)
         specs = [spec for spec in all_specs if spec in tier_specs]
-        counts = {
-            s: (tier_specs[s]["selectedTests"], tier_specs[s]["totalTests"])
-            for s in specs
-        }
+        counts = {s: (tier_specs[s]["selectedTests"], tier_specs[s]["totalTests"]) for s in specs}
         weights = scaled_spec_weights(counts, weights)
     if not specs:
         print("split_playwright_tests: no spec files matched", file=sys.stderr)
@@ -281,11 +252,7 @@ def main() -> int:
         return 0
 
     shard = full["shards"][args.split_index]
-    plan = {
-        "hasTests": shard["hasTests"],
-        "specs": shard["specs"],
-        "diagnostics": shard["diagnostics"],
-    }
+    plan = {"hasTests": shard["hasTests"], "specs": shard["specs"], "diagnostics": shard["diagnostics"]}
     d = plan["diagnostics"]
     print(
         f"split_playwright_tests: shard {args.split_index}/{args.split_total} -> "
@@ -297,9 +264,7 @@ def main() -> int:
         lines = []
         for spec in plan["specs"]:
             entry = tier_specs.get(spec)
-            lines.extend(
-                [spec] if entry is None or entry["wholeFile"] else entry["testLines"]
-            )
+            lines.extend([spec] if entry is None or entry["wholeFile"] else entry["testLines"])
         with open(args.output_test_list, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + ("\n" if lines else ""))
     if args.output_args is not None:

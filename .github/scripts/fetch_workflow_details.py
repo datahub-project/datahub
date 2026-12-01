@@ -29,18 +29,14 @@ def _build_details(
     completed = parse_dt(run_data.get("updated_at"))
     actor: dict[str, Any] = run_data.get("actor") or {}
     conclusion = conclusion_override or run_data.get("conclusion") or ""
-    failed_jobs = [
-        j["name"] for j in jobs if j.get("conclusion") in _FAILED_CONCLUSIONS
-    ]
+    failed_jobs = [j["name"] for j in jobs if j.get("conclusion") in _FAILED_CONCLUSIONS]
 
     # display_title is provided by the GitHub API and automatically resolves to:
     # - first line of the commit message for push/PR events
     # - workflow run name for schedule events
     # - release name for release events
     head_commit: dict[str, Any] = run_data.get("head_commit") or {}
-    display_title: str = (
-        run_data.get("display_title") or head_commit.get("message", "").split("\n")[0]
-    )
+    display_title: str = run_data.get("display_title") or head_commit.get("message", "").split("\n")[0]
 
     return {
         "workflow_name": run_data.get("name", ""),

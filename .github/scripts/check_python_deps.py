@@ -18,7 +18,6 @@ Exit codes:
     1: Violations found (excluding allowed exclusions)
     2: Error reading or parsing files
 """
-
 import argparse
 import json
 import sys
@@ -89,14 +88,16 @@ def build_dependency_map(data: dict[str, Any] | None) -> dict[str, dict[str, Any
             dep_map[dep["name"]] = {
                 "level": level,
                 "specifier": dep.get("specifier", ""),
-                "source": dep.get("source", "unknown"),
+                "source": dep.get("source", "unknown")
             }
 
     return dep_map
 
 
 def classify_violation(
-    name: str, baseline_info: dict[str, Any] | None, pr_info: dict[str, Any]
+    name: str,
+    baseline_info: dict[str, Any] | None,
+    pr_info: dict[str, Any]
 ) -> dict[str, Any] | None:
     """
     Classify if a dependency represents a violation.
@@ -119,7 +120,7 @@ def classify_violation(
             "old_level": None,
             "new_spec": pr_info["specifier"],
             "new_level": pr_level,
-            "source": pr_info["source"],
+            "source": pr_info["source"]
         }
 
     # Case 2: Existing dependency downgraded to bad pinning
@@ -133,7 +134,7 @@ def classify_violation(
             "old_level": baseline_level,
             "new_spec": pr_info["specifier"],
             "new_level": pr_level,
-            "source": pr_info["source"],
+            "source": pr_info["source"]
         }
 
     # Case 3: Was already bad in baseline - grandfathered
@@ -143,7 +144,7 @@ def classify_violation(
 def compare_dependencies(
     baseline_map: dict[str, dict[str, Any]],
     pr_map: dict[str, dict[str, Any]],
-    exclusions: set[str],
+    exclusions: set[str]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Compare baseline and PR dependency maps to find violations.
@@ -169,7 +170,11 @@ def compare_dependencies(
 
 def generate_summary(violations: list[dict[str, Any]]) -> dict[str, int]:
     """Generate violation summary statistics."""
-    summary = {"new_unpinned": 0, "new_lower_bound": 0, "downgraded": 0}
+    summary = {
+        "new_unpinned": 0,
+        "new_lower_bound": 0,
+        "downgraded": 0
+    }
 
     for v in violations:
         vtype = v["type"]
@@ -191,24 +196,24 @@ def main():
         "--baseline-file",
         type=Path,
         required=True,
-        help="Path to master branch dep-analyzer JSON output",
+        help="Path to master branch dep-analyzer JSON output"
     )
     parser.add_argument(
         "--pr-file",
         type=Path,
         required=True,
-        help="Path to PR branch dep-analyzer JSON output",
+        help="Path to PR branch dep-analyzer JSON output"
     )
     parser.add_argument(
         "--project-name",
         required=True,
-        help="Name of the project being compared (for reporting)",
+        help="Name of the project being compared (for reporting)"
     )
     parser.add_argument(
         "--exclusions-file",
         type=Path,
         required=False,
-        help="Path to file containing allowed unpinned package names",
+        help="Path to file containing allowed unpinned package names"
     )
 
     args = parser.parse_args()
@@ -229,7 +234,7 @@ def main():
                 "has_violations": False,
                 "violations": [],
                 "summary": {"new_unpinned": 0, "new_lower_bound": 0, "downgraded": 0},
-                "note": "Project deleted in PR",
+                "note": "Project deleted in PR"
             }
             print(json.dumps(result, indent=2))
             return 0
@@ -252,7 +257,7 @@ def main():
             "violations": real_violations,
             "summary": real_summary,
             "excluded_violations": excluded_violations,
-            "excluded_summary": excluded_summary,
+            "excluded_summary": excluded_summary
         }
 
         if baseline_data is None:
@@ -269,7 +274,7 @@ def main():
             "project": args.project_name,
             "error": str(e),
             "has_violations": False,
-            "violations": [],
+            "violations": []
         }
         print(json.dumps(error_result, indent=2), file=sys.stderr)
         return 2
@@ -280,7 +285,7 @@ def main():
             "project": args.project_name,
             "error": f"Unexpected error: {e}",
             "has_violations": False,
-            "violations": [],
+            "violations": []
         }
         print(json.dumps(error_result, indent=2), file=sys.stderr)
         return 2

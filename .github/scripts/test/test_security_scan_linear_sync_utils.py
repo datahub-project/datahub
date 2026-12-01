@@ -34,12 +34,12 @@ def test_split_image_ref_and_scope_label_with_variant(monkeypatch: pytest.Monkey
 def test_split_image_ref_digest_and_primary_scope(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATAHUB_VARIANT_TAG_SUFFIXES", "slim,locked")
     utils._variant_suffix_labels_from_env.cache_clear()
-    repo, tag = utils.split_image_ref("acryldata/datahub-gms@sha256:deadbeef")
+    repo, tag = utils.split_image_ref(
+        "acryldata/datahub-gms@sha256:deadbeef"
+    )
     assert repo == "datahub-gms"
     assert tag == ""
-    assert (
-        utils.repo_scope_ticket_label("acryldata/datahub-gms:abc123") == "datahub-gms"
-    )
+    assert utils.repo_scope_ticket_label("acryldata/datahub-gms:abc123") == "datahub-gms"
 
 
 def test_variant_label_uses_configured_suffixes(monkeypatch: pytest.MonkeyPatch):
@@ -62,11 +62,7 @@ def test_parse_trivy_reports_groups_by_cve_and_scope(
                 "Class": "os-pkgs",
                 "Type": "alpine",
                 "Vulnerabilities": [
-                    {
-                        "VulnerabilityID": "CVE-123",
-                        "PkgName": "openssl",
-                        "Severity": "HIGH",
-                    }
+                    {"VulnerabilityID": "CVE-123", "PkgName": "openssl", "Severity": "HIGH"}
                 ],
             }
         ],
@@ -92,11 +88,7 @@ def test_parse_trivy_grype_merged_prefers_trivy_and_records_scanners(
                 "Class": "os-pkgs",
                 "Type": "alpine",
                 "Vulnerabilities": [
-                    {
-                        "VulnerabilityID": "CVE-999",
-                        "PkgName": "libz",
-                        "Severity": "CRITICAL",
-                    }
+                    {"VulnerabilityID": "CVE-999", "PkgName": "libz", "Severity": "CRITICAL"}
                 ],
             }
         ],
@@ -130,33 +122,23 @@ def test_parse_trivy_grype_merged_prefers_trivy_and_records_scanners(
 
 def test_grype_pkg_name_normalizes_maven_to_trivy_form():
     # purl is the primary source
-    assert (
-        utils.grype_pkg_name(
-            {
-                "name": "netty-codec-http2",
-                "purl": "pkg:maven/io.netty/netty-codec-http2@4.1.96.Final?type=jar",
-            }
-        )
-        == "io.netty:netty-codec-http2"
-    )
+    assert utils.grype_pkg_name(
+        {
+            "name": "netty-codec-http2",
+            "purl": "pkg:maven/io.netty/netty-codec-http2@4.1.96.Final?type=jar",
+        }
+    ) == "io.netty:netty-codec-http2"
     # pom metadata fallback when purl is absent
-    assert (
-        utils.grype_pkg_name(
-            {
-                "name": "netty-codec-http2",
-                "metadata": {
-                    "pomGroupID": "io.netty",
-                    "pomArtifactID": "netty-codec-http2",
-                },
-            }
-        )
-        == "io.netty:netty-codec-http2"
-    )
+    assert utils.grype_pkg_name(
+        {
+            "name": "netty-codec-http2",
+            "metadata": {"pomGroupID": "io.netty", "pomArtifactID": "netty-codec-http2"},
+        }
+    ) == "io.netty:netty-codec-http2"
     # non-maven artifacts keep grype's name
-    assert (
-        utils.grype_pkg_name({"name": "urllib3", "purl": "pkg:pypi/urllib3@1.26.0"})
-        == "urllib3"
-    )
+    assert utils.grype_pkg_name(
+        {"name": "urllib3", "purl": "pkg:pypi/urllib3@1.26.0"}
+    ) == "urllib3"
     assert utils.grype_pkg_name({"name": "libz"}) == "libz"
 
 
@@ -175,11 +157,7 @@ def test_grype_pkg_name_normalizes_maven_to_trivy_form():
             "com.fasterxml.jackson.core:jackson-databind",
         ),
         # groupId == artifactId (Trivy still names these commons-io:commons-io)
-        (
-            "commons-io",
-            "pkg:maven/commons-io/commons-io@2.8.0",
-            "commons-io:commons-io",
-        ),
+        ("commons-io", "pkg:maven/commons-io/commons-io@2.8.0", "commons-io:commons-io"),
         # version containing dots and a 'v' segment
         (
             "jetty-http",
@@ -298,25 +276,13 @@ def test_merge_refs_comment_is_deduplicated():
 
 def test_merge_refs_comment_accumulates_multiple_refs():
     body = utils.merge_refs_comment(
-        None,
-        "tag",
-        "v1.0.0",
-        "aaa1111",
-        "https://github.com/acryldata/datahub/actions/runs/1",
+        None, "tag", "v1.0.0", "aaa1111", "https://github.com/acryldata/datahub/actions/runs/1"
     )
     body = utils.merge_refs_comment(
-        body,
-        "tag",
-        "v1.0.1",
-        "bbb2222",
-        "https://github.com/acryldata/datahub/actions/runs/2",
+        body, "tag", "v1.0.1", "bbb2222", "https://github.com/acryldata/datahub/actions/runs/2"
     )
     body = utils.merge_refs_comment(
-        body,
-        "branch",
-        "acryl-main",
-        "ccc3333",
-        "https://github.com/acryldata/datahub/actions/runs/3",
+        body, "branch", "acryl-main", "ccc3333", "https://github.com/acryldata/datahub/actions/runs/3"
     )
     assert "v1.0.0" in body
     assert "v1.0.1" in body
@@ -332,22 +298,14 @@ def test_merge_refs_comment_preserves_foreign_section_when_adding_new_ref():
         None, "tag", "v1.0.0", "abc1234", "https://github.com/o/r/actions/runs/1"
     )
     body_with_section = (
-        body_with_section.rstrip()
-        + "\n\n"
-        + utils.SLACK_NOTIFIED_SECTION_HEADER
+        body_with_section.rstrip() + "\n\n" + utils.SLACK_NOTIFIED_SECTION_HEADER
         + "\n\n- notified 2026-01-01T00:00:00Z\n"
     )
 
     updated = utils.merge_refs_comment(
-        body_with_section,
-        "tag",
-        "v1.0.1",
-        "def5678",
-        "https://github.com/o/r/actions/runs/2",
+        body_with_section, "tag", "v1.0.1", "def5678", "https://github.com/o/r/actions/runs/2"
     )
-    assert utils.SLACK_NOTIFIED_SECTION_HEADER in updated, (
-        "foreign section was dropped when a new ref was added"
-    )
+    assert utils.SLACK_NOTIFIED_SECTION_HEADER in updated, "foreign section was dropped when a new ref was added"
     assert "v1.0.0" in updated
     assert "v1.0.1" in updated
 
@@ -358,22 +316,13 @@ def test_merge_refs_comment_preserves_foreign_section_on_dedup():
         None, "branch", "acryl-main", "abc1234", "https://github.com/o/r/actions/runs/1"
     )
     body_with_section = (
-        body_with_section.rstrip()
-        + "\n\n"
-        + utils.SLACK_NOTIFIED_SECTION_HEADER
-        + "\n\n- notified\n"
+        body_with_section.rstrip() + "\n\n" + utils.SLACK_NOTIFIED_SECTION_HEADER + "\n\n- notified\n"
     )
 
     updated = utils.merge_refs_comment(
-        body_with_section,
-        "branch",
-        "acryl-main",
-        "abc1234",
-        "https://github.com/o/r/actions/runs/2",
+        body_with_section, "branch", "acryl-main", "abc1234", "https://github.com/o/r/actions/runs/2"
     )
-    assert utils.SLACK_NOTIFIED_SECTION_HEADER in updated, (
-        "foreign section was dropped on dedup path"
-    )
+    assert utils.SLACK_NOTIFIED_SECTION_HEADER in updated, "foreign section was dropped on dedup path"
 
 
 def test_comment_has_refs_anchor_still_finds_legacy_html_block():

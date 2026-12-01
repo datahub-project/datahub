@@ -65,9 +65,7 @@ def probe_url(url: str, attempts: int = HTTP_ATTEMPTS) -> tuple[int | None, str 
     )
     for attempt in range(1, attempts + 1):
         try:
-            with urllib.request.urlopen(
-                request, timeout=HTTP_TIMEOUT_SECONDS
-            ) as response:
+            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
                 last_status = int(response.getcode())
                 if 200 <= last_status < 400:
                     return last_status, None

@@ -67,15 +67,11 @@ class WeightsTests(unittest.TestCase):
     def test_load_weights_parses_and_strips_suffix(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "w.json"
-            p.write_text(
-                json.dumps(
-                    [
-                        {"testId": "com.x.FooTest", "duration": "12.500s"},
-                        {"testId": "com.x.BarTest", "duration": "bad"},
-                        {"testId": "com.x.BazTest", "duration": "3s"},
-                    ]
-                )
-            )
+            p.write_text(json.dumps([
+                {"testId": "com.x.FooTest", "duration": "12.500s"},
+                {"testId": "com.x.BarTest", "duration": "bad"},
+                {"testId": "com.x.BazTest", "duration": "3s"},
+            ]))
             self.assertEqual(
                 sgt.load_weights(str(p)), {"com.x.FooTest": 12.5, "com.x.BazTest": 3.0}
             )

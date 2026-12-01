@@ -92,17 +92,13 @@ def test_label_ids_replacing_group_sibling_drops_only_same_group_child():
         utils.IssueLabelRef("old-ref", "scan-group"),
         utils.IssueLabelRef("release", "release-group"),
     ]
-    assert utils.label_ids_replacing_group_sibling(
-        current, "new-ref", "scan-group"
-    ) == [
+    assert utils.label_ids_replacing_group_sibling(current, "new-ref", "scan-group") == [
         "static",
         "release",
         "new-ref",
     ]
     # Re-applying the same child is a no-op in content.
-    assert utils.label_ids_replacing_group_sibling(
-        current, "old-ref", "scan-group"
-    ) == [
+    assert utils.label_ids_replacing_group_sibling(current, "old-ref", "scan-group") == [
         "static",
         "old-ref",
         "release",
@@ -148,9 +144,7 @@ def test_create_group_child_label_sets_parent_and_optional_team(monkeypatch):
     monkeypatch.setattr(utils, "graphql", fake_graphql)
     utils.create_group_child_label("k", "GRP", "v1.0.0", "#abcdef")
     utils.create_group_child_label("k", "GRP", "sha-abc", "#abcdef", "team-1")
-    assert seen[0] == {
-        "input": {"name": "v1.0.0", "parentId": "GRP", "color": "#abcdef"}
-    }
+    assert seen[0] == {"input": {"name": "v1.0.0", "parentId": "GRP", "color": "#abcdef"}}
     assert seen[1]["input"]["teamId"] == "team-1"
     assert seen[1]["input"]["parentId"] == "GRP"
 
@@ -159,9 +153,7 @@ def test_get_or_create_label_group_id_respects_create_if_missing(monkeypatch):
     monkeypatch.setattr(utils, "find_label_group_id", lambda *_a, **_k: None)
     monkeypatch.setattr(utils, "create_label_group", lambda *_a, **_k: "NEW-GRP")
     assert (
-        utils.get_or_create_label_group_id(
-            "k", "Security Scan", "team-1", create_if_missing=True
-        )
+        utils.get_or_create_label_group_id("k", "Security Scan", "team-1", create_if_missing=True)
         == "NEW-GRP"
     )
     with pytest.raises(RuntimeError, match="OSS Release"):
@@ -178,15 +170,11 @@ def test_get_or_create_label_group_id_recovers_after_duplicate(monkeypatch):
     monkeypatch.setattr(utils, "find_label_group_id", find_twice)
 
     def fake_create(*_args, **_kwargs):
-        raise RuntimeError(
-            "Linear GraphQL errors: [{'message': 'duplicate label name'}]"
-        )
+        raise RuntimeError("Linear GraphQL errors: [{'message': 'duplicate label name'}]")
 
     monkeypatch.setattr(utils, "create_label_group", fake_create)
     assert (
-        utils.get_or_create_label_group_id(
-            "k", "Security Scan", "team-1", create_if_missing=True
-        )
+        utils.get_or_create_label_group_id("k", "Security Scan", "team-1", create_if_missing=True)
         == "GRP-RACE"
     )
     assert calls["n"] == 2
@@ -203,14 +191,12 @@ def test_get_or_create_group_child_label_id_recovers_after_duplicate(monkeypatch
     monkeypatch.setattr(utils, "find_label_id_by_name", lambda *_a, **_k: None)
 
     def fake_create(*_args, **_kwargs):
-        raise RuntimeError(
-            "Linear GraphQL errors: [{'message': 'duplicate label name'}]"
-        )
+        raise RuntimeError("Linear GraphQL errors: [{'message': 'duplicate label name'}]")
 
     monkeypatch.setattr(utils, "create_group_child_label", fake_create)
-    assert utils.get_or_create_group_child_label_id(
-        "k", "GRP", "main"
-    ) == utils.ResolvedLabel("LBL-RACE", "GRP")
+    assert utils.get_or_create_group_child_label_id("k", "GRP", "main") == utils.ResolvedLabel(
+        "LBL-RACE", "GRP"
+    )
     assert calls["n"] == 2
 
 
@@ -226,21 +212,17 @@ def test_get_or_create_group_child_label_id_reuses_name_taken_elsewhere(monkeypa
         raise AssertionError("create should not run when the label name already exists")
 
     monkeypatch.setattr(utils, "create_group_child_label", fake_create)
-    assert utils.get_or_create_group_child_label_id(
-        "k", "GRP", "v1.6.0.3"
-    ) == utils.ResolvedLabel("LBL-EXISTING", "OTHER")
+    assert utils.get_or_create_group_child_label_id("k", "GRP", "v1.6.0.3") == utils.ResolvedLabel(
+        "LBL-EXISTING", "OTHER"
+    )
 
 
-def test_get_or_create_group_child_label_id_reraises_when_name_still_missing(
-    monkeypatch,
-):
+def test_get_or_create_group_child_label_id_reraises_when_name_still_missing(monkeypatch):
     monkeypatch.setattr(utils, "find_group_child_label_id", lambda *_a, **_k: None)
     monkeypatch.setattr(utils, "find_label_id_by_name", lambda *_a, **_k: None)
 
     def fake_create(*_args, **_kwargs):
-        raise RuntimeError(
-            "Linear GraphQL errors: [{'message': 'duplicate label name'}]"
-        )
+        raise RuntimeError("Linear GraphQL errors: [{'message': 'duplicate label name'}]")
 
     monkeypatch.setattr(utils, "create_group_child_label", fake_create)
     with pytest.raises(RuntimeError, match="duplicate label name"):
@@ -253,11 +235,7 @@ def test_attach_file_to_issue_uploads_then_attaches(monkeypatch, tmp_path: Path)
     monkeypatch.setattr(
         utils,
         "request_file_upload",
-        lambda **_kwargs: (
-            "https://upload.example",
-            "https://asset.example/file",
-            {"x-a": "1"},
-        ),
+        lambda **_kwargs: ("https://upload.example", "https://asset.example/file", {"x-a": "1"}),
     )
     calls: dict[str, object] = {}
 
@@ -335,7 +313,9 @@ def test_get_issue_display_and_identifier_url(monkeypatch):
 
     monkeypatch.setattr(utils, "graphql", fake_graphql)
     d = utils.get_issue_display("key", "issue-uuid")
-    assert d == utils.IssueDisplay("ENG-9", "https://linear.example/issue/9", "CVE fix")
+    assert d == utils.IssueDisplay(
+        "ENG-9", "https://linear.example/issue/9", "CVE fix"
+    )
     assert utils.get_issue_identifier_url("key", "issue-uuid") == (
         "ENG-9",
         "https://linear.example/issue/9",

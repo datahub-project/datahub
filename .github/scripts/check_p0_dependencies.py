@@ -160,9 +160,7 @@ def main() -> int:
                 continue
             missing = [d for d in declared if not _resolves_to_p0(d, aliases, p0)]
             if missing:
-                gaps.append(
-                    f"  {rel}::{test} -> depends on non-p0: {', '.join(missing)}"
-                )
+                gaps.append(f"  {rel}::{test} -> depends on non-p0: {', '.join(missing)}")
 
     if gaps:
         print("p0 tests depend on tests that are not p0.\n")

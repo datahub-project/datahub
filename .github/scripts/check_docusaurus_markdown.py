@@ -191,11 +191,7 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[2]
-    paths = (
-        _normalize_paths(args.paths, root)
-        if args.paths
-        else _tracked_markdown_files(root)
-    )
+    paths = _normalize_paths(args.paths, root) if args.paths else _tracked_markdown_files(root)
 
     errors: list[LintError] = []
     for path in sorted(set(paths)):

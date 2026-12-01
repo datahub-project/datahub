@@ -136,9 +136,7 @@ def run(tag: str, group_name: str) -> int:
 
     existing_id = find_existing_label_id(api_key, label_name, group_id)
     if existing_id:
-        print(
-            f"Label '{label_name}' already exists under '{group_name}' (id: {existing_id}), nothing to do"
-        )
+        print(f"Label '{label_name}' already exists under '{group_name}' (id: {existing_id}), nothing to do")
         return 0
     existing_id = find_label_id_by_name(api_key, label_name)
     if existing_id:
@@ -159,16 +157,8 @@ def run(tag: str, group_name: str) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--tag",
-        required=True,
-        help="Release tag; OSS Release labels are named 'OSS <tag>'",
-    )
-    parser.add_argument(
-        "--group",
-        default=LINEAR_RELEASE_GROUP,
-        help=f"Linear label group name (default: {LINEAR_RELEASE_GROUP!r})",
-    )
+    parser.add_argument("--tag", required=True, help="Release tag; OSS Release labels are named 'OSS <tag>'")
+    parser.add_argument("--group", default=LINEAR_RELEASE_GROUP, help=f"Linear label group name (default: {LINEAR_RELEASE_GROUP!r})")
     args = parser.parse_args()
 
     try:

@@ -8,7 +8,6 @@ Supports: requirements.txt, setup.py, pyproject.toml
 License: MIT
 Original code by: Claude (Anthropic) - no external source
 """
-
 from __future__ import annotations
 
 import ast
@@ -25,7 +24,6 @@ from packaging.specifiers import SpecifierSet
 
 class PinLevel(Enum):
     """Classification of version constraint strictness."""
-
     UNPINNED = "unpinned"
     LOWER_BOUND = "lower_bound"
     UPPER_BOUND = "upper_bound"
@@ -38,7 +36,6 @@ class PinLevel(Enum):
 @dataclass
 class DepAnalysis:
     """Analysis result for a single dependency."""
-
     name: str
     raw: str
     specifier: SpecifierSet
@@ -49,7 +46,6 @@ class DepAnalysis:
 @dataclass
 class AnalysisReport:
     """Full analysis report."""
-
     deps: list[DepAnalysis] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -123,7 +119,6 @@ def parse_requirement(raw: str, source: str) -> DepAnalysis | None:
 # requirements.txt parser
 # -----------------------------------------------------------------------------
 
-
 def parse_requirements_txt(path: Path) -> Iterator[DepAnalysis]:
     """Parse requirements.txt file."""
     for line in path.read_text().splitlines():
@@ -135,7 +130,6 @@ def parse_requirements_txt(path: Path) -> Iterator[DepAnalysis]:
 # -----------------------------------------------------------------------------
 # setup.py parser - handles complex patterns like DataHub
 # -----------------------------------------------------------------------------
-
 
 def extract_string_from_node(node: ast.expr) -> str | None:
     """Extract string value from AST node."""
@@ -198,11 +192,7 @@ class SetupPyVisitor(ast.NodeVisitor):
     def _extract_install_requires(self, node: ast.expr):
         """Extract install_requires, handling list() wrapper and set operations."""
         # Handle list(something) wrapper
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "list"
-        ):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "list":
             if node.args:
                 node = node.args[0]
 
@@ -243,11 +233,7 @@ class SetupPyVisitor(ast.NodeVisitor):
 
             deps = []
             # Handle list(something) wrapper
-            if (
-                isinstance(value, ast.Call)
-                and isinstance(value.func, ast.Name)
-                and value.func.id == "list"
-            ):
+            if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "list":
                 if value.args:
                     value = value.args[0]
 
@@ -287,9 +273,7 @@ def parse_setup_py_ast(path: Path) -> Iterator[DepAnalysis]:
             key = (dep, extra)
             if key not in seen:
                 seen.add(key)
-                if analysis := parse_requirement(
-                    dep, f"{source}:extras_require[{extra}]"
-                ):
+                if analysis := parse_requirement(dep, f"{source}:extras_require[{extra}]"):
                     yield analysis
 
 
@@ -351,16 +335,13 @@ def parse_setup_py_exec(path: Path) -> Iterator[DepAnalysis]:
             key = (dep, extra)
             if key not in seen:
                 seen.add(key)
-                if analysis := parse_requirement(
-                    dep, f"{source}:extras_require[{extra}]"
-                ):
+                if analysis := parse_requirement(dep, f"{source}:extras_require[{extra}]"):
                     yield analysis
 
 
 # -----------------------------------------------------------------------------
 # pyproject.toml parser
 # -----------------------------------------------------------------------------
-
 
 def parse_pyproject_toml(path: Path) -> Iterator[DepAnalysis]:
     """Parse pyproject.toml (PEP 621 and setuptools-specific)."""
@@ -370,10 +351,7 @@ def parse_pyproject_toml(path: Path) -> Iterator[DepAnalysis]:
         try:
             import tomli as tomllib
         except ImportError:
-            print(
-                "Warning: tomllib/tomli not available, skipping pyproject.toml",
-                file=sys.stderr,
-            )
+            print("Warning: tomllib/tomli not available, skipping pyproject.toml", file=sys.stderr)
             return
 
     try:
@@ -392,9 +370,7 @@ def parse_pyproject_toml(path: Path) -> Iterator[DepAnalysis]:
     # PEP 621: project.optional-dependencies
     for extra, deps in data.get("project", {}).get("optional-dependencies", {}).items():
         for dep in deps:
-            if analysis := parse_requirement(
-                dep, f"{source}:project.optional-dependencies[{extra}]"
-            ):
+            if analysis := parse_requirement(dep, f"{source}:project.optional-dependencies[{extra}]"):
                 yield analysis
 
     # Poetry: tool.poetry.dependencies
@@ -403,22 +379,14 @@ def parse_pyproject_toml(path: Path) -> Iterator[DepAnalysis]:
         if name == "python":
             continue
         dep_str = _poetry_spec_to_pep508(name, spec)
-        if dep_str and (
-            analysis := parse_requirement(dep_str, f"{source}:tool.poetry.dependencies")
-        ):
+        if dep_str and (analysis := parse_requirement(dep_str, f"{source}:tool.poetry.dependencies")):
             yield analysis
 
     # Poetry: tool.poetry.group.*.dependencies
-    for group_name, group in (
-        data.get("tool", {}).get("poetry", {}).get("group", {}).items()
-    ):
+    for group_name, group in data.get("tool", {}).get("poetry", {}).get("group", {}).items():
         for name, spec in group.get("dependencies", {}).items():
             dep_str = _poetry_spec_to_pep508(name, spec)
-            if dep_str and (
-                analysis := parse_requirement(
-                    dep_str, f"{source}:tool.poetry.group.{group_name}"
-                )
-            ):
+            if dep_str and (analysis := parse_requirement(dep_str, f"{source}:tool.poetry.group.{group_name}")):
                 yield analysis
 
 
@@ -446,7 +414,6 @@ def _poetry_spec_to_pep508(name: str, spec) -> str | None:
 # -----------------------------------------------------------------------------
 # Main analyzer
 # -----------------------------------------------------------------------------
-
 
 def analyze_project(
     project_dir: str | Path = ".",
@@ -535,9 +502,7 @@ def print_report(report: AnalysisReport, verbose: bool = False):
     unpinned = len(report.by_level(PinLevel.UNPINNED))
 
     print(f"  Total dependencies:        {total}")
-    print(
-        f"  Exactly pinned (==x.y.z):  {exact} ({100 * exact // total if total else 0}%)"
-    )
+    print(f"  Exactly pinned (==x.y.z):  {exact} ({100*exact//total if total else 0}%)")
     print(f"  Completely unpinned:       {unpinned}")
     print(f"  Will resolve dynamically:  {len(dynamic)}")
 
@@ -563,17 +528,11 @@ Examples:
         """,
     )
     parser.add_argument("project_dir", nargs="?", default=".", help="Project directory")
-    parser.add_argument(
-        "--exec", action="store_true", help="Execute setup.py instead of AST parsing"
-    )
+    parser.add_argument("--exec", action="store_true", help="Execute setup.py instead of AST parsing")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
     parser.add_argument("--json", action="store_true", help="Output as JSON")
-    parser.add_argument(
-        "--fail-unpinned", action="store_true", help="Exit 1 if any unpinned deps"
-    )
-    parser.add_argument(
-        "--fail-dynamic", action="store_true", help="Exit 1 if any non-exact pins"
-    )
+    parser.add_argument("--fail-unpinned", action="store_true", help="Exit 1 if any unpinned deps")
+    parser.add_argument("--fail-dynamic", action="store_true", help="Exit 1 if any non-exact pins")
 
     args = parser.parse_args()
 
@@ -581,7 +540,6 @@ Examples:
 
     if args.json:
         import json
-
         output = {
             "total": len(report.deps),
             "by_level": {

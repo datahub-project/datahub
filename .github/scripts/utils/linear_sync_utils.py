@@ -54,9 +54,7 @@ def split_image_ref(target: str) -> tuple[str, str]:
         return module.split_image_ref(target)
     except ModuleNotFoundError:
         module_path = Path(__file__).resolve().parent / "security_scan_utils.py"
-        spec = importlib.util.spec_from_file_location(
-            "security_scan_utils", module_path
-        )
+        spec = importlib.util.spec_from_file_location("security_scan_utils", module_path)
         if not spec or not spec.loader:
             raise RuntimeError("Unable to load security_scan_utils module")
         module = importlib.util.module_from_spec(spec)
@@ -224,7 +222,9 @@ def label_ids_replacing_group_sibling(
     if group_id is None:
         return dedupe_preserve_order([*(ref.id for ref in current), new_label_id])
     kept = [
-        ref.id for ref in current if ref.id == new_label_id or ref.parent_id != group_id
+        ref.id
+        for ref in current
+        if ref.id == new_label_id or ref.parent_id != group_id
     ]
     return dedupe_preserve_order([*kept, new_label_id])
 
@@ -319,9 +319,7 @@ query IssueLabelByName($name: String!) {
     return ResolvedLabel(str(nodes[0]["id"]), str(parent_id) if parent_id else None)
 
 
-def find_group_child_label_id(
-    api_key: str, group_id: str, label_name: str
-) -> str | None:
+def find_group_child_label_id(api_key: str, group_id: str, label_name: str) -> str | None:
     q = """
 query GroupChildLabelByName($name: String!, $parentId: ID!) {
   issueLabels(
@@ -359,9 +357,7 @@ mutation IssueLabelCreate($input: IssueLabelCreateInput!) {
     return str(lid)
 
 
-def create_label_group(
-    api_key: str, group_name: str, team_id: str | None = None
-) -> str:
+def create_label_group(api_key: str, group_name: str, team_id: str | None = None) -> str:
     label_input: dict[str, Any] = {"name": group_name, "isGroup": True}
     if team_id:
         label_input["teamId"] = team_id
@@ -449,9 +445,7 @@ def get_or_create_group_child_label_id(
         return ResolvedLabel(created, group_id)
     except RuntimeError as e:
         if is_duplicate_label_error(e):
-            existing_after = _resolve_existing_child_label(
-                api_key, group_id, label_name
-            )
+            existing_after = _resolve_existing_child_label(api_key, group_id, label_name)
             if existing_after:
                 return existing_after
         raise
@@ -507,9 +501,7 @@ def _merge_gcs_put_headers(
     """Ensure ``Content-Type`` is set; ``fileUpload`` may return empty ``headers`` (GCS PUT 400)."""
     out: dict[str, str] = {}
     for k, v in dict(upload_headers or {}).items():
-        if k.lower() == "content-type" and not (
-            str(v).strip() if v is not None else ""
-        ):
+        if k.lower() == "content-type" and not (str(v).strip() if v is not None else ""):
             continue
         out[k] = v
     if not any(name.lower() == "content-type" for name in out):
@@ -525,7 +517,9 @@ def upload_file_to_signed_url(
     content_type: str,
 ) -> None:
     merged = _merge_gcs_put_headers(upload_headers, content_type)
-    resp = requests.put(upload_url, headers=merged, data=payload, timeout=300)
+    resp = requests.put(
+        upload_url, headers=merged, data=payload, timeout=300
+    )
     if not resp.ok:
         body = (resp.text or "")[:2000]
         raise RuntimeError(
@@ -565,15 +559,9 @@ mutation AttachmentCreate($input: AttachmentCreateInput!) {
     return attachment_id
 
 
-def attach_file_to_issue(
-    api_key: str, issue_id: str, file_path: Path, title: str
-) -> str:
+def attach_file_to_issue(api_key: str, issue_id: str, file_path: Path, title: str) -> str:
     payload = file_path.read_bytes()
-    content_type = (
-        "application/json"
-        if file_path.suffix.lower() == ".json"
-        else "application/octet-stream"
-    )
+    content_type = "application/json" if file_path.suffix.lower() == ".json" else "application/octet-stream"
     upload_url, asset_url, upload_headers = request_file_upload(
         api_key=api_key,
         filename=file_path.name,
@@ -604,9 +592,7 @@ query IssuesByTitle($teamId: ID!, $title: String!) {
     return str(nodes[0]["id"])
 
 
-def resolve_issue_create_state_id(
-    api_key: str, team_id: str, explicit_state_id: str
-) -> str | None:
+def resolve_issue_create_state_id(api_key: str, team_id: str, explicit_state_id: str) -> str | None:
     if explicit_state_id:
         return explicit_state_id
     q = """
@@ -693,17 +679,12 @@ mutation IssueRelationCreate($input: IssueRelationCreateInput!) {
         raise RuntimeError(f"issueRelationCreate failed: {data}")
 
 
-def link_issue_related_best_effort(
-    api_key: str, issue_id: str, related_issue_id: str
-) -> str:
+def link_issue_related_best_effort(api_key: str, issue_id: str, related_issue_id: str) -> str:
     try:
         link_issue_related(api_key, issue_id, related_issue_id)
     except RuntimeError as e:
         em = str(e).lower()
-        if any(
-            x in em
-            for x in ("existing", "already", "duplicate", " unique", "constraint")
-        ):
+        if any(x in em for x in ("existing", "already", "duplicate", " unique", "constraint")):
             return ""
         return str(e)
     return ""

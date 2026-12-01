@@ -24,21 +24,16 @@ def check_for_changes_in_gradle_files() -> bool:
     try:
         # Get all changed files (staged + unstaged)
         result = run_command(["git", "diff", "--name-only", "HEAD"])
-        unstaged = (
-            set(result.stdout.strip().split("\n")) if result.stdout.strip() else set()
-        )
+        unstaged = set(result.stdout.strip().split("\n")) if result.stdout.strip() else set()
 
         result = run_command(["git", "diff", "--name-only", "--cached"])
-        staged = (
-            set(result.stdout.strip().split("\n")) if result.stdout.strip() else set()
-        )
+        staged = set(result.stdout.strip().split("\n")) if result.stdout.strip() else set()
 
         changed_files = unstaged.union(staged)
 
         # Check if any gradle files were modified
         gradle_files = [
-            f
-            for f in changed_files
+            f for f in changed_files
             if f.endswith("build.gradle")
             or f.endswith("build.gradle.kts")
             or f.endswith("gradle.lockfile")
@@ -63,14 +58,8 @@ def regenerate_lockfiles() -> tuple[bool, str]:
 
     try:
         result = run_command(
-            [
-                "./gradlew",
-                "resolveAndLockAll",
-                "--write-locks",
-                "-x",
-                "generateGitPropertiesGlobal",
-            ],
-            check=False,
+            ["./gradlew", "resolveAndLockAll", "--write-locks", "-x", "generateGitPropertiesGlobal"],
+            check=False
         )
 
         if result.returncode != 0:
@@ -89,13 +78,13 @@ def check_for_lockfile_diffs() -> tuple[bool, list[str]]:
     """
     try:
         result = run_command(
-            ["git", "diff", "--name-only", "**gradle.lockfile"], check=False
+            ["git", "diff", "--name-only", "**gradle.lockfile"],
+            check=False
         )
 
         if result.returncode == 0 and result.stdout.strip():
             changed_lockfiles = [
-                f
-                for f in result.stdout.strip().split("\n")
+                f for f in result.stdout.strip().split("\n")
                 if f.endswith("gradle.lockfile")
             ]
             return True, changed_lockfiles

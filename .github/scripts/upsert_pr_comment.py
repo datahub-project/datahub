@@ -3,7 +3,6 @@
 
 Usage: upsert_pr_comment.py <marker> <body-file> <pr-number> <owner/repo>
 """
-
 from __future__ import annotations
 
 import json
@@ -14,9 +13,7 @@ from pathlib import Path
 
 def main() -> int:
     if len(sys.argv) != 5:
-        sys.stderr.write(
-            "usage: upsert_pr_comment.py <marker> <body-file> <pr-number> <owner/repo>\n"
-        )
+        sys.stderr.write("usage: upsert_pr_comment.py <marker> <body-file> <pr-number> <owner/repo>\n")
         return 2
     marker, body_file, pr_number, repo = sys.argv[1:]
     body = Path(body_file).read_text(encoding="utf-8")
@@ -34,9 +31,7 @@ def main() -> int:
         text=True,
     )
     comments = [comment for page in json.loads(raw) for comment in page]
-    existing_id = next(
-        (c.get("id") for c in comments if marker in (c.get("body") or "")), None
-    )
+    existing_id = next((c.get("id") for c in comments if marker in (c.get("body") or "")), None)
 
     payload = json.dumps({"body": body})
     if existing_id:

@@ -89,9 +89,7 @@ class WorkflowDetails:
         }
         missing = required_names - data.keys()
         if missing:
-            raise ValueError(
-                f"Missing required fields in workflow details JSON: {sorted(missing)}"
-            )
+            raise ValueError(f"Missing required fields in workflow details JSON: {sorted(missing)}")
 
         known = {k: v for k, v in data.items() if k in known_field_names}
         extra = {k: v for k, v in data.items() if k not in known_field_names}
@@ -108,9 +106,7 @@ def main() -> int:
 
     token = os.environ.get("SLACK_BOT_TOKEN")
     if not token:
-        print(
-            "ERROR: SLACK_BOT_TOKEN environment variable is required.", file=sys.stderr
-        )
+        print("ERROR: SLACK_BOT_TOKEN environment variable is required.", file=sys.stderr)
         return 2
 
     details = WorkflowDetails.from_file(args.input_file)

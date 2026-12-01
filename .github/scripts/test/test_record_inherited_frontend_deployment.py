@@ -55,9 +55,7 @@ class FakeClient:
         self, repo: str, *, environment: str, sha: str | None
     ) -> list[dict[str, Any]]:
         assert repo == "acme/datahub"
-        matched = [
-            item for item in self.deployments if item.get("environment") == environment
-        ]
+        matched = [item for item in self.deployments if item.get("environment") == environment]
         if sha is not None:
             matched = [item for item in matched if item["sha"].lower() == sha.lower()]
         return list(matched)
@@ -222,10 +220,7 @@ def test_replaces_a_record_whose_log_is_the_actions_run() -> None:
     assert result.action == "created"
     assert result.deployment_id != 9
     assert client.status_posts[0][1]["log_url"] == CLOUDFLARE_LOG
-    assert client.created[0]["payload"] == {
-        "inherited": True,
-        "source_deployment_id": 2,
-    }
+    assert client.created[0]["payload"] == {"inherited": True, "source_deployment_id": 2}
 
 
 def test_already_recorded_sha_is_left_alone() -> None:
@@ -310,9 +305,7 @@ def test_changed_paths_returns_filenames_when_ahead() -> None:
         return {"status": "ahead", "files": [{"filename": "metadata-io/Foo.java"}]}
 
     client._request = request  # type: ignore[method-assign]
-    assert client.changed_paths("acme/datahub", "aaa", "bbb") == [
-        "metadata-io/Foo.java"
-    ]
+    assert client.changed_paths("acme/datahub", "aaa", "bbb") == ["metadata-io/Foo.java"]
 
 
 def test_success_url_ignores_older_success_once_latest_is_inactive() -> None:
@@ -336,16 +329,12 @@ def test_inherited_record_stays_inside_frontend_preview() -> None:
     assert "github.ref == 'refs/heads/master'" in workflow
     assert "frontend-change == 'false'" in workflow
     assert "needs.setup.outputs.frontend_change == 'true'" in workflow
-    assert not (
-        REPO_ROOT / ".github/workflows/record-inherited-frontend-deployment.yml"
-    ).exists()
+    assert not (REPO_ROOT / ".github/workflows/record-inherited-frontend-deployment.yml").exists()
     listed = (REPO_ROOT / ".github/workflows/post-workflow-actions.yml").read_text()
     assert "Record inherited frontend deployment" not in listed
 
 
-def test_list_deployments_encodes_environment_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_list_deployments_encodes_environment_name(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, str] = {}
 
     class _Response:

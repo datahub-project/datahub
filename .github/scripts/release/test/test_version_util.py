@@ -87,12 +87,7 @@ def test_official_tags_sorted_skips_custom_and_rc():
 
 
 def test_last_official_before_orders_by_version():
-    tags = [
-        _official("1.0.0"),
-        _official("1.0.1"),
-        _official("1.1.0"),
-        FOUR_COMPONENT_TAG,
-    ]
+    tags = [_official("1.0.0"), _official("1.0.1"), _official("1.1.0"), FOUR_COMPONENT_TAG]
     assert vu.last_official_before(tags, vu.Version(1, 1, 0)) == _official("1.0.1")
     assert vu.last_official_before(tags, vu.Version(1, 0, 1)) == _official("1.0.0")
 

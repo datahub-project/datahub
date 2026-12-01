@@ -33,9 +33,7 @@ def aspect_pdl(name: str, includes: str = "", schema_version: int | None = None)
     return f"@Aspect = {annotation}\nrecord {name.title()}{includes_clause} {{ field: string }}"
 
 
-def record_pdl(
-    namespace: str, name: str, imports: list[str] | None = None, includes: str = ""
-) -> str:
+def record_pdl(namespace: str, name: str, imports: list[str] | None = None, includes: str = "") -> str:
     lines = [f"namespace {namespace}"]
     for imp in imports or []:
         lines.append(f"import {imp}")
@@ -50,9 +48,7 @@ def record_pdl(
 
 
 def test_parse_pdl_header_extracts_namespace():
-    ns, imports = bsv.parse_pdl_header(
-        "namespace com.linkedin.dataset\n\nrecord Foo {}"
-    )
+    ns, imports = bsv.parse_pdl_header("namespace com.linkedin.dataset\n\nrecord Foo {}")
     assert ns == "com.linkedin.dataset"
     assert imports == {}
 
@@ -65,10 +61,7 @@ def test_parse_pdl_header_extracts_imports():
         "\nrecord Foo {}"
     )
     ns, imports = bsv.parse_pdl_header(content)
-    assert (
-        imports["TimeseriesAspectBase"]
-        == "com.linkedin.timeseries.TimeseriesAspectBase"
-    )
+    assert imports["TimeseriesAspectBase"] == "com.linkedin.timeseries.TimeseriesAspectBase"
     assert imports["Ownership"] == "com.linkedin.common.Ownership"
 
 
@@ -95,7 +88,8 @@ def test_parse_includes_multiple_names():
 def test_parse_includes_multiple_record_definitions():
     # Regression for review comment #3 — re.search only caught the first clause
     content = (
-        "record Foo includes Bar { f: string }\nrecord Boo includes Zap { g: string }\n"
+        "record Foo includes Bar { f: string }\n"
+        "record Boo includes Zap { g: string }\n"
     )
     result = bsv.parse_includes(content)
     assert "Bar" in result
@@ -118,9 +112,7 @@ def test_resolve_includes_via_import():
         "import com.linkedin.timeseries.TimeseriesAspectBase\n"
         "\nrecord Foo includes TimeseriesAspectBase { field: string }"
     )
-    assert bsv.resolve_includes(content) == [
-        "com.linkedin.timeseries.TimeseriesAspectBase"
-    ]
+    assert bsv.resolve_includes(content) == ["com.linkedin.timeseries.TimeseriesAspectBase"]
 
 
 def test_resolve_includes_via_namespace_fallback():
@@ -161,9 +153,7 @@ def test_find_aspect_annotation_bounds_basic():
 
 
 def test_find_aspect_annotation_bounds_nested_braces():
-    content = (
-        '@Aspect = {\n  "name": "foo",\n  "nested": {"key": "val"}\n}\nrecord Foo {}'
-    )
+    content = '@Aspect = {\n  "name": "foo",\n  "nested": {"key": "val"}\n}\nrecord Foo {}'
     bounds = bsv.find_aspect_annotation_bounds(content)
     assert bounds is not None
     assert '"nested"' in content[bounds[0] : bounds[1]]
@@ -263,17 +253,12 @@ def test_update_schema_version_trailing_comma_style():
 def test_build_reverse_include_graph_basic(tmp_path, monkeypatch):
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
 
-    base = write_pdl(
-        tmp_path,
-        "com/linkedin/common/Base.pdl",
-        record_pdl("com.linkedin.common", "Base"),
-    )
-    aspect = write_pdl(
-        tmp_path,
-        "com/linkedin/dataset/MyAspect.pdl",
-        "namespace com.linkedin.dataset\n"
-        "import com.linkedin.common.Base\n" + aspect_pdl("myAspect", includes="Base"),
-    )
+    base = write_pdl(tmp_path, "com/linkedin/common/Base.pdl",
+                     record_pdl("com.linkedin.common", "Base"))
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       "namespace com.linkedin.dataset\n"
+                       "import com.linkedin.common.Base\n"
+                       + aspect_pdl("myAspect", includes="Base"))
 
     graph = bsv.build_reverse_include_graph([base, aspect])
     assert str(aspect) in graph["com.linkedin.common.Base"]
@@ -282,23 +267,14 @@ def test_build_reverse_include_graph_basic(tmp_path, monkeypatch):
 def test_build_reverse_include_graph_two_files_same_include(tmp_path, monkeypatch):
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
 
-    base = write_pdl(
-        tmp_path,
-        "com/linkedin/common/Base.pdl",
-        record_pdl("com.linkedin.common", "Base"),
-    )
-    a1 = write_pdl(
-        tmp_path,
-        "com/linkedin/dataset/A1.pdl",
-        "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
-        + aspect_pdl("a1", includes="Base"),
-    )
-    a2 = write_pdl(
-        tmp_path,
-        "com/linkedin/dataset/A2.pdl",
-        "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
-        + aspect_pdl("a2", includes="Base"),
-    )
+    base = write_pdl(tmp_path, "com/linkedin/common/Base.pdl",
+                     record_pdl("com.linkedin.common", "Base"))
+    a1 = write_pdl(tmp_path, "com/linkedin/dataset/A1.pdl",
+                   "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
+                   + aspect_pdl("a1", includes="Base"))
+    a2 = write_pdl(tmp_path, "com/linkedin/dataset/A2.pdl",
+                   "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
+                   + aspect_pdl("a2", includes="Base"))
 
     graph = bsv.build_reverse_include_graph([base, a1, a2])
     assert str(a1) in graph["com.linkedin.common.Base"]
@@ -308,11 +284,8 @@ def test_build_reverse_include_graph_two_files_same_include(tmp_path, monkeypatc
 def test_build_reverse_include_graph_no_includes(tmp_path, monkeypatch):
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
 
-    solo = write_pdl(
-        tmp_path,
-        "com/linkedin/common/Solo.pdl",
-        record_pdl("com.linkedin.common", "Solo"),
-    )
+    solo = write_pdl(tmp_path, "com/linkedin/common/Solo.pdl",
+                     record_pdl("com.linkedin.common", "Solo"))
     graph = bsv.build_reverse_include_graph([solo])
     assert len(graph) == 0
 
@@ -325,9 +298,8 @@ def test_build_reverse_include_graph_no_includes(tmp_path, monkeypatch):
 def test_directly_changed_aspect_included(tmp_path, monkeypatch):
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
 
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/MyAspect.pdl", aspect_pdl("myAspect")
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       aspect_pdl("myAspect"))
 
     graph = bsv.build_reverse_include_graph([aspect])
     result = bsv.find_transitively_affected_aspects([str(aspect)], graph, [aspect])
@@ -337,17 +309,11 @@ def test_directly_changed_aspect_included(tmp_path, monkeypatch):
 def test_changed_non_aspect_bumps_including_aspect(tmp_path, monkeypatch):
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
 
-    base = write_pdl(
-        tmp_path,
-        "com/linkedin/common/Base.pdl",
-        record_pdl("com.linkedin.common", "Base"),
-    )
-    aspect = write_pdl(
-        tmp_path,
-        "com/linkedin/dataset/MyAspect.pdl",
-        "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
-        + aspect_pdl("myAspect", includes="Base"),
-    )
+    base = write_pdl(tmp_path, "com/linkedin/common/Base.pdl",
+                     record_pdl("com.linkedin.common", "Base"))
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
+                       + aspect_pdl("myAspect", includes="Base"))
 
     graph = bsv.build_reverse_include_graph([base, aspect])
     result = bsv.find_transitively_affected_aspects([str(base)], graph, [base, aspect])
@@ -358,22 +324,14 @@ def test_changed_non_aspect_bumps_including_aspect(tmp_path, monkeypatch):
 def test_multi_hop_transitive_chain(tmp_path, monkeypatch):
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
 
-    a = write_pdl(
-        tmp_path, "com/linkedin/common/A.pdl", record_pdl("com.linkedin.common", "A")
-    )
-    b = write_pdl(
-        tmp_path,
-        "com/linkedin/common/B.pdl",
-        record_pdl(
-            "com.linkedin.common", "B", imports=["com.linkedin.common.A"], includes="A"
-        ),
-    )
-    c = write_pdl(
-        tmp_path,
-        "com/linkedin/dataset/C.pdl",
-        "namespace com.linkedin.dataset\nimport com.linkedin.common.B\n"
-        + aspect_pdl("cAspect", includes="B"),
-    )
+    a = write_pdl(tmp_path, "com/linkedin/common/A.pdl",
+                  record_pdl("com.linkedin.common", "A"))
+    b = write_pdl(tmp_path, "com/linkedin/common/B.pdl",
+                  record_pdl("com.linkedin.common", "B",
+                              imports=["com.linkedin.common.A"], includes="A"))
+    c = write_pdl(tmp_path, "com/linkedin/dataset/C.pdl",
+                  "namespace com.linkedin.dataset\nimport com.linkedin.common.B\n"
+                  + aspect_pdl("cAspect", includes="B"))
 
     graph = bsv.build_reverse_include_graph([a, b, c])
     result = bsv.find_transitively_affected_aspects([str(a)], graph, [a, b, c])
@@ -384,40 +342,26 @@ def test_only_including_aspects_are_affected(tmp_path, monkeypatch):
     # base changes; aspect_a includes it (affected); aspect_b does not (unaffected)
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
 
-    base = write_pdl(
-        tmp_path,
-        "com/linkedin/common/Base.pdl",
-        record_pdl("com.linkedin.common", "Base"),
-    )
-    aspect_a = write_pdl(
-        tmp_path,
-        "com/linkedin/dataset/AspectA.pdl",
-        "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
-        + aspect_pdl("aspectA", includes="Base"),
-    )
-    aspect_b = write_pdl(
-        tmp_path, "com/linkedin/dataset/AspectB.pdl", aspect_pdl("aspectB")
-    )  # no includes — unrelated
+    base = write_pdl(tmp_path, "com/linkedin/common/Base.pdl",
+                     record_pdl("com.linkedin.common", "Base"))
+    aspect_a = write_pdl(tmp_path, "com/linkedin/dataset/AspectA.pdl",
+                         "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
+                         + aspect_pdl("aspectA", includes="Base"))
+    aspect_b = write_pdl(tmp_path, "com/linkedin/dataset/AspectB.pdl",
+                         aspect_pdl("aspectB"))  # no includes — unrelated
 
     graph = bsv.build_reverse_include_graph([base, aspect_a, aspect_b])
-    result = bsv.find_transitively_affected_aspects(
-        [str(base)], graph, [base, aspect_a, aspect_b]
-    )
+    result = bsv.find_transitively_affected_aspects([str(base)], graph, [base, aspect_a, aspect_b])
 
     assert str(aspect_a) in result
     assert str(aspect_b) not in result
 
 
-def test_changed_file_with_no_dependents_not_in_result_if_not_aspect(
-    tmp_path, monkeypatch
-):
+def test_changed_file_with_no_dependents_not_in_result_if_not_aspect(tmp_path, monkeypatch):
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
 
-    solo = write_pdl(
-        tmp_path,
-        "com/linkedin/common/Solo.pdl",
-        record_pdl("com.linkedin.common", "Solo"),
-    )
+    solo = write_pdl(tmp_path, "com/linkedin/common/Solo.pdl",
+                     record_pdl("com.linkedin.common", "Solo"))
 
     graph = bsv.build_reverse_include_graph([solo])
     result = bsv.find_transitively_affected_aspects([str(solo)], graph, [solo])
@@ -430,7 +374,10 @@ def test_changed_file_with_no_dependents_not_in_result_if_not_aspect(
 
 
 def test_parse_field_types_picks_up_short_name():
-    content = "namespace com.linkedin.ingestion\nrecord Foo { schedule: optional Bar }"
+    content = (
+        "namespace com.linkedin.ingestion\n"
+        "record Foo { schedule: optional Bar }"
+    )
     # Both the record's own name and the referenced type are PascalCase tokens
     assert "Bar" in bsv.parse_field_types(content)
 
@@ -489,7 +436,10 @@ def test_parse_field_types_strips_import_lines():
 
 
 def test_parse_field_types_captures_inline_fqn_ref():
-    content = "namespace com.linkedin.x\nrecord Foo { field: com.linkedin.common.Bar }"
+    content = (
+        "namespace com.linkedin.x\n"
+        "record Foo { field: com.linkedin.common.Bar }"
+    )
     tokens = bsv.parse_field_types(content)
     assert "com.linkedin.common.Bar" in tokens
 
@@ -500,7 +450,7 @@ def test_resolve_dependencies_same_namespace_field_ref():
     content = (
         "namespace com.linkedin.ingestion\n"
         "import com.linkedin.common.Urn\n"
-        '@Aspect = { "name": "info" }\n'
+        "@Aspect = { \"name\": \"info\" }\n"
         "record DataHubIngestionSourceInfo {\n"
         "  platform: optional Urn\n"
         "  schedule: optional DataHubIngestionSourceSchedule\n"
@@ -512,7 +462,10 @@ def test_resolve_dependencies_same_namespace_field_ref():
 
 
 def test_resolve_dependencies_inline_fqn_is_passed_through():
-    content = "namespace com.linkedin.x\nrecord Foo { field: com.linkedin.common.Bar }"
+    content = (
+        "namespace com.linkedin.x\n"
+        "record Foo { field: com.linkedin.common.Bar }"
+    )
     assert "com.linkedin.common.Bar" in bsv.resolve_dependencies(content)
 
 
@@ -556,7 +509,7 @@ def test_changed_non_aspect_field_type_bumps_using_aspect(tmp_path, monkeypatch)
     result = bsv.find_transitively_affected_aspects(
         [str(schedule)], graph, [schedule, info]
     )
-    assert str(info) in result  # aspect that uses it gets bumped
+    assert str(info) in result          # aspect that uses it gets bumped
     assert str(schedule) not in result  # non-aspect itself is never bumped
 
 
@@ -581,7 +534,9 @@ def test_changed_enum_field_type_bumps_using_aspect(tmp_path, monkeypatch):
     )
 
     graph = bsv.build_reverse_include_graph([mode, aspect])
-    result = bsv.find_transitively_affected_aspects([str(mode)], graph, [mode, aspect])
+    result = bsv.find_transitively_affected_aspects(
+        [str(mode)], graph, [mode, aspect]
+    )
     assert str(aspect) in result
 
 
@@ -617,7 +572,7 @@ def test_field_type_propagates_through_non_aspect_chain(tmp_path, monkeypatch):
     )
     assert str(top) in result
     assert str(middle) not in result  # not an aspect
-    assert str(leaf) not in result  # not an aspect
+    assert str(leaf) not in result    # not an aspect
 
 
 def test_field_type_imported_cross_namespace(tmp_path, monkeypatch):
@@ -678,7 +633,12 @@ def test_unrelated_same_namespace_record_is_not_a_dependency(tmp_path, monkeypat
 
 
 def test_strip_pdl_comments_removes_block_and_line_comments():
-    content = "record Foo {\n  /** doc comment */\n  field: string  // trailing note\n}"
+    content = (
+        "record Foo {\n"
+        "  /** doc comment */\n"
+        "  field: string  // trailing note\n"
+        "}"
+    )
     stripped = bsv.strip_pdl_comments(content)
     assert "doc comment" not in stripped
     assert "trailing note" not in stripped
@@ -718,8 +678,8 @@ def test_normalize_pdl_detects_string_value_change():
 
 
 def test_is_comment_only_change_true_for_doc_edit(tmp_path, monkeypatch):
-    base = "enum Op {\n  /** old */\n  A\n}"
-    current = "enum Op {\n  /** a much longer clarified doc comment */\n  A\n}"
+    base = 'enum Op {\n  /** old */\n  A\n}'
+    current = 'enum Op {\n  /** a much longer clarified doc comment */\n  A\n}'
     p = write_pdl(tmp_path, "com/linkedin/x/Op.pdl", current)
     monkeypatch.setattr(bsv, "get_file_at_branch", lambda _f, _b: base)
     assert bsv.is_comment_only_change(str(p), "deadbeef") is True
@@ -735,9 +695,7 @@ def test_is_comment_only_change_false_for_real_edit(tmp_path, monkeypatch):
 
 def test_is_comment_only_change_false_for_new_file(tmp_path, monkeypatch):
     p = write_pdl(tmp_path, "com/linkedin/x/Op.pdl", "enum Op { A }")
-    monkeypatch.setattr(
-        bsv, "get_file_at_branch", lambda _f, _b: None
-    )  # absent on base
+    monkeypatch.setattr(bsv, "get_file_at_branch", lambda _f, _b: None)  # absent on base
     assert bsv.is_comment_only_change(str(p), "deadbeef") is False
 
 
@@ -820,7 +778,9 @@ def test_parse_record_fields_nested_annotation_braces_do_not_split():
 def _record_defs(*field_lines: str, includes: str = "", name: str = "Foo") -> dict:
     body = "\n".join(field_lines)
     inc = f" includes {includes}" if includes else ""
-    return bsv.parse_top_level_defs(f"namespace x\nrecord {name}{inc} {{\n{body}\n}}")
+    return bsv.parse_top_level_defs(
+        f"namespace x\nrecord {name}{inc} {{\n{body}\n}}"
+    )
 
 
 def test_bc_added_optional_field_is_compatible():
@@ -854,8 +814,7 @@ def test_bc_changed_boost_score_is_compatible():
         '@Searchable = { "fieldType": "TEXT", "boostScore": 1.0 }', "a: optional string"
     )
     cur = _record_defs(
-        '@Searchable = { "fieldType": "TEXT", "boostScore": 10.0 }',
-        "a: optional string",
+        '@Searchable = { "fieldType": "TEXT", "boostScore": 10.0 }', "a: optional string"
     )
     assert bsv._defs_backward_compatible(base, cur) is True
 
@@ -863,8 +822,7 @@ def test_bc_changed_boost_score_is_compatible():
 def test_bc_added_boost_score_is_compatible():
     base = _record_defs('@Searchable = { "fieldType": "TEXT" }', "a: optional string")
     cur = _record_defs(
-        '@Searchable = { "fieldType": "TEXT", "boostScore": 10.0 }',
-        "a: optional string",
+        '@Searchable = { "fieldType": "TEXT", "boostScore": 10.0 }', "a: optional string"
     )
     assert bsv._defs_backward_compatible(base, cur) is True
 
@@ -884,9 +842,7 @@ def test_bc_changed_query_by_default_is_compatible():
 
 
 def test_bc_added_query_by_default_is_compatible():
-    base = _record_defs(
-        '@Searchable = { "fieldType": "KEYWORD" }', "a: optional string"
-    )
+    base = _record_defs('@Searchable = { "fieldType": "KEYWORD" }', "a: optional string")
     cur = _record_defs(
         '@Searchable = { "fieldType": "KEYWORD", "queryByDefault": true }',
         "a: optional string",
@@ -920,12 +876,10 @@ def test_bc_nested_boost_score_is_compatible():
 
 def test_bc_boost_score_with_field_type_change_is_incompatible():
     base = _record_defs(
-        '@Searchable = { "fieldType": "KEYWORD", "boostScore": 1.0 }',
-        "a: optional string",
+        '@Searchable = { "fieldType": "KEYWORD", "boostScore": 1.0 }', "a: optional string"
     )
     cur = _record_defs(
-        '@Searchable = { "fieldType": "TEXT", "boostScore": 10.0 }',
-        "a: optional string",
+        '@Searchable = { "fieldType": "TEXT", "boostScore": 10.0 }', "a: optional string"
     )
     assert bsv._defs_backward_compatible(base, cur) is False
 
@@ -934,9 +888,7 @@ def test_bc_changed_searchable_annotation_is_incompatible():
     # @Searchable drives Elasticsearch index mapping, so changing its value on
     # an existing field requires a reindex — not a no-op, backward-compatible
     # change — even though nothing about the field's own type/optionality moved.
-    base = _record_defs(
-        '@Searchable = { "fieldType": "KEYWORD" }', "a: optional string"
-    )
+    base = _record_defs('@Searchable = { "fieldType": "KEYWORD" }', "a: optional string")
     cur = _record_defs('@Searchable = { "fieldType": "TEXT" }', "a: optional string")
     assert bsv._defs_backward_compatible(base, cur) is False
 
@@ -952,9 +904,7 @@ def test_bc_added_searchable_annotation_is_incompatible():
 def test_bc_removed_searchable_annotation_is_compatible():
     # Dropping @Searchable updates the search mapping. The field and its stored
     # value remain, so this is not a schema migration.
-    base = _record_defs(
-        '@Searchable = { "fieldType": "DATETIME" }', "a: optional string"
-    )
+    base = _record_defs('@Searchable = { "fieldType": "DATETIME" }', "a: optional string")
     cur = _record_defs("a: optional string")
     assert bsv._defs_backward_compatible(base, cur) is True
 
@@ -1149,21 +1099,21 @@ def test_is_bc_change_boost_score_is_compatible(tmp_path, monkeypatch):
     # A query weight is read from the registry at query time, so changing it
     # is not a schema migration.
     base = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
         "  @Searchable = {\n"
-        '    "fieldType": "TEXT",\n'
-        '    "boostScore": 1.0\n'
+        "    \"fieldType\": \"TEXT\",\n"
+        "    \"boostScore\": 1.0\n"
         "  }\n"
         "  a: string\n"
         "}"
     )
     current = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
         "  @Searchable = {\n"
-        '    "fieldType": "TEXT",\n'
-        '    "boostScore": 10.0\n'
+        "    \"fieldType\": \"TEXT\",\n"
+        "    \"boostScore\": 10.0\n"
         "  }\n"
         "  a: string\n"
         "}"
@@ -1258,9 +1208,7 @@ def test_is_bc_change_nested_v3_mappings_are_compatible(tmp_path, monkeypatch):
     assert bsv.is_backward_compatible_change(str(p), "deadbeef") is True
 
 
-def test_is_bc_change_deprecated_search_label_removal_is_compatible(
-    tmp_path, monkeypatch
-):
+def test_is_bc_change_deprecated_search_label_removal_is_compatible(tmp_path, monkeypatch):
     base = (
         'namespace x\n@Aspect = { "name": "foo" }\n'
         "record Foo {\n"
@@ -1309,20 +1257,20 @@ def test_is_bc_change_removed_field_is_incompatible(tmp_path, monkeypatch):
 def test_is_bc_change_search_tier_removal_is_compatible(tmp_path, monkeypatch):
     # searchTier never shipped as stored aspect data, so dropping it is not a migration.
     base = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
         "  @Searchable = {\n"
-        '    "fieldType": "TEXT",\n'
-        '    "searchTier": 1\n'
+        "    \"fieldType\": \"TEXT\",\n"
+        "    \"searchTier\": 1\n"
         "  }\n"
         "  a: string\n"
         "}"
     )
     current = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
         "  @Searchable = {\n"
-        '    "fieldType": "TEXT"\n'
+        "    \"fieldType\": \"TEXT\"\n"
         "  }\n"
         "  a: string\n"
         "}"
@@ -1334,16 +1282,16 @@ def test_is_bc_change_search_tier_removal_is_compatible(tmp_path, monkeypatch):
 
 def test_is_bc_change_search_tier_only_annotation_is_compatible(tmp_path, monkeypatch):
     base = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
         "  @Searchable = {\n"
-        '    "searchTier": 2\n'
+        "    \"searchTier\": 2\n"
         "  }\n"
         "  a: string\n"
         "}"
     )
     current = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
         "  @Searchable = {\n"
         "  }\n"
@@ -1355,15 +1303,13 @@ def test_is_bc_change_search_tier_only_annotation_is_compatible(tmp_path, monkey
     assert bsv.is_backward_compatible_change(str(p), "deadbeef") is True
 
 
-def test_is_bc_change_trailing_comma_without_search_tier_is_compatible(
-    tmp_path, monkeypatch
-):
+def test_is_bc_change_trailing_comma_without_search_tier_is_compatible(tmp_path, monkeypatch):
     text = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
         "  @Searchable = {\n"
-        '    "fieldType": "TEXT_PARTIAL",\n'
-        '    "fieldName": "editedName",\n'
+        "    \"fieldType\": \"TEXT_PARTIAL\",\n"
+        "    \"fieldName\": \"editedName\",\n"
         "  }\n"
         "  a: string\n"
         "}"
@@ -1375,16 +1321,16 @@ def test_is_bc_change_trailing_comma_without_search_tier_is_compatible(
 
 def test_is_bc_change_searchable_field_type_still_incompatible(tmp_path, monkeypatch):
     base = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
-        '  @Searchable = { "fieldType": "KEYWORD", "searchTier": 1 }\n'
+        "  @Searchable = { \"fieldType\": \"KEYWORD\", \"searchTier\": 1 }\n"
         "  a: string\n"
         "}"
     )
     current = (
-        'namespace x\n@Aspect = { "name": "foo" }\n'
+        "namespace x\n@Aspect = { \"name\": \"foo\" }\n"
         "record Foo {\n"
-        '  @Searchable = { "fieldType": "TEXT" }\n'
+        "  @Searchable = { \"fieldType\": \"TEXT\" }\n"
         "  a: string\n"
         "}"
     )
@@ -1406,11 +1352,8 @@ def test_is_bc_change_aspect_name_change_is_incompatible(tmp_path, monkeypatch):
 
 
 def test_is_bc_change_new_file_is_not_compatible(tmp_path, monkeypatch):
-    p = write_pdl(
-        tmp_path,
-        "com/linkedin/x/Foo.pdl",
-        'namespace x\n@Aspect = { "name": "foo" }\nrecord Foo { a: boolean }',
-    )
+    p = write_pdl(tmp_path, "com/linkedin/x/Foo.pdl",
+                  'namespace x\n@Aspect = { "name": "foo" }\nrecord Foo { a: boolean }')
     monkeypatch.setattr(bsv, "get_file_at_branch", lambda _f, _b: None)
     assert bsv.is_backward_compatible_change(str(p), "deadbeef") is False
 
@@ -1421,19 +1364,14 @@ def test_is_bc_change_new_file_is_not_compatible(tmp_path, monkeypatch):
 
 
 def _optional_field_added(content: str) -> str:
-    return content.replace(
-        "{ field: string }", "{ field: string, added: optional int }"
-    )
+    return content.replace("{ field: string }", "{ field: string, added: optional int }")
 
 
 def test_backward_compatible_change_is_not_bumped(tmp_path, monkeypatch):
     # Adding an optional field to an aspect must NOT bump its schemaVersion.
     base_content = aspect_pdl("myAspect", schema_version=3)
-    aspect = write_pdl(
-        tmp_path,
-        "com/linkedin/dataset/MyAspect.pdl",
-        _optional_field_added(base_content),
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _optional_field_added(base_content))
 
     rc = _run_main(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
 
@@ -1445,25 +1383,15 @@ def test_backward_compatible_change_does_not_cascade(tmp_path, monkeypatch):
     # A shared non-aspect record gains an optional field; the aspect that
     # includes it must NOT be bumped.
     base_include = record_pdl("com.linkedin.common", "Base")
-    include = write_pdl(
-        tmp_path,
-        "com/linkedin/common/Base.pdl",
-        base_include.replace(
-            "{ field: string }", "{ field: string, added: optional int }"
-        ),
-    )
-    aspect_content = (
-        "namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
-        + aspect_pdl("myAspect", includes="Base", schema_version=3)
-    )
+    include = write_pdl(tmp_path, "com/linkedin/common/Base.pdl",
+                        base_include.replace("{ field: string }",
+                                             "{ field: string, added: optional int }"))
+    aspect_content = ("namespace com.linkedin.dataset\nimport com.linkedin.common.Base\n"
+                      + aspect_pdl("myAspect", includes="Base", schema_version=3))
     aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl", aspect_content)
 
-    rc = _run_main(
-        tmp_path,
-        monkeypatch,
-        [include],
-        {str(include): base_include, str(aspect): aspect_content},
-    )
+    rc = _run_main(tmp_path, monkeypatch, [include],
+                   {str(include): base_include, str(aspect): aspect_content})
 
     assert rc == 0
     assert bsv.get_schema_version(aspect.read_text()) == 3  # no cascade
@@ -1472,11 +1400,8 @@ def test_backward_compatible_change_does_not_cascade(tmp_path, monkeypatch):
 def test_check_mode_passes_for_backward_compatible_change(tmp_path, monkeypatch):
     # --check must not fail a purely additive optional-field change.
     base_content = aspect_pdl("myAspect", schema_version=3)
-    aspect = write_pdl(
-        tmp_path,
-        "com/linkedin/dataset/MyAspect.pdl",
-        _optional_field_added(base_content),
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _optional_field_added(base_content))
 
     rc = _run_check(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
 
@@ -1486,9 +1411,8 @@ def test_check_mode_passes_for_backward_compatible_change(tmp_path, monkeypatch)
 def test_incompatible_change_still_bumps(tmp_path, monkeypatch):
     # Guard the safety property: a non-optional added field still bumps.
     base_content = aspect_pdl("myAspect", schema_version=3)
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/MyAspect.pdl", _with_added_field(base_content)
-    )  # adds required `added: int`
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _with_added_field(base_content))  # adds required `added: int`
 
     rc = _run_main(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
 
@@ -1510,11 +1434,8 @@ def _make_proc(returncode: int, stdout: str = "", stderr: str = "") -> MagicMock
 
 
 def test_detect_default_branch_from_symbolic_ref(monkeypatch):
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **kw: _make_proc(0, "refs/remotes/origin/custom-main\n"),
-    )
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **kw: _make_proc(0, "refs/remotes/origin/custom-main\n"))
     assert bsv.detect_default_branch() == "custom-main"
 
 
@@ -1579,38 +1500,30 @@ def test_nearest_ancestor_no_candidates_returns_none(monkeypatch):
 
 
 def test_nearest_ancestor_release_branch_wins(monkeypatch):
-    monkeypatch.setattr(bsv, "_list_release_refs", lambda: ["origin/releases/v0.3.12"])
+    monkeypatch.setattr(bsv, "_list_release_refs",
+                        lambda: ["origin/releases/v0.3.12"])
     # release branch 2 commits back, default branch 10 commits back
-    dist = {
-        "origin/releases/v0.3.12": 2,
-        "refs/remotes/origin/acryl-main": 10,
-        "acryl-main": 10,
-    }
+    dist = {"origin/releases/v0.3.12": 2,
+            "refs/remotes/origin/acryl-main": 10, "acryl-main": 10}
     monkeypatch.setattr(bsv, "_merge_base_distance", lambda ref: dist.get(ref))
-    assert (
-        bsv.find_nearest_ancestor_release_branch("acryl-main")
-        == "origin/releases/v0.3.12"
-    )
+    assert (bsv.find_nearest_ancestor_release_branch("acryl-main")
+            == "origin/releases/v0.3.12")
 
 
 def test_nearest_ancestor_default_nearer_returns_none(monkeypatch):
-    monkeypatch.setattr(bsv, "_list_release_refs", lambda: ["origin/releases/v0.3.12"])
-    dist = {
-        "origin/releases/v0.3.12": 10,
-        "refs/remotes/origin/acryl-main": 2,
-        "acryl-main": 2,
-    }
+    monkeypatch.setattr(bsv, "_list_release_refs",
+                        lambda: ["origin/releases/v0.3.12"])
+    dist = {"origin/releases/v0.3.12": 10,
+            "refs/remotes/origin/acryl-main": 2, "acryl-main": 2}
     monkeypatch.setattr(bsv, "_merge_base_distance", lambda ref: dist.get(ref))
     assert bsv.find_nearest_ancestor_release_branch("acryl-main") is None
 
 
 def test_nearest_ancestor_tie_prefers_default(monkeypatch):
-    monkeypatch.setattr(bsv, "_list_release_refs", lambda: ["origin/releases/v0.3.12"])
-    dist = {
-        "origin/releases/v0.3.12": 5,
-        "refs/remotes/origin/acryl-main": 5,
-        "acryl-main": 5,
-    }
+    monkeypatch.setattr(bsv, "_list_release_refs",
+                        lambda: ["origin/releases/v0.3.12"])
+    dist = {"origin/releases/v0.3.12": 5,
+            "refs/remotes/origin/acryl-main": 5, "acryl-main": 5}
     monkeypatch.setattr(bsv, "_merge_base_distance", lambda ref: dist.get(ref))
     # A tie means HEAD shares the same fork point with both — that's a trunk
     # branch, so the default branch wins and the check must run.
@@ -1618,43 +1531,37 @@ def test_nearest_ancestor_tie_prefers_default(monkeypatch):
 
 
 def test_nearest_ancestor_unresolvable_default_returns_none(monkeypatch):
-    monkeypatch.setattr(bsv, "_list_release_refs", lambda: ["origin/releases/v0.3.12"])
+    monkeypatch.setattr(bsv, "_list_release_refs",
+                        lambda: ["origin/releases/v0.3.12"])
     dist = {"origin/releases/v0.3.12": 2}  # default branch unresolvable → None
     monkeypatch.setattr(bsv, "_merge_base_distance", lambda ref: dist.get(ref))
     assert bsv.find_nearest_ancestor_release_branch("acryl-main") is None
 
 
 def test_get_merge_base_returns_sha(monkeypatch):
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **kw: _make_proc(0, "abc123def456\n")
-    )
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **kw: _make_proc(0, "abc123def456\n"))
     assert bsv.get_merge_base("refs/remotes/origin/acryl-main") == "abc123def456"
 
 
 def test_get_merge_base_failure_exits(monkeypatch):
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **kw: _make_proc(1, stderr="not a git repo")
-    )
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **kw: _make_proc(1, stderr="not a git repo"))
     with pytest.raises(SystemExit):
         bsv.get_merge_base("refs/remotes/origin/acryl-main")
 
 
 def test_get_base_pdl_changes_returns_files(monkeypatch):
-    monkeypatch.setattr(
-        subprocess, "run", lambda *a, **kw: _make_proc(0, "a/Foo.pdl\nb/Bar.pdl\n")
-    )
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **kw: _make_proc(0, "a/Foo.pdl\nb/Bar.pdl\n"))
     result = bsv.get_base_pdl_changes("deadbeef", "refs/remotes/origin/acryl-main")
     assert result == ["a/Foo.pdl", "b/Bar.pdl"]
 
 
 def test_get_base_pdl_changes_failure_exits(monkeypatch):
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda *a, **kw: (_ for _ in ()).throw(
-            subprocess.CalledProcessError(1, "git", stderr="err")
-        ),
-    )
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *a, **kw: (_ for _ in ()).throw(
+                            subprocess.CalledProcessError(1, "git", stderr="err")))
     with pytest.raises(SystemExit):
         bsv.get_base_pdl_changes("deadbeef", "refs/remotes/origin/acryl-main")
 
@@ -1722,9 +1629,8 @@ def test_changed_pdl_outside_merge_compares_to_worktree(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _run_main(
-    tmp_path, monkeypatch, changed_files, base_content_by_path, *, base_pdl_changes=None
-):
+def _run_main(tmp_path, monkeypatch, changed_files, base_content_by_path, *,
+              base_pdl_changes=None):
     """
     Run main() with filesystem and git calls mocked out.
 
@@ -1735,19 +1641,13 @@ def _run_main(
                            divergence (default: empty — no conflict)
     """
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
-    monkeypatch.setattr(
-        sys, "argv", ["bump_schema_versions.py", "--base-branch", "master"]
-    )
+    monkeypatch.setattr(sys, "argv", ["bump_schema_versions.py", "--base-branch", "master"])
     monkeypatch.setattr(bsv, "get_merge_base", lambda _ref: "deadbeef")
-    monkeypatch.setattr(
-        bsv, "get_base_pdl_changes", lambda _base, _ref: base_pdl_changes or []
-    )
-    monkeypatch.setattr(
-        bsv, "get_changed_pdl_files", lambda _ref: [str(f) for f in changed_files]
-    )
-    monkeypatch.setattr(
-        bsv, "get_file_at_branch", lambda path, _branch: base_content_by_path.get(path)
-    )
+    monkeypatch.setattr(bsv, "get_base_pdl_changes",
+                        lambda _base, _ref: base_pdl_changes or [])
+    monkeypatch.setattr(bsv, "get_changed_pdl_files", lambda _ref: [str(f) for f in changed_files])
+    monkeypatch.setattr(bsv, "get_file_at_branch",
+                        lambda path, _branch: base_content_by_path.get(path))
     return bsv.main()
 
 
@@ -1759,9 +1659,8 @@ def _with_added_field(content: str) -> str:
 def test_version_bump_existing_aspect_no_schema_version(tmp_path, monkeypatch):
     # Base has @Aspect with no schemaVersion (defaults to 1) → should bump to 2
     base_content = aspect_pdl("myAspect")  # no schemaVersion
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/MyAspect.pdl", _with_added_field(base_content)
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _with_added_field(base_content))
 
     rc = _run_main(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
 
@@ -1772,9 +1671,8 @@ def test_version_bump_existing_aspect_no_schema_version(tmp_path, monkeypatch):
 def test_version_bump_existing_aspect_with_schema_version(tmp_path, monkeypatch):
     # Base has schemaVersion=3 → should bump to 4
     base_content = aspect_pdl("myAspect", schema_version=3)
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/MyAspect.pdl", _with_added_field(base_content)
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _with_added_field(base_content))
 
     rc = _run_main(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
 
@@ -1797,9 +1695,8 @@ def test_version_bump_skips_if_already_at_target(tmp_path, monkeypatch):
 def test_version_bump_new_file_stays_at_1(tmp_path, monkeypatch):
     # File not on base branch (base_content=None) → base_version=0, new_version=1
     # Default schemaVersion is already 1 → skip (already at target)
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/NewAspect.pdl", aspect_pdl("newAspect")
-    )  # no schemaVersion → defaults to 1
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/NewAspect.pdl",
+                       aspect_pdl("newAspect"))  # no schemaVersion → defaults to 1
 
     rc = _run_main(tmp_path, monkeypatch, [aspect], {str(aspect): None})
 
@@ -1810,13 +1707,11 @@ def test_version_bump_new_file_stays_at_1(tmp_path, monkeypatch):
 def test_conflicting_pdl_on_base_branch_exits_with_error(tmp_path, monkeypatch):
     # Base ref is current AND the same PDL changed on both branches → block at stage 2
     base_content = aspect_pdl("myAspect")
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/MyAspect.pdl", _with_added_field(base_content)
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _with_added_field(base_content))
 
     rc = _run_main(
-        tmp_path,
-        monkeypatch,
+        tmp_path, monkeypatch,
         changed_files=[aspect],
         base_content_by_path={str(aspect): base_content},
         base_pdl_changes=[str(aspect)],  # same file changed on base
@@ -1829,13 +1724,11 @@ def test_conflicting_pdl_on_base_branch_exits_with_error(tmp_path, monkeypatch):
 def test_unrelated_base_pdl_changes_do_not_block(tmp_path, monkeypatch):
     # A different PDL changed on the base branch — should not block this branch's bump
     base_content = aspect_pdl("myAspect")
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/MyAspect.pdl", _with_added_field(base_content)
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _with_added_field(base_content))
 
     rc = _run_main(
-        tmp_path,
-        monkeypatch,
+        tmp_path, monkeypatch,
         changed_files=[aspect],
         base_content_by_path={str(aspect): base_content},
         base_pdl_changes=["com/linkedin/other/Unrelated.pdl"],  # different file on base
@@ -1850,14 +1743,15 @@ def test_comment_only_change_does_not_bump_or_cascade(tmp_path, monkeypatch):
     # references that enum as a field type. The doc-only edit must NOT bump the
     # aspect. The enum file on disk differs from base only by a comment.
     enum_base = "namespace com.linkedin.a\nenum Op {\n  /** old */\n  A\n}"
-    enum_current = (
-        "namespace com.linkedin.a\nenum Op {\n  /** clarified longer doc */\n  A\n}"
-    )
+    enum_current = "namespace com.linkedin.a\nenum Op {\n  /** clarified longer doc */\n  A\n}"
     enum_file = write_pdl(tmp_path, "com/linkedin/a/Op.pdl", enum_current)
 
-    aspect_content = "namespace com.linkedin.a\n" + aspect_pdl(
-        "ruleInfo", schema_version=3
-    ).replace("{ field: string }", '{ op: Op = "A" }')
+    aspect_content = (
+        "namespace com.linkedin.a\n"
+        + aspect_pdl("ruleInfo", schema_version=3).replace(
+            "{ field: string }", '{ op: Op = "A" }'
+        )
+    )
     aspect = write_pdl(tmp_path, "com/linkedin/a/RuleInfo.pdl", aspect_content)
 
     rc = _run_main(
@@ -1873,15 +1767,12 @@ def test_comment_only_change_does_not_bump_or_cascade(tmp_path, monkeypatch):
 
 def test_version_bump_dry_run_does_not_write(tmp_path, monkeypatch):
     base_content = aspect_pdl("myAspect")
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/MyAspect.pdl", _with_added_field(base_content)
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _with_added_field(base_content))
     original = aspect.read_text()
 
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
-    monkeypatch.setattr(
-        sys, "argv", ["bump_schema_versions.py", "--base-branch", "master", "--dry-run"]
-    )
+    monkeypatch.setattr(sys, "argv", ["bump_schema_versions.py", "--base-branch", "master", "--dry-run"])
     monkeypatch.setattr(bsv, "get_merge_base", lambda _ref: "deadbeef")
     monkeypatch.setattr(bsv, "get_base_pdl_changes", lambda _base, _ref: [])
     monkeypatch.setattr(bsv, "get_changed_pdl_files", lambda _ref: [str(aspect)])
@@ -1896,17 +1787,14 @@ def test_version_bump_dry_run_does_not_write(tmp_path, monkeypatch):
 def _run_check(tmp_path, monkeypatch, changed_files, base_content_by_path):
     """Run main() in --check mode with git/filesystem calls mocked out."""
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
-    monkeypatch.setattr(
-        sys, "argv", ["bump_schema_versions.py", "--base-branch", "master", "--check"]
-    )
+    monkeypatch.setattr(sys, "argv",
+                        ["bump_schema_versions.py", "--base-branch", "master", "--check"])
     monkeypatch.setattr(bsv, "get_merge_base", lambda _ref: "deadbeef")
     monkeypatch.setattr(bsv, "get_base_pdl_changes", lambda _base, _ref: [])
-    monkeypatch.setattr(
-        bsv, "get_changed_pdl_files", lambda _ref: [str(f) for f in changed_files]
-    )
-    monkeypatch.setattr(
-        bsv, "get_file_at_branch", lambda path, _branch: base_content_by_path.get(path)
-    )
+    monkeypatch.setattr(bsv, "get_changed_pdl_files",
+                        lambda _ref: [str(f) for f in changed_files])
+    monkeypatch.setattr(bsv, "get_file_at_branch",
+                        lambda path, _branch: base_content_by_path.get(path))
     return bsv.main()
 
 
@@ -1914,9 +1802,8 @@ def test_check_mode_fails_when_bump_missing(tmp_path, monkeypatch):
     # Aspect changed but schemaVersion left at base value → CI should fail (rc=1)
     # and the file must not be modified.
     base_content = aspect_pdl("myAspect", schema_version=3)
-    aspect = write_pdl(
-        tmp_path, "com/linkedin/dataset/MyAspect.pdl", _with_added_field(base_content)
-    )
+    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
+                       _with_added_field(base_content))
     original = aspect.read_text()
 
     rc = _run_check(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
@@ -1954,37 +1841,30 @@ def test_check_mode_passes_for_comment_only_change(tmp_path, monkeypatch):
 
 def test_main_skips_on_explicit_release_base(monkeypatch):
     monkeypatch.setattr(
-        sys,
-        "argv",
+        sys, "argv",
         ["bump_schema_versions.py", "--check", "--base-branch", "releases/v0.3.12"],
     )
     # If the skip fails, main() would call get_merge_base — make that explode.
-    monkeypatch.setattr(
-        bsv, "get_merge_base", lambda _ref: pytest.fail("must skip before git")
-    )
+    monkeypatch.setattr(bsv, "get_merge_base",
+                        lambda _ref: pytest.fail("must skip before git"))
     assert bsv.main() == 0
 
 
 def test_main_skips_when_nearest_ancestor_is_release(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["bump_schema_versions.py"])
     monkeypatch.setattr(bsv, "detect_default_branch", lambda: "acryl-main")
-    monkeypatch.setattr(
-        bsv,
-        "find_nearest_ancestor_release_branch",
-        lambda _default: "origin/releases/v0.3.12",
-    )
-    monkeypatch.setattr(
-        bsv, "get_merge_base", lambda _ref: pytest.fail("must skip before git")
-    )
+    monkeypatch.setattr(bsv, "find_nearest_ancestor_release_branch",
+                        lambda _default: "origin/releases/v0.3.12")
+    monkeypatch.setattr(bsv, "get_merge_base",
+                        lambda _ref: pytest.fail("must skip before git"))
     assert bsv.main() == 0
 
 
 def test_main_local_no_release_ancestor_proceeds(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["bump_schema_versions.py"])
     monkeypatch.setattr(bsv, "detect_default_branch", lambda: "acryl-main")
-    monkeypatch.setattr(
-        bsv, "find_nearest_ancestor_release_branch", lambda _default: None
-    )
+    monkeypatch.setattr(bsv, "find_nearest_ancestor_release_branch",
+                        lambda _default: None)
     monkeypatch.setattr(bsv, "get_merge_base", lambda _ref: "deadbeef")
     monkeypatch.setattr(bsv, "get_changed_pdl_files", lambda _ref: [])
     # No changed PDL files → main() returns 0 after resolving the default base.

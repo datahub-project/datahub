@@ -174,10 +174,7 @@ def ref_label_name(ref_name: str, ref_kind: str = "tag") -> str:
     release tags, branch refs, and non-semantic refs use the ref name itself.
     """
     name = ref_name.strip()
-    if (
-        ref_kind == "tag"
-        and release_label_group_for_tag(name) == OSS_RELEASE_LABEL_GROUP
-    ):
+    if ref_kind == "tag" and release_label_group_for_tag(name) == OSS_RELEASE_LABEL_GROUP:
         return f"{OSS_RELEASE_LABEL_PREFIX}{name}"
     return name
 

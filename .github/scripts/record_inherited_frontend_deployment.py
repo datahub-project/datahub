@@ -62,9 +62,7 @@ class DeploymentClient(Protocol):
 
     def list_statuses(self, repo: str, deployment_id: int) -> list[dict[str, Any]]: ...
 
-    def create_deployment(
-        self, repo: str, body: Mapping[str, Any]
-    ) -> dict[str, Any]: ...
+    def create_deployment(self, repo: str, body: Mapping[str, Any]) -> dict[str, Any]: ...
 
     def create_status(
         self, repo: str, deployment_id: int, body: Mapping[str, Any]
@@ -90,9 +88,7 @@ class RecordResult:
     source_deployment_id: int | None = None
 
 
-def latest_success_status(
-    statuses: Sequence[Mapping[str, Any]],
-) -> Mapping[str, Any] | None:
+def latest_success_status(statuses: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
     """Latest status, when that status is a successful https deploy.
 
     ``statuses`` is newest first, matching the GitHub deployments API.
@@ -162,14 +158,10 @@ def record_inherited_deployment(
 
     candidates: list[Mapping[str, Any]] = []
     for source_environment in source_environments:
-        for deployment in client.list_deployments(
-            repo, environment=source_environment, sha=None
-        ):
+        for deployment in client.list_deployments(repo, environment=source_environment, sha=None):
             if _long_lived(deployment, sha):
                 candidates.append(deployment)
-    candidates.sort(
-        key=lambda deployment: str(deployment.get("created_at") or ""), reverse=True
-    )
+    candidates.sort(key=lambda deployment: str(deployment.get("created_at") or ""), reverse=True)
 
     source_id: int | None = None
     source_url: str | None = None
@@ -285,9 +277,7 @@ class UrllibDeploymentClient:
             query["sha"] = sha
         payload = self._request("GET", f"/repos/{repo}/deployments", query=query)
         if not isinstance(payload, list):
-            raise GitHubAPIError(
-                f"Expected a deployment list, got {type(payload).__name__}"
-            )
+            raise GitHubAPIError(f"Expected a deployment list, got {type(payload).__name__}")
         return payload
 
     def list_statuses(self, repo: str, deployment_id: int) -> list[dict[str, Any]]:
@@ -297,17 +287,13 @@ class UrllibDeploymentClient:
             query={"per_page": "20"},
         )
         if not isinstance(payload, list):
-            raise GitHubAPIError(
-                f"Expected a status list, got {type(payload).__name__}"
-            )
+            raise GitHubAPIError(f"Expected a status list, got {type(payload).__name__}")
         return payload
 
     def create_deployment(self, repo: str, body: Mapping[str, Any]) -> dict[str, Any]:
         payload = self._request("POST", f"/repos/{repo}/deployments", body=body)
         if not isinstance(payload, dict):
-            raise GitHubAPIError(
-                f"Expected a deployment object, got {type(payload).__name__}"
-            )
+            raise GitHubAPIError(f"Expected a deployment object, got {type(payload).__name__}")
         return payload
 
     def create_status(
@@ -317,17 +303,13 @@ class UrllibDeploymentClient:
             "POST", f"/repos/{repo}/deployments/{deployment_id}/statuses", body=body
         )
         if not isinstance(payload, dict):
-            raise GitHubAPIError(
-                f"Expected a status object, got {type(payload).__name__}"
-            )
+            raise GitHubAPIError(f"Expected a status object, got {type(payload).__name__}")
         return payload
 
     def changed_paths(self, repo: str, base: str, head: str) -> list[str] | None:
         payload = self._request("GET", f"/repos/{repo}/compare/{base}...{head}")
         if not isinstance(payload, dict):
-            raise GitHubAPIError(
-                f"Expected a compare object, got {type(payload).__name__}"
-            )
+            raise GitHubAPIError(f"Expected a compare object, got {type(payload).__name__}")
         status = payload.get("status")
         if status == "identical":
             return []
@@ -336,9 +318,7 @@ class UrllibDeploymentClient:
         files = payload.get("files")
         if not isinstance(files, list) or len(files) >= 300:
             return None
-        return [
-            str(item.get("filename") or "") for item in files if isinstance(item, dict)
-        ]
+        return [str(item.get("filename") or "") for item in files if isinstance(item, dict)]
 
     def _request(
         self,
@@ -373,25 +353,15 @@ class UrllibDeploymentClient:
                     raw = response.read()
             except urllib.error.HTTPError as error:
                 detail = error.read().decode("utf-8", errors="replace")[:500]
-                last_error = GitHubAPIError(
-                    f"{method} {path} failed: {error.code} {detail}"
-                )
-                if error.code in _TRANSIENT_STATUS and attempt < len(
-                    _RETRY_DELAYS_SECONDS
-                ):
-                    print(
-                        f"{last_error} (attempt {attempt + 1}); retrying",
-                        file=sys.stderr,
-                    )
+                last_error = GitHubAPIError(f"{method} {path} failed: {error.code} {detail}")
+                if error.code in _TRANSIENT_STATUS and attempt < len(_RETRY_DELAYS_SECONDS):
+                    print(f"{last_error} (attempt {attempt + 1}); retrying", file=sys.stderr)
                     continue
                 raise last_error from error
             except urllib.error.URLError as error:
                 last_error = GitHubAPIError(f"{method} {path} failed: {error.reason}")
                 if attempt < len(_RETRY_DELAYS_SECONDS):
-                    print(
-                        f"{last_error} (attempt {attempt + 1}); retrying",
-                        file=sys.stderr,
-                    )
+                    print(f"{last_error} (attempt {attempt + 1}); retrying", file=sys.stderr)
                     continue
                 raise last_error from error
             if not raw:

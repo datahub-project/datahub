@@ -114,16 +114,11 @@ def test_seed_feature_in_own_directory_passes() -> None:
 
 def test_undeclared_seed_borrower_fails_but_a_declared_one_passes() -> None:
     source = "test.use({ featureName: ['doc-propagation', 'proposals'] });"
-    assert (
-        check.check_seed_features(
-            "doc-propagation/doc-propagation.spec.ts", source, BORROWERS
-        )
-        == []
-    )
+    assert check.check_seed_features(
+        "doc-propagation/doc-propagation.spec.ts", source, BORROWERS
+    ) == []
     borrowing = "test.use({ featureName: ['lineage', 'proposals'] });"
-    [(line, message)] = check.check_seed_features(
-        "lineage/a.spec.ts", borrowing, BORROWERS
-    )
+    [(line, message)] = check.check_seed_features("lineage/a.spec.ts", borrowing, BORROWERS)
     assert line == 1
     assert "SEED_BORROWERS['proposals']" in message
 
@@ -133,17 +128,12 @@ def test_non_literal_feature_name_fails_and_comments_are_ignored() -> None:
 // featureName is set below; see tests/search/fixtures/data.json
 const url = 'http://host//path'; test.use({ featureName: FEATURE });
 """
-    assert [
-        line for line, _ in check.check_seed_features("search/a.spec.ts", source, {})
-    ] == [3]
+    assert [line for line, _ in check.check_seed_features("search/a.spec.ts", source, {})] == [3]
 
 
 def test_stale_seed_borrower_entries_fail() -> None:
-    sources = {
-        "doc-propagation/doc-propagation.spec.ts": "test.use({ featureName: 'doc-propagation' });"
-    }
+    sources = {"doc-propagation/doc-propagation.spec.ts": "test.use({ featureName: 'doc-propagation' });"}
     problems = check.check_seed_borrowers(
-        sources,
-        {"proposals": ("doc-propagation/doc-propagation.spec.ts", "gone/gone.spec.ts")},
+        sources, {"proposals": ("doc-propagation/doc-propagation.spec.ts", "gone/gone.spec.ts")}
     )
     assert len(problems) == 2

@@ -126,9 +126,7 @@ def last_official_before(tags: Iterable[str], before: Version) -> Optional[str]:
     precedes ``before``.
     """
     candidates = [
-        t
-        for t in tags
-        if is_official(t) and parse_official(t) < before  # type: ignore[operator]
+        t for t in tags if is_official(t) and parse_official(t) < before  # type: ignore[operator]
     ]
     if not candidates:
         return None
