@@ -54,7 +54,9 @@ def test_replaces_the_whole_group_for_the_source() -> None:
 
 def test_removes_unattributed_copies_of_emitted_terms_first() -> None:
     payload = _payload(
-        make_source_scoped_terms_patch(DATASET, [TERM_A, TERM_B], SOURCE)
+        make_source_scoped_terms_patch(
+            DATASET, [TERM_A, TERM_B], SOURCE, remove_unattributed=True
+        )
     )
 
     # Terms written by an earlier full-aspect UPSERT carry no attribution, so the
@@ -67,12 +69,8 @@ def test_removes_unattributed_copies_of_emitted_terms_first() -> None:
     ]
 
 
-def test_can_skip_unattributed_cleanup() -> None:
-    payload = _payload(
-        make_source_scoped_terms_patch(
-            DATASET, [TERM_A], SOURCE, remove_unattributed=False
-        )
-    )
+def test_does_not_remove_unattributed_terms_by_default() -> None:
+    payload = _payload(make_source_scoped_terms_patch(DATASET, [TERM_A], SOURCE))
 
     assert [op["op"] for op in payload["patch"]] == ["add"]
 
@@ -116,7 +114,9 @@ def test_empty_term_list_clears_the_source_group() -> None:
 
 def test_deduplicates_terms_keeping_first_seen_order() -> None:
     payload = _payload(
-        make_source_scoped_terms_patch(DATASET, [TERM_B, TERM_A, TERM_B], SOURCE)
+        make_source_scoped_terms_patch(
+            DATASET, [TERM_B, TERM_A, TERM_B], SOURCE, remove_unattributed=True
+        )
     )
 
     assert list(payload["patch"][-1]["value"]) == [TERM_B, TERM_A]
@@ -130,8 +130,9 @@ def test_deduplicates_terms_keeping_first_seen_order() -> None:
     "terms, source",
     [
         (["urn:li:tag:a"], SOURCE),
-        ([TERM_A], ""),
+        (["urn:li:glossaryTerm:"], SOURCE),
         ([TERM_A], "dremio"),
+        ([TERM_A], "urn:li:foo"),
     ],
 )
 def test_rejects_invalid_urns(terms: List[str], source: str) -> None:

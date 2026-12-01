@@ -1,4 +1,4 @@
-from typing import Dict, Iterable, Optional, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 from typing_extensions import Self
 
@@ -14,14 +14,13 @@ from datahub.metadata.schema_classes import (
     MetadataChangeProposalClass,
 )
 from datahub.metadata.urns import GlossaryTermUrn, Urn
+from datahub.utilities.urns.error import InvalidUrnError
 
 DEFAULT_TERMS_KEY_FIELDS = ["urn", f"attribution{UNIT_SEPARATOR}source"]
 _TERMS_APK = {"terms": DEFAULT_TERMS_KEY_FIELDS}
 
 # Source first, so a single op at /terms/<source> addresses that source's whole group.
 _SOURCE_SCOPED_TERMS_APK = {"terms": [f"attribution{UNIT_SEPARATOR}source", "urn"]}
-_GLOSSARY_TERM_URN_PREFIX = "urn:li:glossaryTerm:"
-_URN_PREFIX = "urn:li:"
 _UNATTRIBUTED_SOURCE = ""
 
 
@@ -33,7 +32,7 @@ def make_source_scoped_terms_patch(
     actor: str = "urn:li:corpuser:datahub",
     attribution_time: int = 0,
     source_detail: Optional[Dict[str, str]] = None,
-    remove_unattributed: bool = True,
+    remove_unattributed: bool = False,
 ) -> MetadataChangeProposalClass:
     """Builds a PATCH that sets an entity's glossary terms for one source only.
 
@@ -59,17 +58,25 @@ def make_source_scoped_terms_patch(
             when the terms are unchanged.
         source_detail: Optional details recorded in the attribution.
         remove_unattributed: Also remove unattributed entries for the same
-            terms. Sources that used to emit the full aspect left their terms
-            unattributed; without this, those terms show twice once the source
-            switches to patching.
+            terms. Set this for a source that used to emit the full aspect: it
+            left its terms unattributed, and without this they show twice once
+            the source switches to patching. The trade-off is that a term a user
+            added in the UI that the source also reports is then owned by the
+            source, and is removed when the source stops reporting it.
     """
-    source = str(attribution_source)
-    if not source.startswith(_URN_PREFIX):
-        raise ValueError(f"attribution_source must be a URN, got {source!r}")
-    terms = list(dict.fromkeys(str(term) for term in term_urns))
-    for term in terms:
-        if not term.startswith(_GLOSSARY_TERM_URN_PREFIX):
-            raise ValueError(f"Not a glossary term URN: {term!r}")
+    try:
+        source = str(Urn.from_string(str(attribution_source)))
+    except InvalidUrnError as e:
+        raise ValueError(
+            f"attribution_source must be a URN, got {attribution_source!r}"
+        ) from e
+    terms: List[str] = []
+    for term in term_urns:
+        try:
+            terms.append(str(GlossaryTermUrn.from_string(str(term))))
+        except InvalidUrnError as e:
+            raise ValueError(f"Not a glossary term URN: {term!r}") from e
+    terms = list(dict.fromkeys(terms))
 
     attribution = MetadataAttributionClass(
         time=attribution_time,
