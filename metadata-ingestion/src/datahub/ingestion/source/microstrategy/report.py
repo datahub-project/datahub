@@ -212,6 +212,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # Datasets and charts linked to the metrics they use, and those links.
     metric_consumers_linked: int = 0
     metric_consumer_edges_emitted: int = 0
+    metric_consumer_field_edges_emitted: int = 0
     # Parsed upstream tables without the database/schema their platform's
     # names need (the SQL named them bare and the datasource gave no default),
     # and semantic-model tables whose warehouse name could not be qualified.
@@ -776,6 +777,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.sql_parse_cache_hits += 1
             self.sql_parse_failure_cache_hits += 1
+
+    def report_metric_consumer_field_edges(self, count: int) -> None:
+        with self._lock:
+            self.metric_consumer_field_edges_emitted += count
 
     def report_metric_consumer_edges(self, count: int) -> None:
         with self._lock:

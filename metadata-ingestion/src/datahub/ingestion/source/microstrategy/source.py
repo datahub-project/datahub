@@ -202,9 +202,10 @@ from datahub.metadata.schema_classes import (
     ChartInfoClass,
     DashboardInfoClass,
     EdgeClass,
+    FieldUpstreamMetricsClass,
     UpstreamMetricsClass,
 )
-from datahub.metadata.urns import MetricUrn
+from datahub.metadata.urns import DatasetUrn, MetricUrn, SchemaFieldUrn
 from datahub.utilities.sentinels import Unset, unset
 from datahub.utilities.str_enum import StrEnum
 from datahub.utilities.urns.urn import guess_entity_type
@@ -1510,16 +1511,53 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
     ) -> Iterable[MetadataWorkUnit]:
         # The full set on every read, so an empty list clears a metric the
         # dataset or chart no longer uses. Only metrics DataHub has are linked.
+        field_consumers: Dict[str, Dict[str, Set[str]]] = {}
         for consumer_urn, object_ids in consumers.items():
+            if guess_entity_type(consumer_urn) == SchemaFieldUrn.ENTITY_TYPE:
+                parent = SchemaFieldUrn.from_string(consumer_urn).parent
+                field_consumers.setdefault(parent, {})[consumer_urn] = object_ids
+        for consumer_urn, object_ids in consumers.items():
+            entity_type = guess_entity_type(consumer_urn)
+            if entity_type == SchemaFieldUrn.ENTITY_TYPE:
+                continue
             linked = sorted(
                 metric_urns[object_id]
                 for object_id in object_ids
                 if object_id in metric_urns
             )
+            field_metrics: Optional[List[FieldUpstreamMetricsClass]] = None
+            if entity_type == DatasetUrn.ENTITY_TYPE:
+                # A field's metric must also be a dataset-level link.
+                field_metrics = []
+                for field_urn, field_ids in sorted(
+                    field_consumers.get(consumer_urn, {}).items()
+                ):
+                    field_linked = sorted(
+                        {
+                            metric_urns[object_id]
+                            for object_id in field_ids
+                            if object_id in metric_urns
+                        }
+                        & set(linked)
+                    )
+                    if field_linked:
+                        field_metrics.append(
+                            FieldUpstreamMetricsClass(
+                                field=field_urn,
+                                metrics=[
+                                    EdgeClass(destinationUrn=urn)
+                                    for urn in field_linked
+                                ],
+                            )
+                        )
+                self.report.report_metric_consumer_field_edges(
+                    sum(len(entry.metrics) for entry in field_metrics)
+                )
             yield MetadataChangeProposalWrapper(
                 entityUrn=consumer_urn,
                 aspect=UpstreamMetricsClass(
-                    metrics=[EdgeClass(destinationUrn=urn) for urn in linked]
+                    metrics=[EdgeClass(destinationUrn=urn) for urn in linked],
+                    fieldMetrics=field_metrics,
                 ),
             ).as_workunit()
             self.report.report_metric_consumer_edges(len(linked))
