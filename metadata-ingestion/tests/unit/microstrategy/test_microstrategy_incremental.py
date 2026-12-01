@@ -1067,16 +1067,19 @@ def test_partial_read_keeps_the_metric_references_of_its_last_read(
 
 
 @pytest.mark.parametrize(
-    ("outcome", "fails"),
+    ("outcome", "references_unknown", "fails"),
     [
-        (MicroStrategyReadOutcome.FAILED, True),
-        (MicroStrategyReadOutcome.INCOMPLETE, True),
-        (MicroStrategyReadOutcome.COMPLETE, False),
+        (MicroStrategyReadOutcome.FAILED, False, True),
+        (MicroStrategyReadOutcome.INCOMPLETE, True, True),
+        # Only lineage was missed; the metrics it uses were all read.
+        (MicroStrategyReadOutcome.INCOMPLETE, False, False),
+        (MicroStrategyReadOutcome.COMPLETE, False, False),
     ],
 )
 def test_unread_object_without_a_record_keeps_metrics_when_scoped(
     mock_datahub_graph: MagicMock,  # noqa: F811
     outcome: MicroStrategyReadOutcome,
+    references_unknown: bool,
     fails: bool,
 ) -> None:
     # Its metrics were never noted, so the scope cannot be trusted to soft-delete the rest.
@@ -1086,7 +1089,11 @@ def test_unread_object_without_a_record_keeps_metrics_when_scoped(
     recorded: List[CheckpointDraft] = []
 
     source._finish_read(
-        CheckpointDraft(outcome=outcome, referenced_object_ids=[]),
+        CheckpointDraft(
+            outcome=outcome,
+            references_unknown=references_unknown,
+            referenced_object_ids=[],
+        ),
         None,
         lambda _previous: None,
         recorded.append,
@@ -1111,7 +1118,7 @@ def test_failed_per_report_report_without_a_record_keeps_metrics_when_scoped(
     assert source._metric_references_unknown
 
 
-def test_incomplete_first_read_of_a_report_dataset_is_not_recorded_when_scoped(
+def test_lineage_incomplete_first_read_of_a_report_dataset_is_recorded_when_scoped(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
     with patch.object(
@@ -1130,8 +1137,8 @@ def test_incomplete_first_read_of_a_report_dataset_is_not_recorded_when_scoped(
     )
     assert current is not None
     assert isinstance(current.state, MicroStrategyCheckpointState)
-    assert not current.state.report_datasets.get(normalize_object_id(PROJECT_ID))
-    assert "Kept Object Without Metric References" in {
+    assert current.state.report_datasets.get(normalize_object_id(PROJECT_ID))
+    assert "Kept Object Without Metric References" not in {
         warning.title for warning in source.report.warnings
     }
 

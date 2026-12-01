@@ -32,7 +32,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_CACHE_MEMORY_ENTRIES,
     MSTR_CREATE_TABLE_NAME_RE,
     MSTR_DEFAULT_QUALIFIED_NAME_PARTS,
-    MSTR_DUMMY_TABLE_NAMES,
+    MSTR_DUMMY_TABLE_PLATFORMS,
     MSTR_ENGINE_COMMENTARY_RE,
     MSTR_HEX_OBJECT_ID_RE,
     MSTR_LINEAGE_IRRELEVANT_STATEMENT_RE,
@@ -43,13 +43,14 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_NON_ALNUM_RE,
     MSTR_PARSE_LABEL_HASH_CHARS,
     MSTR_PARSE_LABEL_PREFIX,
-    MSTR_PLATFORM_MIN_NAME_PARTS,
     MSTR_PLATFORM_QUALIFIED_NAME_PARTS,
+    MSTR_SCHEMA_QUALIFIED_PLATFORMS,
     MSTR_SELECT_STATEMENT_RE,
     MSTR_SOURCE_TYPE_TO_DATAHUB_PLATFORM,
     MSTR_SQL_EXPRESSION_KEYWORDS,
     MSTR_SQL_IDENTIFIER_RE,
     MSTR_SQL_VIEW_OUTPUT_SENTINEL,
+    MSTR_THREE_PART_NAME_PLATFORMS,
     MSTR_WHITESPACE_RE,
 )
 from datahub.ingestion.source.microstrategy.models import (
@@ -556,6 +557,7 @@ class MicroStrategyLineageExtractor:
         dataset_field_paths: Iterable[str],
         graph: Optional[DataHubGraph] = None,
         label: Optional[str] = None,
+        logical_view: bool = False,
     ) -> "SqlViewLineage":
         """Table- and column-level warehouse lineage from a SQL view, in one parse.
 
@@ -580,7 +582,10 @@ class MicroStrategyLineageExtractor:
         )
         if parsed.status == _SqlViewParseStatus.NO_STATEMENTS:
             return SqlViewLineage()
-        self.report.report_sql_view_parsed()
+        if logical_view:
+            self.report.report_logical_view_parsed()
+        else:
+            self.report.report_sql_view_parsed()
         if parsed.status == _SqlViewParseStatus.FAILED:
             return SqlViewLineage()
 
@@ -782,7 +787,9 @@ class MicroStrategyLineageExtractor:
             name = DatasetUrn.from_string(urn).name
             if instance_prefix and name.lower().startswith(instance_prefix):
                 name = name[len(instance_prefix) :]
-            if _leaf_identifier(name) in MSTR_DUMMY_TABLE_NAMES:
+            if context.platform in MSTR_DUMMY_TABLE_PLATFORMS.get(
+                _leaf_identifier(name), frozenset()
+            ):
                 dropped.add(urn)
             elif len(name.split(".")) < min_parts:
                 unqualified.append(urn)
@@ -933,11 +940,8 @@ class MicroStrategyLineageExtractor:
         table_name: str,
         graph: Optional[DataHubGraph] = None,
     ) -> str:
-        qualified_name = qualify_table_name(
-            table_name,
-            database=context.database,
-            schema=context.schema,
-            name_parts=_platform_name_parts(context.platform),
+        qualified_name = _qualify_for_platform(
+            table_name, context.platform, context.database, context.schema
         )
         urn = make_dataset_urn_with_platform_instance(
             platform=context.platform,
@@ -1394,8 +1398,24 @@ def _platform_name_parts(platform: str) -> int:
     )
 
 
+def _qualify_for_platform(
+    table_name: str,
+    platform: str,
+    database: Optional[str],
+    schema: Optional[str],
+) -> str:
+    if platform in MSTR_SCHEMA_QUALIFIED_PLATFORMS:
+        return qualify_table_name(table_name, database=schema, name_parts=2)
+    return qualify_table_name(
+        table_name,
+        database=database,
+        schema=schema,
+        name_parts=_platform_name_parts(platform),
+    )
+
+
 def _min_name_parts(platform: str) -> int:
-    return MSTR_PLATFORM_MIN_NAME_PARTS.get(platform, _platform_name_parts(platform))
+    return 3 if platform in MSTR_THREE_PART_NAME_PLATFORMS else 2
 
 
 def _physical_table_name(
@@ -1416,12 +1436,11 @@ def _physical_table_name(
     # MicroStrategy's table "namespace" is a logical namespace (e.g.
     # "SALES_DM_1" with a dedup suffix), not the warehouse database, so only
     # the warehouse context supplies one.
-    name = qualify_table_name(
+    name = _qualify_for_platform(
         table_name,
-        database=context.database,
-        schema=_clean_identifier_part(physical_table.get("tablePrefix"))
-        or context.schema,
-        name_parts=_platform_name_parts(context.platform),
+        context.platform,
+        context.database,
+        _clean_identifier_part(physical_table.get("tablePrefix")) or context.schema,
     )
     # A name missing a part the platform's native URNs carry (no database on
     # Snowflake, no schema anywhere) would never join. Oracle's are

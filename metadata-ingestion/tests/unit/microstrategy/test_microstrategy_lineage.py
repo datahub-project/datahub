@@ -11,6 +11,7 @@ from datahub.ingestion.source.microstrategy.config import (
     MicroStrategyConfig,
 )
 from datahub.ingestion.source.microstrategy.constants import (
+    MSTR_ENGINE_COMMENTARY_RE,
     MSTR_SQLGLOT_SUPPRESSED_PREFIXES,
 )
 from datahub.ingestion.source.microstrategy.lineage import (
@@ -2609,3 +2610,82 @@ def test_matched_table_whose_schema_fetch_fails_is_parsed_again() -> None:
     assert second.field_upstreams == {
         "AMOUNT": [f"urn:li:schemaField:({_AIRFLOW_ORDERS},Amount)"]
     }
+
+
+@pytest.mark.parametrize(
+    "platform, sql, expected",
+    [
+        # A mapped platform with two-part native names keeps schema.table.
+        (
+            "hive",
+            "select * from sales.orders",
+            ["urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)"],
+        ),
+        ("snowflake", "select * from sales.orders", []),
+        ("oracle", "select 1 from dual", []),
+        (
+            "hive",
+            "select * from sales.dual",
+            ["urn:li:dataset:(urn:li:dataPlatform:hive,sales.dual,PROD)"],
+        ),
+    ],
+)
+def test_sql_view_names_need_three_parts_only_on_three_part_platforms(
+    platform: str, sql: str, expected: List[str]
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(platform=platform, env="PROD")
+
+    lineage = extractor.warehouse_lineage_from_sql(sql, context, [])
+
+    assert sorted(lineage.upstream_urns) == expected
+
+
+def test_logical_view_parses_are_counted_apart_from_sql_views() -> None:
+    extractor = _extractor()
+
+    extractor.warehouse_lineage_from_sql(
+        "select * from sales_db.sales.orders", _CONTEXT, [], logical_view=True
+    )
+
+    assert extractor.report.logical_views_parsed == 1
+    assert extractor.report.sql_views_parsed == 0
+
+
+@pytest.mark.parametrize("platform", ["athena", "teradata"])
+def test_schema_qualified_platforms_never_take_the_default_database(
+    platform: str,
+) -> None:
+    extractor = _extractor()
+    context = WarehouseLineageContext(
+        platform=platform, env="PROD", database="awsdatacatalog", schema="sales"
+    )
+
+    assert extractor.warehouse_dataset_urn(context, "orders") == (
+        f"urn:li:dataset:(urn:li:dataPlatform:{platform},sales.orders,PROD)"
+    )
+
+
+def test_engine_commentary_naming_a_bracketed_object_is_removed_whole() -> None:
+    sql = (
+        "select region_number as region from SALES.fact_sales\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate metric: [Revenue]\n"
+        "\t2.  Perform cross-tabbing\n"
+        "]\n"
+    )
+
+    result = _extractor().warehouse_lineage_from_sql(sql, _CONTEXT, ["Region"])
+
+    assert result.upstream_urns == [_FACT_SALES]
+
+
+def test_truncated_engine_commentary_never_removes_tsql_brackets() -> None:
+    sql = (
+        "select a.region from [sales_db].[dbo].[fact_sales] a\n\n"
+        "[Analytical engine calculation steps:\n"
+        "\t1.  Calculate WJXBFS1\n"
+        "select b.region from [sales_db].[dbo].[region_dim]"
+    )
+
+    assert MSTR_ENGINE_COMMENTARY_RE.sub("", sql) == sql

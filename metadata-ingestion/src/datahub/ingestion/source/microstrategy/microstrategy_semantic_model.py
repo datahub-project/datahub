@@ -400,7 +400,12 @@ class MicroStrategySemanticModelMapper:
         if not isinstance(sql, str):
             return []
         return self.lineage.warehouse_lineage_from_sql(
-            sql, table_context, [], self.graph, label=f"logical view {alias}"
+            sql,
+            table_context,
+            [],
+            self.graph,
+            label=f"logical view {alias}",
+            logical_view=True,
         ).upstream_urns
 
     @staticmethod
