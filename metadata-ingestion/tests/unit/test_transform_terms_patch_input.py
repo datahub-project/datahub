@@ -226,4 +226,8 @@ def test_custom_subclass_of_the_base_keeps_working() -> None:
 
     # Unchanged behaviour: the source patch passes through, and the full aspect
     # is written at the end of the run.
-    assert isinstance(writes[1], MetadataChangeProposalWrapper)
+    assert len(writes) == 2
+    full = writes[1]
+    assert isinstance(full, MetadataChangeProposalWrapper)
+    assert isinstance(full.aspect, GlossaryTermsClass)
+    assert [term.urn for term in full.aspect.terms] == [TERM_ADDED]
