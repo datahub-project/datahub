@@ -431,7 +431,7 @@ def test_worker_unchanged_checks_use_isolated_graph_sessions() -> None:
             previous_reports = {
                 report_id: ReportDatasetCheckpoint(
                     fingerprint=fingerprinter.report_dataset_fingerprint(
-                        None, {}, False
+                        None, {}, False, [], lambda project_id, object_id: None
                     ),
                     stamped_urn=f"urn:li:dataset:(urn:li:dataPlatform:microstrategy,proj-1.{report_id},PROD)",
                     urns=[
