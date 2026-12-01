@@ -1057,11 +1057,12 @@ def _detail_for_names(
 def _details_for_names(
     mapping: DatasourcePlatformMapping, *names: Optional[str]
 ) -> List[ConnectionPlatformConfig]:
-    return [
-        detail
-        for name in names
-        if (detail := _detail_for_names(mapping, name)) is not None
-    ]
+    details: List[ConnectionPlatformConfig] = []
+    for name in names:
+        detail = _detail_for_names(mapping, name)
+        if detail is not None:
+            details.append(detail)
+    return details
 
 
 def datasource_for_model_table(
