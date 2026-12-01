@@ -282,8 +282,9 @@ public class GenericPatchTemplateTest {
     Assert.assertNull(tag.getAttribution());
   }
 
-  // Exact payload built by the Python helper make_source_scoped_terms_patch for a source that
-  // reports terms a and b. The ingestion side depends on the behaviour asserted below.
+  // Exact payload built by the Python helper make_source_scoped_terms_patch, with
+  // remove_unattributed=True, for a source that reports terms a and b. The ingestion side depends
+  // on the behaviour asserted below.
   private static final String SOURCE_SCOPED_TERMS_PATCH =
       """
       {"arrayPrimaryKeys": {"terms": ["attribution\u241fsource", "urn"]}, "patch": [
@@ -335,7 +336,39 @@ public class GenericPatchTemplateTest {
     Assert.assertEquals(patched.getAuditStamp().getActor(), initial.getAuditStamp().getActor());
 
     // Applying the same patch again changes nothing, so an unchanged run writes no new version.
-    Assert.assertEquals(termsBySource(template.applyPatch(patched)), expected);
+    Assert.assertEquals(template.applyPatch(patched), patched);
+  }
+
+  @Test
+  public void testSourceScopedTermsPatchWithNoTermsClearsOnlyThatSource() throws Exception {
+    GlossaryTerms initial = new GlossaryTerms();
+    initial.setAuditStamp(
+        new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:datahub")));
+    initial.setTerms(
+        new GlossaryTermAssociationArray(
+            term("urn:li:glossaryTerm:ui", null),
+            term("urn:li:glossaryTerm:other", "urn:li:dataPlatform:dbt"),
+            term("urn:li:glossaryTerm:a", "urn:li:dataPlatform:dremio"),
+            term("urn:li:glossaryTerm:b", "urn:li:dataPlatform:dremio")));
+
+    // What the helper builds when the source reports no terms for the entity.
+    String patch =
+        """
+        {"arrayPrimaryKeys": {"terms": ["attribution\u241fsource", "urn"]}, "patch": [
+          {"op": "add", "path": "/terms/urn:li:dataPlatform:dremio", "value": {}}]}
+        """;
+    GlossaryTerms patched =
+        GenericPatchTemplate.<GlossaryTerms>builder()
+            .genericJsonPatch(new ObjectMapper().readValue(patch, GenericJsonPatch.class))
+            .templateType(GlossaryTerms.class)
+            .templateDefault(new GlossaryTerms())
+            .build()
+            .applyPatch(initial);
+
+    Assert.assertEquals(
+        termsBySource(patched),
+        Map.of(
+            "urn:li:glossaryTerm:ui", "", "urn:li:glossaryTerm:other", "urn:li:dataPlatform:dbt"));
   }
 
   private static GlossaryTermAssociation term(String urn, String source) throws Exception {
