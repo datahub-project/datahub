@@ -1354,7 +1354,7 @@ def test_get_dossier_visualization_requests_no_result_rows(
 
 def _visualization_client(
     monkeypatch: MonkeyPatch, failure: Optional[Exception]
-) -> List[Optional[Dict[str, Any]]]:
+) -> Tuple[List[Optional[Dict[str, Any]]], Optional[MicroStrategyAPIError]]:
     client, _ = _make_client()
     seen: List[Optional[Dict[str, Any]]] = []
 
@@ -1372,19 +1372,20 @@ def _visualization_client(
     monkeypatch.setattr(client, "_get_json", fake_get_json)
     try:
         client.get_dossier_visualization("project-1", "dossier-1", "inst-1", "K1", "K2")
-    except MicroStrategyAPIError:
-        pass
-    return seen
+    except MicroStrategyAPIError as error:
+        return seen, error
+    return seen, None
 
 
 def test_get_dossier_visualization_retries_without_limit_on_bad_request(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    seen = _visualization_client(
+    seen, error = _visualization_client(
         monkeypatch, MicroStrategyAPIError("bad limit", status_code=400)
     )
 
     assert seen == [{"limit": 0}, None]
+    assert error is None
 
 
 def test_get_dossier_visualization_keeps_the_limit_when_the_retry_also_fails(
@@ -1442,11 +1443,12 @@ def test_get_dossier_visualization_stops_sending_limit_once_rejected(
 def test_get_dossier_visualization_does_not_retry_other_errors(
     monkeypatch: MonkeyPatch,
 ) -> None:
-    seen = _visualization_client(
+    seen, error = _visualization_client(
         monkeypatch, MicroStrategyAPIError("denied", status_code=403)
     )
 
     assert seen == [{"limit": 0}]
+    assert error is not None and error.status_code == 403
 
 
 def test_retry_wait_with_a_stop_event_wakes_when_auth_is_lost() -> None:
