@@ -1535,6 +1535,41 @@ def test_project_reset_empties_every_per_project_cache() -> None:
     _assert_project_caches_empty(source)
 
 
+def test_failed_cache_release_does_not_stop_later_projects() -> None:
+    source = _source(
+        {"extract_source_warehouses": False, "emit_semantic_model_entities": False}
+    )
+    second = Project.model_validate({"id": "project-2", "name": "Project Two"})
+    processed: List[str] = []
+
+    class FakeClient:
+        def list_projects(self) -> List[Project]:
+            return [_PROJECT, second]
+
+    def content(
+        project: Project, lineage_context: _LazyProjectLineage
+    ) -> Iterator[MetadataWorkUnit]:
+        processed.append(project.id)
+        yield from ()
+
+    source.client = FakeClient()  # type: ignore[assignment]
+    source._process_project_content = content  # type: ignore[method-assign]
+    with mock.patch.object(
+        source._spill_connection,
+        "close",
+        side_effect=[OSError("temp dir busy"), None],
+    ):
+        list(source._process_projects())
+
+    assert processed == [_PROJECT.id, "project-2"]
+    # The other releases still ran for the project whose close failed.
+    assert source._report_caches_released
+    assert any(
+        warning.title == "Failed to Release MicroStrategy Project Caches"
+        for warning in source.report.warnings
+    )
+
+
 def test_project_caches_are_reset_when_project_content_raises() -> None:
     source = _source(
         {"extract_source_warehouses": False, "emit_semantic_model_entities": False}

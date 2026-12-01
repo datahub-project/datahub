@@ -386,7 +386,16 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                     exc=error,
                 )
             finally:
-                self._reset_project_caches()
+                try:
+                    self._reset_project_caches()
+                except Exception as error:
+                    # Releasing one project's caches must not stop the others.
+                    self.report.warning(
+                        title="Failed to Release MicroStrategy Project Caches",
+                        message="Memory or temporary disk may grow until the run ends.",
+                        context=f"project_id={project.id}",
+                        exc=error,
+                    )
         if self.config.extract_usage_statistics and not auth_lost:
             yield from self._process_usage_statistics(projects)
 
@@ -428,10 +437,13 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         # Memory and temporary disk track the largest project, not the whole run.
         if self._project_caches_released:
             return
+        # Each release runs even if an earlier one raises.
+        with contextlib.ExitStack() as releases:
+            releases.callback(self._spill_connection.close)
+            releases.callback(self._metric_model_cache.reset)
+            releases.callback(self._release_report_caches)
+        # Set last, so a release that raises is retried by the next call.
         self._project_caches_released = True
-        self._release_report_caches()
-        self._metric_model_cache.reset()
-        self._spill_connection.close()
         self.report.cache_project_resets += 1
 
     def _emit_chapter_page_structured_property_definitions(
