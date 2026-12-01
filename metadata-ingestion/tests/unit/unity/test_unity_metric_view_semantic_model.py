@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -31,7 +32,10 @@ from datahub.metadata.schema_classes import (
     MetricInfoClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
+    SchemaFieldClass,
     SchemaMetadataClass,
+    SemanticFieldAnnotationClass,
+    SemanticFieldTypeClass,
     SemanticModelInfoClass,
     SemanticModelPropertiesClass,
     SubTypesClass,
@@ -301,6 +305,85 @@ def test_join_cardinality_maps_to_relationship(
     assert (
         "Unrecognized metric view join cardinality" in _report_titles(source)
     ) == unknown
+
+
+_JOIN_KEY_DESCRIPTION = (
+    "Join key of a metric view join; not a dimension of the metric view."
+)
+
+
+def _field_annotations(
+    workunits: List[MetadataWorkUnit],
+) -> Dict[str, SemanticFieldAnnotationClass]:
+    found: Dict[str, SemanticFieldAnnotationClass] = {}
+    for urn, aspect in _aspects(workunits, SemanticFieldAnnotationClass).items():
+        assert isinstance(aspect, SemanticFieldAnnotationClass)
+        found[urn] = aspect
+    return found
+
+
+def _schema_field(workunits: List[MetadataWorkUnit], alias: str, path: str) -> object:
+    schema = _aspects(workunits, SchemaMetadataClass)[_dataset(alias)]
+    assert isinstance(schema, SchemaMetadataClass)
+    (field,) = [f for f in schema.fields if f.fieldPath == path]
+    return field
+
+
+def test_added_join_keys_are_typed_other_not_dimensions(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(source, STAR_SCHEMA)
+
+    annotations = _field_annotations(workunits)
+    for alias, column in (
+        ("source", "customer_id"),
+        ("customer", "id"),
+        ("customer", "nation_key"),
+        ("nation", "nation_key"),
+    ):
+        annotation = annotations[make_schema_field_urn(_dataset(alias), column)]
+        assert annotation.type == SemanticFieldTypeClass.OTHER
+        assert annotation.dimension is None
+        (dialect,) = annotation.expression.dialects
+        assert dialect.expression == f"{alias}.{column}"
+        field = _schema_field(workunits, alias, column)
+        assert isinstance(field, SchemaFieldClass)
+        assert field.description == _JOIN_KEY_DESCRIPTION
+    region = annotations[make_schema_field_urn(_dataset("customer"), "region")]
+    assert region.type == SemanticFieldTypeClass.DIMENSION
+
+
+def test_declared_field_covering_a_join_key_stays_a_dimension(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id
+dimensions:
+  - name: customer_key
+    expr: customer.id
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+    )
+
+    (model_info,) = _aspects(workunits, SemanticModelInfoClass).values()
+    assert isinstance(model_info, SemanticModelInfoClass)
+    (relationship,) = model_info.relationships or []
+    assert relationship.toColumns == ["customer_key"]
+    assert relationship.fromColumns == ["customer_id"]
+    annotations = _field_annotations(workunits)
+    covering = annotations[make_schema_field_urn(_dataset("customer"), "customer_key")]
+    assert covering.type == SemanticFieldTypeClass.DIMENSION
+    added = annotations[make_schema_field_urn(_dataset("source"), "customer_id")]
+    assert added.type == SemanticFieldTypeClass.OTHER
 
 
 def test_compound_join_condition_becomes_one_relationship(

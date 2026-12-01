@@ -69,6 +69,10 @@ MEASURE_REF_RE = re.compile(
 
 _TIME_TYPE_PREFIXES = ("date", "timestamp")
 
+_JOIN_KEY_DESCRIPTION = (
+    "Join key of a metric view join; not a dimension of the metric view."
+)
+
 # YAML 1.1 join `cardinality`. `from` is the parent table and `to` the joined
 # one, so Databricks' many_to_one is N_ONE.
 _JOIN_CARDINALITIES = {
@@ -828,12 +832,18 @@ class UnityMetricViewSemanticModelMapper:
                 return field_path
 
         # Join keys are columns of the logical table the YAML names in `on` /
-        # `using`, but are rarely declared as dimensions. The relationship needs a
-        # field on both sides, so add the key column itself.
+        # `using`, but are rarely declared as fields. The relationship needs a
+        # field on both sides, so add the key column itself. It is not a
+        # dimension: the metric view cannot be grouped by an undeclared column.
         logical_table.fields[column] = SemanticFieldInput(
             field_path=column,
             type="",
-            semantic_type=SemanticFieldTypeClass.DIMENSION,
+            semantic_type=SemanticFieldTypeClass.OTHER,
+            description=_JOIN_KEY_DESCRIPTION,
+            expression=DialectExpressionInput(
+                expression=f"{logical_table.alias}.{column}",
+                dialect=DialectClass.DATABRICKS,
+            ),
         )
         logical_table.field_exprs[column] = column
         if self.config.include_column_lineage and logical_table.ref is not None:
