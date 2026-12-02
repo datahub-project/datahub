@@ -32,10 +32,13 @@ def _java_pattern_class() -> Optional[Any]:
     the JVM on first use, or None when no JVM can be started."""
     try:
         import jpype
-        import jpype.imports  # enables `from java... import`
 
         if not jpype.isJVMStarted():
             jpype.startJVM(*prepare_jvm_settings())
+        # Enables `from java... import`. Imported only after the JVM starts: without
+        # one, jpype.imports fails every import under `com`, `org` and other Java
+        # top-level packages, including protobuf-generated modules.
+        import jpype.imports
         from java.util.regex import Pattern
 
         return Pattern
