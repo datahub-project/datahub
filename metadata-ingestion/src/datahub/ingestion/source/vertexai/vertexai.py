@@ -43,6 +43,8 @@ from datahub.ingestion.source.vertexai.vertexai_builder import (
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     GLOBAL_LOCATION,
+    INCREMENTAL_LINEAGE_IGNORED,
+    INCREMENTAL_LINEAGE_IGNORED_TITLE,
     LOCATIONS_SKIPPED,
     LOCATIONS_SKIPPED_TITLE,
     PLATFORM,
@@ -185,6 +187,11 @@ class VertexAISource(StatefulIngestionSourceBase):
         super().__init__(config, ctx)
         self.config = config
         self.report: VertexAISourceReport = VertexAISourceReport()
+        if "incremental_lineage" in config.model_fields_set:
+            self.report.info(
+                title=INCREMENTAL_LINEAGE_IGNORED_TITLE,
+                message=INCREMENTAL_LINEAGE_IGNORED,
+            )
         self.model_usage_tracker = ModelUsageTracker()
 
         # Initialize state handler for incremental ingestion
