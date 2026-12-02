@@ -38,6 +38,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.testing import mce_helpers
+from tests.test_helpers.sqlmesh_helpers import install_dialect_aware_column_dependencies
 
 _AspectT = TypeVar("_AspectT")
 
@@ -303,8 +304,33 @@ def test_sqlmesh_dev_environment_golden_file(
 
 @time_machine.travel(FROZEN_TIME)
 def test_sqlmesh_ingestion_golden_file(
-    pytestconfig: pytest.Config, tmp_path: pathlib.Path
+    pytestconfig: pytest.Config,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Column lineage between models, including from the external model's quoted
+    # mixed-case columns ("OrderId"), which Snowflake would uppercase if unquoted.
+    install_dialect_aware_column_dependencies(
+        monkeypatch,
+        "snowflake",
+        {
+            "myschema.raw_orders": {
+                "id": {"raw.web_orders": {"OrderId"}},
+                "amount": {"raw.web_orders": {"OrderTotal"}},
+                "customer_id": {"raw.store_orders": {"customer_id"}},
+            },
+            "myschema.orders": {
+                "order_id": {"myschema.raw_orders": {"id"}},
+                "customer_id": {"myschema.raw_orders": {"customer_id"}},
+                "status": {"myschema.raw_orders": {"status"}},
+                "amount": {"myschema.raw_orders": {"amount"}},
+                "order_date": {"myschema.raw_orders": {"created_at"}},
+            },
+            "myschema.order_items": {
+                "order_id": {"myschema.orders": {"order_id"}},
+            },
+        },
+    )
     output_path = tmp_path / "sqlmesh_mces.json"
 
     _run_golden_pipeline(

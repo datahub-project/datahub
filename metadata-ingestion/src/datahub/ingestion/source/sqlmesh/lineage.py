@@ -185,6 +185,8 @@ class LineageMixin(SqlmeshSourceBase):
         but SQLMesh caches the result per model object identity.
         """
         try:
+            # Imported lazily: sqlglot isn't a base dependency (it arrives with sqlmesh).
+            from sqlglot import exp
             from sqlmesh.core.lineage import column_dependencies
         except ImportError as e:
             # include_column_lineage defaults on, so a project-wide loss of the
@@ -209,8 +211,9 @@ class LineageMixin(SqlmeshSourceBase):
         fine_grained: List[FineGrainedLineageClass] = []
         for col_name in columns_to_types:
             try:
+                # Quoted, or sqlglot re-cases the name ("FirstName" -> FIRSTNAME).
                 deps: Dict[str, Set[str]] = column_dependencies(
-                    sqlmesh_ctx, model_name, col_name
+                    sqlmesh_ctx, model_name, exp.column(col_name, quoted=True)
                 )
             except Exception as e:
                 # Column lineage is a headline feature (include_column_lineage
