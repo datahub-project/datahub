@@ -8,14 +8,18 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
@@ -44,7 +48,9 @@ public class StructuredPropertiesPatchBuilder
           "properties",
           Collections.unmodifiableList(Arrays.asList(URN_KEY, ATTRIBUTION_SOURCE_KEY)));
 
-  private final List<ImmutableTriple<String, String, JsonNode>> sourceRemoveOps = new ArrayList<>();
+  /** The source-scoped removes in {@link #pathValues}, which otherwise keeps every op in order. */
+  private final Set<ImmutableTriple<String, String, JsonNode>> sourceRemoveOps =
+      Collections.newSetFromMap(new IdentityHashMap<>());
 
   /**
    * Remove a property from a structured properties aspect. If the property doesn't exist, this is a
@@ -64,12 +70,12 @@ public class StructuredPropertiesPatchBuilder
    * Removes the property only if {@code attributionSource} wrote it.
    *
    * <p>This needs a different {@code arrayPrimaryKeys} from the other operations, so {@link
-   * #build()} rejects a builder that mixes them; use {@link #buildAll()} to send it as a separate
-   * MCP.
+   * #build()} rejects a builder that mixes them; use {@link #buildAll()}, which sends them as
+   * separate MCPs in call order.
    */
   public StructuredPropertiesPatchBuilder removeProperty(
       @Nonnull Urn propertyUrn, @Nonnull Urn attributionSource) {
-    sourceRemoveOps.add(
+    ImmutableTriple<String, String, JsonNode> op =
         ImmutableTriple.of(
             PatchOperationType.REMOVE.getValue(),
             BASE_PATH
@@ -77,10 +83,17 @@ public class StructuredPropertiesPatchBuilder
                 + encodeValueUrn(propertyUrn)
                 + "/"
                 + encodeValue(attributionSource.toString()),
-            null));
+            null);
+    pathValues.add(op);
+    sourceRemoveOps.add(op);
     return this;
   }
 
+  /**
+   * @deprecated the attribution source is not recorded on the stored value, so this behaves like
+   *     {@link #setStringProperty(Urn, String)}.
+   */
+  @Deprecated
   public StructuredPropertiesPatchBuilder setStringProperty(
       @Nonnull Urn propertyUrn, @Nullable String propertyValue, @Nonnull Urn attributionSource) {
     ObjectNode newProperty = instance.objectNode();
@@ -223,42 +236,59 @@ public class StructuredPropertiesPatchBuilder
    */
   @Override
   public MetadataChangeProposal build() {
-    if (sourceRemoveOps.isEmpty()) {
-      return super.build();
-    }
-    if (!pathValues.isEmpty()) {
-      throw new IllegalStateException(
-          "Cannot build a single patch that mixes source-scoped removes with other structured "
-              + "property operations; they need different arrayPrimaryKeys. Use buildAll().");
-    }
-    return buildSourceRemoves();
+    return withSingleRun(super::build);
   }
 
-  /** Builds one MCP for the other operations, then one for the source-scoped removes, if any. */
+  /**
+   * Builds one MCP per run of consecutive operations that share an {@code arrayPrimaryKeys}, so the
+   * MCPs apply in call order.
+   */
   @Override
   public List<MetadataChangeProposal> buildAll() {
-    if (pathValues.isEmpty() && sourceRemoveOps.isEmpty()) {
+    if (pathValues.isEmpty()) {
       throw new IllegalArgumentException("No patches specified.");
     }
     List<MetadataChangeProposal> result = new ArrayList<>();
-    if (!pathValues.isEmpty()) {
-      result.add(super.build());
-    }
-    if (!sourceRemoveOps.isEmpty()) {
-      result.add(buildSourceRemoves());
+    List<ImmutableTriple<String, String, JsonNode>> allOps = pathValues;
+    try {
+      int start = 0;
+      while (start < allOps.size()) {
+        boolean sourceScoped = sourceRemoveOps.contains(allOps.get(start));
+        int end = start + 1;
+        while (end < allOps.size() && sourceRemoveOps.contains(allOps.get(end)) == sourceScoped) {
+          end++;
+        }
+        pathValues = new ArrayList<>(allOps.subList(start, end));
+        arrayPrimaryKeysOverride = sourceScoped ? SOURCE_REMOVE_APK : null;
+        result.add(super.build());
+        start = end;
+      }
+    } finally {
+      pathValues = allOps;
+      arrayPrimaryKeysOverride = null;
     }
     return result;
   }
 
-  // Reuses the base envelope (and its headers) with the source-scoped ops and key swapped in.
-  private MetadataChangeProposal buildSourceRemoves() {
-    List<ImmutableTriple<String, String, JsonNode>> otherOps = pathValues;
-    pathValues = sourceRemoveOps;
+  @Override
+  public GenericJsonPatch getJsonPatch() {
+    return withSingleRun(super::getJsonPatch);
+  }
+
+  // Runs a single-envelope build with the key that matches the ops; mixed ops need buildAll().
+  private <R> R withSingleRun(Supplier<R> buildEnvelope) {
+    if (sourceRemoveOps.isEmpty()) {
+      return buildEnvelope.get();
+    }
+    if (sourceRemoveOps.size() != pathValues.size()) {
+      throw new IllegalStateException(
+          "Cannot build a single patch that mixes source-scoped removes with other structured "
+              + "property operations; they need different arrayPrimaryKeys. Use buildAll().");
+    }
     arrayPrimaryKeysOverride = SOURCE_REMOVE_APK;
     try {
-      return super.build();
+      return buildEnvelope.get();
     } finally {
-      pathValues = otherOps;
       arrayPrimaryKeysOverride = null;
     }
   }

@@ -70,7 +70,7 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
                 When omitted, the property is removed whoever wrote it.
 
         A source-scoped remove is keyed differently from the other operations, so it is sent
-        as its own request, not in the same request as the builder's other operations.
+        as its own request, in call order with the requests around it.
 
         Returns:
             The patch builder instance.

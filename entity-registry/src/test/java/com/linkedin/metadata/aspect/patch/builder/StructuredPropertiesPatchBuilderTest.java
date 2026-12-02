@@ -137,4 +137,32 @@ public class StructuredPropertiesPatchBuilderTest {
         removes.get("patch").get(0).get("path").asText(),
         "/properties/" + propertyUrn + "/" + source);
   }
+
+  @Test
+  public void testBuildAllKeepsCallOrderAcrossKeyGroups() throws Exception {
+    Urn propertyUrn = Urn.createFromString(TEST_PROPERTY_URN);
+    Urn otherUrn = Urn.createFromString("urn:li:structuredProperty:io.acryl.other");
+    Urn source = Urn.createFromString("urn:li:dataHubAction:test");
+    builder
+        .setStringProperty(otherUrn, "a")
+        .removeProperty(propertyUrn, source)
+        .setStringProperty(propertyUrn, "b");
+
+    ObjectMapper mapper = new ObjectMapper();
+    List<String> paths = new java.util.ArrayList<>();
+    for (MetadataChangeProposal mcp : builder.buildAll()) {
+      JsonNode payload = mapper.readTree(mcp.getAspect().getValue().copyBytes());
+      assertEquals(payload.get("patch").size(), 1);
+      paths.add(
+          payload.get("patch").get(0).get("op").asText()
+              + " "
+              + payload.get("patch").get(0).get("path").asText());
+    }
+    assertEquals(
+        paths,
+        List.of(
+            "add /properties/" + otherUrn,
+            "remove /properties/" + propertyUrn + "/" + source,
+            "add /properties/" + propertyUrn));
+  }
 }
