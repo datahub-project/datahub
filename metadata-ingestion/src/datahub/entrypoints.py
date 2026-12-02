@@ -38,7 +38,6 @@ from datahub.cli.container_cli import container
 from datahub.cli.datapack.datapack_cli import datapack
 from datahub.cli.delete_cli import delete
 from datahub.cli.docker_cli import docker
-from datahub.cli.env_utils import get_boolean_env_variable
 from datahub.cli.exists_cli import exists
 from datahub.cli.get_cli import get
 from datahub.cli.graphql_cli import graphql
@@ -64,7 +63,7 @@ from datahub.cli.specific.user_cli import user
 from datahub.cli.state_cli import state
 from datahub.cli.timeline_cli import timeline
 from datahub.configuration.common import should_show_stack_trace
-from datahub.configuration.env_vars import get_password, get_username
+from datahub.configuration.env_vars import get_debug, get_password, get_username
 from datahub.ingestion.graph.client import get_default_graph
 from datahub.ingestion.graph.config import ClientMode
 from datahub.utilities._custom_package_loader import model_version_name
@@ -75,6 +74,20 @@ logger = logging.getLogger(__name__)
 _logging_configured: Optional[ContextManager] = None
 
 MAX_CONTENT_WIDTH = 120
+
+
+def _evals_import_suggestion(error: ImportError) -> str:
+    if error.name == "acryl_datahub_cloud":
+        return "run `pip install 'acryl-datahub-cloud[datahub-evals]'`"
+    # The package is installed, but either predates `cli.evals` or was installed
+    # without the extra's dependencies. A plain `pip install` is a no-op when any
+    # version is already present, so the hint has to upgrade.
+    logger.debug("acryl-datahub-cloud is installed but failed to load: %s", error)
+    return (
+        "run `pip install -U 'acryl-datahub-cloud[datahub-evals]'` "
+        f"to upgrade acryl-datahub-cloud ({error})"
+    )
+
 
 # Keep in sync with the Python matrix in .github/workflows/metadata-ingestion.yml.
 if sys.version_info >= (3, 14):
@@ -128,7 +141,7 @@ def datahub(
     context_pairs: tuple,
     profile: Optional[str] = None,
 ) -> None:
-    debug = debug or get_boolean_env_variable("DATAHUB_DEBUG", False)
+    debug = debug or get_debug()
 
     # Parse --context key=value pairs and store on Click context for telemetry.
     ctx.ensure_object(dict)
@@ -701,6 +714,13 @@ datahub.add_command(datapack)
 datahub.add_command(api)
 datahub.add_command(agent_skill)
 datahub.add_command(recipe)
+
+try:
+    from acryl_datahub_cloud.cli.evals import evals
+
+    datahub.add_command(evals)
+except ImportError as e:
+    datahub.add_command(make_shim_command("evals", _evals_import_suggestion(e)))
 
 try:
     from datahub.cli.iceberg_cli import iceberg

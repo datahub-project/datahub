@@ -79,6 +79,7 @@ export const DEFAULT_APP_CONFIG = {
         platformBrowseV2: false,
         browserTracingEnabled: false,
         browserWebVitalsEnabled: false,
+        createMcpServersEnabled: false,
         businessAttributeEntityEnabled: false,
         dataContractsEnabled: false,
         showApplicationsFeatureToggle: false,
@@ -120,7 +121,9 @@ export const DEFAULT_APP_CONFIG = {
         structuredPropertiesInPoliciesEnabled: false,
         multipleDataProductsPerAsset: false,
         showTestsInHealthIcon: false,
+        mcpServerEnabled: false,
         i18nEnabled: true,
+        showGithubStarPrompt: false,
     },
     chromeExtensionConfig: {
         enabled: false,
