@@ -1,6 +1,7 @@
-from typing import Any, Callable, List, Protocol, TypeVar
+from typing import Any, Callable, Iterable, List, Optional, Protocol, TypeVar
 
 from datahub.errors import ItemNotFoundError
+from datahub.metadata.schema_classes import EdgeClass
 from datahub.metadata.urns import CorpUserUrn
 
 # TODO: Change __ingestion to _ingestion.
@@ -36,3 +37,18 @@ def remove_list_unique(
     lst[:] = kept
     if not removed and not missing_ok:
         raise ItemNotFoundError(f"Cannot remove item {item} from list: not found")
+
+
+def replace_edges(
+    current: Optional[Iterable[EdgeClass]], urns: Iterable[str]
+) -> List[EdgeClass]:
+    """Build the edge list for ``urns``, de-duplicated in order.
+
+    The existing edge for a URN that stays is reused, so a graph-hydrated
+    entity does not lose the edge's created stamp or properties on re-emit.
+    """
+    existing = {edge.destinationUrn: edge for edge in current or []}
+    return [
+        existing.get(urn) or EdgeClass(destinationUrn=urn)
+        for urn in dict.fromkeys(urns)
+    ]

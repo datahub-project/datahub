@@ -1,0 +1,22 @@
+[
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
+    "changeType": "UPSERT",
+    "aspectName": "metricUpstreams",
+    "aspect": {
+        "json": {
+            "datasetUpstreams": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)"
+                }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD),amount)"
+                }
+            ]
+        }
+    }
+}
+]

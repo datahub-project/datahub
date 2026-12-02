@@ -33,25 +33,11 @@ from datahub.sdk._shared import (
     parse_dataset_urn_input,
 )
 from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
+from datahub.sdk._utils import replace_edges
 from datahub.sdk.chart import Chart
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.sentinels import Unset, unset
-
-
-def _replace_edges(
-    current: Optional[List[models.EdgeClass]], urns: Sequence[str]
-) -> List[models.EdgeClass]:
-    """Build the edge list for ``urns``, de-duplicated in order.
-
-    The existing edge for a URN that stays is kept, so its created/properties
-    survive a re-emit.
-    """
-    existing = {edge.destinationUrn: edge for edge in current or []}
-    return [
-        existing.get(urn) or models.EdgeClass(destinationUrn=urn)
-        for urn in dict.fromkeys(urns)
-    ]
 
 
 class Dashboard(
@@ -361,7 +347,7 @@ class Dashboard(
             for dataset in input_datasets
         ]
         props = self._ensure_dashboard_props()
-        props.datasetEdges = _replace_edges(props.datasetEdges, urns)
+        props.datasetEdges = replace_edges(props.datasetEdges, urns)
 
     def add_input_dataset(self, input_dataset: Union[DatasetUrnOrStr, Dataset]) -> None:
         """Add an input dataset to the dashboard."""
@@ -414,7 +400,7 @@ class Dashboard(
             for chart in charts
         ]
         props = self._ensure_dashboard_props()
-        props.chartEdges = _replace_edges(props.chartEdges, urns)
+        props.chartEdges = replace_edges(props.chartEdges, urns)
 
     def add_chart(self, chart: Union[ChartUrnOrStr, Chart]) -> None:
         """Add a chart to the dashboard."""
@@ -468,7 +454,7 @@ class Dashboard(
             for dashboard in dashboards
         ]
         props = self._ensure_dashboard_props()
-        props.dashboards = _replace_edges(props.dashboards, urns)
+        props.dashboards = replace_edges(props.dashboards, urns)
 
     def add_dashboard(self, dashboard: Union[DashboardUrnOrStr, Dashboard]) -> None:
         """Add a dashboard to the dashboard."""
