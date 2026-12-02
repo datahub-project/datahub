@@ -17,6 +17,7 @@ import pytest
 from datahub.errors import InvalidUpstreamUrnError, SdkUsageError
 from datahub.metadata.schema_classes import (
     AiContextClass,
+    AuditStampClass,
     DerivedMetricInputClass,
     DialectClass,
     EdgeClass,
@@ -373,6 +374,43 @@ def test_derived_from_mutators_preserve_sibling_relationship_fields() -> None:
     assert rels.parentMetric == parent
     assert [e.destinationUrn for e in rels.relatedMetrics] == [related]
     assert [d.destinationUrn for d in rels.derivedFrom] == [new]
+
+
+def test_set_derived_from_dedupes_and_keeps_existing_entry_metadata() -> None:
+    kept = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,seed_revenue)"
+    dropped = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,old_revenue)"
+    added = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,extra_revenue)"
+    stamp = AuditStampClass(time=1_700_000_000_000, actor="urn:li:corpuser:alice")
+
+    metric = Metric(
+        platform="snowflake",
+        path="analytics",
+        id="total_revenue",
+        semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
+    )
+    # Simulate a graph-hydrated aspect whose entries carry server-set stamps.
+    metric._set_aspect(
+        MetricRelationshipsClass(
+            derivedFrom=[
+                DerivedMetricInputClass(
+                    destinationUrn=kept,
+                    created=stamp,
+                    lastModified=stamp,
+                    properties={"k": "v"},
+                ),
+                DerivedMetricInputClass(destinationUrn=dropped),
+            ],
+        )
+    )
+
+    metric.set_derived_from([kept, added, kept])
+
+    entries = metric.derived_from
+    assert [d.destinationUrn for d in entries] == [kept, added]
+    assert entries[0].created == stamp
+    assert entries[0].lastModified == stamp
+    assert entries[0].properties == {"k": "v"}
+    assert entries[1].created is None
 
 
 _SM = "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)"

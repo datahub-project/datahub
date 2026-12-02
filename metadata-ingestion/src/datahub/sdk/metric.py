@@ -62,7 +62,7 @@ from datahub.sdk._shared import (
     TermsInputType,
     parse_dataset_urn_input,
 )
-from datahub.sdk._utils import replace_edges
+from datahub.sdk._utils import replace_edges, replace_edges_with
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -400,10 +400,15 @@ class Metric(
     def set_derived_from(self, derived_from: Sequence[DerivedFromInputType]) -> None:
         # Mutate only derivedFrom; leave parentMetric/relatedMetrics untouched.
         # Normalize so a bare URN string isn't iterated character-by-character.
-        self._ensure_metric_relationships().derivedFrom = [
-            DerivedMetricInputClass(destinationUrn=_parse_derived_from(d))
-            for d in as_input_list(derived_from)
-        ]
+        # Parse every input before touching the aspect, so a rejected input
+        # leaves the metric unchanged.
+        urns = [_parse_derived_from(d) for d in as_input_list(derived_from)]
+        rels = self._ensure_metric_relationships()
+        rels.derivedFrom = replace_edges_with(
+            rels.derivedFrom,
+            urns,
+            lambda urn: DerivedMetricInputClass(destinationUrn=urn),
+        )
 
     def add_derived_from(self, metric: DerivedFromInputType) -> None:
         rels = self._ensure_metric_relationships()
