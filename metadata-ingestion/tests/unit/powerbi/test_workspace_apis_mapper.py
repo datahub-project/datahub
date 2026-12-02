@@ -2002,6 +2002,12 @@ def test_visual_chart_info_title_url_type_and_filters() -> None:
         _mapper()._page_url(report, report.pages[0])
         == "https://app.powerbi.com/groups/ws-1/reports/r1/p1?ctid=t1"
     )
+    # Characters that would break the URL are percent-encoded.
+    report.pages[0].name = "Page 1?#"
+    assert (
+        _mapper()._page_url(report, report.pages[0])
+        == "https://app.powerbi.com/groups/ws-1/reports/r1/Page%201%3F%23?ctid=t1"
+    )
     assert info.type == ChartTypeClass.BAR
     assert info.customProperties["visualType"] == "clusteredBarChart"
     assert info.customProperties["visualName"] == "v-bar"

@@ -9,6 +9,7 @@ import logging
 from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from urllib.parse import quote
 
 import more_itertools
 from dateutil import parser as date_parser
@@ -2450,11 +2451,12 @@ class Mapper:
         self, report: powerbi_data_classes.Report, page: powerbi_data_classes.Page
     ) -> Optional[str]:
         """The page's URL in the Power BI service: the report URL plus the
-        page's name segment, inserted before any query string."""
+        page's name segment, inserted before any query string. The name is
+        percent-encoded so a space, ``?`` or ``#`` cannot break the URL."""
         if not report.webUrl:
             return None
         base, separator, query = report.webUrl.partition(Constant.URL_QUERY_SEPARATOR)
-        return f"{base.rstrip('/')}/{page.name}{separator}{query}"
+        return f"{base.rstrip('/')}/{quote(page.name, safe='')}{separator}{query}"
 
     def _chart_common_mcps(
         self,
