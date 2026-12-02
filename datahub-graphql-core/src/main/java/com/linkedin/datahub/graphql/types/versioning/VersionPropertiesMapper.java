@@ -7,7 +7,6 @@ import com.linkedin.datahub.graphql.generated.VersionSet;
 import com.linkedin.datahub.graphql.types.mappers.MapperUtils;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.VersionTagMapper;
-import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -40,11 +39,6 @@ public class VersionPropertiesMapper
             .collect(Collectors.toList()));
     result.setComment(input.getComment());
     result.setIsLatest(Boolean.TRUE.equals(input.isIsLatest()));
-    // A snapshot-style HEAD is labelled HEAD and never carries isLatest; members of ordinary sets
-    // always do, so a version someone happened to label HEAD there is not a HEAD.
-    result.setIsHead(
-        VersionSnapshotMarker.HEAD_LABEL.equals(input.getVersion().getVersionTag())
-            && !input.hasIsLatest());
     result.setIsSnapshot(Boolean.TRUE.equals(input.isIsSnapshot()));
 
     if (input.getMetadataCreatedTimestamp() != null) {

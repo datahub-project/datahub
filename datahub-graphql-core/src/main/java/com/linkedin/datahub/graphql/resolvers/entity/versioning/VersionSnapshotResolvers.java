@@ -7,7 +7,6 @@ import static com.linkedin.metadata.authorization.ApiOperation.UPDATE;
 import com.datahub.authorization.AuthUtil;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.collect.ImmutableSet;
-import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
@@ -30,23 +29,13 @@ import com.linkedin.datahub.graphql.generated.VersionSet;
 import com.linkedin.datahub.graphql.resolvers.load.EntityTypeResolver;
 import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
 import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
-import com.linkedin.entity.EntityResponse;
-import com.linkedin.entity.client.EntityClient;
-import com.linkedin.metadata.Constants;
-import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
-import com.linkedin.metadata.entity.versioning.BatchResolveItem;
-import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
-import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotVisibility;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSupport;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
-import io.datahubproject.metadata.context.OperationContext;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -62,19 +51,6 @@ public final class VersionSnapshotResolvers {
 
   private VersionSnapshotResolvers() {}
 
-  private static void requireFeature(@Nonnull FeatureFlags featureFlags) {
-    if (!featureFlags.isEntityVersioning()) {
-      throw new VersionSnapshotException(
-          VersionSnapshotException.Code.FEATURE_DISABLED,
-          "Entity versioning is disabled; set ENTITY_VERSIONING_ENABLED=true to use version snapshots.");
-    }
-    if (!featureFlags.isEntitySnapshotting()) {
-      throw new VersionSnapshotException(
-          VersionSnapshotException.Code.FEATURE_DISABLED,
-          "Version snapshots are disabled; set ENTITY_SNAPSHOTTING_ENABLED=true to use them.");
-    }
-  }
-
   @Nonnull
   private static Urn parseUrn(@Nonnull String urn) {
     try {
@@ -88,39 +64,6 @@ public final class VersionSnapshotResolvers {
   @Nullable
   private static Entity partial(@Nonnull QueryContext context, @Nullable Urn urn) {
     return urn == null ? null : UrnToEntityMapper.map(context, urn);
-  }
-
-  @Nullable
-  private static EntityResponse getAspect(
-      @Nonnull QueryContext context,
-      @Nonnull EntityClient entityClient,
-      @Nonnull Urn urn,
-      @Nonnull String aspectName) {
-    try {
-      final EntityResponse response =
-          entityClient.getV2(
-              context.getOperationContext(), urn.getEntityType(), urn, ImmutableSet.of(aspectName));
-      return response != null && response.getAspects().containsKey(aspectName) ? response : null;
-    } catch (Exception e) {
-      throw new RuntimeException("Failed to read " + aspectName + " of " + urn, e);
-    }
-  }
-
-  /** The version set the entity already belongs to, or null (first snapshot not taken yet). */
-  @Nullable
-  private static Urn versionSetOf(
-      @Nonnull QueryContext context, @Nonnull EntityClient entityClient, @Nonnull Urn urn) {
-    final EntityResponse response =
-        getAspect(context, entityClient, urn, Constants.VERSION_PROPERTIES_ASPECT_NAME);
-    return response == null
-        ? null
-        : new VersionProperties(
-                response
-                    .getAspects()
-                    .get(Constants.VERSION_PROPERTIES_ASPECT_NAME)
-                    .getValue()
-                    .data())
-            .getVersionSet();
   }
 
   /** A resolution the caller may see; the caller checks visibility first. */
@@ -144,11 +87,10 @@ public final class VersionSnapshotResolvers {
       implements DataFetcher<CompletableFuture<CreateVersionSnapshotResult>> {
     private final EntityVersioningService entityVersioningService;
     private final FeatureFlags featureFlags;
-    private final EntityClient entityClient;
 
     @Override
     public CompletableFuture<CreateVersionSnapshotResult> get(DataFetchingEnvironment env) {
-      requireFeature(featureFlags);
+      VersionSnapshotApiSupport.requireEnabled(featureFlags);
       final QueryContext context = env.getContext();
       final CreateVersionSnapshotInput input =
           bindArgument(env.getArgument("input"), CreateVersionSnapshotInput.class);
@@ -160,9 +102,8 @@ public final class VersionSnapshotResolvers {
       }
       return GraphQLConcurrencyUtils.supplyAsync(
           () -> {
-            // Check then use: HEAD's set can change between this read and the create. Repointing a
-            // set's head needs UPDATE on the set itself, so the window needs that same right.
-            final Urn existingSet = versionSetOf(context, entityClient, urn);
+            final Urn existingSet =
+                VersionSnapshotApiSupport.versionSetToAuthorize(context.getOperationContext(), urn);
             if (existingSet != null
                 && !AuthUtil.isAPIAuthorizedEntityUrns(
                     context.getOperationContext(), UPDATE, ImmutableSet.of(existingSet))) {
@@ -227,20 +168,15 @@ public final class VersionSnapshotResolvers {
 
     @Override
     public CompletableFuture<Entity> get(DataFetchingEnvironment env) {
-      requireFeature(featureFlags);
+      VersionSnapshotApiSupport.requireEnabled(featureFlags);
       final QueryContext context = env.getContext();
       final Urn urn = parseUrn(env.getArgument("urn"));
       final String version = env.getArgument("version");
       return GraphQLConcurrencyUtils.supplyAsync(
               () -> {
-                final OperationContext opContext = context.getOperationContext();
-                if (!VersionSnapshotVisibility.canView(opContext, urn)) {
-                  return (Entity) null;
-                }
                 final Urn resolved =
-                    VersionSnapshotVisibility.visibleOrAbsent(
-                            opContext,
-                            entityVersioningService.resolveVersion(opContext, urn, version))
+                    VersionSnapshotApiSupport.resolve(
+                            context.getOperationContext(), entityVersioningService, urn, version)
                         .entityUrn();
                 return partial(context, resolved);
               },
@@ -262,96 +198,34 @@ public final class VersionSnapshotResolvers {
 
     @Override
     public CompletableFuture<List<BatchResolveVersionResult>> get(DataFetchingEnvironment env) {
-      requireFeature(featureFlags);
+      VersionSnapshotApiSupport.requireEnabled(featureFlags);
       final QueryContext context = env.getContext();
       final List<BatchResolveVersionInput> inputs =
           bindArgumentByTypeRef(
               env.getArgument("items"), new TypeReference<List<BatchResolveVersionInput>>() {});
-      if (inputs.size() > EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS) {
-        throw new DataHubGraphQLException(
-            "At most " + EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS + " items per call",
-            DataHubGraphQLErrorCode.BAD_REQUEST);
-      }
+      final List<VersionSnapshotApiSupport.RequestedVersion> items =
+          inputs.stream()
+              .map(i -> new VersionSnapshotApiSupport.RequestedVersion(i.getUrn(), i.getVersion()))
+              .collect(Collectors.toList());
       return GraphQLConcurrencyUtils.supplyAsync(
-          () -> {
-            final OperationContext opContext = context.getOperationContext();
-            final List<BatchResolveVersionResult> out =
-                new ArrayList<>(Collections.nCopies(inputs.size(), null));
-            final List<BatchResolveItem> items = new ArrayList<>();
-            final List<Integer> positions = new ArrayList<>();
-            for (int i = 0; i < inputs.size(); i++) {
-              final BatchResolveVersionInput input = inputs.get(i);
-              final String version =
-                  input.getVersion() != null
-                      ? input.getVersion()
-                      : VersionSnapshotMarker.LATEST_LABEL;
-              final Urn liveUrn;
-              try {
-                liveUrn = UrnUtils.getUrn(input.getUrn());
-              } catch (RuntimeException e) {
-                out.set(i, failed(input.getUrn(), version, "INVALID_URN", "Invalid urn"));
-                continue;
-              }
-              if (VersionSnapshotVisibility.canView(opContext, liveUrn)) {
-                items.add(new BatchResolveItem(liveUrn, version));
-                positions.add(i);
-              } else {
-                // Not shown to the service at all: it would answer NOT_LIVE for a snapshot URN.
-                out.set(
-                    i,
-                    resolvedResult(
-                        context, liveUrn, version, VersionSnapshotVisibility.absent(liveUrn)));
-              }
-            }
-            final List<BatchResolveResult> results =
-                items.isEmpty()
-                    ? List.of()
-                    : entityVersioningService.batchResolveVersions(opContext, items);
-            for (int k = 0; k < results.size(); k++) {
-              final BatchResolveResult r = results.get(k);
-              if (r.resolved() != null) {
-                out.set(
-                    positions.get(k),
-                    resolvedResult(
-                        context,
-                        r.item().liveUrn(),
-                        r.item().version(),
-                        VersionSnapshotVisibility.visibleOrAbsent(opContext, r.resolved())));
-              } else {
-                out.set(
-                    positions.get(k),
-                    failed(
-                        r.item().liveUrn().toString(),
-                        r.item().version(),
-                        r.errorCode().name(),
-                        r.errorMessage()));
-              }
-            }
-            return out;
-          },
+          () ->
+              VersionSnapshotApiSupport.batchResolve(
+                      context.getOperationContext(), entityVersioningService, items)
+                  .stream()
+                  .map(r -> toBatchResult(context, r))
+                  .collect(Collectors.toList()),
           this.getClass().getSimpleName(),
           "get");
     }
 
-    private static BatchResolveVersionResult resolvedResult(
-        QueryContext context,
-        Urn liveUrn,
-        String version,
-        com.linkedin.metadata.entity.versioning.ResolvedVersion resolved) {
+    private static BatchResolveVersionResult toBatchResult(
+        @Nonnull QueryContext context, @Nonnull VersionSnapshotApiSupport.BatchItemResult r) {
       final BatchResolveVersionResult res = new BatchResolveVersionResult();
-      res.setUrn(liveUrn.toString());
-      res.setRequestedVersion(version);
-      res.setResolved(toGraphQL(context, resolved));
-      return res;
-    }
-
-    private static BatchResolveVersionResult failed(
-        String urn, String version, String code, String message) {
-      final BatchResolveVersionResult res = new BatchResolveVersionResult();
-      res.setUrn(urn);
-      res.setRequestedVersion(version);
-      res.setErrorCode(code);
-      res.setErrorMessage(message);
+      res.setUrn(r.urn());
+      res.setRequestedVersion(r.requestedVersion());
+      res.setResolved(r.resolved() != null ? toGraphQL(context, r.resolved()) : null);
+      res.setErrorCode(r.errorCode());
+      res.setErrorMessage(r.errorMessage());
       return res;
     }
   }
@@ -364,32 +238,23 @@ public final class VersionSnapshotResolvers {
 
     @Override
     public CompletableFuture<ListCurrentVersionsResult> get(DataFetchingEnvironment env) {
-      requireFeature(featureFlags);
+      VersionSnapshotApiSupport.requireEnabled(featureFlags);
       final QueryContext context = env.getContext();
       final EntityType entityType = EntityType.valueOf(env.getArgument("entityType"));
-      final Integer requested = env.getArgument("count");
-      final int count =
-          Math.max(
-              1,
-              Math.min(
-                  requested != null ? requested : 100,
-                  EntityVersioningService.MAX_LIST_CURRENT_VERSIONS_COUNT));
+      final Integer count = env.getArgument("count");
       final String scrollId = env.getArgument("scrollId");
       return GraphQLConcurrencyUtils.supplyAsync(
           () -> {
-            CurrentVersionsPage page =
-                entityVersioningService.listCurrentVersions(
+            final CurrentVersionsPage page =
+                VersionSnapshotApiSupport.listCurrentVersions(
                     context.getOperationContext(),
+                    entityVersioningService,
                     EntityTypeMapper.getName(entityType),
                     count,
                     scrollId);
-            ListCurrentVersionsResult result = new ListCurrentVersionsResult();
+            final ListCurrentVersionsResult result = new ListCurrentVersionsResult();
             result.setResults(
                 page.results().stream()
-                    .filter(
-                        r ->
-                            VersionSnapshotVisibility.canSee(
-                                context.getOperationContext(), r.liveUrn(), r.entityUrn()))
                     .map(r -> toGraphQL(context, r))
                     .collect(Collectors.toList()));
             result.setNextScrollId(page.nextScrollId());

@@ -102,6 +102,7 @@ import com.linkedin.datahub.graphql.resolvers.entity.EntityExistsResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.EntityPrivilegesResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.LinkAssetVersionResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.UnlinkAssetVersionResolver;
+import com.linkedin.datahub.graphql.resolvers.entity.versioning.VersionPropertiesIsHeadResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.VersionSnapshotResolvers;
 import com.linkedin.datahub.graphql.resolvers.file.CreateDataHubFileResolver;
 import com.linkedin.datahub.graphql.resolvers.files.GetPresignedUploadUrlResolver;
@@ -1869,7 +1870,7 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "createVersionSnapshot",
                     new VersionSnapshotResolvers.CreateVersionSnapshotResolver(
-                        this.entityVersioningService, this.featureFlags, this.entityClient))
+                        this.entityVersioningService, this.featureFlags))
                 .dataFetcher(
                     "createGlossaryTermVersion",
                     new CreateGlossaryTermVersionResolver(
@@ -4534,16 +4535,18 @@ public class GmsGraphQLEngine {
     builder.type(
         "VersionProperties",
         typeWiring ->
-            typeWiring.dataFetcher(
-                "versionSet",
-                new LoadableTypeResolver<>(
-                    versionSetType,
-                    (env) -> {
-                      final VersionProperties versionProperties = env.getSource();
-                      return versionProperties != null
-                          ? versionProperties.getVersionSet().getUrn()
-                          : null;
-                    })));
+            typeWiring
+                .dataFetcher(
+                    "versionSet",
+                    new LoadableTypeResolver<>(
+                        versionSetType,
+                        (env) -> {
+                          final VersionProperties versionProperties = env.getSource();
+                          return versionProperties != null
+                              ? versionProperties.getVersionSet().getUrn()
+                              : null;
+                        }))
+                .dataFetcher("isHead", new VersionPropertiesIsHeadResolver(this.entityClient)));
   }
 
   /**
