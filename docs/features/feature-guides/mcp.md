@@ -626,7 +626,7 @@ On Team and Enterprise plans, a connector an Owner adds is shared, header includ
 <details>
   <summary>ChatGPT</summary>
 
-In the ChatGPT app, open **Settings > Plugins**, select **Add**, then **Add MCP server**:
+In the ChatGPT desktop app, open **Settings > Plugins**, select **Add**, then **Add MCP server**. The desktop app connects from your computer and shares Codex's MCP settings, so a private URL works; ChatGPT on the web connects from OpenAI's servers and can't reach a private URL or send a token header.
 
 1. Enter a name, such as `DataHub`, choose **Streamable HTTP** as the type, and enter the URL: `<your-datahub-url>/mcp`.
 2. When GMS authentication is on, under **Headers**, add `Authorization` with the value `Bearer <your-access-token>`. When it is off, leave **Bearer token env var** and **Headers** empty.
