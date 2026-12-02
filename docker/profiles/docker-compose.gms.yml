@@ -1,53 +1,11 @@
 #################################
 # Common Environment Variables
 #################################
-x-primary-datastore-mysql-env: &primary-datastore-mysql-env
-  EBEAN_DATASOURCE_USERNAME: ${DATAHUB_EBEAN_DATASOURCE_ROOT_USERNAME:-root}
-  EBEAN_DATASOURCE_PASSWORD: ${DATAHUB_EBEAN_DATASOURCE_ROOT_PASSWORD:-datahub}
-  EBEAN_DATASOURCE_HOST: mysql:3306
-  EBEAN_DATASOURCE_URL: 'jdbc:mysql://mysql:3306/datahub?verifyServerCertificate=false&useSSL=true&useUnicode=yes&characterEncoding=UTF-8&rewriteBatchedStatements=true&enabledTLSProtocols=TLSv1.2'
-  EBEAN_DATASOURCE_DRIVER: com.mysql.jdbc.Driver
-
-x-primary-datastore-postgres-env: &primary-datastore-postgres-env
-  EBEAN_DATASOURCE_USERNAME: ${DATAHUB_EBEAN_DATASOURCE_ROOT_USERNAME:-datahub}
-  EBEAN_DATASOURCE_PASSWORD: ${DATAHUB_EBEAN_DATASOURCE_ROOT_PASSWORD:-datahub}
-  EBEAN_DATASOURCE_HOST: postgres:5432
-  EBEAN_DATASOURCE_URL: 'jdbc:postgresql://postgres:5432/datahub'
-  EBEAN_DATASOURCE_DRIVER: org.postgresql.Driver
-  EBEAN_POSTGRES_USE_AWS_IAM_AUTH: ${EBEAN_POSTGRES_USE_AWS_IAM_AUTH:-false}
-  DATAHUB_PGQUEUE_ENABLED: ${DATAHUB_PGQUEUE_ENABLED:-true}
-  DATAHUB_PGQUEUE_MAINTENANCE_CRON_ENABLED: ${DATAHUB_PGQUEUE_MAINTENANCE_CRON_ENABLED:-true}
-
-x-primary-datastore-cassandra-env: &primary-datastore-cassandra-env
-  CASSANDRA_DATASOURCE_USERNAME: cassandra
-  CASSANDRA_DATASOURCE_PASSWORD: cassandra
-  CASSANDRA_HOSTS: cassandra
-  CASSANDRA_PORT: 9042
-  CASSANDRA_DATASOURCE_HOST: 'cassandra:9042'
-  ENTITY_SERVICE_IMPL: cassandra
-
-x-graph-datastore-neo4j-env: &graph-datastore-neo4j-env
-  GRAPH_SERVICE_IMPL: neo4j
-  NEO4J_HOST: 'http://neo4j:7474'
-  NEO4J_URI: 'bolt://neo4j'
-  NEO4J_USERNAME: neo4j
-  NEO4J_PASSWORD: datahub
-x-graph-datastore-search-env: &graph-datastore-search-env
-  GRAPH_SERVICE_IMPL: elasticsearch
-
-x-search-datastore-opensearch-env: &search-datastore-env
-  ELASTICSEARCH_HOST: search
-  ELASTICSEARCH_PORT: 9200
-  ELASTICSEARCH_PROTOCOL: http
-  ELASTICSEARCH_USE_SSL: ${ELASTICSEARCH_USE_SSL:-false}
-  ELASTICSEARCH_IMPLEMENTATION: opensearch
-  # OpenSearch 3.x (the unversioned default) enforces a 512-byte _id limit.
-  ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED: ${ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED:-true}
-
+# Datastore, graph, search and Kafka wiring lives in env/docker/<service>.env (MySQL,
+# Elasticsearch graph, OpenSearch) and env/docker/variants/{postgres,cassandra,neo4j}/.
+# The schema registry URL stays here: it reads DATAHUB_GMS_BASE_PATH, which the env files set
+# earlier in the list, and an env file would resolve it against that value instead of the shell.
 x-kafka-env: &kafka-env
-  KAFKA_BOOTSTRAP_SERVER: broker:29092
-  # KAFKA_SCHEMAREGISTRY_URL=http://schema-registry:8081
-  SCHEMA_REGISTRY_TYPE: INTERNAL
   KAFKA_SCHEMAREGISTRY_URL: http://datahub-gms:8080${DATAHUB_GMS_BASE_PATH:-}/schema-registry/api/
 
 x-datahub-quickstart-telemetry-env: &datahub-quickstart-telemetry-env
@@ -145,7 +103,7 @@ x-datahub-system-update-service: &datahub-system-update-service
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
   environment: &datahub-system-update-env
-    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+    <<: [*kafka-env, *datahub-authentication-env]
 
     CREATE_USER: ${DATAHUB_CREATE_USER:-false}
     CREATE_USER_USERNAME: ${DATAHUB_CREATE_USER_USERNAME:-datahub}
@@ -159,7 +117,6 @@ x-datahub-system-update-service: &datahub-system-update-service
     ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_TIMESERIES_SECONDS:-3}
     ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS:-3}
     DATAHUB_PRECREATE_TOPICS: ${DATAHUB_PRECREATE_TOPICS:-true}
-    KAFKA_BOOTSTRAP_SERVER: broker:29092
     USE_CONFLUENT_SCHEMA_REGISTRY: false
     DATAHUB_SQL_SETUP_ENABLED: ${DATAHUB_SQL_SETUP_ENABLED:-true}
     # Same value GMS gets below (datahub-gms-env) — the VIEW_ALL_QUERIES backfill migration this
@@ -260,7 +217,7 @@ x-datahub-gms-service: &datahub-gms-service
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
   environment: &datahub-gms-env
-    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+    <<: [*kafka-env, *datahub-authentication-env]
     # The server type stays here: a later env file's ${KEY:-default} sees the value an earlier file set.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
     ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
@@ -376,7 +333,7 @@ x-datahub-mae-consumer-service: &datahub-mae-consumer-service
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_MAE_ENV:-empty2.env}
   environment: &datahub-mae-consumer-env
-    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+    <<: [*kafka-env, *datahub-authentication-env]
     # Cleanup: one mae service lacks the client secret, so it cannot live in mae-consumer.env yet.
     DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SYSTEM_CLIENT_SECRET:-JohnSnowKnowsNothing}
     ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
@@ -468,7 +425,7 @@ x-datahub-mce-consumer-service: &datahub-mce-consumer-service
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_MCE_ENV:-empty2.env}
   environment: &datahub-mce-consumer-env
-    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+    <<: [*kafka-env, *datahub-authentication-env]
     # The server type stays here: a later env file's ${KEY:-default} sees the value an earlier file set.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
     ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
@@ -497,6 +454,360 @@ x-datahub-mce-consumer-service-dev: &datahub-mce-consumer-service-dev
     # GCP only: the consumer builds the embedding provider at startup, so Vertex needs ADC.
     - *gcloud-config-mount
     - *gcp-credentials-file-mount
+
+#################################
+# env_file lists of the services that read variant folders. Compose does not merge lists, so
+# each restates the whole layer order (env/README.md, "Docker stack") with its variants
+# in place: datastore, graph, cdc, cloud, debug.
+#################################
+x-env-files-system-update-postgres: &env-files-system-update-postgres
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/system-update.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ../../env/docker/variants/postgres/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/system-update.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
+x-env-files-system-update-postgres-debug: &env-files-system-update-postgres-debug
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/system-update.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ../../env/docker/variants/postgres/system-update.env
+    required: false
+  - path: ../../env/docker/variants/debug/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/system-update.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
+x-env-files-system-update-cassandra-neo4j: &env-files-system-update-cassandra-neo4j
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/system-update.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ../../env/docker/variants/cassandra/system-update.env
+    required: false
+  - path: ../../env/docker/variants/neo4j/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/system-update.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
+x-env-files-system-update-cassandra-debug: &env-files-system-update-cassandra-debug
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/system-update.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ../../env/docker/variants/cassandra/system-update.env
+    required: false
+  - path: ../../env/docker/variants/debug/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/system-update.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
+x-env-files-system-update-neo4j-debug: &env-files-system-update-neo4j-debug
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/system-update.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ../../env/docker/variants/neo4j/system-update.env
+    required: false
+  - path: ../../env/docker/variants/debug/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/system-update.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/system-update.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
+x-env-files-gms-postgres: &env-files-gms-postgres
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/gms.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ../../env/docker/variants/postgres/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/gms.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
+x-env-files-gms-cassandra-neo4j: &env-files-gms-cassandra-neo4j
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/gms.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ../../env/docker/variants/cassandra/gms.env
+    required: false
+  - path: ../../env/docker/variants/neo4j/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/gms.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
+x-env-files-gms-cassandra: &env-files-gms-cassandra
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/gms.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ../../env/docker/variants/cassandra/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/gms.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
+x-env-files-gms-neo4j: &env-files-gms-neo4j
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/gms.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ../../env/docker/variants/neo4j/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/gms.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
+x-env-files-mae-consumer-postgres: &env-files-mae-consumer-postgres
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/mae-consumer.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/mae-consumer.env
+    required: false
+  - path: ../../env/docker/variants/postgres/mae-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/mae-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/mae-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/mae-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/mae-consumer.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_MAE_ENV:-empty2.env}
+x-env-files-mae-consumer-postgres-debug: &env-files-mae-consumer-postgres-debug
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/mae-consumer.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/mae-consumer.env
+    required: false
+  - path: ../../env/docker/variants/postgres/mae-consumer.env
+    required: false
+  - path: ../../env/docker/variants/debug/mae-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/mae-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/mae-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/mae-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/mae-consumer.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_MAE_ENV:-empty2.env}
+x-env-files-mce-consumer-postgres: &env-files-mce-consumer-postgres
+  - path: ../../env/docker/all.env
+    required: false
+  - ../../env/docker/mce-consumer.env
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/mce-consumer.env
+    required: false
+  - path: ../../env/docker/variants/postgres/mce-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/mce-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/mce-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/${DATAHUB_ENV_MODE:-local}/mce-consumer.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/all.env
+    required: false
+  - path: ${DATAHUB_ENV_JOB_DIR:-.unset}/docker/mce-consumer.env
+    required: false
+  - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
+  - ${DATAHUB_LOCAL_MCE_ENV:-empty2.env}
 
 services:
   #################################
@@ -556,14 +867,12 @@ services:
         condition: service_started
   system-update-quickstart-cassandra:
     <<: *datahub-system-update-service
+    env_file: *env-files-system-update-cassandra-neo4j
     profiles:
       - quickstart-cassandra
     environment:
-      <<: [*primary-datastore-cassandra-env, *graph-datastore-neo4j-env, *datahub-system-update-env]
-      # env/docker/system-update.env sets ZDU_STAGE_20=true for MySQL and Postgres. Cassandra
-      # does not stream aspects, so incremental reindex cannot fill Search V3 here. SqlSetup only
-      # supports MySQL and Postgres.
-      ZDU_STAGE_20: 'false'
+      <<: *datahub-system-update-env
+      # SqlSetup only supports MySQL and Postgres.
       DATAHUB_SQL_SETUP_ENABLED: 'false'
     depends_on:
       neo4j:
@@ -574,10 +883,11 @@ services:
         condition: service_healthy
   system-update-quickstart-postgres:
     <<: *datahub-system-update-service
+    env_file: *env-files-system-update-postgres
     profiles:
       - quickstart-postgres
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-system-update-env]
+      <<: *datahub-system-update-env
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
     depends_on:
       postgres:
@@ -586,10 +896,11 @@ services:
         condition: service_healthy
   system-update-quickstart-postgres-consumers:
     <<: *datahub-system-update-service
+    env_file: *env-files-system-update-postgres
     profiles:
       - quickstart-postgres-consumers
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-system-update-env]
+      <<: *datahub-system-update-env
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
     depends_on:
       postgres:
@@ -598,10 +909,11 @@ services:
         condition: service_healthy
   system-update-quickstart-postgres-cdc:
     <<: *datahub-system-update-service
+    env_file: *env-files-system-update-postgres
     profiles:
       - quickstart-postgres-cdc
     environment: &system-update-quickstart-postgres-cdc-env
-      <<: [*primary-datastore-postgres-env, *datahub-system-update-env]
+      <<: *datahub-system-update-env
       DEBEZIUM_CONNECTOR_CLASS: io.debezium.connector.postgresql.PostgresConnector
       CDC_MCL_PROCESSING_ENABLED: true
       CDC_CONFIGURE_SOURCE: true
@@ -729,10 +1041,11 @@ services:
         condition: service_healthy
   system-update-debug-postgres:
     <<: *datahub-system-update-service-dev
+    env_file: *env-files-system-update-postgres-debug
     profiles:
       - debug-postgres
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-system-update-dev-env]
+      <<: *datahub-system-update-dev-env
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
     depends_on:
       postgres:
@@ -741,10 +1054,11 @@ services:
         condition: service_healthy
   system-update-debug-postgres-consumers:
     <<: *datahub-system-update-service-dev
+    env_file: *env-files-system-update-postgres-debug
     profiles:
       - debug-postgres-consumers
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-system-update-dev-env]
+      <<: *datahub-system-update-dev-env
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
     depends_on:
       postgres:
@@ -756,7 +1070,7 @@ services:
     profiles:
       - debug-postgres-cdc
     # Cleanup: this debug service never got the dev telemetry, so it skips variants/debug.
-    env_file: *datahub-system-update-env-files
+    env_file: *env-files-system-update-postgres
     environment:
       # The quickstart CDC env has no host cloud session; add it, since the dev mounts apply here.
       <<: [*system-update-quickstart-postgres-cdc-env, *datahub-dev-aws-env, *datahub-dev-gcp-env, *datahub-dev-vertex-env, *datahub-dev-bedrock-region-env]
@@ -769,14 +1083,12 @@ services:
         condition: service_started
   system-update-debug-cassandra:
     <<: *datahub-system-update-service-dev
+    env_file: *env-files-system-update-cassandra-debug
     profiles:
       - debug-cassandra
     environment:
-      <<: [*primary-datastore-cassandra-env, *datahub-system-update-dev-env]
-      # env/docker/system-update.env sets ZDU_STAGE_20=true. Cassandra does not stream
-      # aspects, so incremental reindex cannot fill Search V3 here. SqlSetup only supports MySQL
-      # and Postgres.
-      ZDU_STAGE_20: 'false'
+      <<: *datahub-system-update-dev-env
+      # SqlSetup only supports MySQL and Postgres.
       DATAHUB_SQL_SETUP_ENABLED: 'false'
     depends_on:
       cassandra-setup:
@@ -785,10 +1097,11 @@ services:
         condition: service_healthy
   system-update-debug-neo4j:
     <<: *datahub-system-update-service-dev
+    env_file: *env-files-system-update-neo4j-debug
     profiles:
       - debug-neo4j
     environment:
-      <<: [*graph-datastore-neo4j-env, *datahub-system-update-dev-env]
+      <<: *datahub-system-update-dev-env
     depends_on:
       neo4j:
         condition: service_healthy
@@ -829,20 +1142,21 @@ services:
         condition: service_completed_successfully
   datahub-gms-quickstart-cassandra:
     <<: *datahub-gms-service
+    env_file: *env-files-gms-cassandra-neo4j
     profiles:
       - quickstart-cassandra
     environment:
-      <<: [*primary-datastore-cassandra-env, *graph-datastore-neo4j-env, *datahub-gms-env]
-      ZDU_STAGE_20: 'false'
+      <<: *datahub-gms-env
     depends_on:
       system-update-quickstart-cassandra:
         condition: service_completed_successfully
   datahub-gms-quickstart-postgres:
     <<: *datahub-gms-service
+    env_file: *env-files-gms-postgres
     profiles:
       - quickstart-postgres
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-gms-env]
+      <<: *datahub-gms-env
       DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       SKIP_KAFKA_CHECK: true
@@ -851,10 +1165,11 @@ services:
         condition: service_completed_successfully
   datahub-gms-quickstart-postgres-consumers:
     <<: *datahub-gms-service
+    env_file: *env-files-gms-postgres
     profiles:
       - quickstart-postgres-consumers
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-gms-env]
+      <<: *datahub-gms-env
       MAE_CONSUMER_ENABLED: false
       MCE_CONSUMER_ENABLED: false
       DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
@@ -865,10 +1180,11 @@ services:
         condition: service_completed_successfully
   datahub-gms-quickstart-postgres-cdc:
     <<: *datahub-gms-service
+    env_file: *env-files-gms-postgres
     profiles:
       - quickstart-postgres-cdc
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-gms-env]
+      <<: *datahub-gms-env
       DEV_TOOLING_ENABLED: ${DEV_TOOLING_ENABLED:-false}
       DEBEZIUM_CONNECTOR_CLASS: io.debezium.connector.postgresql.PostgresConnector
       CDC_MCL_PROCESSING_ENABLED: true
@@ -943,10 +1259,11 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-postgres:
     <<: *datahub-gms-service-dev
+    env_file: *env-files-gms-postgres
     profiles:
       - debug-postgres
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-gms-dev-env]
+      <<: *datahub-gms-dev-env
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       SKIP_KAFKA_CHECK: true
     depends_on:
@@ -954,10 +1271,11 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-postgres-consumers:
     <<: *datahub-gms-service-dev
+    env_file: *env-files-gms-postgres
     profiles:
       - debug-postgres-consumers
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-gms-dev-env]
+      <<: *datahub-gms-dev-env
       MAE_CONSUMER_ENABLED: false
       MCE_CONSUMER_ENABLED: false
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
@@ -967,10 +1285,11 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-postgres-cdc:
     <<: *datahub-gms-service-dev
+    env_file: *env-files-gms-postgres
     profiles:
       - debug-postgres-cdc
     environment:
-      <<: [*primary-datastore-postgres-env, *datahub-gms-dev-env]
+      <<: *datahub-gms-dev-env
       DEBEZIUM_CONNECTOR_CLASS: io.debezium.connector.postgresql.PostgresConnector
       CDC_MCL_PROCESSING_ENABLED: true
       CDC_CONFIGURE_SOURCE: true
@@ -984,11 +1303,11 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-cassandra:
     <<: *datahub-gms-service-dev
+    env_file: *env-files-gms-cassandra
     profiles:
       - debug-cassandra
     environment:
-      <<: [*primary-datastore-cassandra-env, *datahub-gms-dev-env]
-      ZDU_STAGE_20: 'false'
+      <<: *datahub-gms-dev-env
     depends_on:
       system-update-debug-cassandra:
         condition: service_completed_successfully
@@ -1016,10 +1335,11 @@ services:
         condition: service_completed_successfully
   datahub-gms-debug-neo4j:
     <<: *datahub-gms-service-dev
+    env_file: *env-files-gms-neo4j
     profiles:
       - debug-neo4j
     environment:
-      <<: [*graph-datastore-neo4j-env, *datahub-gms-dev-env]
+      <<: *datahub-gms-dev-env
     depends_on:
       system-update-debug-neo4j:
         condition: service_completed_successfully
@@ -1077,10 +1397,11 @@ services:
         condition: service_healthy
   datahub-mae-consumer-quickstart-postgres-cdc:
     <<: *datahub-mae-consumer-service
+    env_file: *env-files-mae-consumer-postgres
     environment:
       # Cleanup: the quickstart mae services differ in telemetry and client secret; these stay
       # here until they are made consistent.
-      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *datahub-quickstart-telemetry-env, *kafka-env, *datahub-authentication-env]
+      <<: [*datahub-quickstart-telemetry-env, *kafka-env, *datahub-authentication-env]
       DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SYSTEM_CLIENT_SECRET:-JohnSnowKnowsNothing}
       CDC_MCL_PROCESSING_ENABLED: true
       CDC_CONFIGURE_SOURCE: true
@@ -1092,9 +1413,10 @@ services:
         condition: service_healthy
   datahub-mae-consumer-quickstart-postgres-consumers:
     <<: *datahub-mae-consumer-service
+    env_file: *env-files-mae-consumer-postgres
     environment:
       # Cleanup: no client secret or token keys here, unlike every other mae service (see above).
-      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *datahub-quickstart-telemetry-env, *kafka-env]
+      <<: [*datahub-quickstart-telemetry-env, *kafka-env]
       ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       MCL_CONSUMER_BATCH_ENABLED: ${MCL_CONSUMER_BATCH_ENABLED:-true}
@@ -1119,10 +1441,10 @@ services:
         condition: service_healthy
   datahub-mae-consumer-debug-postgres-consumers:
     <<: *datahub-mae-consumer-service-dev
+    env_file: *env-files-mae-consumer-postgres-debug
     environment:
-      # Postgres first so its datasource keys win over the MySQL ones inside the dev env; the dev env
-      # carries the host cloud session, which a standalone environment: block would drop.
-      <<: [*primary-datastore-postgres-env, *datahub-mae-consumer-dev-env]
+      # The dev env carries the host cloud session, which a standalone environment: block would drop.
+      <<: *datahub-mae-consumer-dev-env
       ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       MCL_CONSUMER_BATCH_ENABLED: ${MCL_CONSUMER_BATCH_ENABLED:-true}
@@ -1157,8 +1479,9 @@ services:
         condition: service_healthy
   datahub-mce-consumer-quickstart-postgres-consumers-cdc:
     <<: *datahub-mce-consumer-service
+    env_file: *env-files-mce-consumer-postgres
     environment:
-      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+      <<: [*kafka-env, *datahub-authentication-env]
       DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
       CDC_MCL_PROCESSING_ENABLED: true
       CDC_CONFIGURE_SOURCE: true
@@ -1170,8 +1493,9 @@ services:
         condition: service_healthy
   datahub-mce-consumer-quickstart-postgres-consumers:
     <<: *datahub-mce-consumer-service
+    env_file: *env-files-mce-consumer-postgres
     environment:
-      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+      <<: [*kafka-env, *datahub-authentication-env]
       DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
       ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
       STRICT_URN_VALIDATION_ENABLED: ${STRICT_URN_VALIDATION_ENABLED:-true}
@@ -1206,10 +1530,11 @@ services:
         condition: service_healthy
   datahub-mce-consumer-debug-postgres-consumers:
     <<: *datahub-mce-consumer-service-dev
+    env_file: *env-files-mce-consumer-postgres
     environment:
-      # Postgres first so its datasource keys win over the MySQL ones inside the dev env; the dev env
-      # carries the GCP session and Vertex settings, which a standalone environment: block would drop.
-      <<: [*primary-datastore-postgres-env, *datahub-mce-consumer-env-dev]
+      # The dev env carries the GCP session and Vertex settings, which a standalone environment:
+      # block would drop.
+      <<: *datahub-mce-consumer-env-dev
       ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
       STRICT_URN_VALIDATION_ENABLED: ${STRICT_URN_VALIDATION_ENABLED:-true}
       ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}

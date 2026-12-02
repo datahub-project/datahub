@@ -67,7 +67,7 @@ where the running DataHub containers reside.
 
 Below details the required configurations. By default, these configs are provided for local docker-compose deployments of
 DataHub within `env/docker/system-update.env`. They assume that there is a Docker network called datahub_network
-where the DataHub containers can be found. Lines with `${...}` in that file are resolved only by Docker Compose; `datahub-upgrade.sh` skips them, so leave them out when you pass the file to `docker run --env-file` yourself.
+where the DataHub containers can be found. Some lines in that file use `${KEY:-default}`, which `docker run --env-file` does not resolve. `datahub-upgrade.sh` resolves them from its own environment first; do the same when you pass the file to `docker run --env-file` yourself.
 
 These are also the variables used when the provided `datahub-upgrade.sh` script is executed. To run the upgrade CLI for non-local deployments,
 follow these steps:
