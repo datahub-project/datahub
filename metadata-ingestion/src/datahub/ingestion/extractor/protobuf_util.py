@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import hashlib
 import json
@@ -504,22 +505,45 @@ def _option_props(
 ) -> Dict[str, Any]:
     if not options.ByteSize():
         return {}
-    options_class = message_factory.GetMessageClass(
-        pool.FindMessageTypeByName(options_type)
-    )
+    try:
+        options_descriptor = pool.FindMessageTypeByName(options_type)
+    except KeyError:
+        # descriptor.proto is only in the pool when the schema imports it, and a
+        # schema using only built-in options (deprecated, packed, ...) need not. A
+        # custom option needs that import to extend the options type, so there are
+        # none to read.
+        return {}
+    options_class = message_factory.GetMessageClass(options_descriptor)
     parsed = options_class.FromString(options.SerializeToString())
     props: Dict[str, Any] = {}
     for option_field, value in parsed.ListFields():
         if not option_field.is_extension:
             continue
-        if option_field.message_type is not None:
-            value = MessageToDict(value, preserving_proto_field_name=True)
         *parents, leaf = option_field.full_name.split(".")
         node = props
         for part in parents:
             node = node.setdefault(part, {})
-        node[leaf] = value
+        node[leaf] = _option_value(option_field, value)
     return props
+
+
+def _option_value(option_field: FieldDescriptor, value: Any) -> Any:
+    """The option value as plain JSON-serializable Python: the props end up in
+    jsonProps and are matched by schema_tags_field and meta_mapping."""
+    if _is_repeated_field(option_field):
+        return [_option_item(option_field, item) for item in value]
+    return _option_item(option_field, value)
+
+
+def _option_item(option_field: FieldDescriptor, value: Any) -> Any:
+    if option_field.message_type is not None:
+        return MessageToDict(value, preserving_proto_field_name=True)
+    if option_field.enum_type is not None:
+        enum_value = option_field.enum_type.values_by_number.get(value)
+        return enum_value.name if enum_value is not None else value
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    return value
 
 
 def _collect_message_annotations(

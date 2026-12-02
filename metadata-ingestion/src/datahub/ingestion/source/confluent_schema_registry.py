@@ -464,9 +464,21 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                     ),
                     schema.schema_str if schema.schema_str is not None else "",
                 )
-                annotations = protobuf_util.get_protobuf_annotations(
-                    main_schema, list(imported_schemas)
-                )
+                # Annotations are an extra: failing to read them must not cost the
+                # topic its schema fields.
+                try:
+                    annotations = protobuf_util.get_protobuf_annotations(
+                        main_schema, list(imported_schemas)
+                    )
+                except Exception as e:
+                    self.report.warning(
+                        title="Failed to read protobuf schema annotations",
+                        message="The topic keeps its schema fields but not the "
+                        "descriptions, tags, owners and terms from its comments and options.",
+                        context=topic,
+                        exc=e,
+                    )
+                    annotations = protobuf_util.ProtobufAnnotations()
                 if not is_key_schema and annotations.main_message:
                     main = annotations.messages.get(annotations.main_message)
                     if main:
