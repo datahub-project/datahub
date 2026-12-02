@@ -32,7 +32,7 @@ If your DataHub users are keyed by login, set `owner_username_instead_of_email` 
 - Superset serves this endpoint when `FAB_ADD_SECURITY_API = True`. Superset 6.0 sets it by default. On earlier versions, add it to `superset_config.py`.
 - The ingestion user needs permission to list users, which the `Admin` role has.
 
-A user that the endpoint does not return keeps the email in the URN. If the endpoint cannot be read, the run reports a warning and every user keeps the email.
+A user that the endpoint does not return keeps the email in the URN. If a request to the endpoint fails, the run reports a warning, and the users that were not read keep the email.
 
 ```yml
 source:

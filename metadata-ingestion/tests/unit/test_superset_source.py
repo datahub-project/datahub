@@ -423,6 +423,36 @@ def test_owner_username_instead_of_email_keeps_email_when_users_api_is_denied(
     ]
 
 
+def test_owner_username_instead_of_email_keeps_what_it_read_when_a_later_page_fails(
+    requests_mock,
+):
+    # Two pages of users: the first one has user 1, the second one fails.
+    requests_mock.get(
+        _USERS_URL,
+        [
+            {"json": {"count": 101, "result": [{"id": 1, "username": "jdoe"}]}},
+            {"json": {"message": "Internal error"}, "status_code": 500},
+        ],
+    )
+    source = _build_source(
+        requests_mock,
+        config=SupersetConfig(owner_username_instead_of_email=True),
+        owners_result=_OWNERS_WITH_EMAIL,
+    )
+
+    aspects = source.construct_dashboard_from_api_data(
+        _DASHBOARD_OWNED_BY_1_AND_3, position_data={}
+    )
+
+    assert _owner_urns(aspects) == [
+        "urn:li:corpuser:jdoe",
+        "urn:li:corpuser:jane.roe@example.com",
+    ]
+    assert [w.title for w in source.report.warnings] == [
+        "Failed to fetch data from Superset API"
+    ]
+
+
 def test_owner_username_resolves_owners_without_the_related_owners_api(requests_mock):
     requests_mock.post(
         "http://localhost:8088/api/v1/security/login",
