@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import time
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -60,6 +61,17 @@ _empty_audit_stamp = models.AuditStampClass(
 
 
 logger = logging.getLogger(__name__)
+
+
+def _new_edge_stamp() -> models.AuditStampClass:
+    # Stamp edges the metric routes add, like the dataset/chart/dashboard patch
+    # builders do; edges already on the server keep their own stamps.
+    return models.AuditStampClass(time=int(time.time() * 1000), actor=DEFAULT_ACTOR_URN)
+
+
+def _new_edge(urn: str) -> models.EdgeClass:
+    stamp = _new_edge_stamp()
+    return models.EdgeClass(destinationUrn=urn, created=stamp, lastModified=stamp)
 
 
 @dataclass
@@ -423,17 +435,23 @@ class LineageClient:
             field_urn = SchemaFieldUrn.from_string(upstream)
             dataset_urn = str(DatasetUrn.from_string(field_urn.parent))
             if all(e.destinationUrn != str(field_urn) for e in field_edges):
-                field_edges.append(models.EdgeClass(destinationUrn=str(field_urn)))
+                field_edges.append(_new_edge(str(field_urn)))
         else:
             dataset_urn = str(DatasetUrn.from_string(upstream))
         # The server requires every field's parent dataset to be upstream too.
         if all(e.destinationUrn != dataset_urn for e in dataset_edges):
-            dataset_edges.append(models.EdgeClass(destinationUrn=dataset_urn))
+            dataset_edges.append(_new_edge(dataset_urn))
         self._client._graph.emit_mcp(
             MetadataChangeProposalWrapper(
                 entityUrn=metric_urn,
                 aspect=models.MetricUpstreamsClass(
-                    datasetUpstreams=dataset_edges, fieldUpstreams=field_edges
+                    datasetUpstreams=dataset_edges,
+                    # Left unset when there were none, as Metric does.
+                    fieldUpstreams=(
+                        field_edges
+                        if field_edges or aspect.fieldUpstreams is not None
+                        else None
+                    ),
                 ),
             )
         )
@@ -448,7 +466,11 @@ class LineageClient:
         )
         if all(d.destinationUrn != parent_urn for d in aspect.derivedFrom):
             aspect.derivedFrom.append(
-                models.DerivedMetricInputClass(destinationUrn=parent_urn)
+                models.DerivedMetricInputClass(
+                    destinationUrn=parent_urn,
+                    created=_new_edge_stamp(),
+                    lastModified=_new_edge_stamp(),
+                )
             )
         self._client._graph.emit_mcp(
             MetadataChangeProposalWrapper(entityUrn=metric_urn, aspect=aspect)
@@ -462,7 +484,7 @@ class LineageClient:
             consumer_urn, models.UpstreamMetricsClass
         ) or models.UpstreamMetricsClass(metrics=[])
         if all(e.destinationUrn != metric_urn for e in aspect.metrics):
-            aspect.metrics.append(models.EdgeClass(destinationUrn=metric_urn))
+            aspect.metrics.append(_new_edge(metric_urn))
         self._client._graph.emit_mcp(
             MetadataChangeProposalWrapper(entityUrn=consumer_urn, aspect=aspect)
         )

@@ -9,7 +9,15 @@
             "parentMetric": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,base)",
             "derivedFrom": [
                 {
-                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,orders)"
+                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,orders)",
+                    "created": {
+                        "time": 1796214529856,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    },
+                    "lastModified": {
+                        "time": 1796214529856,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    }
                 }
             ],
             "relatedMetrics": []
