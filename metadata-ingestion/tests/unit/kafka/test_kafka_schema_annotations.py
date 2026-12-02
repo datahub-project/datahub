@@ -388,7 +388,9 @@ def test_protobuf_annotations_of_an_uncompilable_schema_are_empty() -> None:
 
 
 def test_json_schema_custom_keywords_are_kept_in_json_props() -> None:
-    fields = list(JsonSchemaTranslator.get_fields_from_schema(EVENT_JSON))
+    fields = list(
+        JsonSchemaTranslator.get_fields_from_schema(EVENT_JSON, keep_annotations=True)
+    )
     email = next(f for f in fields if f.fieldPath.endswith(".email"))
     assert email.jsonProps is not None
     props = json.loads(email.jsonProps)
@@ -397,6 +399,23 @@ def test_json_schema_custom_keywords_are_kept_in_json_props() -> None:
     }
     # Standard JSON Schema keywords stay out.
     assert "description" not in props and "type" not in props
+
+
+def test_json_schema_annotations_are_opt_in() -> None:
+    # OpenAPI, Glue, Hightouch and other sources share the translator; their jsonProps
+    # must not pick up extra keywords such as OpenAPI's `example`.
+    fields = list(
+        JsonSchemaTranslator.get_fields_from_schema(
+            {
+                "type": "object",
+                "properties": {
+                    "email": {"type": "string", "example": "a@b.c", "x-owner": "me"}
+                },
+            }
+        )
+    )
+    email = next(f for f in fields if f.fieldPath.endswith(".email"))
+    assert email.jsonProps == json.dumps({"required": False})
 
 
 def test_protobuf_builtin_options_without_descriptor_import_keep_fields() -> None:
