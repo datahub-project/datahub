@@ -125,21 +125,25 @@ def parse_metric_view_spec(
         filter=filter_expr if isinstance(filter_expr, str) else None,
         comment=comment if isinstance(comment, str) else None,
     )
-    if raw_source is not None and source is None:
-        spec.shape_issues.append(
-            f"`source` is {type(raw_source).__name__}, expected str"
-        )
+    for key, value in (
+        ("source", raw_source),
+        ("filter", filter_expr),
+        ("comment", comment),
+    ):
+        if value is not None and not isinstance(value, str):
+            spec.shape_issues.append(f"`{key}` is {type(value).__name__}, expected str")
     _collect_joins(raw.get(_JOINS_KEY), SOURCE_KEY, spec, {SOURCE_ALIAS})
 
     # The reference documents `fields` as the preferred name and accepts
     # `dimensions` as its synonym, so a view may declare both.
     spec.dimensions = _first_by_name(
-        _named_entries(raw.get(_FIELDS_KEY), spec)
-        + _named_entries(raw.get(_DIMENSIONS_KEY), spec),
+        _named_entries(raw.get(_FIELDS_KEY), spec, _FIELDS_KEY)
+        + _named_entries(raw.get(_DIMENSIONS_KEY), spec, _DIMENSIONS_KEY),
         spec.duplicate_field_names,
     )
     spec.measures = _first_by_name(
-        _named_entries(raw.get(_MEASURES_KEY), spec), spec.duplicate_measure_names
+        _named_entries(raw.get(_MEASURES_KEY), spec, _MEASURES_KEY),
+        spec.duplicate_measure_names,
     )
     spec.custom_properties = _custom_properties(spec, report)
     return spec
@@ -205,6 +209,10 @@ def _collect_joins(
                 f"join {name!r} `source` is {type(raw_source).__name__}, expected str"
             )
         on = join.get("on")
+        if on is not None and not isinstance(on, str):
+            spec.shape_issues.append(
+                f"join {name!r} `on` is {type(on).__name__}, expected str"
+            )
         using = join.get("using")
         cardinality = join.get("cardinality")
         spec.joins.append(
@@ -233,8 +241,15 @@ def _using_columns(
     return None
 
 
-def _named_entries(entries: object, spec: MetricViewSpec) -> List[Dict[str, Any]]:
+def _named_entries(
+    entries: object, spec: MetricViewSpec, section: str
+) -> List[Dict[str, Any]]:
+    if entries is None:
+        return []
     if not isinstance(entries, list):
+        spec.shape_issues.append(
+            f"`{section}` is {type(entries).__name__}, expected list"
+        )
         return []
     named: List[Dict[str, Any]] = []
     for entry in entries:

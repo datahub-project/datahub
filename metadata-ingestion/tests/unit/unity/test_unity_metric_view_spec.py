@@ -344,3 +344,28 @@ def test_measure_window_is_read_from_column_metadata() -> None:
     (measure,) = parse_metric_view_spec(merge.spec, UnityCatalogReport()).measures
     assert measure["window"] == window
     assert "window" not in spec["measures"][0]
+
+
+def test_malformed_sections_are_shape_issues() -> None:
+    spec = _parse(
+        """
+source: cat.sch.orders
+filter: 42
+comment: [a, b]
+fields: not a list
+measures:
+  name: m
+joins:
+  - name: customers
+    source: cat.sch.customers
+    "on": 5
+"""
+    )
+    assert spec.shape_issues == [
+        "`filter` is int, expected str",
+        "`comment` is list, expected str",
+        "join 'customers' `on` is int, expected str",
+        "`fields` is str, expected list",
+        "`measures` is dict, expected list",
+    ]
+    assert spec.dimensions == [] and spec.measures == []
