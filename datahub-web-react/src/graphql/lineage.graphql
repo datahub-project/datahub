@@ -212,6 +212,20 @@ fragment lineageNodeProperties on EntityWithRelationships {
             query
             transformOperation
         }
+        upstreamMetrics {
+            fieldMetrics {
+                field {
+                    urn
+                    path
+                }
+                metrics {
+                    destination {
+                        urn
+                        type
+                    }
+                }
+            }
+        }
     }
     ... on MLModelGroup {
         urn
