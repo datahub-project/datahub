@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import warnings
 from datetime import datetime
-from typing import Dict, List, Optional, Sequence, Set, Tuple, Type, Union
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Type, Union
 
 from typing_extensions import Self, TypeAlias, assert_never
 
@@ -17,8 +17,9 @@ from datahub.errors import (
     SdkUsageError,
 )
 from datahub.ingestion.source.sql.sql_types import resolve_sql_type
-from datahub.metadata.urns import DatasetUrn, SchemaFieldUrn, Urn
+from datahub.metadata.urns import DatasetUrn, MetricUrn, SchemaFieldUrn, Urn
 from datahub.sdk._attribution import is_ingestion_attribution
+from datahub.sdk._semantic_shared import as_input_list
 from datahub.sdk._shared import (
     DatasetUrnOrStr,
     DomainInputType,
@@ -77,6 +78,15 @@ UpstreamLineageInputType: TypeAlias = Union[
     # Combined variant.
     # Map of { upstream_dataset -> { downstream_column -> [upstream_column] } }
     Dict[DatasetUrnOrStr, ColumnLineageMapping],
+]
+
+UpstreamMetricInputType: TypeAlias = Union[str, MetricUrn]
+UpstreamMetricsInputType: TypeAlias = Union[
+    UpstreamMetricInputType, Sequence[UpstreamMetricInputType]
+]
+# Mapping of { field path or schemaField urn -> metric(s) the field is computed from }
+FieldMetricsInputType: TypeAlias = Mapping[
+    Union[str, SchemaFieldUrn], UpstreamMetricsInputType
 ]
 
 ViewDefinitionInputType: TypeAlias = Union[
@@ -535,6 +545,8 @@ class Dataset(
         # Dataset-specific aspects.
         schema: Optional[SchemaFieldsInputType] = None,
         upstreams: Optional[UpstreamLineageInputType] = None,
+        upstream_metrics: Optional[UpstreamMetricsInputType] = None,
+        upstream_field_metrics: Optional[FieldMetricsInputType] = None,
         structured_properties: Optional[StructuredPropertyInputType] = None,
         extra_aspects: ExtraAspectsType = None,
         # View lineage parsing option.
@@ -565,6 +577,9 @@ class Dataset(
             extra_aspects: Optional list of additional aspects.
             schema: Optional schema definition for the dataset.
             upstreams: Optional upstream lineage information.
+            upstream_metrics: Optional metrics this dataset reads.
+            upstream_field_metrics: Optional map of field to the metrics it is
+                computed from; every metric must also be in upstream_metrics.
             parse_view_lineage: Whether to auto-parse lineage from view_definition SQL.
                 None (default): auto-parse in SDK mode, skip in ingestion framework.
                 True: force parsing (even in ingestion framework).
@@ -585,6 +600,7 @@ class Dataset(
             self._set_schema(schema)
         if upstreams is not None:
             self.set_upstreams(upstreams)
+        self._init_upstream_metrics(upstream_metrics, upstream_field_metrics)
 
         if description is not None:
             self.set_description(description)
@@ -1086,3 +1102,99 @@ class Dataset(
 
     def set_upstreams(self, upstreams: UpstreamLineageInputType) -> None:
         self._set_aspect(_parse_upstream_lineage_input(upstreams, self.urn))
+
+    def _init_upstream_metrics(
+        self,
+        metrics: Optional[UpstreamMetricsInputType],
+        field_metrics: Optional[FieldMetricsInputType],
+    ) -> None:
+        if metrics is not None:
+            self.set_upstream_metrics(metrics)
+        if field_metrics is not None:
+            self.set_upstream_field_metrics(field_metrics)
+
+    def _ensure_upstream_metrics(self) -> models.UpstreamMetricsClass:
+        aspect = self._get_aspect(models.UpstreamMetricsClass)
+        if aspect is None:
+            aspect = models.UpstreamMetricsClass(metrics=[])
+            self._set_aspect(aspect)
+        return aspect
+
+    @property
+    def upstream_metrics(self) -> List[str]:
+        aspect = self._get_aspect(models.UpstreamMetricsClass)
+        if aspect is None:
+            return []
+        return [edge.destinationUrn for edge in aspect.metrics]
+
+    def set_upstream_metrics(self, metrics: UpstreamMetricsInputType) -> None:
+        """Set the metrics this dataset reads.
+
+        Field-level metrics already set must stay within this list, which GMS
+        requires; clear or narrow them first.
+        """
+        urns = _metric_urns(metrics)
+        _check_field_metrics(self.upstream_field_metrics, urns)
+        self._ensure_upstream_metrics().metrics = [
+            models.EdgeClass(destinationUrn=urn) for urn in urns
+        ]
+
+    @property
+    def upstream_field_metrics(self) -> Dict[str, List[str]]:
+        """Map of schemaField urn to the metric urns that field is computed from."""
+        aspect = self._get_aspect(models.UpstreamMetricsClass)
+        if aspect is None or aspect.fieldMetrics is None:
+            return {}
+        return {
+            entry.field: [edge.destinationUrn for edge in entry.metrics]
+            for entry in aspect.fieldMetrics
+        }
+
+    def set_upstream_field_metrics(self, field_metrics: FieldMetricsInputType) -> None:
+        """Set which metrics each of this dataset's fields is computed from.
+
+        Fields are field paths or schemaField urns of this dataset, and every
+        metric must already be in ``upstream_metrics``. An empty mapping clears
+        stale field edges.
+        """
+        by_field: Dict[str, List[str]] = {}
+        for field, metrics in field_metrics.items():
+            by_field[self._own_field_urn(field)] = _metric_urns(metrics)
+        _check_field_metrics(by_field, self.upstream_metrics)
+        self._ensure_upstream_metrics().fieldMetrics = [
+            models.FieldUpstreamMetricsClass(
+                field=field_urn,
+                metrics=[models.EdgeClass(destinationUrn=urn) for urn in urns],
+            )
+            for field_urn, urns in by_field.items()
+        ]
+
+    def _own_field_urn(self, field: Union[str, SchemaFieldUrn]) -> str:
+        if isinstance(field, SchemaFieldUrn) or str(field).startswith(
+            "urn:li:schemaField:"
+        ):
+            field_urn = SchemaFieldUrn.from_string(str(field))
+            if field_urn.parent != str(self.urn):
+                raise ValueError(
+                    f"Field {field_urn} belongs to another dataset, not {self.urn}"
+                )
+            return str(field_urn)
+        return str(SchemaFieldUrn(self.urn, str(field)))
+
+
+def _metric_urns(metrics: UpstreamMetricsInputType) -> List[str]:
+    return [
+        str(MetricUrn.from_string(str(metric))) for metric in as_input_list(metrics)
+    ]
+
+
+def _check_field_metrics(
+    field_metrics: Mapping[str, Sequence[str]], metrics: Sequence[str]
+) -> None:
+    missing = sorted(
+        {urn for urns in field_metrics.values() for urn in urns} - set(metrics)
+    )
+    if missing:
+        raise ValueError(
+            f"Field metrics need their metrics in upstream_metrics: {missing}"
+        )
