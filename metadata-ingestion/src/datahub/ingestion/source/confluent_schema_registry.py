@@ -558,17 +558,12 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
 
             tags: List[str] = []
             if self.source_config.schema_tags_field:
-                raw_tags = schema_util.get_schema_prop(
-                    props, self.source_config.schema_tags_field
-                )
-                if isinstance(raw_tags, str):
-                    raw_tags = [raw_tags]
-                if isinstance(raw_tags, list):
-                    tags += [
-                        self.source_config.tag_prefix + tag
-                        for tag in raw_tags
-                        if isinstance(tag, str)
-                    ]
+                tags += [
+                    self.source_config.tag_prefix + tag
+                    for tag in schema_util.get_schema_tags(
+                        props, self.source_config.schema_tags_field
+                    )
+                ]
             terms: List[str] = []
             if self.source_config.enable_meta_mapping:
                 meta_aspects = self.field_meta_processor.process(props)
