@@ -2,13 +2,13 @@ import inspect
 import sys
 import types
 from collections import defaultdict
-from typing import Any, Dict, Set
+from typing import Any, Dict, Set, Tuple
 
 import pytest
 import sqlglot
 from sqlglot import exp
 from sqlglot.lineage import Node, lineage as sqlglot_lineage
-from sqlglot.optimizer import build_scope, qualify
+from sqlglot.optimizer import Scope, build_scope, qualify
 from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.schema import MappingSchema
 
@@ -67,7 +67,11 @@ def install_sqlglot_backed_column_dependencies(monkeypatch: pytest.MonkeyPatch) 
     missing from its declared schema raises sqlglot's "Unknown column" for
     every column of the model. Models need ``render_query_or_raise()``,
     ``mapping_schema`` (normalized, unquoted keys) and ``dialect``; upstream
-    names come back as ``CATALOG.DB.TABLE`` without quotes."""
+    names come back as ``CATALOG.DB.TABLE`` without quotes. Like SQLMesh, the
+    qualified query is cached per model name in ``CACHE`` and reused by the
+    model's later calls, whatever their qualify options."""
+
+    cache: Dict[str, Tuple[int, exp.Expr, Scope]] = {}
 
     def _normalize_mapping_schema(schema: Dict, dialect: str) -> MappingSchema:
         return MappingSchema(schema, dialect=dialect, normalize=False)
@@ -80,22 +84,34 @@ def install_sqlglot_backed_column_dependencies(monkeypatch: pytest.MonkeyPatch) 
     def _lineage(
         column: str | exp.Column, model: Any, trim_selects: bool = True, **kwargs: Any
     ) -> Node:
-        options = {"validate_qualify_columns": False, "infer_schema": True, **kwargs}
-        # Newer sqlglot (the CI pin) dropped infer_schema from qualify().
-        accepted = inspect.signature(qualify.qualify).parameters
-        query = qualify.qualify(
-            model.render_query_or_raise().copy(),
-            dialect=model.dialect,
-            schema=_normalize_mapping_schema(model.mapping_schema, model.dialect),
-            **{k: v for k, v in options.items() if k in accepted},
-        )
+        cached = cache.get(model.name)
+        if cached and cached[0] == id(model):
+            _, query, scope = cached
+        else:
+            options = {
+                "validate_qualify_columns": False,
+                "infer_schema": True,
+                **kwargs,
+            }
+            # Newer sqlglot (the CI pin) dropped infer_schema from qualify().
+            accepted = inspect.signature(qualify.qualify).parameters
+            query = qualify.qualify(
+                model.render_query_or_raise().copy(),
+                dialect=model.dialect,
+                schema=_normalize_mapping_schema(model.mapping_schema, model.dialect),
+                **{k: v for k, v in options.items() if k in accepted},
+            )
+            built = build_scope(query)
+            assert built is not None
+            scope = built
+            cache[model.name] = (id(model), query, scope)
         result = sqlglot_lineage(
             column,
             sql=query,
             # Already qualified: like SQLMesh, hand over the scope so sqlglot
             # doesn't qualify again (strictly) against a schema.
             schema={},
-            scope=build_scope(query),
+            scope=scope,
             trim_selects=trim_selects,
             dialect=model.dialect,
         )
@@ -121,6 +137,7 @@ def install_sqlglot_backed_column_dependencies(monkeypatch: pytest.MonkeyPatch) 
         "sqlmesh.core.lineage",
         column_dependencies=_column_dependencies,
         lineage=_lineage,
+        CACHE=cache,
     )
     _patch_sqlmesh(
         monkeypatch,

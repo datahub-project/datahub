@@ -24,6 +24,7 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.sqlmesh import lineage as datahub_sqlmesh_lineage
 from datahub.ingestion.source.sqlmesh.compat import (
     _TOBIKO_CONVERT_PATCH_SENTINEL,
     _TOBIKO_SNOWFLAKE_APP_PATCH_SENTINEL,
@@ -1572,6 +1573,119 @@ class TestColumnLineageFailures:
         assert "PRODUCT_CATEGORY" in context
         assert "Unknown column: ProductCategory" in context
         assert "Python" not in warning.message + context
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            pytest.param(
+                """
+                WITH c AS (SELECT p.product_name, p.product_id FROM sf.raw.products AS p)
+                SELECT c.product_name, c.nope AS bad FROM c
+                """,
+                id="cte",
+            ),
+            pytest.param(
+                """
+                SELECT x.product_name, x.nope AS bad
+                FROM (SELECT p.product_name, p.product_id FROM sf.raw.products AS p) AS x
+                """,
+                id="subquery",
+            ),
+        ],
+    )
+    def test_unknown_column_of_a_derived_source_gets_no_edges(
+        self, monkeypatch: pytest.MonkeyPatch, sql: str
+    ) -> None:
+        # Partial qualification also skips the check for columns read from a
+        # CTE or subquery, and sqlglot then traces the unknown column to every
+        # column the derived source reads.
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        source = _make_source()
+        model = _make_sql_model(
+            "marts.product_names",
+            sql,
+            ["PRODUCT_NAME", "BAD"],
+            self.MAPPING_SCHEMA,
+            "snowflake",
+        )
+
+        workunits = _run_project(source, {"marts.product_names": model}, {})
+
+        lineage = {
+            fgl.downstreams[0].rsplit(",", 1)[1]: [
+                u.rsplit(",", 1)[1] for u in fgl.upstreams
+            ]
+            for fgl in _column_lineage(workunits)
+        }
+        assert lineage == {"product_name)": ["product_name)"]}
+        assert list(source.report.column_lineage_failures) == [
+            "marts.product_names.BAD"
+        ]
+        [warning] = [
+            w
+            for w in source.report.warnings
+            if w.title == "Column lineage extraction failed"
+        ]
+        assert "BAD: Unknown column: NOPE" in list(warning.context)[0]
+
+    def test_cached_query_is_evicted_after_the_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        from sqlmesh.core import lineage as sqlmesh_lineage
+
+        cached_before_eviction: List[List[str]] = []
+        evict = datahub_sqlmesh_lineage._evict_cached_query
+
+        def _record_and_evict(model: Any) -> None:
+            cached_before_eviction.append(list(sqlmesh_lineage.CACHE))
+            evict(model)
+
+        monkeypatch.setattr(
+            datahub_sqlmesh_lineage, "_evict_cached_query", _record_and_evict
+        )
+        source = _make_source()
+        model = _make_sql_model(
+            "marts.product_items",
+            self.PRODUCT_ITEMS_SQL,
+            ["EVENT_ID", "PRODUCT_NAME", "PRODUCT_CATEGORY"],
+            self.MAPPING_SCHEMA,
+            "snowflake",
+        )
+
+        _run_project(source, {"marts.product_items": model}, {})
+
+        # The partially qualified query was cached while the model ran, and is
+        # gone afterwards, so a later strict call can't reuse it unchecked.
+        assert cached_before_eviction == [["marts.product_items"]]
+        assert sqlmesh_lineage.CACHE == {}
+
+    def test_model_wide_failure_is_not_retried_per_column(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        source = _make_source()
+        columns = [f"COL_{i:02d}" for i in range(12)]
+        model = _make_sql_model(
+            "marts.broken", "SELECT 1 AS x", columns, self.MAPPING_SCHEMA, "snowflake"
+        )
+        model.render_query_or_raise.side_effect = RuntimeError(
+            "macro @boom is undefined"
+        )
+
+        _run_project(source, {"marts.broken": model}, {})
+
+        # Once by the strict call, once by the lenient one; not once per column.
+        assert model.render_query_or_raise.call_count == 2
+        assert source.report.num_column_lineage_parse_failures == len(columns)
+        [warning] = [
+            w
+            for w in source.report.warnings
+            if w.title == "Column lineage extraction failed"
+        ]
+        [context] = list(warning.context)
+        assert ", ".join(columns[:10]) + " +2 more: macro @boom" in context
+        assert "COL_10" not in context
 
     def test_python_model_is_reported_as_python_not_as_a_failure(
         self, monkeypatch: pytest.MonkeyPatch

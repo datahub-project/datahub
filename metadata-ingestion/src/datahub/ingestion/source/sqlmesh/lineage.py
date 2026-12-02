@@ -32,16 +32,20 @@ from datahub.metadata.schema_classes import (
 
 if TYPE_CHECKING:
     from sqlglot import exp
+    from sqlglot.schema import MappingSchema
 
 logger = logging.getLogger(__name__)
 
 # Keeps one long parser error (sqlglot can echo the whole query) from swamping
 # the report entry that lists a model's failed columns.
 _MAX_REASON_LENGTH = 200
+# Columns named per reason in the failure warning; the rest are counted. The
+# full list stays in report.column_lineage_failures.
+_MAX_FAILED_COLUMNS_SHOWN = 10
 
 
 class _UnknownSourceColumnError(Exception):
-    """A traced column names a source column its declared schema doesn't have."""
+    """A traced column reads a column its source doesn't have."""
 
 
 def _failure_reason(e: BaseException) -> str:
@@ -54,63 +58,86 @@ def _failure_reason(e: BaseException) -> str:
     return reason
 
 
-def _lenient_column_dependencies(
-    sqlmesh_ctx: "SqlmeshContextType",
-    model: "SqlmeshModel",
-    column: "exp.Column",
-) -> Dict[str, Set[str]]:
-    """``column_dependencies`` with SQLMesh's schema check applied per column.
+def _sqlmesh_query_cache() -> Optional[Dict[str, Any]]:
+    """SQLMesh's module-level cache of qualified queries, keyed by model name.
 
-    SQLMesh qualifies a model's whole query before it traces any column, so one
-    column that doesn't match its source's declared schema ("Unknown column")
-    fails every column of the model. Qualifying with
-    ``allow_partial_qualification`` skips that model-wide check; it is applied
-    here to the source columns this one column traces to instead, so a column
-    that reads the bad source column still fails and the others resolve.
+    Looked up by attribute so a sqlmesh without it (or the test stand-ins)
+    degrades to "nothing cached" instead of breaking column lineage.
     """
-    # Imported lazily like column_dependencies: sqlmesh is an optional extra.
-    from sqlglot import exp
-    from sqlmesh.core.dialect import normalize_mapping_schema, normalize_model_name
-    from sqlmesh.core.lineage import lineage
+    try:
+        from sqlmesh.core import lineage as sqlmesh_lineage
+    except ImportError:
+        return None
+    cache = getattr(sqlmesh_lineage, "CACHE", None)
+    return cache if isinstance(cache, dict) else None
 
-    dialect = model.dialect
-    schema = normalize_mapping_schema(model.mapping_schema, dialect=dialect)
-    parents: Dict[str, Set[str]] = defaultdict(set)
-    unknown: Set[str] = set()
-    root = lineage(column, model, trim_selects=False, allow_partial_qualification=True)
-    for node in root.walk():
-        if node.downstream:
-            continue
-        table = node.expression.find(exp.Table)
-        if not table:
-            continue
-        source_column = exp.to_column(node.name).name
-        declared = schema.column_names(table)
-        # The same test sqlglot's qualify_columns applies: a source with no
-        # declared columns, or with "*", accepts any column.
-        if declared and source_column not in declared and "*" not in declared:
-            unknown.add(source_column)
-            continue
-        parents[
-            normalize_model_name(
-                table, default_catalog=sqlmesh_ctx.default_catalog, dialect=dialect
-            )
-        ].add(source_column)
-    if unknown:
-        # Fail the whole column, not just these sources: an edge set missing an
-        # input would read as complete lineage.
-        raise _UnknownSourceColumnError(f"Unknown column: {', '.join(sorted(unknown))}")
-    return dict(parents)
+
+def _evict_cached_query(model: "SqlmeshModel") -> None:
+    # SQLMesh never evicts this cache, so on a large project it would hold
+    # every model's qualified AST for the whole run. Dropping it also keeps a
+    # partially qualified query from outliving this source's lenient path.
+    cache = _sqlmesh_query_cache()
+    if cache is not None:
+        cache.pop(str(getattr(model, "name", "")), None)
+
+
+def _unknown_source_columns(
+    query: "exp.Expr", schema: "MappingSchema"
+) -> Dict[int, str]:
+    """Columns that name a column their source doesn't have, by node id.
+
+    The check sqlglot's qualify_columns skips under
+    ``allow_partial_qualification``, applied to every scope: a column read from
+    a table must be in the table's declared columns, and one read from a CTE or
+    subquery must be one of its outputs. A source with no known columns, or
+    with "*", accepts any column.
+    """
+    from sqlglot import exp
+    from sqlglot.optimizer.resolver import Resolver
+    from sqlglot.optimizer.scope import traverse_scope
+
+    unknown: Dict[int, str] = {}
+    for scope in traverse_scope(query):
+        resolver = Resolver(scope, schema)
+        for column in scope.columns:
+            table = column.table
+            if not table or table not in scope.sources:
+                continue
+            source_columns: Any = resolver.get_source_columns(table)
+            source = scope.sources[table]
+            if (
+                isinstance(source, exp.Table)
+                and source_columns
+                and "*" not in source_columns
+            ):
+                # Pivoted sources are checked against the post-pivot columns.
+                for pivot in source.args.get("pivots") or []:
+                    source_columns = pivot.output_columns(source_columns)
+            if (
+                source_columns
+                and column.name not in source_columns
+                and "*" not in source_columns
+            ):
+                unknown[id(column)] = column.name
+    return unknown
 
 
 class _ModelColumnDependencies:
-    """Resolves one model's columns, falling back to the lenient path.
+    """Resolves one model's columns, falling back to a per-column check.
 
-    The strict call is tried first, so models SQLMesh resolves keep exactly
-    SQLMesh's answer. After the first failure every later column of the model
-    goes through the lenient path: SQLMesh caches the qualified query per
-    model, and once the lenient call has cached its partially qualified query
-    a strict call would reuse it without the schema check.
+    The strict ``column_dependencies`` call is tried first, so models SQLMesh
+    resolves keep exactly SQLMesh's answer. SQLMesh qualifies a model's whole
+    query before it traces any column, so one column that doesn't match its
+    source ("Unknown column") fails every column of the model. After the first
+    failure, the model's columns are traced with ``allow_partial_qualification``
+    (which skips that model-wide check) and the check is applied per column
+    instead: a column whose lineage reads an unknown source column fails with
+    no edges, and the others resolve.
+
+    The model stays on this path once switched: SQLMesh caches the qualified
+    query per model, and once the partially qualified query is cached a strict
+    call would reuse it without any check. The caller evicts the cache entry
+    when the model is done.
     """
 
     def __init__(
@@ -125,28 +152,96 @@ class _ModelColumnDependencies:
         self._model = model
         self._model_name = model_name
         self._lenient = False
+        # A failure that isn't about one column (render error, ambiguous
+        # schema): every remaining column fails with it, without re-running.
+        self._model_error: Optional[Exception] = None
+        self._schema: Optional["MappingSchema"] = None
+        # The qualified query the unknown-column ids belong to; held so the ids
+        # stay valid (and are recomputed if SQLMesh hands back another query).
+        self._checked_query: Optional["exp.Expr"] = None
+        self._unknown_columns: Dict[int, str] = {}
 
     def resolve(self, column: "exp.Column") -> Dict[str, Set[str]]:
-        strict_error: Optional[Exception] = None
         if not self._lenient:
             try:
                 return self._column_dependencies(
                     self._sqlmesh_ctx, self._model_name, column
                 )
-            except Exception as e:
-                strict_error = e
+            except Exception:
                 self._lenient = True
+        if self._model_error is not None:
+            raise self._model_error
+        return self._resolve_lenient(column)
+
+    def _resolve_lenient(self, column: "exp.Column") -> Dict[str, Set[str]]:
+        # Imported lazily like column_dependencies: sqlmesh is an optional extra.
+        from sqlglot import exp
+        from sqlmesh.core.dialect import normalize_model_name
+        from sqlmesh.core.lineage import lineage
+
         try:
-            return _lenient_column_dependencies(self._sqlmesh_ctx, self._model, column)
-        except ImportError:
-            # No lenient path in this sqlmesh version: report the strict error
-            # and keep trying the strict call for the remaining columns. Only
-            # reachable on the column whose strict call just failed, since a
-            # failed import resets the switch.
-            self._lenient = False
-            if strict_error is None:
-                raise
-            raise strict_error from None
+            root = lineage(
+                column,
+                self._model,
+                trim_selects=False,
+                allow_partial_qualification=True,
+            )
+            # lineage() traces against its cached query in place, so every
+            # node expression is part of this tree.
+            query = root.source.root()
+            if query is not self._checked_query:
+                self._unknown_columns = _unknown_source_columns(
+                    query, self._mapping_schema()
+                )
+                self._checked_query = query
+        except Exception as e:
+            if not self._query_is_cached():
+                # The query never qualified, so no column of this model can.
+                self._model_error = e
+            raise
+
+        unknown = sorted(
+            {
+                self._unknown_columns[id(source_column)]
+                for node in root.walk()
+                for source_column in node.expression.find_all(exp.Column)
+                if id(source_column) in self._unknown_columns
+            }
+        )
+        if unknown:
+            # Fail the whole column, not just these sources: an edge set missing
+            # an input would read as complete lineage.
+            raise _UnknownSourceColumnError(f"Unknown column: {', '.join(unknown)}")
+
+        parents: Dict[str, Set[str]] = defaultdict(set)
+        for node in root.walk():
+            if node.downstream:
+                continue
+            table = node.expression.find(exp.Table)
+            if table:
+                name = normalize_model_name(
+                    table,
+                    default_catalog=self._sqlmesh_ctx.default_catalog,
+                    dialect=self._model.dialect,
+                )
+                parents[name].add(exp.to_column(node.name).name)
+        return dict(parents)
+
+    def _mapping_schema(self) -> "MappingSchema":
+        if self._schema is None:
+            from sqlmesh.core.dialect import normalize_mapping_schema
+
+            self._schema = normalize_mapping_schema(
+                self._model.mapping_schema, dialect=self._model.dialect
+            )
+        return self._schema
+
+    def _query_is_cached(self) -> bool:
+        cache = _sqlmesh_query_cache()
+        entry = cache.get(str(getattr(self._model, "name", ""))) if cache else None
+        # SQLMesh stores (id(model), query, scope) and ignores entries for
+        # another model object.
+        return isinstance(entry, tuple) and bool(entry) and entry[0] == id(self._model)
 
 
 class LineageMixin(SqlmeshSourceBase):
@@ -291,6 +386,20 @@ class LineageMixin(SqlmeshSourceBase):
         effective: _EffectiveProjectConfig,
         sqlmesh_ctx: "SqlmeshContextType",
     ) -> List[FineGrainedLineageClass]:
+        try:
+            return self._trace_column_lineage(
+                model, model_sqlmesh_urn, effective, sqlmesh_ctx
+            )
+        finally:
+            _evict_cached_query(model)
+
+    def _trace_column_lineage(
+        self,
+        model: "SqlmeshModel",
+        model_sqlmesh_urn: str,
+        effective: _EffectiveProjectConfig,
+        sqlmesh_ctx: "SqlmeshContextType",
+    ) -> List[FineGrainedLineageClass]:
         """
         Build column-level lineage using SQLMesh's column_dependencies API.
 
@@ -302,8 +411,9 @@ class LineageMixin(SqlmeshSourceBase):
         skipped and reported with SQLMesh's reason, and the model's other columns
         keep their lineage.
 
-        The first call per model is CPU-expensive (renders Jinja + qualifies full AST)
-        but SQLMesh caches the result per model object identity.
+        The first call per model is CPU-expensive (renders Jinja + qualifies full AST);
+        SQLMesh caches the result for the model's remaining columns, and the entry is
+        evicted once the model is done.
         """
         try:
             # Imported lazily: sqlglot isn't a base dependency (it arrives with sqlmesh).
@@ -422,7 +532,10 @@ class LineageMixin(SqlmeshSourceBase):
             self.report.num_column_lineage_parse_failures += len(columns)
             for col_name in columns:
                 self.report.column_lineage_failures.append(f"{model_name}.{col_name}")
-            details.append(f"{', '.join(columns)}: {reason}")
+            shown = ", ".join(columns[:_MAX_FAILED_COLUMNS_SHOWN])
+            if len(columns) > _MAX_FAILED_COLUMNS_SHOWN:
+                shown += f" +{len(columns) - _MAX_FAILED_COLUMNS_SHOWN} more"
+            details.append(f"{shown}: {reason}")
         self.report.warning(
             title="Column lineage extraction failed",
             message="Could not resolve the upstream columns of some columns; they have no column lineage, while the model's other columns keep theirs.",
