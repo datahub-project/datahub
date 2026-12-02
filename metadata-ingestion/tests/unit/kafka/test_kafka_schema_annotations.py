@@ -158,7 +158,12 @@ SUBJECTS: Dict[str, RegisteredSchema] = {
 }
 
 
-def _workunits(recipe: Dict, graph: Optional[MagicMock] = None) -> List:
+def _workunits(
+    recipe: Dict,
+    graph: Optional[MagicMock] = None,
+    subjects: Optional[Dict[str, RegisteredSchema]] = None,
+) -> List:
+    subjects = SUBJECTS if subjects is None else subjects
     with (
         patch(
             "datahub.ingestion.source.confluent_schema_registry.SchemaRegistryClient",
@@ -171,13 +176,17 @@ def _workunits(recipe: Dict, graph: Optional[MagicMock] = None) -> List:
         patch("datahub.ingestion.source.kafka.kafka.AdminClient", autospec=True),
     ):
         metadata = MagicMock()
-        metadata.topics = {"orders": None, "accounts": None}
+        metadata.topics = {
+            subject[: -len("-value")]: None
+            for subject in subjects
+            if subject.endswith("-value")
+        }
         consumer.return_value.list_topics.return_value = metadata
-        registry.return_value.get_subjects.return_value = list(SUBJECTS)
-        registry.return_value.get_latest_version = lambda subject_name: SUBJECTS.get(
+        registry.return_value.get_subjects.return_value = list(subjects)
+        registry.return_value.get_latest_version = lambda subject_name: subjects.get(
             subject_name
         )
-        registry.return_value.get_version = lambda subject_name, version: SUBJECTS[
+        registry.return_value.get_version = lambda subject_name, version: subjects[
             subject_name
         ]
         ctx = PipelineContext(run_id="test", graph=graph)
@@ -388,3 +397,90 @@ def test_json_schema_custom_keywords_are_kept_in_json_props() -> None:
     }
     # Standard JSON Schema keywords stay out.
     assert "description" not in props and "type" not in props
+
+
+def test_protobuf_builtin_options_without_descriptor_import_keep_fields() -> None:
+    # Built-in options need no import of descriptor.proto, so the options types are
+    # missing from the annotation pool; that must not cost the topic its fields.
+    legacy = """
+syntax = "proto3";
+package legacy;
+message Reading {
+  option deprecated = true;
+  int32 value = 1 [deprecated = true];
+  repeated int32 samples = 2 [packed = true];
+}
+"""
+    annotations = get_protobuf_annotations(ProtobufSchema("legacy-value.proto", legacy))
+    assert annotations.main_message == "legacy.Reading"
+    assert not annotations.fields
+
+    aspects = _aspects(
+        _workunits(
+            RECIPE,
+            subjects={"legacy-value": _registered("legacy-value", legacy, "PROTOBUF")},
+        ),
+        TOPIC_URN.format("legacy"),
+    )
+    assert set(_fields(aspects)) == {"value", "samples"}
+
+
+def test_protobuf_annotation_failure_keeps_fields() -> None:
+    with patch(
+        "datahub.ingestion.extractor.protobuf_util.get_protobuf_annotations",
+        side_effect=RuntimeError("boom"),
+    ):
+        aspects = _aspects(
+            _workunits(RECIPE, subjects=SUBJECTS), TOPIC_URN.format("orders")
+        )
+    assert "customer_id" in _fields(aspects)
+
+
+def test_protobuf_repeated_custom_options_become_lists() -> None:
+    labelled = """
+syntax = "proto3";
+package labels;
+import "google/protobuf/descriptor.proto";
+message Steward { string name = 1; }
+enum Sensitivity { LOW = 0; HIGH = 1; }
+extend google.protobuf.FieldOptions {
+  repeated string tags = 50010;
+  repeated Steward stewards = 50011;
+  Sensitivity sensitivity = 50012;
+  bytes checksum = 50013;
+}
+message Signup {
+  string email = 1 [
+    (tags) = "pii", (tags) = "contact",
+    (stewards) = {name: "privacy"}, (sensitivity) = HIGH, (checksum) = "ab"
+  ];
+}
+"""
+    annotations = get_protobuf_annotations(
+        ProtobufSchema("labelled-value.proto", labelled)
+    )
+    assert annotations.fields[("labels.Signup", "email")].props == {
+        "labels": {
+            "tags": ["pii", "contact"],
+            "stewards": [{"name": "privacy"}],
+            "sensitivity": "HIGH",
+            "checksum": "YWI=",
+        }
+    }
+
+    aspects = _aspects(
+        _workunits(
+            {**RECIPE, "schema_tags_field": "labels.tags"},
+            subjects={
+                "labelled-value": _registered("labelled-value", labelled, "PROTOBUF")
+            },
+        ),
+        TOPIC_URN.format("labelled"),
+    )
+    email = _fields(aspects)["email"]
+    assert email.globalTags is not None
+    assert [t.tag for t in email.globalTags.tags] == [
+        "urn:li:tag:pii",
+        "urn:li:tag:contact",
+    ]
+
