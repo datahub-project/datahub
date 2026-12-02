@@ -134,6 +134,9 @@ def _orders_metric(**kwargs: Any) -> Metric:
 
 
 def test_metric_upstream_fields() -> None:
+    # Unset reads as None, so it can be told apart from an explicit [].
+    assert _orders_metric().upstream_fields is None
+
     metric = _orders_metric(upstream_fields=[_AMOUNT_FIELD])
     assert metric.upstream_fields == [_AMOUNT_FIELD]
     assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == [
@@ -148,6 +151,7 @@ def test_metric_upstream_fields() -> None:
 
     metric.set_upstream_fields([])
     assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == []
+    assert metric.upstream_fields == []
 
 
 def test_metric_upstream_fields_keep_their_datasets_consistent() -> None:

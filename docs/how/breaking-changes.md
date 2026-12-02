@@ -35,6 +35,10 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   metric URNs or `Metric` entities, as does the new `remove_derived_from`. Passing any other
   string, such as a dataset URN, raises an error instead of writing an invalid edge. To
   record the datasets a metric reads, use `upstream_datasets`.
+- `DataJob.inlets` and `DataJob.outlets` now return `None` when the data job has no inputs
+  and outputs set, instead of an empty list. This tells a job with nothing set apart from
+  one whose list was cleared. If your script loops over them, use `job.inlets or []` and
+  `job.outlets or []`.
 
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 

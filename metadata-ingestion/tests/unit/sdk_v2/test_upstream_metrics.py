@@ -41,7 +41,8 @@ def _metric_urns(entity: Consumer) -> List[str]:
 def test_omitted_upstream_metrics_are_not_emitted(entity: Consumer) -> None:
     # Not sending the aspect leaves the server's edges untouched on upsert.
     assert "upstreamMetrics" not in _emitted(entity)
-    assert entity.upstream_metrics == []
+    # Unset reads as None, so it can be told apart from an explicit clear.
+    assert entity.upstream_metrics is None
 
 
 @pytest.mark.parametrize("entity", _consumers(), ids=lambda e: e.urn.entity_type)
@@ -52,6 +53,7 @@ def test_set_replaces_and_empty_list_clears(entity: Consumer) -> None:
 
     entity.set_upstream_metrics([])
     assert _metric_urns(entity) == []
+    assert entity.upstream_metrics == []
 
 
 def test_constructor_accepts_urns_strings_and_metrics() -> None:
