@@ -585,7 +585,7 @@ class SnowflakeV2Source(
             self.report,
             setting_name="semantic_views.emit_semantic_model_entities",
             fallback_description="semantic model emission resolved to off and "
-            "semantic views are ingested as datasets",
+            "semantic views use dataset mode",
         )
 
         # Single-pass: overwrite the tri-state with the resolved bool so every
