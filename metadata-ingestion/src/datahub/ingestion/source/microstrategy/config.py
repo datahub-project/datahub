@@ -125,8 +125,10 @@ class MicroStrategyConfig(
         ge=0,
         description="Maximum retry attempts for transient API failures.",
     )
+    # Search pages are fetched by offset and the server re-scans every skipped
+    # row, so large libraries get slower per page; fewer, bigger pages avoid that.
     page_size: int = Field(
-        default=100,
+        default=1000,
         gt=0,
         description="Number of objects requested per paginated metadata search call.",
     )
