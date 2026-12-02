@@ -270,7 +270,7 @@ class Domain(ConfigModel):
                 ),
             )
 
-        if self.owners:
+        if self.owners is not None:
             yield MetadataChangeProposalWrapper(
                 entityUrn=self.urn,
                 aspect=OwnershipClass(
@@ -278,7 +278,7 @@ class Domain(ConfigModel):
                 ),
             )
 
-        if self.institutional_memory and self.institutional_memory.elements:
+        if self.institutional_memory is not None:
             create_stamp = self._mint_auditstamp("yaml")
             yield MetadataChangeProposalWrapper(
                 entityUrn=self.urn,
@@ -289,7 +289,7 @@ class Domain(ConfigModel):
                             description=element.description,
                             createStamp=create_stamp,
                         )
-                        for element in self.institutional_memory.elements
+                        for element in self.institutional_memory.elements or []
                     ]
                 ),
             )
@@ -380,7 +380,11 @@ class Domain(ConfigModel):
                 if o.type == OwnershipTypeClass.TECHNICAL_OWNER:
                     yaml_owners.append(o.owner)
                 elif o.type == OwnershipTypeClass.CUSTOM:
-                    yaml_owners.append(Ownership(id=o.owner, type=str(o.typeUrn)))
+                    yaml_owners.append(
+                        Ownership(
+                            id=o.owner, type=o.typeUrn or OwnershipTypeClass.CUSTOM
+                        )
+                    )
                 else:
                     yaml_owners.append(Ownership(id=o.owner, type=str(o.type)))
 

@@ -456,6 +456,43 @@ def test_from_datahub_translates_custom_ownership_type() -> None:
     ]
 
 
+def test_from_datahub_keeps_custom_ownership_without_type_urn() -> None:
+    graph = MockDataHubGraphWithSearch(
+        entity_graph={
+            "urn:li:domain:abc": {
+                "domainProperties": DomainPropertiesClass(name="ABC"),
+                "ownership": OwnershipClass(
+                    owners=[
+                        OwnerClass(
+                            owner="urn:li:corpuser:steward",
+                            type=OwnershipTypeClass.CUSTOM,
+                        )
+                    ]
+                ),
+            }
+        }
+    )
+    domain = Domain.from_datahub(graph, id="urn:li:domain:abc")
+    owners = _aspects(list(domain.generate_mcp(upsert=False)))["ownership"].owners
+    assert [(o.type, o.typeUrn) for o in owners] == [(OwnershipTypeClass.CUSTOM, None)]
+
+
+def test_empty_owners_and_links_clear_them() -> None:
+    emitted = _aspects(
+        list(
+            Domain.model_validate(
+                {"id": "x", "owners": [], "institutional_memory": {"elements": []}}
+            ).generate_mcp(upsert=True)
+        )
+    )
+    assert emitted["ownership"].owners == []
+    assert emitted["institutionalMemory"].elements == []
+
+    omitted = _aspects(list(Domain(id="x").generate_mcp(upsert=True)))
+    assert "ownership" not in omitted
+    assert "institutionalMemory" not in omitted
+
+
 def test_from_datahub_raises_when_no_properties() -> None:
     graph = MockDataHubGraphWithSearch(entity_graph={"urn:li:domain:ghost": {}})
     with pytest.raises(ValueError, match="domainProperties"):
