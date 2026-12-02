@@ -67,6 +67,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.metadata.urns import TagUrn
+from tests.test_helpers.sqlmesh_helpers import install_dialect_aware_column_dependencies
 
 WAREHOUSE_PLATFORM = "snowflake"
 
@@ -1286,8 +1287,8 @@ def _install_fake_column_dependencies(
     a stand-in either way lets us regression-test the real (un-mocked) body.
     """
 
-    def _column_dependencies(ctx: Any, model_name: str, col: str) -> dict:
-        return deps_by_column.get(col, {})
+    def _column_dependencies(ctx: Any, model_name: str, col: str | exp.Column) -> dict:
+        return deps_by_column.get(col.name if isinstance(col, exp.Column) else col, {})
 
     try:
         import sqlmesh.core.lineage as lineage_mod
@@ -1417,6 +1418,60 @@ class TestColumnNameCasing:
         [fgl] = _column_lineage(workunits)
         assert [d.rsplit(",", 1)[1] for d in fgl.downstreams] == [f"{expected_field})"]
         assert [u.rsplit(",", 1)[1] for u in fgl.upstreams] == [f"{expected_upstream})"]
+
+
+class TestQuotedColumnsAcrossDialects:
+    """Every column gets column lineage whatever the dialect does with case. The
+    columns are what SQLMesh 0.236 puts in columns_to_types for a model declaring
+    "OwnerId", "FirstName" (quoted) and plain_col (unquoted)."""
+
+    @pytest.mark.parametrize(
+        "dialect, columns",
+        [
+            # Quoted names keep their case; unquoted ones fold up or down, so an
+            # unquoted lookup of "FirstName" misses.
+            ("snowflake", ["OwnerId", "FirstName", "PLAIN_COL"]),
+            ("oracle", ["OwnerId", "FirstName", "PLAIN_COL"]),
+            ("postgres", ["OwnerId", "FirstName", "plain_col"]),
+            # SQLMesh lowercases even quoted names here.
+            ("bigquery", ["ownerid", "firstname", "plain_col"]),
+            # No case folding at all.
+            ("mysql", ["OwnerId", "FirstName", "plain_col"]),
+        ],
+    )
+    def test_every_column_gets_column_lineage(
+        self, monkeypatch: pytest.MonkeyPatch, dialect: str, columns: List[str]
+    ) -> None:
+        upstream_name = "petshop.pet_owners"
+        install_dialect_aware_column_dependencies(
+            monkeypatch,
+            dialect,
+            {"petshop.pet_owner_names": {c: {upstream_name: {c}} for c in columns}},
+        )
+        source = _make_source({"convert_column_urns_to_lowercase": False})
+        column_types = {c: MagicMock(__str__=lambda s: "VARCHAR") for c in columns}
+        upstream = _make_mock_model(upstream_name, columns=column_types)
+        model = _make_mock_model(
+            "petshop.pet_owner_names",
+            columns=column_types,
+            depends_on={upstream_name},
+        )
+
+        workunits = _run_project(
+            source,
+            {"petshop.pet_owner_names": model},
+            {},
+            extra_models={upstream_name: upstream},
+        )
+
+        lineage = {
+            fgl.downstreams[0].rsplit(",", 1)[1]: [
+                u.rsplit(",", 1)[1] for u in fgl.upstreams
+            ]
+            for fgl in _column_lineage(workunits)
+        }
+        assert lineage == {f"{c})": [f"{c})"] for c in columns}
+        assert source.report.num_column_lineage_parse_failures == 0
 
 
 class TestLineageCategories:
