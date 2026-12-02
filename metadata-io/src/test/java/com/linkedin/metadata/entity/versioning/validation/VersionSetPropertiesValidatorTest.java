@@ -13,6 +13,7 @@ import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -139,5 +140,89 @@ public class VersionSetPropertiesValidatorTest {
     Assert.assertTrue(
         exception.getMessage().contains("Expected Scheme: ALPHANUMERIC_GENERATED_BY_DATAHUB"));
     Assert.assertTrue(exception.getMessage().contains("Provided Scheme: $UNKNOWN"));
+  }
+
+  private static final Urn HEAD_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)");
+
+  private void storeSet(VersionSetProperties stored) {
+    Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(TEST_VERSION_SET_URN, Collections.singletonList(stored));
+    retrieverContext =
+        io.datahubproject.metadata.context.RetrieverContext.builder()
+            .aspectRetriever(new MockAspectRetriever(data))
+            .searchRetriever(mockSearchRetriever)
+            .graphRetriever(mockGraphRetriever)
+            .build();
+  }
+
+  private Stream<AspectValidationException> validate(
+      OperationFingerprint ctx, VersionSetProperties proposed) {
+    return VersionSetPropertiesValidator.validatePropertiesUpserts(
+        ctx,
+        TestMCP.ofOneUpsertItem(TEST_VERSION_SET_URN, proposed, new TestEntityRegistry()),
+        retrieverContext);
+  }
+
+  @Test
+  public void testClientCannotSetHeadOnExistingSet() {
+    storeSet(
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB));
+
+    VersionSetProperties proposed =
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setHead(HEAD_URN);
+
+    Assert.assertTrue(validate(OperationFingerprint.EMPTY, proposed).findAny().isPresent());
+  }
+
+  @Test
+  public void testClientCannotDropServerFieldsOfSnapshotSet() {
+    storeSet(
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setHead(HEAD_URN)
+            .setUrnKeyField("name")
+            .setLastServerLabel(3L));
+
+    // A full UPSERT that omits the server fields would wipe HEAD.
+    VersionSetProperties proposed =
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB);
+
+    Assert.assertTrue(validate(OperationFingerprint.EMPTY, proposed).findAny().isPresent());
+  }
+
+  @Test
+  public void testClientMayResendStoredServerFields() {
+    VersionSetProperties stored =
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setHead(HEAD_URN)
+            .setUrnKeyField("name")
+            .setLastServerLabel(3L);
+    storeSet(stored);
+
+    Assert.assertTrue(validate(OperationFingerprint.EMPTY, stored).findAny().isEmpty());
+  }
+
+  @Test
+  public void testSnapshotWriterMaySetServerFields() {
+    storeSet(
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB));
+    OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+
+    VersionSetProperties proposed =
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setHead(HEAD_URN)
+            .setLastServerLabel(1L);
+
+    Assert.assertTrue(validate(exempt, proposed).findAny().isEmpty());
   }
 }

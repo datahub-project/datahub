@@ -42,6 +42,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -65,6 +66,7 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
     return validatePropertiesProposals(
+        operationContext,
         mcpItems.stream()
             .filter(mcpItem -> VERSION_PROPERTIES_ASPECT_NAME.equals(mcpItem.getAspectName()))
             .filter(mcpItem -> SHOULD_VALIDATE_PROPOSED.contains(mcpItem.getChangeType()))
@@ -221,8 +223,10 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
 
   @VisibleForTesting
   public static Stream<AspectValidationException> validatePropertiesProposals(
+      @Nullable OperationFingerprint operationFingerprint,
       @Nonnull Collection<? extends BatchItem> mcpItems) {
     ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    final boolean snapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
     for (BatchItem mcpItem : mcpItems) {
       if (mcpItem instanceof PatchItemImpl) {
         throw new IllegalStateException("Patch item must have change type of PATCH.");
@@ -232,6 +236,12 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       if (versionProperties.hasIsLatest()) {
         exceptions.addException(
             mcpItem, "IsLatest should not be specified, this is a computed field.");
+      }
+      // Only the snapshot service marks a version as a snapshot; a client-set flag would make the
+      // side effects treat an ordinary version as one.
+      if (versionProperties.hasIsSnapshot() && !snapshotWriter) {
+        exceptions.addException(
+            mcpItem, "IsSnapshot should not be specified, it is set by the snapshot service.");
       }
     }
     return exceptions.streamAllExceptions();

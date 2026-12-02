@@ -16,6 +16,7 @@ import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.lifecycle.LifecycleStageSettings;
 import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.GraphRetriever;
@@ -301,6 +302,33 @@ public class LifecycleVersionSideEffectTest {
     assertEquals(results.size(), 1);
     assertEquals(results.get(0).getUrn(), ENTITY_V2_URN);
     assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+  }
+
+  @Test
+  public void testHeadSet_promotionKeepsTheSetsServerManagedFields() {
+    Urn head = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,head,PROD)");
+    Map.Entry<Urn, VersionSetProperties> set = setWithHead(head);
+    set.getValue()
+        .setUrnKeyField("name")
+        .setLastServerLabel(2L)
+        .setCustomProperties(new StringMap(Map.of("owner", "team-a")));
+    MockAspectRetriever aspectRetriever = buildAspectRetriever(v2IsLatest(), v1NotLatest(), set);
+    RetrieverContext ctx =
+        buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
+
+    List<ChangeMCP> results = runSideEffect(goesHidden(ENTITY_V2_URN, aspectRetriever), ctx);
+
+    VersionSetProperties written =
+        results.stream()
+            .filter(r -> r.getUrn().equals(VERSION_SET_URN))
+            .findFirst()
+            .get()
+            .getAspect(VersionSetProperties.class);
+    assertEquals(written.getLatest(), ENTITY_V1_URN);
+    assertEquals(written.getHead(), head);
+    assertEquals(written.getUrnKeyField(), "name");
+    assertEquals(written.getLastServerLabel(), Long.valueOf(2L));
+    assertEquals(written.getCustomProperties().get("owner"), "team-a");
   }
 
   @Test
