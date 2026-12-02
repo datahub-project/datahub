@@ -13,6 +13,7 @@ Want to learn more about the motivation, architecture, and advanced use cases? C
 - [Plugins for Claude, ChatGPT, and Codex](../../dev-guides/agent-context/plugins.md) - One-click setup, available on DataHub Cloud v1.0.2+
 - [Managed MCP Server](#managed-mcp-server-usage) - Available on DataHub Cloud v0.3.12+
 - [Self-Hosted MCP Server](#self-hosted-mcp-server-usage) - Built into DataHub Core v1.10.0+ at `/mcp`
+- [Local stdio server](#run-locally-over-stdio) or [your own MCP server](#build-your-own-mcp-server) - The same tools as a Python package, run outside DataHub
 
 ## Capabilities
 
@@ -823,6 +824,31 @@ Responses stream as server-sent events, with a keep-alive every 15 seconds. Behi
 ```
 
 Without `DATAHUB_GMS_URL` it uses the `~/.datahubenv` that `datahub init` writes; leave out `DATAHUB_GMS_TOKEN` when GMS authentication is off. The [tool switches](#tool-switches) and telemetry apply. There is no settings page: `DATAHUB_MCP_TOOL_GROUPS` picks the groups (`read_metadata`, `write_metadata`, `ingestion`; all by default).
+
+### Build Your Own MCP Server {#build-your-own-mcp-server}
+
+The tools are also a Python library, `datahub-core-mcp-tools`, so you can serve them from an MCP server of your own: pick the tool groups, add your own tools next to DataHub's, and run it on any transport [FastMCP](https://gofastmcp.com) supports. `build_stdio_server` returns a FastMCP server that calls DataHub through the client you give it:
+
+```python
+from datahub.sdk.main_client import DataHubClient
+from datahub_core_mcp_tools.stdio import build_stdio_server
+
+mcp = build_stdio_server(DataHubClient.from_env(), groups=["read_metadata"])
+
+
+@mcp.tool
+def team_glossary_url() -> str:
+    """Where our team keeps its data glossary."""
+    return "https://wiki.example.com/data-glossary"
+
+
+if __name__ == "__main__":
+    mcp.run()  # stdio; mcp.run(transport="http", port=8000) serves HTTP instead
+```
+
+Install it with `pip install datahub-core-mcp-tools`. `DataHubClient.from_env()` reads the same `DATAHUB_GMS_URL`, `DATAHUB_GMS_TOKEN` or `~/.datahubenv` as the stdio server, and the [tool switches](#tool-switches) and telemetry apply.
+
+Every call runs as that one client's user, so serve such a server to one person or one agent. For a server shared by several people, use DataHub's own `/mcp`, which runs each call as the caller, or register the tools on your own FastMCP instance with `register_tools` and set each request's client with `with_datahub_client`, as the [package README](https://github.com/datahub-project/datahub/tree/master/packages/datahub-core-mcp-tools) shows.
 
 ### Migrating from `mcp-server-datahub` {#migrating-from-mcp-server-datahub}
 
