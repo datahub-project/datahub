@@ -97,9 +97,9 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
 
 **Before:** Tableau skipped only upstream tables it reports as external (`isEmbedded: false`) and emitted every other one, replacing the schema and browse paths that the warehouse's own connector had ingested.
 
-**Now:** Tableau emits no upstream tables. Data sources still record them as upstreams, but a table that no other connector ingests, such as a CSV or Excel file (platform `external`), no longer exists as an entity and is not shown in the lineage graph. With stateful ingestion enabled, the first Tableau run after upgrading soft-deletes the tables it used to emit, including warehouse tables owned by another connector; they reappear once that connector runs again. If those tables are more than `stateful_ingestion.fail_safe_threshold` (default 75) percent of the run's entities, the run fails with "Entity difference exceeds fail_safe_threshold" and keeps failing until the threshold is raised.
+**Now:** Tableau emits no upstream tables. Data sources still record them as upstreams, but a table that no other connector ingests, such as a CSV or Excel file (platform `external`), no longer exists as an entity and is not shown in the lineage graph. With stateful ingestion and stale-entity removal enabled (the default), the first Tableau run after upgrading soft-deletes the tables it used to emit, including warehouse tables owned by another connector. This happens once: later Tableau runs no longer track those tables. A table reappears on the next run of the connector that ingests it; a table that connector filters out stays soft-deleted.
 
-**Action:** with stateful ingestion enabled, run each warehouse connector after the first Tableau run following the upgrade. If that run hits the fail-safe, raise `fail_safe_threshold` for one run. To keep emitting upstream tables from Tableau, including file tables, set `ingest_tables_external: true`.
+**Action:** with stateful ingestion enabled, run each warehouse connector after the first Tableau run following the upgrade. To keep emitting upstream tables from Tableau, including file tables, set `ingest_tables_external: true`.
 
 ### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
 
