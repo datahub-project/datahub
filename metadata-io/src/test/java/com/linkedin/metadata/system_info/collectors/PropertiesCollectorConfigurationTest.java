@@ -915,6 +915,8 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "entityClient.retryInterval",
           "hardDelete.graph-reference-cleanup-limit",
           "hardDelete.graph-reference-over-limit",
+          "hardDelete.delete-dependents-enabled",
+          "hardDelete.dependents-in-request-limit",
           "entityService.deleteReferenceWriteLimit",
           "entityService.impl",
           "entityService.retention.applyOnBootstrap",
