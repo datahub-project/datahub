@@ -2929,8 +2929,8 @@ class Mapper:
     "`metadata_api_mode: workspace_apis` or with `enrich_from_item_definitions`, "
     "`extract_report_field_usage` adds the "
     "model fields each report page reads as `inputFields` on the page chart, and "
-    "`extract_report_visuals` emits each named, non-group visual as its own chart "
-    "with the fields it reads.",
+    "`extract_report_visuals` (which requires `extract_report_field_usage`) emits "
+    "each named, non-group visual as its own chart with the fields it reads.",
 )
 @capability(
     SourceCapability.DATA_PROFILING,
