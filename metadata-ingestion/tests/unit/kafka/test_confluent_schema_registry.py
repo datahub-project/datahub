@@ -12,6 +12,7 @@ from confluent_kafka.schema_registry.schema_registry_client import (
 
 from datahub.ingestion.source.confluent_schema_registry import ConfluentSchemaRegistry
 from datahub.ingestion.source.kafka.kafka import KafkaSourceConfig, KafkaSourceReport
+from datahub.metadata.schema_classes import KafkaSchemaClass
 
 
 class ConfluentSchemaRegistryTest(unittest.TestCase):
@@ -221,6 +222,83 @@ class ConfluentSchemaRegistryTest(unittest.TestCase):
 
         assert schema_str.count('"fixed"') == 1
         assert self._parsed_field_count(schema_str) == 3
+
+    def test_referenced_avro_schema_is_stored_self_contained(self):
+        # The Kafka source re-parses documentSchema for the description and tags, so
+        # it must not name a type that only exists in another registry subject.
+        amount_type = {
+            "type": "fixed",
+            "name": "Amount",
+            "namespace": "io.acryl.common",
+            "size": 10,
+            "logicalType": "decimal",
+            "precision": 22,
+            "scale": 10,
+        }
+        payment_type = {
+            "type": "record",
+            "name": "Payment",
+            "namespace": "io.acryl.payments",
+            "doc": "A completed payment.",
+            "fields": [
+                {"name": "total", "type": "io.acryl.common.Amount"},
+                {"name": "tax", "type": ["null", "io.acryl.common.Amount"]},
+            ],
+        }
+        schemas = {
+            "payments-value": Schema(
+                schema_str=json.dumps(payment_type),
+                schema_type="AVRO",
+                references=[
+                    SchemaReference(
+                        name="io.acryl.common.Amount",
+                        subject="common.amount",
+                        version=1,
+                    )
+                ],
+            ),
+            "common.amount": Schema(
+                schema_str=json.dumps(amount_type), schema_type="AVRO"
+            ),
+        }
+        with patch(
+            "datahub.ingestion.source.confluent_schema_registry.SchemaRegistryClient"
+        ) as mock_client_cls:
+            client = mock_client_cls.return_value
+            client.get_subjects.return_value = list(schemas)
+            client.get_latest_version.side_effect = lambda subject_name: (
+                RegisteredSchema(
+                    schema_id=1,
+                    guid=None,
+                    schema=schemas[subject_name],
+                    subject=subject_name,
+                    version=1,
+                )
+            )
+            registry = ConfluentSchemaRegistry.create(
+                KafkaSourceConfig.model_validate(
+                    {
+                        "connection": {
+                            "bootstrap": "localhost:9092",
+                            "schema_registry_url": "http://localhost:8081",
+                        },
+                    }
+                ),
+                KafkaSourceReport(),
+            )
+            metadata = registry.get_schema_metadata(
+                "payments", "urn:li:dataPlatform:kafka", is_subject=False
+            )
+
+        assert metadata is not None
+        assert isinstance(metadata.platformSchema, KafkaSchemaClass)
+        parsed = avro.schema.parse(metadata.platformSchema.documentSchema)
+        assert isinstance(parsed, avro.schema.RecordSchema)
+        assert parsed.doc == "A completed payment."
+        assert {f.fieldPath.rsplit(".", 1)[-1] for f in metadata.fields} == {
+            "total",
+            "tax",
+        }
 
     def test_get_schema_fields_with_hyphenated_namespace(self):
         """Test that schemas with hyphens in namespace (e.g., from Debezium CDC)

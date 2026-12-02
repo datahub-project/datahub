@@ -413,6 +413,15 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                         context=f"entity={kafka_entity}, schema_type={schema_type_str or ''}, topic={topic}",
                     )
 
+        if schema is not None and schema.schema_type == "AVRO" and schema.references:
+            # The Kafka source re-parses documentSchema/keySchema for the description,
+            # tags and profiling decode, so they must be self-contained rather than
+            # naming types that live in other registry subjects.
+            schema = Schema(
+                schema_str=self.get_schema_str_replace_confluent_ref_avro(schema),
+                schema_type="AVRO",
+            )
+
         # Obtain the schema fields from schema for the topic.
         fields: List[SchemaField] = []
         if schema is not None:
