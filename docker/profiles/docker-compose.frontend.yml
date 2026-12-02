@@ -7,7 +7,7 @@ x-datahub-frontend-service: &datahub-frontend-service
   expose:
     - 4319
   env_file:
-    - datahub-frontend/env/docker.env
+    - ../../env/docker/frontend.env
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_FRONTEND_ENV:-empty2.env}
   environment: &datahub-frontend-service-env
