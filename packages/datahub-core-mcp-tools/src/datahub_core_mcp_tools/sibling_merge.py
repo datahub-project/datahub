@@ -8,7 +8,8 @@ user on the warehouse table sees the dbt docs, while a tool that read the wareho
 entity alone reported the same columns as undocumented.
 
 Only the documentation-bearing parts are merged, at table and column level:
-descriptions, `documentation` entries, tags and glossary terms. Precedence follows the
+descriptions, `documentation` entries, tags and glossary terms. A sibling's
+`logicalParent` is also used when the entity has none. Precedence follows the
 UI: the sibling marked primary wins a conflict (dbt, for a dbt model), and when none is
 marked the requested entity does. Lists are unioned. Columns are matched by field path
 ignoring case and v2 field-path tokens, as the UI matches them. Columns that only a
@@ -211,4 +212,9 @@ def merge_siblings(entity: dict) -> None:
         _merge_description(_child(entity, key), [_as_dict(e.get(key)) for e in ranked])
     _merge_lists(entity, ranked)
     _merge_columns(entity, ranked)
+    # The link to a logical model is often on the warehouse table only.
+    if not entity.get("logicalParent"):
+        entity["logicalParent"] = next(
+            (s["logicalParent"] for s in ranked if s.get("logicalParent")), None
+        )
     entity[SIBLINGS_KEY] = [s["urn"] for s in siblings]
