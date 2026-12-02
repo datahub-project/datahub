@@ -528,18 +528,35 @@ def test_without_upstream_schemas_unqualified_join_columns_are_reported() -> Non
     assert source.reporter.dm_customsql_columns_unresolved == 2
 
 
-def test_sql_reading_another_sigma_element_is_reported() -> None:
+@pytest.mark.parametrize("call", ["sigma_element(", "SIGMA_ELEMENT ("])
+def test_sql_reading_another_sigma_element_is_reported(call: str) -> None:
     source = _make_source()
     element_urn, lineage = _lineage(
         source,
         _data_model(
             "SELECT O.ORDER_ID, E.REGION FROM MY_DB.MY_SCHEMA.ORDERS O "
-            "JOIN sigma_element('Regions') E ON O.ORDER_ID = E.ORDER_ID",
+            f"JOIN {call}'Regions') E ON O.ORDER_ID = E.ORDER_ID",
             [("Order Id", "[Custom SQL/ORDER_ID]")],
         ),
     )
     assert any(
         "reads other Sigma elements" in (i.title or "") for i in source.reporter.infos
+    )
+
+
+def test_sql_reading_no_warehouse_table_is_reported() -> None:
+    source = _make_source()
+    _, lineage = _lineage(
+        source,
+        _data_model(
+            "SELECT * FROM TABLE(MY_DB.MY_SCHEMA.MY_FN())",
+            [("Order Id", "[Custom SQL/ORDER_ID]")],
+        ),
+    )
+    assert lineage is None
+    assert source.reporter.dm_customsql_skipped == 1
+    assert any(
+        "reads no warehouse tables" in (w.title or "") for w in source.reporter.warnings
     )
 
 

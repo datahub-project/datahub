@@ -729,10 +729,12 @@ class SigmaSourceConfig(
         default_factory=dict,
         description=(
             "Per-connection env / platform_instance overrides for warehouse URN "
-            "construction from DM element lineage. Keys are Sigma connectionIds "
+            "construction from DM element lineage and from custom SQL in Data "
+            "Models and workbooks. Keys are Sigma connectionIds "
             "(visible in the Sigma admin UI or /v2/connections response). "
             "When a connection is not listed, the Sigma source's own env is used "
-            "and platform_instance defaults to None, which is correct for "
+            "and platform_instance defaults to None (the Sigma recipe's own "
+            "platform_instance is never used), which is correct for "
             "single-env, single-instance deployments. For multi-env or "
             "multi-instance warehouse setups, add an entry here so the emitted "
             "UpstreamLineage edge points at the URN the warehouse connector "

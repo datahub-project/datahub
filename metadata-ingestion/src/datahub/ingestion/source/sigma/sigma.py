@@ -160,6 +160,7 @@ _FGL_CONFIDENCE_SQL_PARSED: float = 0.2  # matches SqlParsingAggregator
 # ``[Custom SQL/<output column>]``: the prefix is this literal whatever the
 # element is named.
 _CUSTOM_SQL_REF_SOURCE = "custom sql"
+_SIGMA_ELEMENT_CALL = re.compile(r"\bsigma_element\s*\(", re.IGNORECASE)
 # A DM element edge to a sibling /lineage omits: inferred from the formula and
 # the sibling's schema, so ranked below the edges /lineage reports. Well above
 # the SQL-parsed (0.2) guesses: the formula names this
@@ -2265,7 +2266,7 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 context=f"urn={element_dataset_urn!r}, error={parsed.debug_info.table_error}",
             )
             return None
-        reads_sigma_element = "sigma_element(" in target.definition.lower()
+        reads_sigma_element = bool(_SIGMA_ELEMENT_CALL.search(target.definition))
         if reads_sigma_element:
             self.reporter.info(
                 title="Sigma DM customSQL reads other Sigma elements",
@@ -2273,6 +2274,14 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
                 context=f"urn={element_dataset_urn!r}",
             )
         if not parsed.in_tables:
+            # Reading only sigma_element() is already reported above.
+            if not reads_sigma_element:
+                self.reporter.dm_customsql_skipped += 1
+                self.reporter.warning(
+                    title="Sigma DM customSQL reads no warehouse tables",
+                    message="No warehouse lineage is emitted for this element. The SQL parser found no table in it, for example because it reads a table function such as TABLE(my_fn()).",
+                    context=f"urn={element_dataset_urn!r}",
+                )
             return None
         fgls = self._build_dm_customsql_fine_grained_lineages(
             element=element,
