@@ -1,0 +1,24 @@
+namespace com.linkedin.common
+
+/**
+ * Metrics one field of the consuming entity reads: the field-level counterpart
+ * of UpstreamMetrics.metrics.
+ */
+record FieldUpstreamMetrics {
+
+  /**
+   * The consumer's own schema field. Its parent must be the entity that holds
+   * the aspect.
+   */
+  @UrnValidation = {
+    "exist": false,
+    "strict": true,
+    "entityTypes": [ "schemaField" ]
+  }
+  field: Urn
+
+  /**
+   * Metrics this field reads. Each must also appear in UpstreamMetrics.metrics.
+   */
+  metrics: array[Edge]
+}

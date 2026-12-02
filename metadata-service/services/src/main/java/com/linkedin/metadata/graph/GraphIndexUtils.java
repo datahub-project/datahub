@@ -4,8 +4,10 @@ import static com.linkedin.metadata.Constants.*;
 
 import com.datahub.util.RecordUtils;
 import com.google.common.annotations.VisibleForTesting;
+import com.linkedin.common.FieldUpstreamMetrics;
 import com.linkedin.common.InputField;
 import com.linkedin.common.InputFields;
+import com.linkedin.common.UpstreamMetrics;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.schema.PathSpec;
 import com.linkedin.data.template.RecordTemplate;
@@ -44,6 +46,7 @@ import org.apache.commons.collections4.CollectionUtils;
 @Slf4j
 public class GraphIndexUtils {
   private static final String DOWNSTREAM_OF = "DownstreamOf";
+  private static final String CONSUMES_METRIC = "ConsumesMetric";
   private static final String FINE_GRAINED_LINEAGE_PATH = "/fineGrainedLineages/*/upstreams/*";
 
   private GraphIndexUtils() {}
@@ -291,6 +294,40 @@ public class GraphIndexUtils {
     }
   }
 
+  /**
+   * Field-level metric lineage: an edge from each consumer schema field to each metric it reads.
+   * The consumer owns the edges, so deleting it removes them.
+   */
+  private static void updateFieldMetricEdgesAndRelationships(
+      @Nonnull final Urn urn,
+      @Nonnull final UpstreamMetrics upstreamMetrics,
+      @Nonnull final List<Edge> edgesToAdd,
+      @Nonnull final HashMap<Urn, Set<String>> urnToRelationshipTypesBeingAdded) {
+    if (!upstreamMetrics.hasFieldMetrics()) {
+      return;
+    }
+    for (final FieldUpstreamMetrics fieldMetrics : upstreamMetrics.getFieldMetrics()) {
+      final Urn fieldUrn = fieldMetrics.getField();
+      for (final com.linkedin.common.Edge metric : fieldMetrics.getMetrics()) {
+        edgesToAdd.add(
+            new Edge(
+                fieldUrn,
+                metric.getDestinationUrn(),
+                CONSUMES_METRIC,
+                metric.hasCreated() ? metric.getCreated().getTime() : null,
+                metric.hasCreated() ? metric.getCreated().getActor() : null,
+                metric.hasLastModified() ? metric.getLastModified().getTime() : null,
+                metric.hasLastModified() ? metric.getLastModified().getActor() : null,
+                null,
+                urn,
+                null));
+        urnToRelationshipTypesBeingAdded
+            .computeIfAbsent(fieldUrn, ignored -> new HashSet<>())
+            .add(CONSUMES_METRIC);
+      }
+    }
+  }
+
   private static void removeFineGrainedLineageForNotAllowedPlatforms(
       Map<RelationshipFieldSpec, List<Object>> extractedFields,
       AspectSpec aspectSpec,
@@ -409,6 +446,9 @@ public class GraphIndexUtils {
           urnToRelationshipTypes,
           fineGrainedLineageNotAllowedForPlatforms,
           entityRegistry);
+    } else if (aspectSpec.getName().equals(Constants.UPSTREAM_METRICS_ASPECT_NAME)) {
+      updateFieldMetricEdgesAndRelationships(
+          urn, new UpstreamMetrics(aspect.data()), edges, urnToRelationshipTypes);
     }
 
     Map<RelationshipFieldSpec, List<Object>> extractedFields =
