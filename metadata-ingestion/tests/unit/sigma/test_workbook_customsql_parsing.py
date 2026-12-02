@@ -409,7 +409,10 @@ class TestProcessWorkbookCustomsqlElement:
             ),
         ):
             list(source._drain_sql_aggregators())
-        assert source.reporter.warnings
+        assert any(
+            w.title == "Sigma workbook customSQL aggregator drain failed"
+            for w in source.reporter.warnings
+        )
         close_mock.assert_called_once()
 
     def test_chart_inputs_do_not_take_the_sigma_platform_instance(self) -> None:

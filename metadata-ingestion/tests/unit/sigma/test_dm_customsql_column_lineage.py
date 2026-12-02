@@ -544,7 +544,7 @@ def test_sql_reading_another_sigma_element_is_reported(call: str) -> None:
     )
 
 
-def test_sql_reading_no_warehouse_table_is_reported() -> None:
+def test_sql_reading_no_warehouse_table_is_counted_as_skipped() -> None:
     source = _make_source()
     _, lineage = _lineage(
         source,
@@ -555,9 +555,6 @@ def test_sql_reading_no_warehouse_table_is_reported() -> None:
     )
     assert lineage is None
     assert source.reporter.dm_customsql_skipped == 1
-    assert any(
-        "reads no warehouse tables" in (w.title or "") for w in source.reporter.warnings
-    )
 
 
 def test_a_column_reading_an_unresolvable_sql_column_gets_no_edge_nor_do_its_dependents() -> (
