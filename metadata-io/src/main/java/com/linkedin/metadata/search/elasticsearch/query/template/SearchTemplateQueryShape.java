@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -201,25 +202,29 @@ public final class SearchTemplateQueryShape {
   /**
    * Sets the flags and values a template body branches on in a render context, as a search sets
    * them for this query, and clears the ones this query does not have, so a context filled for
-   * another query reads as this one. The synonym lists are cut to {@code synonymCap}.
+   * another query reads as this one. The synonym lists are cut to {@code synonymCap}. When {@code
+   * read} is set, a render adds each synonym it reads from them to it.
    */
-  public void putContext(@Nonnull Map<String, Object> context, int synonymCap) {
+  public void putContext(
+      @Nonnull Map<String, Object> context, int synonymCap, @Nullable Set<String> read) {
     List<String> cappedSynonyms = capped(synonyms, synonymCap);
     set(
         context,
         SearchTemplateContextVariables.SYNONYM_QUERIES,
-        cappedSynonyms.isEmpty() ? null : cappedSynonyms);
+        cappedSynonyms.isEmpty() ? null : SearchTemplateMustache.readTracked(cappedSynonyms, read));
     set(
         context,
         SearchTemplateContextVariables.SYNONYMS,
-        cappedSynonyms.isEmpty() ? null : SearchTemplateMustache.synonymElements(cappedSynonyms));
+        cappedSynonyms.isEmpty()
+            ? null
+            : SearchTemplateMustache.synonymElements(cappedSynonyms, read));
     List<String> cappedExactSynonyms = capped(exactSynonyms, synonymCap);
     set(
         context,
         SearchTemplateContextVariables.EXACT_SYNONYMS,
         cappedExactSynonyms.isEmpty()
             ? null
-            : SearchTemplateMustache.synonymElements(cappedExactSynonyms));
+            : SearchTemplateMustache.synonymElements(cappedExactSynonyms, read));
     set(context, SearchTemplateContextVariables.WILDCARD_TERM, wildcardTerm);
     flag(context, SearchTemplateContextVariables.NAME_ONLY, nameOnly);
     // A search gives a one-word query no light fields, so a context filled for a longer query does

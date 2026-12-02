@@ -122,7 +122,7 @@ public class SearchTemplateSynonymTest {
     assertEquals(mfa.get("multi-factor authentication"), List.of("mfa", "2fa"));
     assertNull(mfa.get("multi factor authentication"));
     assertEquals(SearchTemplateSynonyms.wholeQuery("Data Platform"), List.of("dataplatform"));
-    for (String query : List.of("data-platform", "Data.Platform", "data  platform", "staging.")) {
+    for (String query : List.of("data-platform", "Data.Platform", "staging.")) {
       assertTrue(SearchTemplateSynonyms.wholeQuery(query).isEmpty(), query);
       assertTrue(SearchTemplateSynonyms.expansions(query).isEmpty(), query);
       assertFalse(SearchTemplateSynonyms.matchExpansions(query).isEmpty(), query);
@@ -235,8 +235,8 @@ public class SearchTemplateSynonymTest {
   }
 
   /**
-   * The matched-field graph reads repeated whitespace inside the query as one space, as the
-   * analyzers split words. Template lists read the query as typed, so they do not.
+   * The matched-field graph and the whole-query list read repeated whitespace inside the query as
+   * one space, as the analyzers split words. The legacy token list reads the query as typed.
    */
   @Test
   public void testRepeatedSpacesInsideTheQueryFindTheSamePhraseInTheGraph() {
@@ -244,8 +244,9 @@ public class SearchTemplateSynonymTest {
     assertTrue(phrase.contains("dataplatform"), phrase.toString());
     assertEquals(SearchTemplateSynonyms.matchExpansions("Data  platform"), phrase);
     assertEquals(SearchTemplateSynonyms.matchExpansions(" data \t platform "), phrase);
-    assertTrue(SearchTemplateSynonyms.wholeQuery("data  platform").isEmpty());
-    assertEquals(SearchTemplateSynonyms.wholeQuery(" data platform "), List.of("dataplatform"));
+    assertEquals(SearchTemplateSynonyms.wholeQuery("data  platform"), List.of("dataplatform"));
+    assertEquals(SearchTemplateSynonyms.wholeQuery(" Data \t platform "), List.of("dataplatform"));
+    assertFalse(SearchTemplateSynonyms.expansions("data  platform").contains("dataplatform"));
   }
 
   @Test

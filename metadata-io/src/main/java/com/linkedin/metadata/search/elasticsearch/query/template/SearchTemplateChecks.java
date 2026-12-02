@@ -650,7 +650,7 @@ public final class SearchTemplateChecks {
       @Nonnull SearchTemplateQueryShape shape,
       boolean synonyms) {
     Map<String, Object> context = new LinkedHashMap<>(sample);
-    shape.putContext(context, SearchTemplateNormalizationPolicy.MAX_SYNONYM_CAP);
+    shape.putContext(context, SearchTemplateNormalizationPolicy.MAX_SYNONYM_CAP, null);
     // A blank query fills every query-text variable with nothing, so a section that tests the
     // text renders as that search renders it, and no context pairs blank-query flags with text.
     if (shape.raw.isEmpty()) {

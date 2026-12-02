@@ -13,9 +13,10 @@ import org.opensearch.search.sort.SortBuilder;
 
 /**
  * Immutable output of rendering one Search V3 template. {@code searchType} is the resolved template
- * override. Null means the template request uses query-then-fetch. {@code synonyms} is the {@code
- * synonyms} list the body rendered, after the synonym cap, when a section references it, and empty
- * otherwise: the body searched each of them, so matched fields take them too.
+ * override. Null means the template request uses query-then-fetch. {@code synonyms} holds the
+ * synonyms, after the synonym cap, that the body or clauses read from a synonym list as they
+ * rendered: they searched each of them, so matched fields take them too. A loop in a branch the
+ * query does not take reads none.
  */
 public record RenderedSearchTemplate(
     @Nonnull QueryBuilder query,

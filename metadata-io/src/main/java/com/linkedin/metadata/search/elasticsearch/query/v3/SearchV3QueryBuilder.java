@@ -200,6 +200,9 @@ public class SearchV3QueryBuilder {
                     rewrite(template.getClauses(), opContext, template), context),
                 removed);
     SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
+    // Only the body and clauses search: a synonym that only a score function or the rescore read
+    // matched nothing
+    List<String> searchedSynonyms = builtContext.searchedSynonyms();
     boolean mergesClauses = renderedClauses != null && !renderedClauses.isBlank();
     boolean clausesMinimum = mergesClauses && SearchTemplateJson.setsMinimum(renderedClauses);
     QueryBuilder built;
@@ -344,7 +347,7 @@ public class SearchV3QueryBuilder {
         matchTierFields,
         queriedFieldSources(opContext, queriedRoots),
         template.getSearchType(),
-        builtContext.synonyms());
+        searchedSynonyms);
   }
 
   /**
@@ -372,8 +375,23 @@ public class SearchV3QueryBuilder {
    * searches each word's own synonyms, which the synonym graph skips for a word inside a longer
    * phrase, so the matched-field scan takes the list as well.
    */
+  /**
+   * @param offered the synonyms the context offers a body to loop over
+   * @param read the synonyms a render read so far, which a branch the query does not take never
+   *     reads
+   */
   private record TemplateContext(
-      @Nonnull Map<String, Object> values, int estimatedClauses, @Nonnull List<String> synonyms) {}
+      @Nonnull Map<String, Object> values,
+      int estimatedClauses,
+      @Nonnull List<String> offered,
+      @Nonnull Set<String> read) {
+
+    /** The offered synonyms the renders so far read, in the order offered. */
+    @Nonnull
+    List<String> searchedSynonyms() {
+      return offered.stream().filter(read::contains).toList();
+    }
+  }
 
   /**
    * The write-time sample cannot see every score function on the request schema. Count the DSL that
@@ -635,7 +653,8 @@ public class SearchV3QueryBuilder {
         SearchTemplateContextVariables.FOUR_GRAM_FACTOR, exactNumber(grams.getFourGramFactor()));
     context.put(SearchTemplateContextVariables.URN_FACTOR, exactNumber(partial.getUrnFactor()));
     context.put(SearchTemplateContextVariables.PARTIAL_FACTOR, exactNumber(partial.getFactor()));
-    shape.putContext(context, normalization.synonymCap());
+    Set<String> readSynonyms = new LinkedHashSet<>();
+    shape.putContext(context, normalization.synonymCap(), readSynonyms);
     context.putAll(template.getParameters());
     if (template.isClasspathBridge()) {
       context.put(SearchTemplateViewer.URN, SearchTemplateViewer.urn(opContext));
@@ -663,15 +682,11 @@ public class SearchV3QueryBuilder {
     context.put(SearchTemplateContextVariables.FLAGS, shape.flags());
     SearchTemplateContextVariables.requireProduced(
         context.keySet(), template.getParameters().keySet());
-    boolean loopsSynonyms =
-        blob.contains(SearchTemplateContextVariables.SYNONYMS)
-            || blob.contains(SearchTemplateContextVariables.SYNONYM_QUERIES);
     return new TemplateContext(
         context,
         estimatedClauses,
-        loopsSynonyms
-            ? SearchTemplateQueryShape.capped(shape.synonyms, normalization.synonymCap())
-            : List.of());
+        SearchTemplateQueryShape.capped(shape.synonyms, normalization.synonymCap()),
+        readSynonyms);
   }
 
   private static void putScoreFunctions(

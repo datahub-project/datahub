@@ -42,16 +42,17 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * lower to upper case, as the index analyzers keep them, though a field reports such a part, or a
  * prefix of the glued word, only when none of its values holds a typed word as a word. When no word
  * of the query is long enough for the analyzers, a value instead matches when, folded, it equals
- * the query, as the keyword clauses compare them, in every field the scan reads: it does not know
- * which of them a keyword clause searched. A one-word synonym of a word or phrase of the query,
- * from an equivalence line or an explicit rule of the synonym files, matches a word with the same
- * stem, but a field reports it only when no typed word matched that field. One word of a multi-word
- * term on an explicit rule is not a synonym of the rule's inputs. As in the analyzers' synonym
- * graph, the longest phrase at each word wins, such as {@code data platform}, and its words get no
- * synonyms of their own, unless the query also searched them, as a template body that loops {@code
- * synonyms} does. This is best effort: multi-word synonyms are not applied, words are split on what
- * is not a letter, a digit or an underscore even when a main tokenizer is configured, and as on V2
- * only the first matching value of a field is reported.
+ * the query, as the keyword clauses compare them, in a field one of those clauses searched. A
+ * one-word synonym of a word or phrase of the query, from an equivalence line or an explicit rule
+ * of the synonym files, matches a word with the same stem, but a field reports it only when no
+ * typed word matched that field. One word of a multi-word term on an explicit rule is not a synonym
+ * of the rule's inputs. As in the analyzers' synonym graph, the longest phrase at each word wins,
+ * such as {@code data platform}, and its words get no synonyms of their own, unless the query also
+ * searched them, as a template body that loops {@code synonyms} does. A multi-word synonym of the
+ * graph matches a value that holds its words in order, with no other kept word between them, at the
+ * synonym level. This is best effort: a multi-word synonym that a template loops over is not
+ * applied, words are split on what is not a letter, a digit or an underscore even when a main
+ * tokenizer is configured, and as on V2 only the first matching value of a field is reported.
  *
  * <p>One instance serves one query, for the hits of one response, from one thread.
  */
@@ -74,10 +75,15 @@ public final class MatchedFields {
   private final Set<String> queryStems;
   // Stems of one-word synonyms of the query's words and phrases, matched after the typed words
   private final Set<String> synonymStems;
+  // Multi-word synonyms from the analyzers' synonym graph, as the stem of each kept word; a value
+  // matches one only when it holds all of them as consecutive words, as the graph's phrase does
+  private final List<List<String>> synonymPhrases;
+  private final int longestPhrase;
   // The forms of the query's last word, which match as a prefix
   private final List<String> lastQueryForms;
   // The query as the keyword clauses compare it with a whole value: unquoted and folded
   private final String keywordQuery;
+  private final Set<String> keywordFields;
   private final List<String> queryTokens;
   private final List<List<String>> queryWordForms;
 
@@ -86,14 +92,20 @@ public final class MatchedFields {
    *     filter drops them
    * @param searchedSynonyms synonyms the query also searched besides those of the analyzers'
    *     synonym graph, such as the {@code synonyms} list a template body loops over, which holds
-   *     each word's own synonyms; a multi-word one is left out, as from the graph
+   *     each word's own synonyms; a multi-word one is left out, since the clauses that loop over
+   *     them are not phrases
+   * @param keywordFields the fields, by label or path, that a keyword clause of the query compared
+   *     with a whole value; when no query word is long enough for the analyzers, only these can
+   *     hold an exact match
    */
   public MatchedFields(
       @Nonnull final String query,
       final int minWordLength,
-      @Nonnull final List<String> searchedSynonyms) {
+      @Nonnull final List<String> searchedSynonyms,
+      @Nonnull final Set<String> keywordFields) {
     this.query = query;
     this.minWordLength = minWordLength;
+    this.keywordFields = Set.copyOf(keywordFields);
     final List<List<String>> queryWords = new ArrayList<>();
     final List<String> tokens = new ArrayList<>();
     // The analyzers fold each word and expand its synonyms before they drop short words, so the
@@ -112,25 +124,25 @@ public final class MatchedFields {
         queryWords.stream().flatMap(List::stream).map(this::stem).collect(Collectors.toSet());
     // The analyzers expand synonyms, so a document that holds a synonym matched the query. Their
     // synonym graph takes the longest phrase at each word, and matchExpansions reads the query the
-    // same way. A multi-word synonym matches only as a phrase, which this word scan cannot check,
-    // so it is left out rather than matching each of its words alone.
+    // same way. A multi-word synonym of the graph matches only as a phrase, so it is kept as one
+    // and never matches each of its words alone. A multi-word searched synonym is left out: the
+    // template clauses that loop over them are not phrases.
     final String foldedQuery = String.join(" ", foldedWords);
-    final List<String> synonyms =
-        new ArrayList<>(SearchTemplateSynonyms.matchExpansions(foldedQuery));
-    synonyms.addAll(searchedSynonyms);
+    final List<String> graphSynonyms = SearchTemplateSynonyms.matchExpansions(foldedQuery);
     final Set<String> synonymStems = new HashSet<>();
-    for (String synonym : synonyms) {
-      final Matcher synonymWords = WORD.matcher(synonym);
-      final List<String> words = new ArrayList<>();
-      while (synonymWords.find()) {
-        words.add(synonymWords.group());
-      }
-      if (words.size() == 1) {
-        forms(words.get(0)).forEach(form -> synonymStems.add(stem(form)));
-      }
+    final List<List<String>> synonymPhrases = new ArrayList<>();
+    for (String synonym : graphSynonyms) {
+      addSynonym(synonym, synonymStems, synonymPhrases);
+    }
+    for (String synonym : searchedSynonyms) {
+      addSynonym(synonym, synonymStems, null);
     }
     synonymStems.removeAll(queryStems);
     this.synonymStems = Set.copyOf(synonymStems);
+    // A phrase whose every word the query typed already matches at the typed level
+    synonymPhrases.removeIf(queryStems::containsAll);
+    this.synonymPhrases = List.copyOf(synonymPhrases);
+    this.longestPhrase = synonymPhrases.stream().mapToInt(List::size).max().orElse(0);
     this.lastQueryForms = queryWords.isEmpty() ? List.of() : queryWords.get(queryWords.size() - 1);
     // A query with no word, such as *, matches no value, not even one that equals it
     this.keywordQuery =
@@ -139,6 +151,38 @@ public final class MatchedFields {
             : ESUtils.keywordNormalize(CustomizedQueryHandler.unquote(query).trim());
     this.queryWordForms = List.copyOf(queryWords);
     this.queryTokens = List.copyOf(tokens);
+  }
+
+  /**
+   * Adds a one-word synonym's stems to {@code stems}, or a multi-word one's to {@code phrases} as
+   * the stem of each word the analyzers keep, or drops it when {@code phrases} is null.
+   */
+  private void addSynonym(
+      @Nonnull final String synonym,
+      @Nonnull final Set<String> stems,
+      @Nullable final List<List<String>> phrases) {
+    final Matcher synonymWords = WORD.matcher(synonym);
+    final List<String> words = new ArrayList<>();
+    while (synonymWords.find()) {
+      words.add(synonymWords.group());
+    }
+    if (words.size() == 1) {
+      forms(words.get(0)).forEach(form -> stems.add(stem(form)));
+      return;
+    }
+    if (phrases == null) {
+      return;
+    }
+    final List<String> phrase = new ArrayList<>();
+    for (String word : words) {
+      final List<String> wordForms = forms(word);
+      if (!wordForms.isEmpty()) {
+        phrase.add(stem(wordForms.get(0)));
+      }
+    }
+    if (phrase.size() > 1 && !phrases.contains(phrase)) {
+      phrases.add(List.copyOf(phrase));
+    }
   }
 
   /**
@@ -244,9 +288,10 @@ public final class MatchedFields {
     int bound = floor == null ? Level.values().length : floor.ordinal() + 1;
     GroupMatch best = null;
     for (String path : paths) {
+      final boolean keywordCompared = keywordFields.contains(name) || keywordFields.contains(path);
       for (Object value : values(at(source, path))) {
         final String text = String.valueOf(value);
-        final WordMatch match = firstMatch(text, bound);
+        final WordMatch match = firstMatch(text, bound, keywordCompared);
         if (match != null) {
           best = new GroupMatch(name, match.level(), text, match.start());
           bound = match.level().ordinal();
@@ -390,7 +435,10 @@ public final class MatchedFields {
    * word, such as *, or a blank one has none.
    */
   public boolean hasQueryWords() {
-    return !lastQueryForms.isEmpty() || !synonymStems.isEmpty() || !keywordQuery.isEmpty();
+    return !lastQueryForms.isEmpty()
+        || !synonymStems.isEmpty()
+        || !synonymPhrases.isEmpty()
+        || !keywordQuery.isEmpty();
   }
 
   /**
@@ -399,22 +447,26 @@ public final class MatchedFields {
    * classified once, and only up to a word at the best level a word can reach.
    */
   @Nullable
-  private WordMatch firstMatch(@Nonnull final String text, final int bound) {
+  private WordMatch firstMatch(
+      @Nonnull final String text, final int bound, final boolean keywordCompared) {
     int top = Level.TYPED_WORD.ordinal();
     if (lastQueryForms.isEmpty()) {
       // No query word is long enough for the analyzers, so a hit matched on a keyword clause: a
-      // term on the whole value, folded, which no prefix of it matches. Only a synonym matches a
-      // word.
-      if (equalsKeywordQuery(text)) {
+      // term on the whole value, folded, which no prefix of it matches, and only on a field such a
+      // clause searched. Only a synonym matches a word.
+      if (keywordCompared && equalsKeywordQuery(text)) {
         return new WordMatch(Level.TYPED_WORD, 0);
       }
-      if (synonymStems.isEmpty()) {
+      if (synonymStems.isEmpty() && synonymPhrases.isEmpty()) {
         return null;
       }
       top = Level.SYNONYM_WORD.ordinal();
     }
     WordMatch found = null;
     int limit = bound;
+    // The stems and start of the last kept words, for the synonym phrases that end at a word
+    final List<Set<String>> recentStems = new ArrayList<>();
+    final List<Integer> recentStarts = new ArrayList<>();
     final Matcher matcher = WORD.matcher(text);
     while (limit > top && matcher.find()) {
       final Level level = wordLevel(matcher.group(), limit);
@@ -422,8 +474,53 @@ public final class MatchedFields {
         found = new WordMatch(level, matcher.start());
         limit = level.ordinal();
       }
+      if (longestPhrase == 0) {
+        continue;
+      }
+      final List<String> wordForms = forms(matcher.group());
+      if (wordForms.isEmpty()) {
+        // The analyzers drop this word, so it does not break a phrase around it
+        continue;
+      }
+      final Set<String> stems = new HashSet<>();
+      wordForms.forEach(form -> stems.add(stem(form)));
+      recentStems.add(stems);
+      recentStarts.add(matcher.start());
+      if (recentStems.size() > longestPhrase) {
+        recentStems.remove(0);
+        recentStarts.remove(0);
+      }
+      if (limit > Level.SYNONYM_WORD.ordinal()) {
+        final int phraseStart = phraseStart(recentStems, recentStarts);
+        if (phraseStart >= 0) {
+          found = new WordMatch(Level.SYNONYM_WORD, phraseStart);
+          limit = Level.SYNONYM_WORD.ordinal();
+        }
+      }
     }
     return found;
+  }
+
+  /**
+   * Where the synonym phrase that ends at the last of {@code recentStems} starts, or -1 when none
+   * does.
+   */
+  private int phraseStart(
+      @Nonnull final List<Set<String>> recentStems, @Nonnull final List<Integer> recentStarts) {
+    for (List<String> phrase : synonymPhrases) {
+      final int offset = recentStems.size() - phrase.size();
+      if (offset < 0) {
+        continue;
+      }
+      boolean matches = true;
+      for (int i = 0; i < phrase.size() && matches; i++) {
+        matches = recentStems.get(offset + i).contains(phrase.get(i));
+      }
+      if (matches) {
+        return recentStarts.get(offset);
+      }
+    }
+    return -1;
   }
 
   /** Whether the whole value, folded, equals the query, as a keyword clause compares them. */

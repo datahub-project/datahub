@@ -801,7 +801,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
         || !Boolean.TRUE.equals(searchFlags.isFulltext())
         || input == null
         || input.startsWith(SearchQueryBuilder.STRUCTURED_QUERY_PREFIX)
-        || !new MatchedFields(input, v3MinWordLength, List.of()).hasQueryWords()) {
+        || !new MatchedFields(input, v3MinWordLength, List.of(), Set.of()).hasQueryWords()) {
       return List.of();
     }
     List<String> selected =
@@ -1139,7 +1139,13 @@ public class SearchRequestHandler extends BaseRequestHandler {
       return hit -> SearchHitMatches.EMPTY;
     }
     // No template body searched synonyms of its own: only the analyzers' synonym graph applies
-    final MatchedFields matcher = new MatchedFields(input, v3MinWordLength, List.of());
+    // Without a template the only keyword clauses are the exact-name terms
+    final MatchedFields matcher =
+        new MatchedFields(
+            input,
+            v3MinWordLength,
+            List.of(),
+            Set.copyOf(V3SearchQueryBuilder.EXACT_NAME_TERM_FIELDS));
     final Map<String, String> labels = V3SearchFieldModel.of(entitySpecs).storedParsedNameLabels();
     SearchFlags flags = opContext.getSearchContext().getSearchFlags();
     boolean explain = flags != null && Boolean.TRUE.equals(flags.isIncludeExplain());

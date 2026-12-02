@@ -34,6 +34,7 @@ public final class RenderedQueryFields {
           "range",
           "span_term");
   private static final Set<String> FIELD_META = Set.of("boost", "_name");
+  private static final Set<String> KEYWORD = Set.of("term", "terms");
 
   private RenderedQueryFields() {}
 
@@ -46,6 +47,35 @@ public final class RenderedQueryFields {
     LinkedHashSet<String> roots = new LinkedHashSet<>();
     collectRoots(read(query), roots);
     return List.copyOf(roots);
+  }
+
+  /**
+   * Shared-field roots that a {@code term} or {@code terms} clause of {@code query} compares with a
+   * whole value, in encounter order. When no query word is long enough for the analyzers, only
+   * these clauses can match, so only these fields can hold an exact match.
+   */
+  @Nonnull
+  public static Set<String> keywordRoots(@Nullable QueryBuilder query) {
+    if (query == null) {
+      return Set.of();
+    }
+    LinkedHashSet<String> roots = new LinkedHashSet<>();
+    collectKeywordRoots(read(query), roots);
+    return Set.copyOf(roots);
+  }
+
+  private static void collectKeywordRoots(@Nullable JsonNode node, @Nonnull Set<String> roots) {
+    if (node == null || !node.isContainerNode()) {
+      return;
+    }
+    if (node.isObject()) {
+      ObjectNode object = (ObjectNode) node;
+      String key = singleKey(object);
+      if (key != null && KEYWORD.contains(key) && object.get(key).isObject()) {
+        addFieldRoots((ObjectNode) object.get(key), roots);
+      }
+    }
+    node.forEach(child -> collectKeywordRoots(child, roots));
   }
 
   private static void collectRoots(@Nullable JsonNode node, @Nonnull Set<String> roots) {

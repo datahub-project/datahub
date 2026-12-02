@@ -11,12 +11,14 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.io.Writer;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.RandomAccess;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -186,8 +188,8 @@ public final class SearchTemplateMustache {
     List<String> synonyms =
         Collections.nCopies(SearchTemplateNormalizationPolicy.MAX_SYNONYM_CAP, "production");
     context.put(SearchTemplateContextVariables.SYNONYM_QUERIES, synonyms);
-    context.put(SearchTemplateContextVariables.SYNONYMS, synonymElements(synonyms));
-    context.put(SearchTemplateContextVariables.EXACT_SYNONYMS, synonymElements(synonyms));
+    context.put(SearchTemplateContextVariables.SYNONYMS, synonymElements(synonyms, null));
+    context.put(SearchTemplateContextVariables.EXACT_SYNONYMS, synonymElements(synonyms, null));
     context.put(SearchTemplateContextVariables.SYNONYM_PRIORITY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.MULTI_WORD, Boolean.TRUE);
     // False, so the multi-word branch renders and its clauses count toward the leaf limit: the
@@ -275,12 +277,45 @@ public final class SearchTemplateMustache {
    * stored template written that way keeps searching the synonym.
    */
   @Nonnull
-  public static List<Map<String, String>> synonymElements(@Nonnull List<String> synonyms) {
+  public static List<Map<String, String>> synonymElements(
+      @Nonnull List<String> synonyms, @Nullable Set<String> read) {
     List<Map<String, String>> elements = new ArrayList<>(synonyms.size());
     for (String synonym : synonyms) {
       elements.add(new SynonymElement(synonym));
     }
-    return elements;
+    return readTracked(elements, read);
+  }
+
+  /**
+   * {@code items}, as a list that adds the text of each item a render reads to {@code read}, or
+   * {@code items} itself when {@code read} is null. A section that never runs, such as one inside a
+   * branch the query does not take, reads no item, and testing the list for emptiness reads none.
+   */
+  @Nonnull
+  public static <T> List<T> readTracked(@Nonnull List<T> items, @Nullable Set<String> read) {
+    return read == null ? items : new ReadTrackedList<>(items, read);
+  }
+
+  private static final class ReadTrackedList<T> extends AbstractList<T> implements RandomAccess {
+    private final List<T> items;
+    private final Set<String> read;
+
+    private ReadTrackedList(@Nonnull List<T> items, @Nonnull Set<String> read) {
+      this.items = items;
+      this.read = read;
+    }
+
+    @Override
+    public T get(int index) {
+      T item = items.get(index);
+      read.add(String.valueOf(item));
+      return item;
+    }
+
+    @Override
+    public int size() {
+      return items.size();
+    }
   }
 
   /** {@code toString} is the synonym so Mustache {@code {{.}}} writes the text, not the map. */

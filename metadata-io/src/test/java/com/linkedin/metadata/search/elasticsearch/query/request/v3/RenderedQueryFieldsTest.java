@@ -32,4 +32,16 @@ public class RenderedQueryFieldsTest {
     QueryBuilder query = QueryBuilders.matchQuery("other.keyword", "orders");
     assertEquals(RenderedQueryFields.roots(query), List.of("other"));
   }
+
+  /** Only term clauses compare a whole value; an analyzed match does not. */
+  @Test
+  public void testKeywordRootsComeFromTermClausesOnly() {
+    QueryBuilder query =
+        QueryBuilders.boolQuery()
+            .should(QueryBuilders.termQuery("name", "id").caseInsensitive(true))
+            .should(QueryBuilders.matchQuery("description.stemmed", "id"))
+            .should(QueryBuilders.termsQuery("urn", "a", "b"));
+    assertEquals(RenderedQueryFields.keywordRoots(query), Set.of("name", "urn"));
+    assertEquals(RenderedQueryFields.keywordRoots(null), Set.of());
+  }
 }

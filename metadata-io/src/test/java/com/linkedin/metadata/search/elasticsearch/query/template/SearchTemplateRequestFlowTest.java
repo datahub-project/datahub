@@ -1428,6 +1428,50 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
     assertTrue(matchAll.apply(hit).explain().isEmpty(), matchAll.apply(hit).toString());
   }
 
+  /**
+   * A query too short for the analyzers matched only on the keyword clauses, so only a field such a
+   * clause compared reports an exact match: a description searched as analyzed text that equals the
+   * query is no match. The same holds for a stop word.
+   */
+  @Test
+  public void testAShortQueryReportsAnExactMatchOnlyOnAFieldAKeywordClauseSearched() {
+    for (String query : List.of("id", "the")) {
+      SearchHit hit =
+          sourceHit(
+              "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                  + "\"name\":\""
+                  + query
+                  + "\",\"description\":\""
+                  + query
+                  + "\"}");
+      List<String> fields = List.of("name", "description");
+      RenderedSearchTemplate template =
+          new RenderedSearchTemplate(
+              QueryBuilders.boolQuery()
+                  .should(QueryBuilders.termQuery("name", query).caseInsensitive(true))
+                  .should(QueryBuilders.matchQuery("description.stemmed", query)),
+              null,
+              null,
+              null,
+              fields,
+              true,
+              fields,
+              query,
+              Map.of(),
+              1,
+              List.of(),
+              List.of(),
+              identitySources(fields),
+              null,
+              List.of());
+      List<MatchedField> matched = matched(template, hit);
+      assertEquals(
+          matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+          List.of("name"),
+          query);
+    }
+  }
+
   @Test
   public void testQueriedStoredFieldsAreReportedWithoutHighlighting() {
     SearchHit hit =

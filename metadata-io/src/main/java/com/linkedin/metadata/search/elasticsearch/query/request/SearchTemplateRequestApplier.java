@@ -10,6 +10,7 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldM
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.HighlightCarry;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchEvidence;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.RenderedQueryFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.SearchHighlightSelection;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.SearchHighlightSelection.FieldSources;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.StageMatchedFields;
@@ -199,7 +200,12 @@ public final class SearchTemplateRequestApplier {
       return hit -> SearchHitMatches.EMPTY;
     }
     String query = template.originalQuery() == null ? "" : template.originalQuery();
-    MatchedFields matcher = new MatchedFields(query, v3MinWordLength, template.synonyms());
+    MatchedFields matcher =
+        new MatchedFields(
+            query,
+            v3MinWordLength,
+            template.synonyms(),
+            RenderedQueryFields.keywordRoots(template.query()));
     // A query with no words, such as *, matches no field value
     FieldSources queriedFields =
         matcher.hasQueryWords() && template.matchedFields()
@@ -409,7 +415,8 @@ public final class SearchTemplateRequestApplier {
     // Highlighting off still fetches queried paths when the query has words: that source is how a
     // part match is reported.
     String query = template.originalQuery() == null ? "" : template.originalQuery();
-    if (!new MatchedFields(query, v3MinWordLength, template.synonyms()).hasQueryWords()) {
+    // Only whether the query has words matters here, not which fields a keyword clause searched
+    if (!new MatchedFields(query, v3MinWordLength, template.synonyms(), Set.of()).hasQueryWords()) {
       return List.of();
     }
     LinkedHashSet<String> sources =

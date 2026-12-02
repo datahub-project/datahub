@@ -10,6 +10,7 @@ import com.linkedin.metadata.search.MatchedFieldArray;
 import com.linkedin.metadata.search.SearchEntity;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -33,7 +34,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("name", "orders", "description", "orders catalog", "notes", "orders"),
-        new MatchedFields("orders", 3, List.of()),
+        new MatchedFields("orders", 3, List.of(), Set.of()),
         Map.of());
     SearchEntity hit = entity(URN);
 
@@ -47,7 +48,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("_aspects.doc.name", "orders"),
-        new MatchedFields("orders", 3, List.of()),
+        new MatchedFields("orders", 3, List.of(), Set.of()),
         Map.of("_aspects.doc.name", "name"));
     SearchEntity hit = entity(URN);
 
@@ -62,7 +63,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("name", "orders", "_aspects.doc.name", "orders catalog"),
-        new MatchedFields("orders", 3, List.of()),
+        new MatchedFields("orders", 3, List.of(), Set.of()),
         Map.of("_aspects.doc.name", "name"));
     SearchEntity hit = entity(URN);
 
@@ -77,7 +78,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("_aspects.doc.name", "orders"),
-        new MatchedFields("orders", 3, List.of()),
+        new MatchedFields("orders", 3, List.of(), Set.of()),
         Map.of("_aspects.doc.name", "name"));
     SearchEntity hit = entity(URN);
 
@@ -92,7 +93,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("name", "stg_orders", "_aspects.doc.name", "Staging Orders"),
-        new MatchedFields("staging", 3, List.of()),
+        new MatchedFields("staging", 3, List.of(), Set.of()),
         Map.of("_aspects.doc.name", "name"));
     SearchEntity hit = entity(URN);
 
@@ -108,7 +109,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("name", "DataEngineering", "_aspects.doc.name", "Data Engineering"),
-        new MatchedFields("data engineering", 3, List.of()),
+        new MatchedFields("data engineering", 3, List.of(), Set.of()),
         Map.of("_aspects.doc.name", "name"));
     SearchEntity hit = entity(URN);
 
@@ -131,7 +132,10 @@ public class StageMatchedFieldsTest {
   @Test
   public void anEmptyFieldListDoesNotScan() {
     StageMatchedFields.stash(
-        URN, Map.of("name", "orders"), new MatchedFields("orders", 3, List.of()), Map.of());
+        URN,
+        Map.of("name", "orders"),
+        new MatchedFields("orders", 3, List.of(), Set.of()),
+        Map.of());
     SearchEntity hit = entity(URN);
 
     StageMatchedFields.fill(List.of(hit), List.of());

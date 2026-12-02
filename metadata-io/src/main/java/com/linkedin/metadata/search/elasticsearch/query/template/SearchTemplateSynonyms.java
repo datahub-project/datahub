@@ -180,11 +180,14 @@ public final class SearchTemplateSynonyms {
   /**
    * Other members of the equivalence class for the whole query only. A word's synonym is not a
    * synonym of a longer query, so a clause that must not treat it as one, such as an exact-name
-   * term, can read this list rather than {@link #expansions}.
+   * term, can read this list rather than {@link #expansions}. Repeated whitespace inside the query
+   * counts as one space, as the analyzers split words; {@link #expansions} keeps reading the query
+   * as typed, since the shipped templates' clauses depend on it.
    */
   @Nonnull
   public static List<String> wholeQuery(@Nonnull String query) {
-    return current().templates().getOrDefault(query.toLowerCase(Locale.ROOT).trim(), List.of());
+    String text = query.toLowerCase(Locale.ROOT).trim().replaceAll("\\s+", " ");
+    return current().templates().getOrDefault(text, List.of());
   }
 
   /**
