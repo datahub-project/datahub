@@ -580,6 +580,46 @@ def test_avro_field_tags_follow_a_dotted_schema_tags_field() -> None:
     assert [t.tag for t in card.globalTags.tags] == ["urn:li:tag:pci"]
 
 
+@pytest.mark.parametrize(
+    "tags_value, expected_tags",
+    [
+        pytest.param("pci", ["urn:li:tag:pci"], id="string-is-one-tag"),
+        pytest.param(["pci", 7], ["urn:li:tag:pci"], id="non-string-items-skipped"),
+        pytest.param(7, None, id="non-iterable-ignored"),
+    ],
+)
+def test_avro_field_tags_normalize_the_dotted_schema_tags_field_value(
+    tags_value: Any, expected_tags: Optional[List[str]]
+) -> None:
+    payment = {
+        "type": "record",
+        "name": "Payment",
+        "fields": [
+            {"name": "card", "type": "string", "acme": {"event": {"tags": tags_value}}},
+            {"name": "amount", "type": "long"},
+        ],
+    }
+    aspects = _aspects(
+        _workunits(
+            RECIPE,
+            subjects={
+                "payments-value": _registered(
+                    "payments-value", json.dumps(payment), "AVRO"
+                )
+            },
+        ),
+        TOPIC_URN.format("payments"),
+    )
+    fields = _fields(aspects)
+    assert set(fields) == {"card", "amount"}
+    card_tags = fields["card"].globalTags
+    if expected_tags is None:
+        assert card_tags is None
+    else:
+        assert card_tags is not None
+        assert [t.tag for t in card_tags.tags] == expected_tags
+
+
 def test_json_schema_map_annotations_reach_the_value_field() -> None:
     schema = {
         "type": "object",
