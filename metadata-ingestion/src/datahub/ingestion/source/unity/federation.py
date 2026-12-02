@@ -236,7 +236,7 @@ def identity_column_lineage(
     each column maps to the same-named external column. Matched case-insensitively
     because the mirror and the external source may differ only in field-name case
     (e.g. Databricks CUSTOMER_ID vs a lowercased Snowflake customer_id). Downstream
-    fields with no external match are skipped. A downstream complex (struct/array)
+    fields with no external match are skipped. A downstream complex (struct/array/map)
     column has a v2 path; it is matched on its simplified root path and keeps its
     real path in the downstream URN, giving a root-to-root edge. Nested fields are
     neither matched nor counted.

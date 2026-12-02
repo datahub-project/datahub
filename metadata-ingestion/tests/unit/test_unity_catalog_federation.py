@@ -5,6 +5,7 @@ import pytest
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.service.catalog import (
     CatalogType,
+    ColumnTypeName,
     ConnectionInfo,
     ConnectionType,
 )
@@ -17,7 +18,13 @@ from datahub.ingestion.source.unity.config import (
     UnityCatalogSourceConfig,
 )
 from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
-from datahub.ingestion.source.unity.proxy_types import Catalog, Metastore, Schema, Table
+from datahub.ingestion.source.unity.proxy_types import (
+    Catalog,
+    Column,
+    Metastore,
+    Schema,
+    Table,
+)
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.ingestion.source.unity.source import (
     UnityCatalogSource,
@@ -1470,10 +1477,6 @@ def test_federation_cll_through_bulk_schema_fetch_keeps_tables_apart():
 
 def _uc_fields(name: str, type_text: str) -> List[SchemaFieldClass]:
     # The fields Unity Catalog emits for a mirror column, from its own converter.
-    from databricks.sdk.service.catalog import ColumnTypeName
-
-    from datahub.ingestion.source.unity.proxy_types import Column
-
     column = Column(
         id=name,
         name=name,
