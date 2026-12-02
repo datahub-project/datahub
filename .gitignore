@@ -131,6 +131,7 @@ skills-lock.json
 # Checked-in service env layers for the local stacks (no secrets; see env/README.md).
 !/env/**/*.env
 !/smoke-test/env/**/*.env
+!/smoke-test/tests/e2e/semantic/env/**/*.env
 !/e2e-test/ui/playwright/env/**/*.env
 # Compatibility symlinks to env/docker/*.env, kept for one release.
 !/docker/datahub-*/env/docker.env
