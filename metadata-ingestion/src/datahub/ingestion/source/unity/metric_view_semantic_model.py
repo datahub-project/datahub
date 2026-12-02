@@ -714,9 +714,10 @@ class UnityMetricViewSemanticModelMapper:
             self.report.warning(
                 title="Metric view expression references an unknown table",
                 message="An expression qualifies a column with a name that is not "
-                "`source` or one of the metric view's joins, so that column has no "
-                "column-level lineage. A struct field of an unqualified column "
-                "reads the same way; qualify it with its table (for example "
+                "`source` or one of the metric view's joins, so DataHub cannot tell "
+                "which table the column belongs to, and gives it no column-level "
+                "lineage. A struct field of an unqualified column reads the same "
+                "way; qualify it with its table (for example "
                 "`source.address.city`).",
                 context=f"{view_name}: qualifiers="
                 f"{sorted(issues.unresolved_qualifiers)!r}",
