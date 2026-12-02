@@ -6,19 +6,26 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.TimeSeriesAspect;
+import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
@@ -333,5 +340,151 @@ public class TimeSeriesAspectResolverTest {
     Mockito.verify(loader, Mockito.never()).load(any());
     Mockito.verify(mockClient, Mockito.never())
         .getTimeseriesAspectValues(any(), any(), any(), any(), any(), any(), any(), any(), any());
+  }
+
+  /**
+   * A dataset snapshot has no series of its own: the resolver reads its HEAD's series and caps the
+   * end time at the snapshot's creation time, even when the caller asks for a later one.
+   */
+  @Test
+  public void testSnapshotReadsHeadSeriesUpToSnapshotTime() throws Exception {
+    final Urn head = UrnUtils.getUrn(DATASET_URN);
+    final Urn snapshot =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:mysql,db.table~1,PROD)");
+    final long snapshotTime = 1_000L;
+    VersionSnapshotMarkers.remember(snapshot, head);
+    try {
+      final EntityClient mockClient = Mockito.mock(EntityClient.class);
+      final QueryContext allowCtx = TestUtils.getMockAllowContext();
+
+      final VersionProperties props = new VersionProperties();
+      props.setMetadataCreatedTimestamp(
+          new com.linkedin.common.AuditStamp()
+              .setTime(snapshotTime)
+              .setActor(UrnUtils.getUrn("urn:li:corpuser:test")));
+      final EntityResponse response = new EntityResponse();
+      response.setAspects(
+          new EnvelopedAspectMap(
+              java.util.Map.of(
+                  Constants.VERSION_PROPERTIES_ASPECT_NAME,
+                  new com.linkedin.entity.EnvelopedAspect()
+                      .setValue(new com.linkedin.entity.Aspect(props.data())))));
+      Mockito.when(mockClient.getV2(any(), eq(Constants.DATASET_ENTITY_NAME), eq(snapshot), any()))
+          .thenReturn(response);
+      Mockito.when(
+              mockClient.getTimeseriesAspectValues(
+                  any(), any(), any(), any(), any(), any(), any(), any(), any()))
+          .thenReturn(List.of(Mockito.mock(EnvelopedAspect.class)));
+
+      final TimeSeriesAspectResolver resolver =
+          new TimeSeriesAspectResolver(
+              mockClient,
+              Constants.DATASET_ENTITY_NAME,
+              "datasetProfile",
+              (ctx, aspect) -> Mockito.mock(TimeSeriesAspect.class),
+              /* sort= */ null,
+              /* batchLoadEnabled= */ false);
+
+      final DataFetchingEnvironment env =
+          mockEnv(snapshot.toString(), EntityType.DATASET, allowCtx, null);
+      Mockito.when(env.getArgumentOrDefault(eq("endTimeMillis"), nullable(Long.class)))
+          .thenReturn(5_000L);
+      Mockito.when(env.getArgumentOrDefault(eq("startTimeMillis"), nullable(Long.class)))
+          .thenReturn(4_000L);
+
+      resolver.get(env).get();
+
+      final ArgumentCaptor<String> urnCaptor = ArgumentCaptor.forClass(String.class);
+      final ArgumentCaptor<Long> startCaptor = ArgumentCaptor.forClass(Long.class);
+      final ArgumentCaptor<Long> endCaptor = ArgumentCaptor.forClass(Long.class);
+      Mockito.verify(mockClient)
+          .getTimeseriesAspectValues(
+              any(),
+              urnCaptor.capture(),
+              any(),
+              any(),
+              startCaptor.capture(),
+              endCaptor.capture(),
+              any(),
+              any(),
+              any());
+      assertEquals(urnCaptor.getValue(), head.toString());
+      assertEquals(endCaptor.getValue().longValue(), snapshotTime);
+      assertEquals(startCaptor.getValue().longValue(), snapshotTime);
+    } finally {
+      VersionSnapshotMarkers.forget(snapshot);
+    }
+  }
+
+  /** A caller who may see the snapshot but not HEAD gets none of HEAD's profiles. */
+  @Test
+  public void testSnapshotProfilesRequireAccessToHead() throws Exception {
+    final Urn head = UrnUtils.getUrn(DATASET_URN);
+    final Urn snapshot =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:mysql,db.table~2,PROD)");
+    VersionSnapshotMarkers.remember(snapshot, head);
+    try {
+      final EntityClient mockClient = Mockito.mock(EntityClient.class);
+      final com.datahub.plugins.auth.authorization.Authorizer authorizer =
+          Mockito.mock(com.datahub.plugins.auth.authorization.Authorizer.class);
+      Mockito.when(authorizer.authorize(any(com.datahub.authorization.AuthorizationRequest.class)))
+          .thenAnswer(
+              inv -> {
+                final com.datahub.authorization.AuthorizationRequest request = inv.getArgument(0);
+                final boolean forHead =
+                    request
+                        .getResourceSpec()
+                        .map(spec -> head.toString().equals(spec.getEntity()))
+                        .orElse(false);
+                return new com.datahub.authorization.AuthorizationResult(
+                    request,
+                    forHead
+                        ? com.datahub.authorization.AuthorizationResult.Type.DENY
+                        : com.datahub.authorization.AuthorizationResult.Type.ALLOW,
+                    "");
+              });
+      final com.datahub.authentication.Authentication authentication =
+          new com.datahub.authentication.Authentication(
+              new com.datahub.authentication.Actor(
+                  com.datahub.authentication.ActorType.USER, "test"),
+              "creds");
+      final QueryContext context = Mockito.mock(QueryContext.class);
+      Mockito.when(context.getActorUrn()).thenReturn("urn:li:corpuser:test");
+      final io.datahubproject.metadata.context.OperationContext opContext =
+          io.datahubproject.test.metadata.context.TestOperationContexts
+              .userContextNoSearchAuthorization(authorizer, authentication);
+      Mockito.when(context.getOperationContext()).thenReturn(opContext);
+      final VersionProperties props = new VersionProperties();
+      props.setMetadataCreatedTimestamp(
+          new com.linkedin.common.AuditStamp()
+              .setTime(1_000L)
+              .setActor(UrnUtils.getUrn("urn:li:corpuser:test")));
+      final EntityResponse response = new EntityResponse();
+      response.setAspects(
+          new EnvelopedAspectMap(
+              java.util.Map.of(
+                  Constants.VERSION_PROPERTIES_ASPECT_NAME,
+                  new com.linkedin.entity.EnvelopedAspect()
+                      .setValue(new com.linkedin.entity.Aspect(props.data())))));
+      Mockito.when(mockClient.getV2(any(), any(), eq(snapshot), any())).thenReturn(response);
+
+      final TimeSeriesAspectResolver resolver =
+          new TimeSeriesAspectResolver(
+              mockClient,
+              Constants.DATASET_ENTITY_NAME,
+              "datasetProfile",
+              (ctx, aspect) -> Mockito.mock(TimeSeriesAspect.class),
+              /* sort= */ null,
+              /* batchLoadEnabled= */ false);
+
+      final List<TimeSeriesAspect> result =
+          resolver.get(mockEnv(snapshot.toString(), EntityType.DATASET, context, null)).get();
+
+      assertTrue(result.isEmpty());
+      Mockito.verify(mockClient, Mockito.never())
+          .getTimeseriesAspectValues(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    } finally {
+      VersionSnapshotMarkers.forget(snapshot);
+    }
   }
 }
