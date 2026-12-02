@@ -1,4 +1,4 @@
-from typing import Annotated, Dict, Literal, Optional, Union
+from typing import Annotated, Dict, List, Literal, Optional, Union
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 
@@ -415,6 +415,27 @@ class MicroStrategyConfig(
             "report gets warehouse lineage. Reports with a required prompt that "
             "has no default are still skipped. Off by default because answering "
             "prompts may start the report's execution against the warehouse."
+        ),
+    )
+    answer_dashboard_prompts: bool = Field(
+        default=True,
+        description=(
+            "Answer a dashboard's prompts when its visualizations are refused "
+            "(HTTP 406) for unanswered prompts, so their details can be read. "
+            "Each prompt gets its `dashboard_prompt_answers` entry, else its "
+            "default, else (for a required element prompt) the first element "
+            "MicroStrategy lists; other prompts are left unanswered. Reading the "
+            "visualizations afterwards runs the dashboard against the warehouse, "
+            "bounded by `warehouse_lineage_sql_timeout_seconds` and "
+            "`max_consecutive_execution_timeouts`."
+        ),
+    )
+    dashboard_prompt_answers: Dict[str, List[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Element names to answer dashboard element prompts with, keyed by "
+            "prompt name or ID. Applies to element prompts only; a name that is "
+            "not listed leaves the prompt unanswered."
         ),
     )
     dashboard_instance_resolve_only: bool = Field(
