@@ -321,8 +321,7 @@ ext {
                             ':datahub-actions',
                     ],
                     additionalEnv: [
-                            'DATAHUB_LOCAL_COMMON_ENV': "${rootProject.project(':metadata-integration:java:acryl-spark-lineage').projectDir}/spark-smoke-test/smoke-gms.env",
-                            'METADATA_SERVICE_AUTH_ENABLED': 'false'
+                            'DATAHUB_ENV_JOB_DIR': "${rootProject.project(':metadata-integration:java:acryl-spark-lineage').projectDir}/spark-smoke-test/env",
                     ]
             ],
             'quickstartStorage': [
@@ -510,7 +509,6 @@ dockerCompose {
             environment.put 'DATAHUB_VERSION', System.getenv("DATAHUB_VERSION") ?: "v${version}"
             environment.put 'DATAHUB_APP_VERSION', System.getenv("DATAHUB_APP_VERSION") ?: "v${version}"
             environment.put 'DATAHUB_TELEMETRY_ENABLED', 'false'
-            environment.put "METADATA_TESTS_ENABLED", "true"
             // Debug bind-mount stacks only. Image quickstarts keep compose's default
             // (false) unless a task sets DEV_TOOLING_ENABLED via additionalEnv (e.g. CI OS3).
             if (config.isDebug) {
@@ -1036,7 +1034,6 @@ tasks.register("reloadEnv", Exec) {
         environment.put 'DATAHUB_VERSION', System.getenv("DATAHUB_VERSION") ?: "v${version}"
         environment.put 'DATAHUB_APP_VERSION', System.getenv("DATAHUB_APP_VERSION") ?: "v${version}"
         environment.put 'DATAHUB_TELEMETRY_ENABLED', 'false'
-        environment.put "METADATA_TESTS_ENABLED", "true"
         if (matchingConfig.isDebug) {
             environment.put "DEV_TOOLING_ENABLED", "true"
         }
