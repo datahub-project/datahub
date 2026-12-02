@@ -190,6 +190,16 @@ def test_a_dropped_hit_is_replaced_from_the_next_page() -> None:
     assert backend.starts == [0, 10]
 
 
+def test_a_first_page_of_only_dropped_hits_does_not_end_the_search() -> None:
+    valid = [f"urn:li:dataset:(urn:li:dataPlatform:hive,t{i}0,PROD)" for i in range(2)]
+    broken = [f"urn:li:dataset:(oops{i}" for i in range(10)]
+    backend = Backend(children={CONTRACT: [*broken, *valid]})
+    [contract] = _read([CONTRACT], backend)
+
+    assert _urns(contract["physicalChildren"]) == valid
+    assert contract["physicalChildren"]["total"] == 2
+
+
 def test_a_view_that_cannot_be_resolved_fails_the_call() -> None:
     with (
         patch(

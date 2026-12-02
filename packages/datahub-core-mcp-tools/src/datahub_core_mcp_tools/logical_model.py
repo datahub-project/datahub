@@ -177,7 +177,9 @@ def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
         served = response.get("count")
         start += served if isinstance(served, int) else len(hits)
         more = isinstance(total, int) and total > start and bool(hits)
-        enough = all(len(links) >= MAX_PHYSICAL_CHILDREN for links in grouped.values())
+        enough = bool(grouped) and all(
+            len(links) >= MAX_PHYSICAL_CHILDREN for links in grouped.values()
+        )
         if not more or len(urns) != 1 or not dropped_here or enough:
             break
     cut = isinstance(total, int) and total > start
