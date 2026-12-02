@@ -316,83 +316,32 @@ class DataJob(
 
     # TODO: support datajob input/output
     @property
-    def inlets(self) -> Optional[List[DatasetUrn]]:
-        """Get the inlets of the data job.
-
-        ``None`` when the job has no ``dataJobInputOutput`` aspect, and a list,
-        possibly empty, otherwise. Use ``job.inlets or []`` to iterate.
-        """
-        # Read without materializing the aspect: an empty dataJobInputOutput
-        # would be emitted on upsert and clear the server's lineage.
-        props = self._get_datajob_inputoutput_props()
-        if props is None:
-            return None
-        return [DatasetUrn.from_string(inlet) for inlet in props.inputDatasets]
+    def inlets(self) -> List[DatasetUrn]:
+        """Get the inlets of the data job."""
+        inlets = self._ensure_datajob_inputoutput_props().inputDatasets
+        return [DatasetUrn.from_string(inlet) for inlet in inlets]
 
     def set_inlets(self, inlets: List[DatasetUrnOrStr]) -> None:
-        """Set the inlets of the data job, replacing any existing ones."""
-        # Parse every input before touching the aspect, so a rejected input
-        # leaves the data job unchanged. An empty list on a job without the
-        # aspect writes nothing, so ``DataJob(inlets=[])`` emits no empty aspect.
-        urns = [str(DatasetUrn.from_string(inlet)) for inlet in inlets]
-        if not urns and self._get_datajob_inputoutput_props() is None:
-            return
-        self._ensure_datajob_inputoutput_props().inputDatasets = list(
-            dict.fromkeys(urns)
-        )
-
-    def add_inlet(self, inlet: DatasetUrnOrStr) -> None:
-        """Add an inlet to the data job."""
-        urn = str(DatasetUrn.from_string(inlet))
-        inputs = self._ensure_datajob_inputoutput_props().inputDatasets
-        if urn not in inputs:
-            inputs.append(urn)
-
-    def remove_inlet(self, inlet: DatasetUrnOrStr) -> None:
-        """Remove an inlet from the data job."""
-        urn = str(DatasetUrn.from_string(inlet))
-        props = self._get_datajob_inputoutput_props()
-        # Nothing set locally: don't materialize an empty aspect, which an
-        # upsert would write and so clear every server-side inlet and outlet.
-        if props is None:
-            return
-        props.inputDatasets = [i for i in props.inputDatasets if i != urn]
+        """Set the inlets of the data job."""
+        for inlet in inlets:
+            inlet_urn = DatasetUrn.from_string(inlet)  # type checking
+            self._ensure_datajob_inputoutput_props().inputDatasets.append(
+                str(inlet_urn)
+            )
 
     @property
-    def outlets(self) -> Optional[List[DatasetUrn]]:
-        """Get the outlets of the data job.
-
-        ``None`` when the job has no ``dataJobInputOutput`` aspect, and a list,
-        possibly empty, otherwise. Use ``job.outlets or []`` to iterate.
-        """
-        props = self._get_datajob_inputoutput_props()
-        if props is None:
-            return None
-        return [DatasetUrn.from_string(outlet) for outlet in props.outputDatasets]
+    def outlets(self) -> List[DatasetUrn]:
+        """Get the outlets of the data job."""
+        outlets = self._ensure_datajob_inputoutput_props().outputDatasets
+        return [DatasetUrn.from_string(outlet) for outlet in outlets]
 
     def set_outlets(self, outlets: List[DatasetUrnOrStr]) -> None:
-        """Set the outlets of the data job, replacing any existing ones."""
-        urns = [str(DatasetUrn.from_string(outlet)) for outlet in outlets]
-        if not urns and self._get_datajob_inputoutput_props() is None:
-            return
-        self._ensure_datajob_inputoutput_props().outputDatasets = list(
-            dict.fromkeys(urns)
-        )
-
-    def add_outlet(self, outlet: DatasetUrnOrStr) -> None:
-        """Add an outlet to the data job."""
-        urn = str(DatasetUrn.from_string(outlet))
-        outputs = self._ensure_datajob_inputoutput_props().outputDatasets
-        if urn not in outputs:
-            outputs.append(urn)
-
-    def remove_outlet(self, outlet: DatasetUrnOrStr) -> None:
-        """Remove an outlet from the data job."""
-        urn = str(DatasetUrn.from_string(outlet))
-        props = self._get_datajob_inputoutput_props()
-        if props is None:
-            return
-        props.outputDatasets = [o for o in props.outputDatasets if o != urn]
+        """Set the outlets of the data job."""
+        for outlet in outlets:
+            outlet_urn = DatasetUrn.from_string(outlet)  # type checking
+            self._ensure_datajob_inputoutput_props().outputDatasets.append(
+                str(outlet_urn)
+            )
 
     @property
     def fine_grained_lineages(self) -> List[models.FineGrainedLineageClass]:
@@ -406,22 +355,10 @@ class DataJob(
     def set_fine_grained_lineages(
         self, lineages: List[models.FineGrainedLineageClass]
     ) -> None:
-        """Set the column-level lineage of the data job, replacing any existing."""
-        deduped: List[models.FineGrainedLineageClass] = []
-        for lineage in lineages:
-            if lineage not in deduped:
-                deduped.append(lineage)
-        if not deduped and self._get_datajob_inputoutput_props() is None:
-            return
-        self._ensure_datajob_inputoutput_props().fineGrainedLineages = deduped
-
-    def add_fine_grained_lineage(self, lineage: models.FineGrainedLineageClass) -> None:
-        """Add one column-level lineage entry to the data job."""
         io_aspect = self._ensure_datajob_inputoutput_props()
         if io_aspect.fineGrainedLineages is None:
             io_aspect.fineGrainedLineages = []
-        if lineage not in io_aspect.fineGrainedLineages:
-            io_aspect.fineGrainedLineages.append(lineage)
+        io_aspect.fineGrainedLineages.extend(lineages)
 
     @property
     def env(self) -> Optional[str]:

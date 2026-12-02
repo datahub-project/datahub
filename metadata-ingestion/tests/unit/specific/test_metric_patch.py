@@ -49,3 +49,5 @@ def test_non_metric_urns_are_rejected() -> None:
         MetricPatchBuilder(_METRIC).add_derived_from(_ORDERS)
     with pytest.raises(InvalidUrnError):
         ChartPatchBuilder("urn:li:chart:(looker,c)").add_upstream_metric(_ORDERS)
+    with pytest.raises(InvalidUrnError):
+        ChartPatchBuilder("urn:li:chart:(looker,c)").remove_upstream_metric(_ORDERS)

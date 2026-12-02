@@ -39,16 +39,32 @@ def remove_list_unique(
         raise ItemNotFoundError(f"Cannot remove item {item} from list: not found")
 
 
-def replace_edges(
-    current: Optional[Iterable[EdgeClass]], urns: Iterable[str]
-) -> List[EdgeClass]:
+class _HasDestinationUrn(Protocol):
+    @property
+    def destinationUrn(self) -> str: ...
+
+
+_EdgeT = TypeVar("_EdgeT", bound=_HasDestinationUrn)
+
+
+def replace_edges_with(
+    current: Optional[Iterable[_EdgeT]],
+    urns: Iterable[str],
+    make_edge: Callable[[str], _EdgeT],
+) -> List[_EdgeT]:
     """Build the edge list for ``urns``, de-duplicated in order.
 
     The existing edge for a URN that stays is reused, so a graph-hydrated
     entity does not lose the edge's created stamp or properties on re-emit.
+    ``make_edge`` builds the edge for a URN that is not there yet, for edge
+    records that include ``Edge`` without being ``EdgeClass``.
     """
     existing = {edge.destinationUrn: edge for edge in current or []}
-    return [
-        existing.get(urn) or EdgeClass(destinationUrn=urn)
-        for urn in dict.fromkeys(urns)
-    ]
+    return [existing.get(urn) or make_edge(urn) for urn in dict.fromkeys(urns)]
+
+
+def replace_edges(
+    current: Optional[Iterable[EdgeClass]], urns: Iterable[str]
+) -> List[EdgeClass]:
+    """:func:`replace_edges_with` for ``EdgeClass`` lists."""
+    return replace_edges_with(current, urns, lambda urn: EdgeClass(destinationUrn=urn))

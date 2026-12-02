@@ -17,6 +17,7 @@ import pytest
 from datahub.errors import InvalidUpstreamUrnError, SdkUsageError
 from datahub.metadata.schema_classes import (
     AiContextClass,
+    AuditStampClass,
     DerivedMetricInputClass,
     DialectClass,
     EdgeClass,
@@ -375,6 +376,43 @@ def test_derived_from_mutators_preserve_sibling_relationship_fields() -> None:
     assert [d.destinationUrn for d in rels.derivedFrom] == [new]
 
 
+def test_set_derived_from_dedupes_and_keeps_existing_entry_metadata() -> None:
+    kept = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,seed_revenue)"
+    dropped = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,old_revenue)"
+    added = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,extra_revenue)"
+    stamp = AuditStampClass(time=1_700_000_000_000, actor="urn:li:corpuser:alice")
+
+    metric = Metric(
+        platform="snowflake",
+        path="analytics",
+        id="total_revenue",
+        semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
+    )
+    # Simulate a graph-hydrated aspect whose entries carry server-set stamps.
+    metric._set_aspect(
+        MetricRelationshipsClass(
+            derivedFrom=[
+                DerivedMetricInputClass(
+                    destinationUrn=kept,
+                    created=stamp,
+                    lastModified=stamp,
+                    properties={"k": "v"},
+                ),
+                DerivedMetricInputClass(destinationUrn=dropped),
+            ],
+        )
+    )
+
+    metric.set_derived_from([kept, added, kept])
+
+    entries = metric.derived_from
+    assert [d.destinationUrn for d in entries] == [kept, added]
+    assert entries[0].created == stamp
+    assert entries[0].lastModified == stamp
+    assert entries[0].properties == {"k": "v"}
+    assert entries[1].created is None
+
+
 _SM = "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)"
 
 
@@ -645,6 +683,21 @@ def test_metric_browse_path_accepts_tuple_and_single_string() -> None:
     ]
     # A bare string is a one-entry path, not an empty one.
     metric.set_browse_path("analytics")
+    assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
+        "analytics"
+    ]
+
+
+def test_metric_set_browse_path_none_clears_and_unsupported_type_raises() -> None:
+    metric = _metric(browse_path=["analytics"])
+
+    metric.set_browse_path(None)
+    assert _aspects_by_name(metric)["browsePathsV2"].path == []
+
+    metric.set_browse_path(["analytics"])
+    with pytest.raises(SdkUsageError):
+        metric.set_browse_path({"analytics": "orders_model"})  # type: ignore[arg-type]
+    # A rejected input leaves the existing path in place.
     assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
         "analytics"
     ]

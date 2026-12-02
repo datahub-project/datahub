@@ -49,10 +49,12 @@ class HasUpstreamMetricsPatch(MetadataPatchProposal):
         Returns:
             The patch builder instance.
         """
+        # Raises on a non-metric URN, as add_upstream_metric does.
+        urn = MetricUrn.from_string(metric)
         self._add_patch(
             UpstreamMetrics.ASPECT_NAME,
             "remove",
-            path=("metrics", str(metric)),
+            path=("metrics", str(urn)),
             value={},
             array_primary_keys=_METRICS_APK,
         )
