@@ -328,6 +328,21 @@ def test_patch_keeps_edits_made_outside_the_source() -> None:
     assert patches and all(p.changeType == "PATCH" for p in patches)
 
 
+def test_default_write_semantics_override_replaces_existing_values() -> None:
+    # Unset write_semantics must keep the behaviour of earlier releases: the schema's
+    # values replace what is in DataHub, and nothing is read from the graph.
+    graph = MagicMock()
+    workunits = _workunits(RECIPE, graph=graph)
+    aspects = _aspects(workunits, TOPIC_URN.format("orders"))
+
+    tags = aspects["globalTags"]
+    assert isinstance(tags, GlobalTagsClass)
+    assert {t.tag for t in tags.tags} == {"urn:li:tag:alpha", "urn:li:tag:beta"}
+    graph.get_tags.assert_not_called()
+    graph.get_ownership.assert_not_called()
+    graph.get_glossary_terms.assert_not_called()
+
+
 def test_patch_without_graph_falls_back_to_override() -> None:
     workunits = _workunits({**RECIPE, "write_semantics": "PATCH"})
     aspects = _aspects(workunits, TOPIC_URN.format("accounts"))

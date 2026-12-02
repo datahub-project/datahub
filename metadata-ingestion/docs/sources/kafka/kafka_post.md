@@ -350,10 +350,43 @@ sink:
 #### Enriching DataHub metadata with automated meta mapping
 
 :::note
-Meta mapping is currently only available for Avro schemas, and requires that those Avro schemas are pushed to the schema registry.
+Meta mapping reads annotations from schemas in the schema registry: Avro attributes, JSON Schema keywords and Protobuf custom options.
 :::
 
-Avro schemas are permitted to have additional attributes not defined by the specification as arbitrary metadata. A common pattern is to utilize this for business metadata. The Kafka source has the ability to transform this directly into DataHub Owners, Tags and Terms.
+Avro schemas are permitted to have additional attributes not defined by the specification as arbitrary metadata. A common pattern is to utilize this for business metadata. The Kafka source has the ability to transform this directly into DataHub Owners, Tags, Terms and Structured Properties.
+
+The same mappings work for JSON Schema and Protobuf topics. In JSON Schema, add the annotation as an extra keyword on the schema or on a property. In Protobuf, declare a custom option on `google.protobuf.MessageOptions` or `google.protobuf.FieldOptions` in an imported schema and set it on the message or field; its fields are read as a nested object. A dotted path such as `acme.event.owner` reaches into nested annotations, and Protobuf comments become descriptions.
+
+Example Protobuf schema (with `acme/annotations.proto` registered as a schema reference that declares the `acme.event` and `acme.field` options):
+
+```protobuf
+// A customer placed an order.
+message OrderPlaced {
+  option (acme.event) = {owner: "orders-team" tags: ["alpha", "beta"]};
+
+  // Identifier of the customer.
+  string customer_id = 1 [(acme.field) = {glossary_terms: ["Customer ID"]}];
+}
+```
+
+```yaml
+config:
+  schema_tags_field: acme.event.tags
+  meta_mapping:
+    acme.event.owner:
+      match: ".+"
+      operation: "add_owner"
+      config:
+        owner_type: group
+  field_meta_mapping:
+    acme.field.glossary_terms:
+      match: ".+"
+      operation: "add_terms"
+      config:
+        separator: ","
+```
+
+By default (`write_semantics: OVERRIDE`) topic-level tags, terms, owners and structured properties from the schema replace the ones already in DataHub. Set `write_semantics: PATCH` to keep edits made in the UI or by other sources; it needs a DataHub connection (a `datahub-rest` sink or `datahub_api`) to read the current values.
 
 ##### Simple tags
 
