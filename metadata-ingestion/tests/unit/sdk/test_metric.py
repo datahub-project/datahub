@@ -688,6 +688,21 @@ def test_metric_browse_path_accepts_tuple_and_single_string() -> None:
     ]
 
 
+def test_metric_set_browse_path_none_clears_and_unsupported_type_raises() -> None:
+    metric = _metric(browse_path=["analytics"])
+
+    metric.set_browse_path(None)
+    assert _aspects_by_name(metric)["browsePathsV2"].path == []
+
+    metric.set_browse_path(["analytics"])
+    with pytest.raises(SdkUsageError):
+        metric.set_browse_path({"analytics": "orders_model"})  # type: ignore[arg-type]
+    # A rejected input leaves the existing path in place.
+    assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
+        "analytics"
+    ]
+
+
 def test_metric_full_golden() -> None:
     orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD)"
     customers = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.customers_ds,PROD)"
