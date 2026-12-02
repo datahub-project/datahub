@@ -88,6 +88,29 @@ def test_add_and_remove_upstream_metric() -> None:
     assert _metric_urns(chart) == [METRIC_B]
 
 
+def test_remove_without_local_aspect_does_not_emit_empty_snapshot() -> None:
+    chart = Chart(platform="looker", name="revenue_chart")
+    chart.remove_upstream_metric(METRIC_A)
+    # An empty aspect would clear every server-side edge on upsert.
+    assert "upstreamMetrics" not in _emitted(chart)
+
+
+def test_remove_drops_duplicate_edges() -> None:
+    # A graph-hydrated aspect can carry duplicate edges.
+    chart = Chart(platform="looker", name="revenue_chart")
+    chart._set_aspect(
+        models.UpstreamMetricsClass(
+            metrics=[
+                models.EdgeClass(destinationUrn=METRIC_A),
+                models.EdgeClass(destinationUrn=METRIC_A),
+                models.EdgeClass(destinationUrn=METRIC_B),
+            ]
+        )
+    )
+    chart.remove_upstream_metric(METRIC_A)
+    assert _metric_urns(chart) == [METRIC_B]
+
+
 @pytest.mark.parametrize("entity", _consumers(), ids=lambda e: e.urn.entity_type)
 def test_set_keeps_existing_edge_metadata(entity: Consumer) -> None:
     stamp = models.AuditStampClass(time=5, actor="urn:li:corpuser:ingestion")

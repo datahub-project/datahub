@@ -1014,7 +1014,15 @@ class LineageClient:
             # whole document over the `... on Metric` fragment; stripping
             # unsupported fields drops it there instead of failing every call.
             response = self._graph.execute_graphql(
-                graphql_query, variables=variables, strip_unsupported_fields=True
+                graphql_query,
+                variables=variables,
+                strip_unsupported_fields=True,
+                # Fail loudly rather than index a projected-away key below.
+                required_fields=[
+                    "scrollAcrossLineage.searchResults.entity.urn",
+                    "scrollAcrossLineage.searchResults.entity.type",
+                    "scrollAcrossLineage.searchResults.degree",
+                ],
             )
             data = response["scrollAcrossLineage"]
             scroll_id = data.get("nextScrollId")

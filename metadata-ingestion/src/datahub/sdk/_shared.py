@@ -448,6 +448,8 @@ class HasOwnership(Entity):
 ParentContainerInputType: TypeAlias = Union[
     "Container", ContainerKey, Sequence[UrnOrStr]
 ]
+# browse_path also takes a single urn or raw id as a one-entry path.
+BrowsePathInputType: TypeAlias = Union[ParentContainerInputType, UrnOrStr]
 
 
 def _resolve_parent_path(
@@ -555,7 +557,13 @@ class HasBrowsePath(Entity):
 
     __slots__ = ()
 
-    def set_browse_path(self, parent: ParentContainerInputType) -> None:
+    def set_browse_path(self, parent: BrowsePathInputType) -> None:
+        # A single urn/string or a tuple is a one-entry or fixed path, not a
+        # container; normalize to a list so it is not taken as "no parent".
+        if isinstance(parent, (str, Urn)):
+            parent = [parent]
+        elif isinstance(parent, tuple):
+            parent = list(parent)
         _, path = _resolve_parent_path(parent)
         self._set_aspect(models.BrowsePathsV2Class(path=path))
 

@@ -1,7 +1,17 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple, Type, Union
+from typing import (
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    Union,
+    cast,
+)
 
 from typing_extensions import Self, TypeAlias
 
@@ -36,6 +46,7 @@ from datahub.sdk._semantic_shared import (
     validate_semantic_model_urn,
 )
 from datahub.sdk._shared import (
+    BrowsePathInputType,
     DomainInputType,
     HasBrowsePath,
     HasDomain,
@@ -48,7 +59,6 @@ from datahub.sdk._shared import (
     HasTerms,
     LinksInputType,
     OwnersInputType,
-    ParentContainerInputType,
     StructuredPropertyInputType,
     TagsInputType,
     TermsInputType,
@@ -72,6 +82,10 @@ SemanticModelInputType: TypeAlias = Union[str, SemanticModelUrn]
 DerivedFromInputType: TypeAlias = Union[str, MetricUrn]
 UpstreamDatasetInputType: TypeAlias = Union[str, DatasetUrn]
 UpstreamFieldInputType: TypeAlias = Union[str, SchemaFieldUrn]
+# A single field or a list of them; a bare URN string is one field.
+_UpstreamFieldsInputType: TypeAlias = Union[
+    UpstreamFieldInputType, Sequence[UpstreamFieldInputType]
+]
 
 _DERIVED_FROM_HINT = "For metric-to-metric lineage, use derived_from."
 
@@ -128,7 +142,7 @@ def _parse_upstream_field(value: UpstreamFieldInputType) -> SchemaFieldUrn:
 def _resolve_upstreams(
     *,
     datasets: Sequence[UpstreamDatasetInputType],
-    fields: Sequence[UpstreamFieldInputType],
+    fields: _UpstreamFieldsInputType,
 ) -> _ResolvedUpstreams:
     """Parse and de-duplicate upstreams, adding each field's parent dataset.
 
@@ -139,7 +153,9 @@ def _resolve_upstreams(
     for ds in as_input_list(datasets):
         dataset_urns[_parse_upstream_dataset(ds)] = None
     field_urns: Dict[str, None] = {}
-    for f in as_input_list(fields):
+    # The as_input_list overloads can't narrow a scalar-or-sequence union.
+    field_inputs = cast(List[UpstreamFieldInputType], as_input_list(fields))
+    for f in field_inputs:
         field = _parse_upstream_field(f)
         dataset_urns.setdefault(str(DatasetUrn.from_string(field.parent)), None)
         field_urns[str(field)] = None
@@ -211,10 +227,10 @@ class Metric(
         expression: Optional[MetricExpressionInputType] = None,
         derived_from: Optional[Sequence[DerivedFromInputType]] = None,
         upstream_datasets: Optional[Sequence[UpstreamDatasetInputType]] = None,
-        upstream_fields: Optional[Sequence[UpstreamFieldInputType]] = None,
+        upstream_fields: Optional[_UpstreamFieldsInputType] = None,
         ai_context: Optional[AiContextInput] = None,
         subtype: Optional[str] = None,
-        browse_path: Optional[ParentContainerInputType] = None,
+        browse_path: Optional[BrowsePathInputType] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -447,7 +463,7 @@ class Metric(
         self,
         upstream_datasets: Sequence[UpstreamDatasetInputType],
         *,
-        upstream_fields: Optional[Sequence[UpstreamFieldInputType]] = None,
+        upstream_fields: Optional[_UpstreamFieldsInputType] = None,
     ) -> None:
         """Set the datasets (and optionally the columns) this metric reads from.
 
@@ -499,9 +515,7 @@ class Metric(
             )
         )
 
-    def set_upstream_fields(
-        self, upstream_fields: Sequence[UpstreamFieldInputType]
-    ) -> None:
+    def set_upstream_fields(self, upstream_fields: _UpstreamFieldsInputType) -> None:
         """Replace the column edges, keeping the current upstream datasets.
 
         Each field's parent dataset is added to the upstream datasets.
