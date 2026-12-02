@@ -50,6 +50,7 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.EntityFilter;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.HighlightCarry;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchEvidence;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.RenderedQueryFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.SearchHighlightSelection;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3AggregationQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3SearchQueryBuilder;
@@ -1139,13 +1140,18 @@ public class SearchRequestHandler extends BaseRequestHandler {
       return hit -> SearchHitMatches.EMPTY;
     }
     // No template body searched synonyms of its own: only the analyzers' synonym graph applies
-    // Without a template the only keyword clauses are the exact-name terms
+    final MatchedFields wordMatcher =
+        new MatchedFields(input, v3MinWordLength, List.of(), Set.of());
+    // A query too short for the analyzers matched only on keyword clauses, so the fields those
+    // clauses compared, in the query this search built, are the ones that can hold an exact match
     final MatchedFields matcher =
-        new MatchedFields(
-            input,
-            v3MinWordLength,
-            List.of(),
-            Set.copyOf(V3SearchQueryBuilder.EXACT_NAME_TERM_FIELDS));
+        wordMatcher.comparesWholeValuesOnly()
+            ? new MatchedFields(
+                input,
+                v3MinWordLength,
+                List.of(),
+                RenderedQueryFields.keywordRoots(getQuery(opContext, input, true)))
+            : wordMatcher;
     final Map<String, String> labels = V3SearchFieldModel.of(entitySpecs).storedParsedNameLabels();
     SearchFlags flags = opContext.getSearchContext().getSearchFlags();
     boolean explain = flags != null && Boolean.TRUE.equals(flags.isIncludeExplain());

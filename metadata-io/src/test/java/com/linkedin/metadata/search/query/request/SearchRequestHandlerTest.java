@@ -18,6 +18,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.*;
+import static org.testng.Assert.assertFalse;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.exception.ESQueryException;
@@ -59,6 +60,7 @@ import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
+import com.linkedin.metadata.search.MatchedField;
 import com.linkedin.metadata.search.MatchedFieldArray;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
@@ -69,6 +71,7 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchAfterWrapper;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchRequestHandler;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.RenderedQueryFields;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
@@ -1852,6 +1855,60 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
               .isEmpty(),
           String.valueOf(input));
     }
+  }
+
+  /**
+   * A query too short for the analyzers matched only on the term clauses of the query the search
+   * built, so only a field one of those compared reports an exact match. A description searched as
+   * analyzed text that equals the query is no match.
+   */
+  @Test
+  public void testV3ShortQueryReportsOnlyFieldsTheBuiltTermClausesCompared() {
+    SearchRequestHandler handler =
+        SearchRequestHandler.getBuilder(
+            operationContext,
+            operationContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME),
+            V3_READ_CONFIG,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            TEST_SEARCH_SERVICE_CONFIG);
+    Set<String> keywordRoots =
+        RenderedQueryFields.keywordRoots(handler.getQuery(operationContext, "id", true));
+    assertTrue(keywordRoots.contains("name"), keywordRoots.toString());
+    assertFalse(keywordRoots.contains("description"), keywordRoots.toString());
+    SearchResponse response = mock(SearchResponse.class);
+    SearchHits hits = mock(SearchHits.class);
+    when(response.getHits()).thenReturn(hits);
+    when(hits.getTotalHits()).thenReturn(new TotalHits(1L, TotalHits.Relation.EQUAL_TO));
+    SearchHit hit = mock(SearchHit.class);
+    when(hit.getSourceAsMap())
+        .thenReturn(
+            Map.of(
+                "urn",
+                "urn:li:dataset:(urn:li:dataPlatform:hive,db.id,PROD)",
+                "name",
+                "id",
+                "description",
+                "id"));
+    when(hits.getHits()).thenReturn(new SearchHit[] {hit});
+    OperationContext highlighting =
+        operationContext.withSearchFlags(
+            flags ->
+                flags
+                    .setFulltext(true)
+                    .setSkipHighlighting(false)
+                    .setCustomHighlightingFields(new StringArray(List.of("name", "description"))));
+
+    MatchedFieldArray matched =
+        handler
+            .extractResult(highlighting, response, null, 0, 10, "id")
+            .getEntities()
+            .get(0)
+            .getMatchedFields();
+    assertEquals(
+        matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
+        List.of("name"),
+        matched.toString());
   }
 
   private static QueryBuilder relevancyQuery(SearchSourceBuilder source) {

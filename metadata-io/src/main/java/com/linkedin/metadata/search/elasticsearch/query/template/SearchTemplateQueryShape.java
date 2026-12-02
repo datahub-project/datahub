@@ -211,7 +211,9 @@ public final class SearchTemplateQueryShape {
     set(
         context,
         SearchTemplateContextVariables.SYNONYM_QUERIES,
-        cappedSynonyms.isEmpty() ? null : SearchTemplateMustache.readTracked(cappedSynonyms, read));
+        cappedSynonyms.isEmpty()
+            ? null
+            : SearchTemplateMustache.synonymTexts(cappedSynonyms, read));
     set(
         context,
         SearchTemplateContextVariables.SYNONYMS,

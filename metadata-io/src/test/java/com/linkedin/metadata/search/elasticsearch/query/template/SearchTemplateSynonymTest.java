@@ -246,6 +246,9 @@ public class SearchTemplateSynonymTest {
     assertEquals(SearchTemplateSynonyms.matchExpansions(" data \t platform "), phrase);
     assertEquals(SearchTemplateSynonyms.wholeQuery("data  platform"), List.of("dataplatform"));
     assertEquals(SearchTemplateSynonyms.wholeQuery(" Data \t platform "), List.of("dataplatform"));
+    // A no-break space, as a copied query can hold, separates words too
+    assertEquals(
+        SearchTemplateSynonyms.wholeQuery("data\u00a0platform\u00a0"), List.of("dataplatform"));
     assertFalse(SearchTemplateSynonyms.expansions("data  platform").contains("dataplatform"));
   }
 

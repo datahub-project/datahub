@@ -159,8 +159,19 @@ public class MatchedFieldsTest {
     assertEquals(
         names(dataplatform.find(Map.of("name", "data the platforms"), List.of("name"))),
         List.of("name"));
-    for (String value : List.of("customer_data", "data", "platform data", "data team platform")) {
+    for (String value :
+        List.of(
+            "customer_data",
+            "data",
+            "platform data",
+            "data team platform",
+            "data customer_platform")) {
       assertTrue(dataplatform.find(Map.of("name", value), List.of("name")).isEmpty(), value);
+    }
+    // The index splits a word at underscores and camelCase changes, so these hold the phrase
+    for (String value : List.of("dataPlatformTeam", "data_platform", "the dataPlatform")) {
+      assertEquals(
+          names(dataplatform.find(Map.of("name", value), List.of("name"))), List.of("name"), value);
     }
     // A typed word beats the phrase synonym across fields
     Map<String, Object> source = new HashMap<>();

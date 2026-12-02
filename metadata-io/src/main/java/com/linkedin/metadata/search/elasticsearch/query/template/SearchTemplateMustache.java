@@ -11,14 +11,12 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.io.Writer;
-import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.RandomAccess;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -281,55 +279,65 @@ public final class SearchTemplateMustache {
       @Nonnull List<String> synonyms, @Nullable Set<String> read) {
     List<Map<String, String>> elements = new ArrayList<>(synonyms.size());
     for (String synonym : synonyms) {
-      elements.add(new SynonymElement(synonym));
+      elements.add(new SynonymElement(synonym, read));
     }
-    return readTracked(elements, read);
+    return elements;
   }
 
   /**
-   * {@code items}, as a list that adds the text of each item a render reads to {@code read}, or
-   * {@code items} itself when {@code read} is null. A section that never runs, such as one inside a
-   * branch the query does not take, reads no item, and testing the list for emptiness reads none.
+   * {@code synonyms} as elements a section writes with {@code {{.}}}, each adding its text to
+   * {@code read} when a render writes it, or the strings themselves when {@code read} is null. A
+   * section that never runs, or a branch inside it that does not write the element, reads nothing.
    */
   @Nonnull
-  public static <T> List<T> readTracked(@Nonnull List<T> items, @Nullable Set<String> read) {
-    return read == null ? items : new ReadTrackedList<>(items, read);
+  public static List<Object> synonymTexts(
+      @Nonnull List<String> synonyms, @Nullable Set<String> read) {
+    List<Object> texts = new ArrayList<>(synonyms.size());
+    for (String synonym : synonyms) {
+      texts.add(read == null ? synonym : new SynonymText(synonym, read));
+    }
+    return texts;
   }
 
-  private static final class ReadTrackedList<T> extends AbstractList<T> implements RandomAccess {
-    private final List<T> items;
-    private final Set<String> read;
-
-    private ReadTrackedList(@Nonnull List<T> items, @Nonnull Set<String> read) {
-      this.items = items;
-      this.read = read;
-    }
-
+  /** A synonym that records itself in {@code read} when a render writes it. */
+  private record SynonymText(@Nonnull String text, @Nonnull Set<String> read) {
     @Override
-    public T get(int index) {
-      T item = items.get(index);
-      read.add(String.valueOf(item));
-      return item;
-    }
-
-    @Override
-    public int size() {
-      return items.size();
+    public String toString() {
+      read.add(text);
+      return text;
     }
   }
 
-  /** {@code toString} is the synonym so Mustache {@code {{.}}} writes the text, not the map. */
+  /**
+   * {@code toString} is the synonym so Mustache {@code {{.}}} writes the text, not the map. When
+   * {@code read} is set, writing the text, as {@code {{.}}} or {@code {{synonym}}}, records it
+   * there.
+   */
   private static final class SynonymElement extends LinkedHashMap<String, String> {
     private final String text;
+    @Nullable private final transient Set<String> read;
 
-    private SynonymElement(@Nonnull String text) {
+    private SynonymElement(@Nonnull String text, @Nullable Set<String> read) {
       super(1);
       this.text = text;
+      this.read = read;
       put(SearchTemplateContextVariables.SYNONYM, text);
     }
 
     @Override
+    public String get(Object key) {
+      String value = super.get(key);
+      if (value != null && read != null && SearchTemplateContextVariables.SYNONYM.equals(key)) {
+        read.add(text);
+      }
+      return value;
+    }
+
+    @Override
     public String toString() {
+      if (read != null) {
+        read.add(text);
+      }
       return text;
     }
   }

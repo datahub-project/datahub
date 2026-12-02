@@ -285,6 +285,20 @@ public class SearchTemplateRenderTest {
     assertEquals(
         rendered("urn:li:searchTemplate:branchLoop", "prod dev").synonyms(),
         SearchTemplateQueryShape.of("prod dev").synonyms);
+    // A loop that runs, with a branch inside it that this query does not take, writes no synonym
+    harness.store(
+        "urn:li:searchTemplate:itemBranch",
+        template(
+            "ItemBranch",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + " {{#synonyms}}{{#multiWord}}, { \"term\": { \"urn\": \"{{synonym}}\" } }"
+                + "{{/multiWord}}{{/synonyms}}"
+                + " {{#synonymQueries}}{{#multiWord}}, { \"term\": { \"urn\": \"{{.}}\" } }"
+                + "{{/multiWord}}{{/synonymQueries}} ] } }"));
+    assertEquals(rendered("urn:li:searchTemplate:itemBranch", "prod").synonyms(), List.of());
+    assertEquals(
+        rendered("urn:li:searchTemplate:itemBranch", "prod dev").synonyms(),
+        SearchTemplateQueryShape.of("prod dev").synonyms);
   }
 
   /**

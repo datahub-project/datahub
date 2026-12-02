@@ -50,9 +50,10 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * such as {@code data platform}, and its words get no synonyms of their own, unless the query also
  * searched them, as a template body that loops {@code synonyms} does. A multi-word synonym of the
  * graph matches a value that holds its words in order, with no other kept word between them, at the
- * synonym level. This is best effort: a multi-word synonym that a template loops over is not
- * applied, words are split on what is not a letter, a digit or an underscore even when a main
- * tokenizer is configured, and as on V2 only the first matching value of a field is reported.
+ * synonym level, reading the words inside a word at its underscores and camelCase changes as the
+ * index analyzers split them. This is best effort: a multi-word synonym that a template loops over
+ * is not applied, words are split on what is not a letter, a digit or an underscore even when a
+ * main tokenizer is configured, and as on V2 only the first matching value of a field is reported.
  *
  * <p>One instance serves one query, for the hits of one response, from one thread.
  */
@@ -430,6 +431,14 @@ public final class MatchedFields {
   }
 
   /**
+   * Whether no word of the query is long enough for the analyzers, so only keyword clauses, which
+   * compare whole values, can have matched it.
+   */
+  public boolean comparesWholeValuesOnly() {
+    return lastQueryForms.isEmpty();
+  }
+
+  /**
    * Whether a field could match the query: it has a word long enough for the analyzers, a synonym
    * of one, or at least a word, which a keyword clause compares with a whole value. A query with no
    * word, such as *, or a blank one has none.
@@ -477,28 +486,58 @@ public final class MatchedFields {
       if (longestPhrase == 0) {
         continue;
       }
-      final List<String> wordForms = forms(matcher.group());
-      if (wordForms.isEmpty()) {
-        // The analyzers drop this word, so it does not break a phrase around it
-        continue;
-      }
-      final Set<String> stems = new HashSet<>();
-      wordForms.forEach(form -> stems.add(stem(form)));
-      recentStems.add(stems);
-      recentStarts.add(matcher.start());
-      if (recentStems.size() > longestPhrase) {
-        recentStems.remove(0);
-        recentStarts.remove(0);
-      }
-      if (limit > Level.SYNONYM_WORD.ordinal()) {
-        final int phraseStart = phraseStart(recentStems, recentStarts);
-        if (phraseStart >= 0) {
-          found = new WordMatch(Level.SYNONYM_WORD, phraseStart);
-          limit = Level.SYNONYM_WORD.ordinal();
+      // The analyzers drop a short word or a stop word, so it does not break a phrase around it
+      for (Set<String> stems : positionStems(matcher.group())) {
+        recentStems.add(stems);
+        recentStarts.add(matcher.start());
+        if (recentStems.size() > longestPhrase) {
+          recentStems.remove(0);
+          recentStarts.remove(0);
+        }
+        if (limit > Level.SYNONYM_WORD.ordinal()) {
+          final int phraseStart = phraseStart(recentStems, recentStarts);
+          if (phraseStart >= 0) {
+            found = new WordMatch(Level.SYNONYM_WORD, phraseStart);
+            limit = Level.SYNONYM_WORD.ordinal();
+          }
         }
       }
     }
     return found;
+  }
+
+  /**
+   * The stems at each position the index analyzers give one word of a value, in order: one for each
+   * of its underscore parts and, within a part, each of its camelCase parts, so {@code
+   * dataPlatform} and {@code data_platform} hold two words in a row. The word kept whole shares the
+   * first position. A part the analyzers drop takes no position.
+   */
+  @Nonnull
+  private List<Set<String>> positionStems(@Nonnull final String word) {
+    final List<String> pieces = new ArrayList<>();
+    for (String part : UNDERSCORES.split(word)) {
+      final List<String> camel = camelParts(part);
+      pieces.addAll(camel.isEmpty() ? List.of(part) : camel);
+    }
+    final List<Set<String>> positions = new ArrayList<>();
+    for (String piece : pieces) {
+      final String folded = SearchTemplateSynonyms.fold(piece);
+      if (isKept(folded)) {
+        final Set<String> stems = new HashSet<>();
+        stems.add(stem(folded));
+        positions.add(stems);
+      }
+    }
+    if (pieces.size() > 1) {
+      final String whole = SearchTemplateSynonyms.fold(word);
+      if (isKept(whole)) {
+        if (positions.isEmpty()) {
+          positions.add(new HashSet<>());
+        }
+        positions.get(0).add(stem(whole));
+      }
+    }
+    return positions;
   }
 
   /**

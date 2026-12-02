@@ -35,6 +35,8 @@ public final class RenderedQueryFields {
           "span_term");
   private static final Set<String> FIELD_META = Set.of("boost", "_name");
   private static final Set<String> KEYWORD = Set.of("term", "terms");
+  // Clauses a hit did not match on: excluded documents and the filters that only pick a score
+  private static final Set<String> NOT_MATCH_EVIDENCE = Set.of("must_not", "functions");
 
   private RenderedQueryFields() {}
 
@@ -51,8 +53,9 @@ public final class RenderedQueryFields {
 
   /**
    * Shared-field roots that a {@code term} or {@code terms} clause of {@code query} compares with a
-   * whole value, in encounter order. When no query word is long enough for the analyzers, only
-   * these clauses can match, so only these fields can hold an exact match.
+   * whole value. When no query word is long enough for the analyzers, only these clauses can match,
+   * so only these fields can hold an exact match. A clause under {@code must_not} or in a score
+   * function's filter is no match evidence and is left out.
    */
   @Nonnull
   public static Set<String> keywordRoots(@Nullable QueryBuilder query) {
@@ -72,8 +75,19 @@ public final class RenderedQueryFields {
       ObjectNode object = (ObjectNode) node;
       String key = singleKey(object);
       if (key != null && KEYWORD.contains(key) && object.get(key).isObject()) {
+        // The body names a field and its value, not further clauses
         addFieldRoots((ObjectNode) object.get(key), roots);
+        return;
       }
+      object
+          .fields()
+          .forEachRemaining(
+              entry -> {
+                if (!NOT_MATCH_EVIDENCE.contains(entry.getKey())) {
+                  collectKeywordRoots(entry.getValue(), roots);
+                }
+              });
+      return;
     }
     node.forEach(child -> collectKeywordRoots(child, roots));
   }

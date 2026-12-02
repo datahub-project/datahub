@@ -134,9 +134,6 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
    */
   private static final float EXACT_NAME_CONSTANT_BOOST = 1000.0f;
 
-  /** Fields whose whole value the exact-name {@code term} clauses compare with the query. */
-  public static final List<String> EXACT_NAME_TERM_FIELDS = List.of("name", "title");
-
   /** Fields eligible for the exact-name constant boost (only primary name fields). */
   private static final Set<String> EXACT_NAME_BOOST_FIELDS = Set.of("name", "title");
 
@@ -921,12 +918,14 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     // and splitting would make "load-job" an exact match for a name "Load Job"
     String exactQuery = stripSurroundingQuotes(typedQuery);
     DisMaxQueryBuilder nameBoost = QueryBuilders.disMaxQuery().tieBreaker(0.0f);
-    for (String field : EXACT_NAME_TERM_FIELDS) {
-      nameBoost.add(
-          QueryBuilders.termQuery(field, exactQuery)
-              .caseInsensitive(true)
-              .boost(EXACT_NAME_CONSTANT_BOOST));
-    }
+    nameBoost.add(
+        QueryBuilders.termQuery("name", exactQuery)
+            .caseInsensitive(true)
+            .boost(EXACT_NAME_CONSTANT_BOOST));
+    nameBoost.add(
+        QueryBuilders.termQuery("title", exactQuery)
+            .caseInsensitive(true)
+            .boost(EXACT_NAME_CONSTANT_BOOST));
     nameBoost.add(textMatches);
     return Optional.of(nameBoost);
   }
@@ -950,7 +949,7 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     DisMaxQueryBuilder disMaxQuery = QueryBuilders.disMaxQuery();
     disMaxQuery.tieBreaker(EXACT_PREFIX_DISMAX_TIE_BREAKER);
 
-    for (String field : EXACT_NAME_TERM_FIELDS) {
+    for (String field : List.of("name", "title")) {
       disMaxQuery.add(
           QueryBuilders.constantScoreQuery(
                   QueryBuilders.termQuery(field, unquotedQuery).caseInsensitive(true))

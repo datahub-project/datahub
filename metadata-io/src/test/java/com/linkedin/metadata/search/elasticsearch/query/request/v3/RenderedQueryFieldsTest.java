@@ -1,11 +1,14 @@
 package com.linkedin.metadata.search.elasticsearch.query.request.v3;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 
 import java.util.List;
 import java.util.Set;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.query.functionscore.FunctionScoreQueryBuilder;
+import org.opensearch.index.query.functionscore.ScoreFunctionBuilders;
 import org.testng.annotations.Test;
 
 public class RenderedQueryFieldsTest {
@@ -43,5 +46,29 @@ public class RenderedQueryFieldsTest {
             .should(QueryBuilders.termsQuery("urn", "a", "b"));
     assertEquals(RenderedQueryFields.keywordRoots(query), Set.of("name", "urn"));
     assertEquals(RenderedQueryFields.keywordRoots(null), Set.of());
+  }
+
+  /**
+   * A term clause that excludes documents, or a score function's filter, is no match evidence, and
+   * a term clause's body names a field, not further clauses.
+   */
+  @Test
+  public void testKeywordRootsLeaveOutClausesAHitDidNotMatchOn() {
+    QueryBuilder query =
+        QueryBuilders.functionScoreQuery(
+            QueryBuilders.boolQuery()
+                .should(QueryBuilders.termQuery("name", "id").caseInsensitive(true))
+                .mustNot(QueryBuilders.termQuery("description", "id")),
+            new FunctionScoreQueryBuilder.FilterFunctionBuilder[] {
+              new FunctionScoreQueryBuilder.FilterFunctionBuilder(
+                  QueryBuilders.termQuery("qualifiedName", "id"),
+                  ScoreFunctionBuilders.weightFactorFunction(2))
+            });
+    assertEquals(RenderedQueryFields.keywordRoots(query), Set.of("name"));
+    Set<String> roots =
+        RenderedQueryFields.keywordRoots(
+            QueryBuilders.termQuery("term", "id").caseInsensitive(true));
+    assertFalse(roots.contains("value"), roots.toString());
+    assertFalse(roots.contains("case_insensitive"), roots.toString());
   }
 }

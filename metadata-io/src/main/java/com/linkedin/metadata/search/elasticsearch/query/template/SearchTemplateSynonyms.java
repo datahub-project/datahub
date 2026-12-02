@@ -186,7 +186,7 @@ public final class SearchTemplateSynonyms {
    */
   @Nonnull
   public static List<String> wholeQuery(@Nonnull String query) {
-    String text = query.toLowerCase(Locale.ROOT).trim().replaceAll("\\s+", " ");
+    String text = query.toLowerCase(Locale.ROOT).replaceAll("(?U)\\s+", " ").trim();
     return current().templates().getOrDefault(text, List.of());
   }
 
