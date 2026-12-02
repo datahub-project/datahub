@@ -114,6 +114,8 @@ VISUALS_LOST_NOT_FETCHED = "definition not fetched"
 VISUALS_LOST_NOT_PARSED = "definition not parsed"
 VISUALS_LOST_PAGE_UNMATCHED = "page not in definition"
 VISUALS_LOST_PART_UNREADABLE = "visual definition unreadable"
+VISUALS_LOST_PART_NOT_DECODED = "definition part not decoded"
+VISUALS_LOST_NO_FABRIC_TOKEN = "no Fabric token"
 
 
 # TMDL partition modes are camelCase; the scan API's `storageMode` uses the
@@ -1423,11 +1425,13 @@ class PowerBiAPI:
     def _fill_report_field_usage(self, workspace: Workspace, report: Report) -> None:
         if report.type is ReportType.PaginatedReport or not report.pages:
             return
-        if self.__fabric_resolver is None:
-            # enrich_from_item_definitions without a Fabric token; reported
-            # once at startup.
-            return
         context = f"workspace={workspace.name}, report={report.name} id={report.id}"
+        if self.__fabric_resolver is None:
+            # enrich_from_item_definitions without a Fabric token; the token
+            # failure is reported once at startup, but each report's visual
+            # charts are still lost this run.
+            self._report_visuals_lost(context, VISUALS_LOST_NO_FABRIC_TOKEN)
+            return
         try:
             definition = self._require_fabric_resolver().get_item_definition(
                 workspace_id=workspace.id,
@@ -1455,6 +1459,13 @@ class PowerBiAPI:
             self._report_visuals_lost(context, VISUALS_LOST_NOT_PARSED, e)
             return
         self.reporter.report_definitions_parsed += 1
+        if definition.failed_parts:
+            # These parts never reached the parser (missing path, or not
+            # decodable), so whether a visual was among them is unknown.
+            self._report_visuals_lost(
+                f"{context}, parts={definition.failed_parts}",
+                VISUALS_LOST_PART_NOT_DECODED,
+            )
         failed_parts = definition.failed_parts + parsed.failed_parts
         if failed_parts:
             self.reporter.report_definition_parts_failed += len(failed_parts)
