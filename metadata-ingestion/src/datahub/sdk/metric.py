@@ -10,7 +10,6 @@ from typing import (
     Tuple,
     Type,
     Union,
-    cast,
 )
 
 from typing_extensions import Self, TypeAlias
@@ -82,10 +81,6 @@ SemanticModelInputType: TypeAlias = Union[str, SemanticModelUrn]
 DerivedFromInputType: TypeAlias = Union[str, MetricUrn, "Metric"]
 UpstreamDatasetInputType: TypeAlias = Union[str, DatasetUrn]
 UpstreamFieldInputType: TypeAlias = Union[str, SchemaFieldUrn]
-# A single field or a list of them; a bare URN string is one field.
-_UpstreamFieldsInputType: TypeAlias = Union[
-    UpstreamFieldInputType, Sequence[UpstreamFieldInputType]
-]
 
 _DERIVED_FROM_HINT = "For metric-to-metric lineage, use derived_from."
 
@@ -144,7 +139,7 @@ def _parse_upstream_field(value: UpstreamFieldInputType) -> SchemaFieldUrn:
 def _resolve_upstreams(
     *,
     datasets: Sequence[UpstreamDatasetInputType],
-    fields: _UpstreamFieldsInputType,
+    fields: Sequence[UpstreamFieldInputType],
 ) -> _ResolvedUpstreams:
     """Parse and de-duplicate upstreams, adding each field's parent dataset.
 
@@ -155,9 +150,7 @@ def _resolve_upstreams(
     for ds in as_input_list(datasets):
         dataset_urns[_parse_upstream_dataset(ds)] = None
     field_urns: Dict[str, None] = {}
-    # The as_input_list overloads can't narrow a scalar-or-sequence union.
-    field_inputs = cast(List[UpstreamFieldInputType], as_input_list(fields))
-    for f in field_inputs:
+    for f in as_input_list(fields):
         field = _parse_upstream_field(f)
         dataset_urns.setdefault(str(DatasetUrn.from_string(field.parent)), None)
         field_urns[str(field)] = None
@@ -194,9 +187,11 @@ class Metric(
 
     ``metricRelationships`` is always emitted (even with empty ``derivedFrom``)
     so ``hasParentMetric`` indexes as false. ``metricUpstreams`` is likewise
-    always emitted with both lists (possibly empty), because it is a snapshot:
-    re-emits clear stale dataset and column edges. ``metricInfo.expression``
-    is optional and is omitted when not provided.
+    always emitted, because it is a snapshot: re-emits clear stale dataset
+    edges. ``fieldUpstreams`` is written only when the metric has columns or
+    ``upstream_fields`` is passed; since the aspect is replaced whole on
+    upsert, leaving it out also clears column edges written earlier.
+    ``metricInfo.expression`` is optional and is omitted when not provided.
 
     Semantic models and metrics cannot have a ``container`` aspect; use
     ``browse_path`` to place the metric in the browse tree.
@@ -229,7 +224,7 @@ class Metric(
         expression: Optional[MetricExpressionInputType] = None,
         derived_from: Optional[Sequence[DerivedFromInputType]] = None,
         upstream_datasets: Optional[Sequence[UpstreamDatasetInputType]] = None,
-        upstream_fields: Optional[_UpstreamFieldsInputType] = None,
+        upstream_fields: Optional[Sequence[UpstreamFieldInputType]] = None,
         ai_context: Optional[AiContextInput] = None,
         subtype: Optional[str] = None,
         browse_path: Optional[BrowsePathInputType] = None,
@@ -433,17 +428,27 @@ class Metric(
         return upstreams
 
     @property
-    def upstream_datasets(self) -> List[str]:
+    def upstream_datasets(self) -> Optional[List[str]]:
+        """The dataset URNs this metric reads.
+
+        ``None`` when ``metricUpstreams`` (or its ``datasetUpstreams``) is
+        unset, and a list, possibly empty, when it is set.
+        """
         upstreams = self._get_aspect(MetricUpstreamsClass)
         if upstreams is None or upstreams.datasetUpstreams is None:
-            return []
+            return None
         return [edge.destinationUrn for edge in upstreams.datasetUpstreams]
 
     @property
-    def upstream_fields(self) -> List[str]:
+    def upstream_fields(self) -> Optional[List[str]]:
+        """The column (``schemaField``) URNs this metric reads.
+
+        ``None`` when ``fieldUpstreams`` is unset, and a list, possibly empty,
+        when it is set.
+        """
         upstreams = self._get_aspect(MetricUpstreamsClass)
         if upstreams is None or upstreams.fieldUpstreams is None:
-            return []
+            return None
         return [edge.destinationUrn for edge in upstreams.fieldUpstreams]
 
     def _write_upstreams(
@@ -465,7 +470,7 @@ class Metric(
         self,
         upstream_datasets: Sequence[UpstreamDatasetInputType],
         *,
-        upstream_fields: Optional[_UpstreamFieldsInputType] = None,
+        upstream_fields: Optional[Sequence[UpstreamFieldInputType]] = None,
     ) -> None:
         """Set the datasets (and optionally the columns) this metric reads from.
 
@@ -487,7 +492,7 @@ class Metric(
             }
             upstream_fields = [
                 f
-                for f in self.upstream_fields
+                for f in self.upstream_fields or []
                 if SchemaFieldUrn.from_string(f).parent in datasets
             ]
         self._write_upstreams(
@@ -498,8 +503,8 @@ class Metric(
     def add_upstream_dataset(self, upstream_dataset: UpstreamDatasetInputType) -> None:
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=[*self.upstream_datasets, upstream_dataset],
-                fields=self.upstream_fields,
+                datasets=[*(self.upstream_datasets or []), upstream_dataset],
+                fields=self.upstream_fields or [],
             ),
             fields_given=False,
         )
@@ -515,31 +520,35 @@ class Metric(
             return
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=[ds for ds in self.upstream_datasets if ds != dataset],
+                datasets=[ds for ds in self.upstream_datasets or [] if ds != dataset],
                 fields=[
                     f
-                    for f in self.upstream_fields
+                    for f in self.upstream_fields or []
                     if SchemaFieldUrn.from_string(f).parent != dataset
                 ],
             ),
             fields_given=False,
         )
 
-    def set_upstream_fields(self, upstream_fields: _UpstreamFieldsInputType) -> None:
+    def set_upstream_fields(
+        self, upstream_fields: Sequence[UpstreamFieldInputType]
+    ) -> None:
         """Replace the column edges, keeping the current upstream datasets.
 
         Each field's parent dataset is added to the upstream datasets.
         """
         self._write_upstreams(
-            _resolve_upstreams(datasets=self.upstream_datasets, fields=upstream_fields),
+            _resolve_upstreams(
+                datasets=self.upstream_datasets or [], fields=upstream_fields
+            ),
             fields_given=True,
         )
 
     def add_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=self.upstream_datasets,
-                fields=[*self.upstream_fields, upstream_field],
+                datasets=self.upstream_datasets or [],
+                fields=[*(self.upstream_fields or []), upstream_field],
             ),
             fields_given=True,
         )
@@ -551,8 +560,8 @@ class Metric(
             return
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=self.upstream_datasets,
-                fields=[f for f in self.upstream_fields if f != field],
+                datasets=self.upstream_datasets or [],
+                fields=[f for f in self.upstream_fields or [] if f != field],
             ),
             fields_given=True,
         )

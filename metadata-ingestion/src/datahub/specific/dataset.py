@@ -35,6 +35,7 @@ from datahub.specific.aspect_helpers.tags import HasTagsPatch
 from datahub.specific.aspect_helpers.terms import (
     HasTermsPatch,
 )
+from datahub.specific.aspect_helpers.upstream_metrics import HasUpstreamMetricsPatch
 
 _Parent = TypeVar("_Parent", bound=MetadataPatchProposal)
 
@@ -135,6 +136,7 @@ class DatasetPatchBuilder(
     HasFineGrainedLineagePatch,
     HasSiblingsPatch,
     HasDocumentationPatch,
+    HasUpstreamMetricsPatch,
     MetadataPatchProposal,
 ):
     def __init__(

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Sequence, Union
+from typing import List, Optional, Sequence, Union
 
 from typing_extensions import TypeAlias
 
@@ -44,10 +44,15 @@ class HasUpstreamMetrics(Entity):
     __slots__ = ()
 
     @property
-    def upstream_metrics(self) -> List[MetricUrn]:
+    def upstream_metrics(self) -> Optional[List[MetricUrn]]:
+        """The metrics this entity reads.
+
+        ``None`` when ``upstreamMetrics`` is unset, so the server's copy is
+        left alone on upsert, and a list, possibly empty, when it is set.
+        """
         aspect = self._get_aspect(UpstreamMetricsClass)
         if aspect is None:
-            return []
+            return None
         return [MetricUrn.from_string(edge.destinationUrn) for edge in aspect.metrics]
 
     def _ensure_upstream_metrics(self) -> List[EdgeClass]:

@@ -589,8 +589,9 @@ def test_datajob_no_op_without_aspect_emits_no_inputoutput(
 
 def test_datajob_reading_inlets_outlets_emits_no_inputoutput() -> None:
     job = _bare_job()
-    assert job.inlets == []
-    assert job.outlets == []
+    # Unset reads as None, so it can be told apart from an explicit [].
+    assert job.inlets is None
+    assert job.outlets is None
     assert "dataJobInputOutput" not in _emitted_aspect_names(job)
 
 
