@@ -234,3 +234,22 @@ def test_source_scoped_remove_is_keyed_on_the_source_and_sent_on_its_own() -> No
             {"op": "remove", "path": f"/properties/{PROP_A}/{SOURCE}", "value": {}}
         ],
     }
+
+
+def test_interleaved_source_scoped_remove_keeps_call_order() -> None:
+    """A set of a property after its source-scoped remove must be applied after it, or the
+    remove would delete the value just written."""
+    builder = (
+        DatasetPatchBuilder(ENTITY_URN)
+        .set_structured_property(str(PROP_B), "30d")
+        .remove_structured_property(str(PROP_A), attribution_source=SOURCE)
+        .set_structured_property_manual(_assignment(str(PROP_A), ["x"], SOURCE))
+    )
+    assert [
+        [(op["op"], op["path"]) for op in payload["patch"]]
+        for payload in _payloads(builder)
+    ] == [
+        [("add", f"/properties/{PROP_B}")],
+        [("remove", f"/properties/{PROP_A}/{SOURCE}")],
+        [("add", f"/properties/{PROP_A}")],
+    ]

@@ -122,19 +122,17 @@ class MetadataPatchProposal:
     def build(self) -> List[MetadataChangeProposalClass]:
         mcps = []
         for aspect_name, patches in self.patches.items():
-            # Group patches by array_primary_keys.  None = plain JSON array;
-            # anything else = GenericJsonPatch envelope.
-            groups: Dict[
-                Optional[str], Tuple[Optional[Dict[str, List[str]]], List[_Patch]]
-            ] = {}
+            # One MCP per run of consecutive patches with the same array_primary_keys
+            # (None = plain JSON array; anything else = GenericJsonPatch envelope). Runs
+            # rather than one group per key, so the MCPs apply in call order.
+            groups: List[Tuple[Optional[Dict[str, List[str]]], List[_Patch]]] = []
             for patch in patches:
                 apk = patch.array_primary_keys
-                apk_key = json.dumps(apk) if apk is not None else None
-                if apk_key not in groups:
-                    groups[apk_key] = (apk, [])
-                groups[apk_key][1].append(patch)
+                if not groups or groups[-1][0] != apk:
+                    groups.append((apk, []))
+                groups[-1][1].append(patch)
 
-            for apk, group in groups.values():
+            for apk, group in groups:
                 if apk is None:
                     payload: Any = _recursive_to_obj(group)
                 else:
