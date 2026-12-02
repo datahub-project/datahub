@@ -17,6 +17,7 @@ from .view_preference import resolve_view_urn
 
 LOGICAL_PARENT_KEY = "logicalParent"
 PHYSICAL_CHILDREN_KEY = "physicalChildren"
+PHYSICAL_CHILDREN_UNAVAILABLE_KEY = "physicalChildrenUnavailable"
 MAX_PHYSICAL_CHILDREN = 10
 DATASET_URN_PREFIX = "urn:li:dataset:"
 
@@ -46,11 +47,15 @@ class PhysicalChildrenLookup:
     error: Optional[Exception] = None
 
     def of(self, urn: str) -> Optional[PhysicalChildren]:
-        """The children of ``urn``; raises the lookup's error for any dataset, so the
-        read of each one fails rather than showing a model with no tables."""
-        if self.error is not None and urn.startswith(DATASET_URN_PREFIX):
-            raise self.error
         return self.children.get(urn)
+
+    def unavailable(self, urn: str) -> Optional[str]:
+        """Why ``urn``'s children are unknown, when the lookup failed. The read of the
+        dataset itself still stands; this says its tables could not be listed, so a
+        model with none is not mistaken for one with no tables."""
+        if self.error is not None and urn.startswith(DATASET_URN_PREFIX):
+            return f"Physical children could not be looked up: {self.error}"
+        return None
 
 
 def _dict(value: Optional[JsonValue]) -> JsonObject:
@@ -126,7 +131,11 @@ def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
         if parent not in urns or not _str(child.get("urn")):
             continue
         urn = _str(child["urn"])
-        platform = DatasetUrn.from_string(urn).get_data_platform_urn().platform_name
+        try:
+            platform = DatasetUrn.from_string(urn).get_data_platform_urn().platform_name
+        except Exception as e:
+            logger.warning(f"Skipping a physical child with an unparseable URN: {e}")
+            continue
         name = _str(_dict(child.get("properties")).get("name")) or _str(
             child.get("name")
         )

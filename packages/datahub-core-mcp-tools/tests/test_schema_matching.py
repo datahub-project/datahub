@@ -33,6 +33,8 @@ V2_CITY = "[version=2.0].[type=struct].address.[type=string].city"
         ("YoY", "revenueYoY", "", True),
         ("yoy", "YoYGrowth", "", True),
         ("ga", "gas", "", False),
+        ("status", "statue", "", False),
+        ("status", "order_status", "", True),
         ("dn", "dns", "", False),
         ("is_deleted", "isdeleted", "", True),
         ("accountId", "other", "account id", True),

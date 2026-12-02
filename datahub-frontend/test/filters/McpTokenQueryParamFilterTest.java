@@ -59,6 +59,35 @@ class McpTokenQueryParamFilterTest {
   }
 
   @Test
+  void apply_rejectsTokenParamWithTheDefaultEmptyBasePath() {
+    Result result =
+        apply(
+            "",
+            "/mcp",
+            Map.of("token", new String[] {"leak-me"}),
+            request -> {
+              throw new AssertionError("must not reach the next filter");
+            });
+
+    assertEquals(400, result.status());
+  }
+
+  @Test
+  void apply_rejectsTokenParamOutsideTheBasePathWhereItWouldBeRedirected() {
+    Result result =
+        apply(
+            "/datahub",
+            "/mcp/",
+            Map.of("token", new String[] {"leak-me"}),
+            request -> {
+              throw new AssertionError("must not reach the next filter");
+            });
+
+    assertEquals(400, result.status());
+    assertFalse(result.redirectLocation().isPresent());
+  }
+
+  @Test
   void apply_passesParamsThatOnlyContainToken() {
     Result result =
         apply(

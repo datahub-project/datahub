@@ -22,8 +22,8 @@ DOCUMENT_URN_PREFIX = "urn:li:document:"
 # URNs per membership search. One read rarely holds more; a larger set takes a few.
 _MEMBERSHIP_BATCH = 100
 
-# SearchFlags.includeHiddenLifecycleStages: DataHub Core 1.8.0, DataHub Cloud 2.3.0.
-_HIDDEN_STAGES_MIN_OSS = (1, 8, 0, 0)
+# SearchFlags.includeHiddenLifecycleStages: DataHub Core 1.7.0, DataHub Cloud 2.3.0.
+_HIDDEN_STAGES_MIN_OSS = (1, 7, 0, 0)
 _HIDDEN_STAGES_MIN_CLOUD = (2, 3, 0, 0)
 
 
@@ -118,7 +118,8 @@ def documents_outside_view(urns: Iterable[str]) -> frozenset[str]:
 
 def _supports_hidden_lifecycle_stages() -> bool:
     # The flag is an input field, which no query marker can drop, and an unknown one
-    # fails the whole search. So it is sent only to a GMS known to have it.
+    # fails the whole search. So it is sent only to a GMS known to have it. A GMS
+    # without it has no default hiding of lifecycle stages to override either.
     info = graphql_helpers.get_mcp_context().tool_context.get(GmsServerInfo)
     if info is None or info.parsed_version is None:
         return False

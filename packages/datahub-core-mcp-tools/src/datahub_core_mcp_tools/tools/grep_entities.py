@@ -228,6 +228,8 @@ def _name_structured_properties(aspects: Dict[str, Any], backend: ReadBackend) -
             f" ({description})" if isinstance(description, str) and description else ""
         )
         entry["property"] = f"{name}{about}: {'; '.join(values)}"
+        # The line carries the values, so a bare copy would match a second time.
+        entry.pop("values", None)
 
 
 @read_only

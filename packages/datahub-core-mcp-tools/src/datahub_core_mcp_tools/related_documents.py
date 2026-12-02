@@ -55,27 +55,36 @@ def collect_published_related_documents(
     limit: int = _RELATED_DOCUMENT_LIMIT,
     page_size: int = _RELATED_DOCUMENT_PAGE,
     scan_limit: int = _RELATED_DOCUMENT_SCAN_LIMIT,
+    outside_view: Callable[[list[str]], frozenset[str]] = lambda urns: frozenset(),
 ) -> Optional[dict[str, Any]]:
     """Read related-document pages until `limit` published documents are in hand.
 
     `fetch_page(start, count)` returns one RelatedDocumentsResult, or None when
     this entity type has no related documents. Unpublished documents are skipped
-    before the page is cut, so they cannot fill it. The returned total is the
+    before the page is cut, so they cannot fill it; so are documents that
+    `outside_view` (given each page's published URNs) says the View excludes, so a
+    page of out-of-View documents cannot hide an in-View one behind it. The next page
+    starts where the server says this one ended, which differs from the number of
+    documents returned when GMS dropped hits between search and hydration. The returned total is the
     number of published documents when the list was read to the end, and otherwise
-    the server total minus the unpublished documents already seen.
+    the server total minus the documents left out so far.
     """
     published: list[dict[str, Any]] = []
     published_seen = 0
-    unpublished = 0
+    unavailable = 0
     scanned = 0
+    # Where the next page starts on the server. Not `scanned`: GMS can drop hits
+    # between search and hydration and still report the page it asked for.
+    offset = 0
     server_total: Optional[int] = None
     exhausted = False
-    while len(published) < limit and scanned < scan_limit:
-        related = fetch_page(scanned, page_size)
+    while len(published) < limit and scanned < scan_limit and offset < scan_limit:
+        related = fetch_page(offset, page_size)
         if not isinstance(related, dict):
-            if scanned == 0:
+            if offset == 0:
                 return None
-            exhausted = True
+            # The list was cut short, not read to the end, so the total stays an
+            # estimate from the server's count.
             break
         documents = related.get("documents") or []
         if not isinstance(documents, list):
@@ -83,29 +92,51 @@ def collect_published_related_documents(
         raw_total = related.get("total")
         if isinstance(raw_total, int):
             server_total = raw_total
-        if not documents:
+        start, count = related.get("start"), related.get("count")
+        page_size_served = count if isinstance(count, int) else len(documents)
+        next_offset = (
+            start + count
+            if isinstance(start, int) and isinstance(count, int)
+            else offset + len(documents)
+        )
+        if next_offset <= offset:
+            next_offset = offset + len(documents)
+        if next_offset <= offset:
             exhausted = True
             break
+        candidates = [
+            document
+            for document in documents
+            if isinstance(document, dict) and _is_published_document(document)
+        ]
+        outside = outside_view(
+            [d["urn"] for d in candidates if isinstance(d.get("urn"), str)]
+        )
         for document in documents:
             scanned += 1
-            if isinstance(document, dict) and _is_published_document(document):
+            if (
+                isinstance(document, dict)
+                and _is_published_document(document)
+                and document.get("urn") not in outside
+            ):
                 published_seen += 1
                 if len(published) < limit:
                     published.append(_without_visibility_fields(document))
             else:
-                unpublished += 1
+                unavailable += 1
             if scanned >= scan_limit:
                 break
-        if server_total is not None and scanned >= server_total:
+        offset = next_offset
+        if server_total is not None and offset >= server_total:
             exhausted = True
             break
-        if server_total is None and len(documents) < page_size:
+        if server_total is None and page_size_served < page_size:
             exhausted = True
             break
     if exhausted:
         total = published_seen
     else:
-        total = max(len(published), (server_total or 0) - unpublished)
+        total = max(len(published), (server_total or 0) - unavailable)
     return graphql_helpers.clean_gql_response(
         {
             "start": 0,

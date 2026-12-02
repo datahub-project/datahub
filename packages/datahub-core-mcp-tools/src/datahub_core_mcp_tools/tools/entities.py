@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import (
     Annotated,
     Callable,
+    Iterable,
     Iterator,
     List,
     Literal,
@@ -24,6 +25,7 @@ from ..logical_model import (
     DATASET_URN_PREFIX,
     LOGICAL_PARENT_KEY,
     PHYSICAL_CHILDREN_KEY,
+    PHYSICAL_CHILDREN_UNAVAILABLE_KEY,
     PhysicalChildrenLookup,
     lookup_physical_children,
     shape_logical_parent,
@@ -104,6 +106,7 @@ _ALWAYS_PRESENT_FIELDS = frozenset(
         "siblings",
         LOGICAL_PARENT_KEY,
         PHYSICAL_CHILDREN_KEY,
+        PHYSICAL_CHILDREN_UNAVAILABLE_KEY,
     }
 )
 _ACCEPTED_FIELDS = frozenset(_ADVERTISED_FIELDS) | _ALWAYS_PRESENT_FIELDS
@@ -153,6 +156,7 @@ _CORE_FIELDS = frozenset(
         # Logical model links. Not lineage, so no other tool shows them.
         LOGICAL_PARENT_KEY,
         PHYSICAL_CHILDREN_KEY,
+        PHYSICAL_CHILDREN_UNAVAILABLE_KEY,
     }
 )
 
@@ -353,7 +357,9 @@ def _origin_document(entry: object) -> Optional[str]:
     attribution = entry.get("attribution") if isinstance(entry, dict) else None
     details = attribution.get("sourceDetail") if isinstance(attribution, dict) else None
     for detail in details if isinstance(details, list) else []:
-        value = detail.get("value") if isinstance(detail, dict) else None
+        if not isinstance(detail, dict):
+            continue
+        value = detail.get("value")
         if (
             detail.get("key") == _DOCUMENTATION_ORIGIN_KEY
             and isinstance(value, str)
@@ -657,6 +663,21 @@ class SchemaFieldsTool:
         children = physical_children.of(urn) if physical_children else None
         if children:
             result[PHYSICAL_CHILDREN_KEY] = cast(dict, children)
+        elif physical_children and (why := physical_children.unavailable(urn)):
+            result[PHYSICAL_CHILDREN_UNAVAILABLE_KEY] = why
+
+        # Documents already checked against the View, so the related-documents scan
+        # and the sweep below do not ask about the same URN twice.
+        view_verdicts: dict[str, bool] = {}
+
+        def outside_view(urns: Iterable[str]) -> frozenset[str]:
+            urns = list(urns)
+            unchecked = [u for u in dict.fromkeys(urns) if u not in view_verdicts]
+            for outside in documents_outside_view(unchecked):
+                view_verdicts[outside] = True
+            for urn_ in unchecked:
+                view_verdicts.setdefault(urn_, False)
+            return frozenset(u for u in urns if view_verdicts.get(u, False))
 
         # One extra round trip per entity, so only when named. Documents are skipped:
         # their doc-to-doc links come from `info` (see _lift_document_info).
@@ -671,10 +692,13 @@ class SchemaFieldsTool:
                     return page if isinstance(page, dict) else None
 
                 related_documents = collect_published_related_documents(
-                    fetch_related_page
+                    fetch_related_page,
+                    outside_view=lambda urns: outside_view(urns),
                 )
                 if related_documents:
                     result["relatedDocuments"] = related_documents
+            except ViewCheckError:
+                raise
             except Exception as e:
                 logger.debug(f"Could not fetch related documents for {urn}: {e}")
 
@@ -682,7 +706,7 @@ class SchemaFieldsTool:
         # (a link, the related-documents lookup, an excerpt copied onto an asset) are
         # held to the caller's View, as search would hold them. Outside the try above:
         # a failed check fails the call.
-        _drop_documents(result, documents_outside_view(_document_urns_in(result)))
+        _drop_documents(result, outside_view(_document_urns_in(result)))
 
         # Read before truncate_descriptions caps every description; the entity's own
         # one is put back under its own limit.

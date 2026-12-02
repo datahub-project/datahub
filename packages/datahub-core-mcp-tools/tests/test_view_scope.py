@@ -157,8 +157,8 @@ def test_any_entity_type_can_be_checked() -> None:
     "info, sent",
     [
         (None, False),
-        (GmsServerInfo(version="v1.7.0", server_env="core"), False),
-        (GmsServerInfo(version="v1.8.0", server_env="core"), True),
+        (GmsServerInfo(version="v1.6.0", server_env="core"), False),
+        (GmsServerInfo(version="v1.7.0", server_env="core"), True),
         (GmsServerInfo(version="v1.1.0", server_env="cloud"), False),
         (GmsServerInfo(version="v2.3.0", server_env="cloud"), True),
     ],
@@ -249,6 +249,18 @@ def test_get_entities_reads_a_document_named_by_urn_outside_the_view() -> None:
     assert backend.searches == []
 
 
+def test_out_of_view_documents_cannot_crowd_an_in_view_one_off_the_page() -> None:
+    crowd = [f"urn:li:document:outside-{i}" for i in range(25)]
+    backend = _table_backend(
+        [IN_VIEW], [*(_related(urn) for urn in crowd), _related(IN_VIEW)]
+    )
+    with _scoped(backend, CustomView(VIEW)):
+        table = get_entities(TABLE, fields=["relatedDocuments"])
+
+    assert [d["urn"] for d in table["relatedDocuments"]["documents"]] == [IN_VIEW]
+    assert table["relatedDocuments"]["total"] == 1
+
+
 def test_get_entities_drops_unpublished_related_documents() -> None:
     backend = _table_backend(
         [IN_VIEW, DRAFT], [_related(IN_VIEW), _related(DRAFT, state="UNPUBLISHED")]
@@ -260,9 +272,9 @@ def test_get_entities_drops_unpublished_related_documents() -> None:
     assert [doc["urn"] for doc in table["relatedDocuments"]["documents"]] == [IN_VIEW]
     assert table["relatedDocuments"]["total"] == 1
     assert "status" not in table["relatedDocuments"]["documents"][0].get("info", {})
-    [search] = backend.searches
-    filters = cast(list[Any], search["orFilters"])
-    assert DRAFT not in filters[0]["and"][0]["values"]
+    for search in backend.searches:
+        filters = cast(list[Any], search["orFilters"])
+        assert DRAFT not in filters[0]["and"][0]["values"]
 
 
 def _pages(documents: list[JsonObject]) -> Callable[[int, int], JsonObject]:
@@ -305,3 +317,16 @@ def test_related_documents_scan_is_capped() -> None:
     assert "documents" not in related
     assert max(fetched) < 100
     assert related["total"] == 51
+
+
+def test_a_malformed_source_detail_entry_does_not_hide_the_origin_document() -> None:
+    from datahub_core_mcp_tools.tools.entities import _origin_document
+
+    document = "urn:li:document:runbook"
+    entry = {
+        "attribution": {
+            "sourceDetail": [None, "text", {"key": "origin", "value": document}]
+        }
+    }
+
+    assert _origin_document(entry) == document

@@ -477,6 +477,8 @@ def test_column_lineage_returns_lineage_columns_not_via(
     assert node["lineageColumns"] == ["id"]
     assert "paths" not in node
     assert "via" not in node
+    if column is not None:
+        assert result["metadata"]["groupedBy"] == "dataset"
 
 
 def _ds(name: str) -> str:

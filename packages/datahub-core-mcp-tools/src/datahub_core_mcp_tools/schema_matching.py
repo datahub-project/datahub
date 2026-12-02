@@ -110,12 +110,16 @@ def bm25_idf(document_count: int, matching_count: int) -> float:
     )
 
 
+# status, bonus, analysis and address end in s without being plurals.
+_NOT_PLURAL = ("ss", "us", "is")
+
+
 def _fold(words: Sequence[str]) -> tuple[str, ...]:
     # Short identifier plurals need explicit handling: gas, bus and dns aren't plurals.
     return tuple(
         word[:-1]
         if word in ("ids", "ips")
-        or (len(word) > 3 and word.endswith("s") and not word.endswith("ss"))
+        or (len(word) > 3 and word.endswith("s") and not word.endswith(_NOT_PLURAL))
         else word
         for word in words
     )

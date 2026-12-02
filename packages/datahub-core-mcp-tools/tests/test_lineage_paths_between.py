@@ -1083,7 +1083,7 @@ def test_a_partial_name_is_rejected() -> None:
 def test_a_malformed_urn_is_rejected_without_a_name_search() -> None:
     backend = FakeBackend()
 
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError, match="not a valid DataHub URN"):
         _run(backend, source_urn="urn:li:dataset:(oops", target_urn=TARGET)
 
     assert backend.name_searches == []

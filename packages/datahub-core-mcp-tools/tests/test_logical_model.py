@@ -4,9 +4,6 @@ import copy
 from typing import Any, Iterable, Optional, cast
 from unittest.mock import MagicMock
 
-import pytest
-from fastmcp.exceptions import ToolError
-
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
 from datahub_core_mcp_tools.read_backend import (
     JsonObject,
@@ -36,7 +33,8 @@ ENTITIES: dict[str, JsonObject] = {
     COPY: {"urn": COPY, "name": "orders"},
     CHART: {"urn": CHART, "name": "orders"},
 }
-CHILDREN = {CONTRACT: [OTHER_TABLE, TABLE]}
+# In URN order, as the search sorts them.
+CHILDREN = {CONTRACT: [TABLE, OTHER_TABLE]}
 
 
 class Backend:
@@ -101,8 +99,8 @@ def test_contract_lists_its_tables() -> None:
     assert contract["physicalChildren"] == {
         "total": 2,
         "entities": [
-            {"urn": OTHER_TABLE, "name": "orders", "platform": "snowflake"},
             {"urn": TABLE, "name": "orders", "platform": "databricks"},
+            {"urn": OTHER_TABLE, "name": "orders", "platform": "snowflake"},
         ],
     }
 
@@ -140,8 +138,16 @@ def test_hits_no_longer_linked_are_skipped() -> None:
     ]
     contract, copy_ = _read([CONTRACT, COPY], Backend(stale=stale))
 
-    assert _urns(contract["physicalChildren"]) == [OTHER_TABLE, TABLE]
+    assert _urns(contract["physicalChildren"]) == [TABLE, OTHER_TABLE]
     assert "physicalChildren" not in copy_
+
+
+def test_a_malformed_child_urn_is_skipped_not_fatal() -> None:
+    backend = Backend(children={CONTRACT: ["urn:li:dataset:(oops", TABLE]})
+    [contract] = _read([CONTRACT], backend)
+
+    assert "error" not in contract
+    assert _urns(contract["physicalChildren"]) == [TABLE]
 
 
 def test_crowded_page_searches_each_urn_for_exact_totals() -> None:
@@ -158,14 +164,23 @@ def test_crowded_page_searches_each_urn_for_exact_totals() -> None:
     assert len(backend.searches) == 3
 
 
-def test_failed_child_search_fails_each_dataset_only() -> None:
+def test_a_failed_child_search_keeps_the_dataset_details_and_says_so() -> None:
     backend = Backend(fail=True)
-    contract, chart = _read([CONTRACT, CHART], backend)
-    assert "search timed out" in contract["error"]
-    assert chart["name"] == "orders"
+    contract, copy_, chart = _read([CONTRACT, COPY, CHART], backend)
 
-    with (
-        with_datahub_client(MagicMock(), tool_context=_context(backend, None)),
-        pytest.raises(ToolError),
-    ):
-        get_entities(CONTRACT)
+    for dataset in (contract, copy_):
+        assert dataset["name"] == "orders"
+        assert "search timed out" in dataset["physicalChildrenUnavailable"]
+        assert "physicalChildren" not in dataset
+        assert "error" not in dataset
+    assert "physicalChildrenUnavailable" not in chart
+
+    single = get_entities_single(backend)
+    assert single["name"] == "orders"
+
+
+def get_entities_single(backend: Backend) -> dict:
+    with with_datahub_client(MagicMock(), tool_context=_context(backend, None)):
+        result = get_entities(CONTRACT)
+    assert isinstance(result, dict)
+    return result

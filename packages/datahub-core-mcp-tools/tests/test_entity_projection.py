@@ -427,6 +427,7 @@ def test_always_present_set_matches_what_the_projection_actually_does():
             "urn": "urn:li:dataset:(urn:li:dataPlatform:odcs,orders,PROD)"
         },
         "physicalChildren": {"total": 1, "entities": [{"urn": DATASET_URN}]},
+        "physicalChildrenUnavailable": "Physical children could not be looked up",
         "documentation": [
             {"text": "propagated table description", "origin": "propagated"}
         ],
