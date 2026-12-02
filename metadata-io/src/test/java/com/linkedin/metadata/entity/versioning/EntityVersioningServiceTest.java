@@ -827,4 +827,113 @@ public class EntityVersioningServiceTest {
     assertEquals(versionProps.getComment(), "KPI v2 updated segmentation rule");
     assertEquals(versionProps.getVersionSet(), TEST_GLOSSARY_VERSION_SET_URN);
   }
+
+  @Test
+  public void testLinkAcceptsLabelHeadInASetWithoutAHead() throws Exception {
+    when(mockAspectRetriever.entityExists(any(OperationFingerprint.class), anySet()))
+        .thenReturn(Map.of(TEST_VERSION_SET_URN, false));
+    when(mockEntityService.ingestProposal(eq(mockOpContext), any(), any(), eq(false)))
+        .thenReturn(null);
+
+    versioningService.linkLatestVersion(
+        mockOpContext,
+        TEST_VERSION_SET_URN,
+        TEST_DATASET_URN,
+        new VersionPropertiesInput("comment", "HEAD", 123456789L, "me"));
+
+    verify(mockEntityService, atLeastOnce()).ingestProposal(any(), any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testLinkRejectsSetThatHasAHead() throws Exception {
+    when(mockAspectRetriever.entityExists(any(OperationFingerprint.class), anySet()))
+        .thenReturn(Map.of(TEST_VERSION_SET_URN, true));
+    SystemAspect setAspect = mock(SystemAspect.class);
+    when(setAspect.getRecordTemplate())
+        .thenReturn(
+            new VersionSetProperties()
+                .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+                .setHead(TEST_DATASET_URN_2)
+                .setLatest(TEST_DATASET_URN_2));
+    when(mockAspectRetriever.getLatestSystemAspect(
+            any(OperationFingerprint.class), eq(TEST_VERSION_SET_URN), anyString()))
+        .thenReturn(setAspect);
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            versioningService.linkLatestVersion(
+                mockOpContext,
+                TEST_VERSION_SET_URN,
+                TEST_DATASET_URN,
+                new VersionPropertiesInput("comment", "manual", 123456789L, "me")));
+    verifyNoInteractions(mockEntityService);
+  }
+
+  private void stubVersionedEntity(VersionProperties properties, VersionSetProperties set) {
+    SystemAspect propsAspect = mock(SystemAspect.class);
+    when(propsAspect.getRecordTemplate()).thenReturn(properties);
+    when(mockAspectRetriever.getLatestSystemAspect(
+            any(OperationFingerprint.class),
+            eq(TEST_DATASET_URN),
+            eq(VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(propsAspect);
+    SystemAspect setAspect = mock(SystemAspect.class);
+    when(setAspect.getRecordTemplate()).thenReturn(set);
+    when(setAspect.getSystemMetadataVersion()).thenReturn(Optional.of(1L));
+    when(mockAspectRetriever.getLatestSystemAspect(
+            any(OperationFingerprint.class),
+            eq(TEST_VERSION_SET_URN),
+            eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(setAspect);
+  }
+
+  private static VersionProperties versionLabelled(String label) {
+    return new VersionProperties()
+        .setVersionSet(TEST_VERSION_SET_URN)
+        .setVersion(new VersionTag().setVersionTag(label))
+        .setSortId(INITIAL_VERSION_SORT_ID);
+  }
+
+  @Test
+  public void testUnlinkRejectsHeadAndSnapshots() {
+    VersionSetProperties setWithHead =
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setHead(TEST_DATASET_URN)
+            .setLatest(TEST_DATASET_URN);
+    stubVersionedEntity(versionLabelled("HEAD"), setWithHead);
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, TEST_DATASET_URN));
+
+    stubVersionedEntity(
+        versionLabelled("1").setIsSnapshot(true), setWithHead.setHead(TEST_DATASET_URN_2));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, TEST_DATASET_URN));
+    verifyNoInteractions(mockEntityService);
+  }
+
+  @Test
+  public void testUnlinkOfVersionLabelledHeadInASetWithoutAHeadProceeds() {
+    stubVersionedEntity(
+        versionLabelled("HEAD"),
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setLatest(TEST_DATASET_URN_2));
+
+    versioningService.unlinkVersion(mockOpContext, TEST_VERSION_SET_URN, TEST_DATASET_URN);
+
+    verify(mockEntityService)
+        .deleteAspect(
+            eq(mockOpContext),
+            eq(TEST_DATASET_URN.toString()),
+            eq(VERSION_PROPERTIES_ASPECT_NAME),
+            anyMap(),
+            eq(true),
+            eq(true));
+  }
 }

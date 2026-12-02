@@ -66,7 +66,7 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       @Nullable OperationFingerprint operationFingerprint,
       @Nonnull Collection<ChangeMCP> changeMCPs) {
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
-    final boolean snapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
+    final boolean serverWriter = VersionSnapshotWriters.isServerWriter(operationFingerprint);
     for (ChangeMCP item : changeMCPs) {
       final VersionSetProperties proposed = item.getAspect(VersionSetProperties.class);
       if (proposed == null) {
@@ -75,14 +75,14 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       final VersionSetProperties stored = item.getPreviousAspect(VersionSetProperties.class);
       // A system-update rewrite (upgrade or restore) puts the stored server fields back as they
       // were.
-      if (!snapshotWriter && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item)) {
+      if (!serverWriter && !VersionSnapshotWriters.isSystemUpdate(operationFingerprint, item)) {
         serverFieldChange(stored, proposed)
             .ifPresent(
                 field ->
                     exceptions.addException(
                         item,
                         field
-                            + " is managed by the snapshot service and cannot be set or changed;"
+                            + " is managed by the server and cannot be set or changed;"
                             + " send the stored value or leave the set unchanged."));
       }
       if (stored != null && !stored.getVersioningScheme().equals(proposed.getVersioningScheme())) {
@@ -98,9 +98,9 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
   }
 
   /**
-   * The first server-managed field (head, urnKeyField, lastServerLabel) whose proposed value
-   * differs from the stored one, absent counting as a value. Only the snapshot service writes them,
-   * through an exempt context; other writes that copy the stored set keep them unchanged.
+   * The first server-managed field whose proposed value differs from the stored one, absent
+   * counting as a value: head, urnKeyField and lastServerLabel, and latest once the set has a HEAD.
+   * Only the server writes them; other writes that copy the stored set keep them unchanged.
    */
   @Nonnull
   private static Optional<String> serverFieldChange(
@@ -119,6 +119,13 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
         stored != null && stored.hasLastServerLabel() ? stored.getLastServerLabel() : null,
         proposed.hasLastServerLabel() ? proposed.getLastServerLabel() : null)) {
       return Optional.of("lastServerLabel");
+    }
+    if (stored != null
+        && stored.hasHead()
+        && !Objects.equals(
+            stored.hasLatest() ? stored.getLatest() : null,
+            proposed.hasLatest() ? proposed.getLatest() : null)) {
+      return Optional.of("latest");
     }
     return Optional.empty();
   }
