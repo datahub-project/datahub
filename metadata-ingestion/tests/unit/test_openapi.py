@@ -1,7 +1,8 @@
 import json
 import logging
 import unittest
-from typing import Any, Counter, Dict, List, Optional
+from collections import Counter
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -22,6 +23,7 @@ from datahub.ingestion.source.openapi import (
 from datahub.ingestion.source.openapi_parser import (
     SpecFragment,
     _join_url,
+    _lookup_local_ref_target,
     check_sw_version,
     extract_fields,
     flatten2list,
@@ -3353,15 +3355,19 @@ class TestAPISourceSchemaExtraction(unittest.TestCase):
             "datahub.ingestion.source.openapi.request_call",
             side_effect=requests.exceptions.ConnectionError("down"),
         ):
-            result = self.source._make_api_request("https://api.example.com/x")
+            result = self.source._make_api_request(
+                "https://user:pw@api.example.com/x?api_key=k3y"
+            )
 
         self.assertIsNone(result)
-        self.assertTrue(
-            any(
-                getattr(w, "title", None) == "Failed to Call OpenAPI Endpoint"
-                for w in self.source.report.warnings
-            )
-        )
+        failures = [
+            w
+            for w in self.source.report.warnings
+            if getattr(w, "title", None) == "Failed to Call OpenAPI Endpoint"
+        ]
+        self.assertTrue(failures)
+        self.assertNotIn("pw", str(failures[0].context))
+        self.assertNotIn("k3y", str(failures[0].context))
 
     def test_report_bad_responses_maps_known_status_codes(self):
         # A mapped status code must produce its specific title/message, not
@@ -3872,6 +3878,29 @@ class TestAPISourceSchemaExtraction(unittest.TestCase):
         }
         resolved = resolve_schema_references({"$ref": "#/$defs/a~1b"}, sw_dict)
         self.assertEqual(resolved, sw_dict["$defs"]["a/b"])
+
+    def test_lookup_local_ref_target_walks_multi_segment_pointer(self):
+        # A pointer into a component must follow every segment, not look up a
+        # component named after the last one.
+        sw_dict: Dict[str, Any] = {
+            "openapi": "3.0.0",
+            "components": {
+                "schemas": {
+                    "Pet": {
+                        "type": "object",
+                        "properties": {"id": {"type": "integer"}},
+                    },
+                    "id": {"type": "string"},
+                }
+            },
+        }
+        resolved = resolve_schema_references(
+            {"$ref": "#/components/schemas/Pet/properties/id"}, sw_dict
+        )
+        self.assertEqual(resolved, {"type": "integer"})
+        self.assertIsNone(
+            _lookup_local_ref_target("#/components/schemas/Pet/missing/id", sw_dict)
+        )
 
     def test_extract_schema_from_simple_endpoint_live_api_success(self):
         self.source.config = OpenApiConfig(
@@ -4684,6 +4713,22 @@ class TestAPISourceSchemaExtraction(unittest.TestCase):
         )
         self.assertNotIn('"$ref"', json.dumps(resolved_again))
 
+    def test_promote_pattern_properties_keeps_union_branch_fields(self):
+        schema = {
+            "patternProperties": {"^x": {"type": "string"}},
+            "oneOf": [
+                {"properties": {"a": {"type": "string"}}},
+                {"properties": {"b": {"type": "string"}}},
+            ],
+        }
+        resolved = resolve_schema_references(schema, {"openapi": "3.0.0"})
+        metadata = get_schema_metadata(
+            platform="openapi", name="union-map", json_schema=resolved
+        )
+        paths = [f.fieldPath for f in metadata.fields]
+        self.assertTrue(any(p.endswith(".a") for p in paths), paths)
+        self.assertTrue(any(p.endswith(".b") for p in paths), paths)
+
     def test_promote_pattern_properties_sets_missing_type_to_object(self):
         # Regression: JsonSchemaTranslator._get_type_from_schema only reaches its
         # "map" branch when type == "object"; a typeless patternProperties-only
@@ -4907,12 +4952,44 @@ class TestAPISourceSchemaExtraction(unittest.TestCase):
         )
         self.assertIsNone(result)
         self.assertEqual(self.source.schema_extraction_stats.from_openapi_spec, 0)
+        # Reported only once every fallback has also failed.
+        self.assertFalse(list(self.source.report.warnings))
+
+        endpoint_dets = {"method": "get", "description": "", "tags": []}
+        list(self.source._process_endpoint("/items", endpoint_dets, sw_dict, {}))
         self.assertTrue(
             any(
                 f.title == "Schema Extracted With No Fields"
                 for f in self.source.report.warnings
             )
         )
+
+    def test_zero_field_spec_schema_not_reported_when_example_data_succeeds(self):
+        endpoint_spec = {
+            "get": {
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {"type": "object", "properties": {}}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        sw_dict = {"openapi": "3.0.0", "paths": {"/items": endpoint_spec}}
+        endpoint_dets = {
+            "method": "get",
+            "description": "",
+            "tags": [],
+            "data": {"id": 1, "name": "a"},
+        }
+        workunits = list(
+            self.source._process_endpoint("/items", endpoint_dets, sw_dict, {})
+        )
+        self.assertTrue(any(wu.id.endswith("-schema") for wu in workunits))
+        self.assertFalse(list(self.source.report.warnings))
 
     def test_extract_schema_from_openapi_spec_typeless_map_extracts(self):
         # Regression: a typeless additionalProperties-only map (valid JSON

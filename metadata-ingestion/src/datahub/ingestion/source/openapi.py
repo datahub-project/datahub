@@ -1,8 +1,9 @@
 import json
 import logging
 from abc import ABC
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Counter, Dict, Iterable, List, Literal, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Literal, Optional, Set, Tuple
 
 import requests
 from pydantic import SecretStr, field_validator, model_validator
@@ -383,6 +384,7 @@ class APISource(Source, ABC):
         self.report = OpenApiSourceReport()
         self.url_basepath = ""
         self.schema_extraction_stats = SchemaExtractionStats()
+        self._spec_schemas_without_fields: Set[str] = set()
 
     def report_bad_responses(self, status_code: int, type: str) -> None:
         """
@@ -747,14 +749,9 @@ class APISource(Source, ABC):
         if not schema_metadata:
             return None
         if not schema_metadata.fields:
-            # A schema that resolves without error but yields zero fields (e.g. a
-            # map-only response with no explicit "type": "object") is not a
-            # successful extraction — counting it as one hides the gap from users.
-            self.report.warning(
-                title="Schema Extracted With No Fields",
-                message="OpenAPI spec schema resolved but produced no extractable fields",
-                context=f"Endpoint Type: {endpoint_k}, Name: {dataset_name}",
-            )
+            # Zero fields is not a successful extraction. It is only reported once
+            # the example-data and live-API fallbacks have also failed.
+            self._spec_schemas_without_fields.add(dataset_name)
             return None
         # self.report.info already logs this at INFO level -- a separate
         # logger.info call here would just duplicate it.
@@ -856,7 +853,7 @@ class APISource(Source, ABC):
             self.report.warning(
                 title="Failed to Call OpenAPI Endpoint",
                 message="HTTP request to OpenAPI endpoint failed",
-                context=url,
+                context=redact_url(url),
                 exc=e,
             )
             return None
@@ -1098,7 +1095,12 @@ class APISource(Source, ABC):
 
             # Check if we could have made an API call but didn't due to missing credentials
             method = endpoint_dets.get("method", "").lower()
-            if (
+            if dataset_name in self._spec_schemas_without_fields:
+                title = "Schema Extracted With No Fields"
+                message = (
+                    "OpenAPI spec schema resolved but produced no extractable fields"
+                )
+            elif (
                 method == "get"
                 and self.config.enable_api_calls_for_schema_extraction
                 and not self._has_credentials()
@@ -1112,6 +1114,7 @@ class APISource(Source, ABC):
                 title=title,
                 message=message,
                 context=f"Endpoint Type: {endpoint_k}, Name: {dataset_name}",
+                log=False,
             )
 
     def get_report(self) -> OpenApiSourceReport:

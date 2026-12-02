@@ -1,9 +1,9 @@
 import json
 import logging
 import re
+from collections import Counter
 from typing import (
     Any,
-    Counter,
     Dict,
     Generator,
     List,
@@ -1212,7 +1212,8 @@ def _lookup_local_ref_target(
     ref_path: object,
     sw_dict: Dict,
 ) -> Optional[Dict[str, Any]]:
-    """Resolve `#/definitions/X`, `#/components/schemas/X`, or `#/$defs/X`.
+    """Resolve `#/definitions/X`, `#/components/schemas/X`, or `#/$defs/X`,
+    including deeper pointers such as `#/components/schemas/Pet/properties/id`.
 
     Returns None for unsupported ref formats (external files, other JSON Pointers,
     a non-string $ref value -- e.g. an empty "$ref:" line parses as None in YAML --
@@ -1221,8 +1222,10 @@ def _lookup_local_ref_target(
     if not isinstance(ref_path, str):
         return None
     if ref_path.startswith("#/definitions/"):
+        prefix = "#/definitions/"
         schemas_map = sw_dict.get("definitions", {})
     elif ref_path.startswith("#/components/schemas/"):
+        prefix = "#/components/schemas/"
         # Two-step lookup: guard "components" being present-but-non-dict (e.g.
         # explicit "components: null") before chaining another .get onto it.
         components = sw_dict.get("components")
@@ -1233,12 +1236,15 @@ def _lookup_local_ref_target(
         # OpenAPI 3.1 adopts JSON Schema 2020-12, where "$defs" is the
         # idiomatic top-level local-definitions container alongside (or
         # instead of) "components/schemas".
+        prefix = "#/$defs/"
         schemas_map = sw_dict.get("$defs", {})
     else:
         return None
-    if not isinstance(schemas_map, dict):
-        return None
-    target = schemas_map.get(_decode_json_pointer_token(ref_path.split("/")[-1]))
+    target: object = schemas_map
+    for token in ref_path[len(prefix) :].split("/"):
+        if not isinstance(target, dict):
+            return None
+        target = target.get(_decode_json_pointer_token(token))
     return target if isinstance(target, dict) else None
 
 
@@ -1292,6 +1298,18 @@ def _promote_pattern_properties_to_additional(
         return resolved_schema
     # Empty properties: {} has no named fields to protect.
     if resolved_schema.get("properties"):
+        return resolved_schema
+    # Union branches with named fields are kept over the map value type: dropping
+    # the union below would lose those fields.
+    if any(
+        isinstance(branch, dict) and branch.get("properties")
+        for union_key in ("oneOf", "anyOf", "allOf")
+        if isinstance(resolved_schema.get(union_key), list)
+        for branch in resolved_schema[union_key]
+    ):
+        logger.debug(
+            "Not promoting patternProperties to a map: union branches declare properties"
+        )
         return resolved_schema
     pattern_schemas = list(pattern_properties.values())
     if not pattern_schemas:
