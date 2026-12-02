@@ -101,6 +101,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     SqlParsingAggregator,
 )
 from datahub.sql_parsing.sql_parsing_common import QueryType
+from datahub.sql_parsing.sqlglot_lineage import _clickhouse_extract_to_tables
 from datahub.sql_parsing.sqlglot_utils import get_dialect, parse_statement
 from datahub.utilities.sentinels import unset
 
@@ -891,19 +892,20 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
     ) -> Optional[str]:
         """Extract the TO table URN from a ClickHouse materialized view definition."""
         # SQL that raises or parses to a bare Command gives the aggregator no lineage either.
+        dialect = get_dialect("clickhouse")
         try:
-            statement = parse_statement(view_definition, get_dialect("clickhouse"))
+            statement = parse_statement(view_definition, dialect)
         except (sqlglot.errors.SqlglotError, TypeError, RecursionError):
             return None
-        properties = statement.args.get("properties")
-        to_table = properties.find(sqlglot.exp.ToTableProperty) if properties else None
-        if to_table is None or not isinstance(to_table.this, sqlglot.exp.Table):
+        # A materialized view has a single TO clause, so the first match is the target.
+        target = next(iter(_clickhouse_extract_to_tables(statement, dialect)), None)
+        if target is None:
             return None
 
-        target = to_table.this
-        database = target.db or default_db
+        # Two-tier: sqlglot puts the ClickHouse database in db_schema.
+        database = target.db_schema or default_db
         return self._dataset_urn(
-            f"{database}.{target.name}" if database else target.name
+            f"{database}.{target.table}" if database else target.table
         )
 
     def _should_extract_query_log(self) -> bool:
