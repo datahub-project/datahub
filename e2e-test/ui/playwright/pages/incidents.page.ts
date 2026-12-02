@@ -1,6 +1,7 @@
 import { Page, Locator, expect } from '@playwright/test';
 import { BasePage } from './base.page';
 import type { DataHubLogger } from '../utils/logger';
+import { TIMEOUTS } from '../utils/constants';
 
 const KAFKA_INCIDENTS_DATASET_URL =
   '/dataset/urn:li:dataset:(urn:li:dataPlatform:kafka,incidents-sample-dataset-v2,PROD)/Incidents';
@@ -218,6 +219,19 @@ export class IncidentsPage extends BasePage {
   }
 
   /**
+   * Force-click an option inside an open dropdown once its popup sits inside the viewport.
+   * antd 5 renders a popup at left:-1000vw/top:-1000vh until it has aligned it to the trigger,
+   * and the option already counts as visible there, so a force click can land in that window
+   * and fail with "Element is outside of the viewport". toBeInViewport retries until alignment.
+   */
+  private async clickDropdownOption(option: Locator, timeout: number = TIMEOUTS.MEDIUM): Promise<void> {
+    await option.waitFor({ state: 'visible', timeout });
+    await option.scrollIntoViewIfNeeded();
+    await expect(option).toBeInViewport({ timeout });
+    await option.click({ force: true });
+  }
+
+  /**
    * Click a dropdown trigger, then select an option by its `data-testid="option-${optionValue}"`.
    * Using the enum value as a testid key is more reliable than text matching because it avoids
    * races where the dropdown animation places the wrong element under the click point.
@@ -226,9 +240,7 @@ export class IncidentsPage extends BasePage {
     await trigger.scrollIntoViewIfNeeded();
     await trigger.click();
     const option = optionsList.getByTestId(`option-${optionValue}`);
-    await option.waitFor({ state: 'visible', timeout: 10000 });
-    await option.scrollIntoViewIfNeeded();
-    await option.click({ force: true });
+    await this.clickDropdownOption(option);
   }
 
   /** Fallback: select by visible text when no enum-value map is available. */
@@ -236,9 +248,7 @@ export class IncidentsPage extends BasePage {
     await trigger.scrollIntoViewIfNeeded();
     await trigger.click();
     const option = optionsList.getByText(optionText, { exact: true });
-    await option.waitFor({ state: 'visible', timeout: 10000 });
-    await option.scrollIntoViewIfNeeded();
-    await option.click({ force: true });
+    await this.clickDropdownOption(option);
   }
 
   async selectCategory(category: string): Promise<void> {
@@ -303,9 +313,7 @@ export class IncidentsPage extends BasePage {
     const option = statusValue
       ? this.statusOptionsList.getByTestId(`option-${statusValue}`)
       : this.statusOptionsList.getByText(status, { exact: true });
-    await option.waitFor({ state: 'visible', timeout: 10000 });
-    await option.scrollIntoViewIfNeeded();
-    await option.click({ force: true });
+    await this.clickDropdownOption(option);
   }
 
   async selectFirstAssignee(): Promise<void> {
@@ -316,9 +324,7 @@ export class IncidentsPage extends BasePage {
     // Click the parent OptionLabel div which is always visible and handles the click.
     // eslint-disable-next-line playwright/no-raw-locators -- data-testid prefix match ([data-testid^="option-"]); getByTestId requires exact match
     const firstOption = this.assigneesOptionsList.locator('[data-testid^="option-"]').first();
-    await firstOption.waitFor({ state: 'visible', timeout: 15000 });
-    await firstOption.scrollIntoViewIfNeeded();
-    await firstOption.click({ force: true });
+    await this.clickDropdownOption(firstOption, TIMEOUTS.LONG);
   }
 
   /** Click outside of the form dropdowns to dismiss them before submitting. */
