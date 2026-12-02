@@ -1033,6 +1033,9 @@ class LineageClient:
             # Servers older than v1.7.0 have no Metric GraphQL type and reject the
             # whole document over the `... on Metric` fragment; stripping
             # unsupported fields drops it there instead of failing every call.
+            # It is on for every server on purpose, so one query works on all of
+            # them. A newer server has nothing to strip, and required_fields
+            # makes the keys this method cannot do without fail loudly instead.
             response = self._graph.execute_graphql(
                 graphql_query,
                 variables=variables,

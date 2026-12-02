@@ -448,8 +448,20 @@ def test_get_lineage_basic(client: DataHubClient) -> None:
     }
 
     # Patch the GraphQL execution method
-    with patch.object(client._graph, "execute_graphql", return_value=mock_response):
+    with patch.object(
+        client._graph, "execute_graphql", return_value=mock_response
+    ) as execute:
         results = client.lineage.get_lineage(source_urn=source_urn)
+
+    # Stripping lets one query run on servers without the Metric type; the
+    # keys the results need must fail loudly instead of being stripped.
+    kwargs = execute.call_args.kwargs
+    assert kwargs["strip_unsupported_fields"] is True
+    assert set(kwargs["required_fields"]) == {
+        "scrollAcrossLineage.searchResults.entity.urn",
+        "scrollAcrossLineage.searchResults.entity.type",
+        "scrollAcrossLineage.searchResults.degree",
+    }
 
     # Validate results
     assert len(results) == 1
