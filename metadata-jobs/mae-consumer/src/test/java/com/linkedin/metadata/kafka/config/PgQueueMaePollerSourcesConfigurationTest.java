@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -13,8 +14,12 @@ import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.config.MaeConsumerConfiguration;
 import com.linkedin.metadata.config.MetadataChangeLogConfig;
 import com.linkedin.metadata.config.kafka.ConsumerConfiguration;
@@ -32,6 +37,7 @@ import com.linkedin.metadata.queue.PgQueuePayloadCompression;
 import com.linkedin.metadata.queue.QueueMessageHandle;
 import com.linkedin.metadata.queue.QueueReceivedMessage;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.mxe.Topics;
 import io.datahubproject.metadata.context.OperationContext;
 import java.time.Duration;
@@ -202,6 +208,64 @@ public class PgQueueMaePollerSourcesConfigurationTest {
     }
 
     verify(hook).invokeBatch(any(OperationContext.class), any());
+    verify(store).commitForGroup(eq("mae-batch"), eq(List.of(msg.handle())), eq(true));
+  }
+
+  @Test
+  public void pgQueueMclHookSources_batchFlushHandlerKeepsSnapshotEventsFromHooksThatDoNotOptIn()
+      throws Exception {
+    MetadataChangeLogHook hook = mock(MetadataChangeLogHook.class);
+    when(hook.isEnabled()).thenReturn(true);
+    when(hook.getConsumerGroupSuffix()).thenReturn("");
+    when(hook.executionOrder()).thenReturn(0);
+
+    MetadataChangeLogConfig.BatchConfig batch =
+        MetadataChangeLogConfig.BatchConfig.builder()
+            .enabled(true)
+            .maxMessages(500)
+            .size(1048576)
+            .maxAgeMs(1000L)
+            .build();
+    stubMclConfiguration(true, batch);
+
+    MetadataQueueStore store = mock(MetadataQueueStore.class);
+    @SuppressWarnings("unchecked")
+    Deserializer<GenericRecord> deserializer = mock(Deserializer.class);
+    GenericRecord record = mock(GenericRecord.class);
+    when(deserializer.deserialize(anyString(), any(byte[].class))).thenReturn(record);
+
+    PgQueuePollerRegistration reg =
+        configuration
+            .pgQueueMclHookSources(
+                List.of(hook),
+                new ObjectMapper(),
+                mock(OperationContext.class),
+                new InboundContextResolver(Collections.emptyList()),
+                "mae-batch",
+                Topics.METADATA_CHANGE_LOG_VERSIONED,
+                Topics.METADATA_CHANGE_LOG_TIMESERIES)
+            .registrations()
+            .findFirst()
+            .orElseThrow();
+
+    Urn snapshotUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)");
+    MetadataChangeLog mcl =
+        new MetadataChangeLog()
+            .setEntityType("dataset")
+            .setEntityUrn(snapshotUrn)
+            .setAspectName("datasetProperties")
+            .setChangeType(ChangeType.UPSERT)
+            .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn));
+    QueueReceivedMessage msg = sampleMessage();
+    PgQueuePollContext ctx =
+        new PgQueuePollContext(store, "mae-batch", Duration.ofSeconds(30), deserializer);
+
+    try (var eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(mcl);
+      reg.flushHandler().flush(Topics.METADATA_CHANGE_LOG_VERSIONED, List.of(msg), ctx);
+    }
+
+    verify(hook, never()).invokeBatch(any(OperationContext.class), any());
     verify(store).commitForGroup(eq("mae-batch"), eq(List.of(msg.handle())), eq(true));
   }
 

@@ -42,6 +42,11 @@ public class VersionSetSideEffect extends MCPSideEffect {
   @Nonnull private AspectPluginConfig config;
 
   @Override
+  protected boolean appliesToVersionSnapshots() {
+    return true;
+  }
+
+  @Override
   protected Stream<ChangeMCP> applyMCPSideEffect(
       @Nonnull OperationFingerprint operationContext,
       Collection<ChangeMCP> changeMCPS,

@@ -6,6 +6,7 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.PluginSpec;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import java.util.Collection;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -29,6 +30,15 @@ public abstract class MCPSideEffect extends PluginSpec {
         operationContext,
         changeMCPS.stream()
             .filter(item -> shouldApply(item.getChangeType(), item.getUrn(), item.getAspectName()))
+            .filter(
+                item ->
+                    appliesToVersionSnapshots()
+                        || !VersionSnapshotMarker.isSnapshotEvent(
+                            item.getUrn(),
+                            item.getSystemMetadata(),
+                            item.getPreviousSystemAspect() == null
+                                ? null
+                                : item.getPreviousSystemAspect().getSystemMetadata()))
             .collect(Collectors.toList()),
         retrieverContext);
   }
@@ -49,8 +59,23 @@ public abstract class MCPSideEffect extends PluginSpec {
         operationContext,
         mclItems.stream()
             .filter(item -> shouldApply(item.getChangeType(), item.getUrn(), item.getAspectName()))
+            .filter(
+                item ->
+                    appliesToVersionSnapshots()
+                        || !VersionSnapshotMarker.isSnapshotEvent(
+                            item.getUrn(),
+                            item.getSystemMetadata(),
+                            item.getPreviousSystemMetadata()))
             .collect(Collectors.toList()),
         retrieverContext);
+  }
+
+  /**
+   * Version snapshots are inert: only side effects that keep version-set bookkeeping correct run
+   * for snapshot writes (the versioning side effects). Override to return true for those.
+   */
+  protected boolean appliesToVersionSnapshots() {
+    return false;
   }
 
   /**

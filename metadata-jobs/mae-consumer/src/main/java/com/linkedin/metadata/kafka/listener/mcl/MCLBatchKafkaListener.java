@@ -226,7 +226,12 @@ public class MCLBatchKafkaListener
                   try {
                     // Always call invokeBatch - hooks that don't support batch processing
                     // will fall back to individual processing via the default implementation
-                    hook.invokeBatch(sliceContext, mcls);
+                    final List<MetadataChangeLog> hookMcls =
+                        MetadataChangeLogHook.visibleTo(hook, mcls);
+                    if (hookMcls.isEmpty()) {
+                      return;
+                    }
+                    hook.invokeBatch(sliceContext, hookMcls);
 
                     // Update metrics — attribute under the slice context so deployments with
                     // affinity-aware resolvers get per-slice counters; in the default case this
@@ -236,7 +241,7 @@ public class MCLBatchKafkaListener
                         .ifPresent(
                             metricUtils -> {
                               metricUtils.increment(
-                                  this.getClass(), hookName + "_batch_success", mcls.size());
+                                  this.getClass(), hookName + "_batch_success", hookMcls.size());
                             });
                   } catch (Exception e) {
                     // Just skip this hook and continue - "at most once" processing

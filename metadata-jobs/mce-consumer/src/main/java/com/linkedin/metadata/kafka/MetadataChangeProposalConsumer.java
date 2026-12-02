@@ -9,6 +9,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.kafka.config.MetadataChangeProposalProcessorCondition;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
@@ -90,6 +91,10 @@ public class MetadataChangeProposalConsumer {
     final MetadataChangeProposal event;
     try {
       event = EventUtils.avroToPegasusMCP(record);
+      // The snapshot marker is set by GMS only; GMS re-stamps it from the snapshot's key row. This
+      // works because the snapshot writers ingest synchronously; an exempt write sent through this
+      // topic would lose its marker.
+      VersionSnapshotMarker.strip(event.getSystemMetadata());
 
       eventContext.withQueueSpan(
           "consume",

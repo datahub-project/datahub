@@ -12,6 +12,7 @@ import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.gms.factory.entityclient.RestliEntityClientFactory;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.dao.throttle.ThrottleSensor;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.kafka.InboundRecordProperties;
@@ -243,6 +244,11 @@ public class BatchMetadataChangeProposalsProcessor {
       final MetadataChangeProposal mcp;
       try {
         mcp = EventUtils.avroToPegasusMCP(record);
+        // The snapshot marker is set by GMS only; GMS re-stamps it from the snapshot's key row.
+        // This
+        // works because the snapshot writers ingest synchronously; an exempt write sent through
+        // this topic would lose its marker.
+        VersionSnapshotMarker.strip(mcp.getSystemMetadata());
       } catch (IOException e) {
         log.error(
             "Unrecoverable message deserialization error. Cannot forward to failure topic.", e);
