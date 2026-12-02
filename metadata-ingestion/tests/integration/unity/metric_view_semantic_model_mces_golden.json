@@ -970,8 +970,7 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,metric_catalog.analytics.revenue_metrics.source,PROD)"
                 }
-            ],
-            "fieldUpstreams": []
+            ]
         }
     },
     "systemMetadata": {
@@ -1109,8 +1108,7 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,metric_catalog.analytics.revenue_metrics.source,PROD)"
                 }
-            ],
-            "fieldUpstreams": []
+            ]
         }
     },
     "systemMetadata": {
@@ -1251,8 +1249,7 @@
     "aspectName": "metricUpstreams",
     "aspect": {
         "json": {
-            "datasetUpstreams": [],
-            "fieldUpstreams": []
+            "datasetUpstreams": []
         }
     },
     "systemMetadata": {
@@ -1390,8 +1387,7 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,metric_catalog.analytics.revenue_metrics.source,PROD)"
                 }
-            ],
-            "fieldUpstreams": []
+            ]
         }
     },
     "systemMetadata": {
