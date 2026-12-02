@@ -334,6 +334,12 @@ tests:
       technical-layer: [graphql]
       entity-scope: [dataset]
 
+  - path: "tests/e2e/entity_versioning/snapshots/*.py"
+    tags:
+      feature-dev: [entity-versioning]
+      technical-layer: [graphql, openapi]
+      entity-scope: [dataset]
+
   - path: "tests/e2e/entity_versioning/test_versioning.py"
     tags:
       feature-dev: [entity-versioning]

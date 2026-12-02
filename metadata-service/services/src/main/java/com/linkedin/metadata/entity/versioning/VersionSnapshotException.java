@@ -8,43 +8,54 @@ import lombok.Getter;
 public class VersionSnapshotException extends RuntimeException {
 
   public enum Code {
-    NOT_SNAPSHOTTABLE,
-    NOT_FOUND,
-    NOT_LIVE,
-    LABEL_EXISTS,
-    LABEL_MODE_MISMATCH,
-    RESERVED_LABEL,
-    INVALID_LABEL,
-    SORT_ID_NOT_ABOVE_LATEST,
-    STALE_LATEST,
+    NOT_SNAPSHOTTABLE(400),
+    NOT_FOUND(404),
+    NOT_LIVE(400),
+    LABEL_EXISTS(409),
+    LABEL_MODE_MISMATCH(400),
+    RESERVED_LABEL(400),
+    INVALID_LABEL(400),
+    SORT_ID_NOT_ABOVE_LATEST(409),
+    STALE_LATEST(409),
     /** Server-assigned labels need expectedLatest. */
-    EXPECTED_LATEST_REQUIRED,
+    EXPECTED_LATEST_REQUIRED(400),
     /** HEAD (or a column) was modified after the caller's ifUnmodifiedSince. */
-    HEAD_MODIFIED,
+    HEAD_MODIFIED(409),
     /** The snapshot policy files are missing, unreadable or fail validation; a server error. */
-    INVALID_SNAPSHOT_POLICY,
+    INVALID_SNAPSHOT_POLICY(500),
     /**
      * The live entity (HEAD) was removed (hard-deleted, or its set lost its HEAD) so the set can't
      * be extended or resolved; not retryable.
      */
-    HEAD_REMOVED,
+    HEAD_REMOVED(409),
     /** The snapshot would exceed the configured column or aspect caps; not retryable. */
-    SNAPSHOT_TOO_LARGE,
+    SNAPSHOT_TOO_LARGE(413),
     /**
      * Too many snapshot creates are running on this server (per-pod limit); retryable after a short
      * backoff (HTTP 429 / 503 equivalent).
      */
-    CREATE_LIMIT_REACHED,
+    CREATE_LIMIT_REACHED(503),
     /** The snapshot URN or its longest column-copy URN would exceed the URN length limit. */
-    URN_TOO_LONG,
+    URN_TOO_LONG(400),
     /** The supplied sortId is malformed (empty, whitespace, too long, wrong charset). */
-    INVALID_SORT_ID,
+    INVALID_SORT_ID(400),
     /** The storage backend can't give the single-transaction guarantee (Cassandra). */
-    UNSUPPORTED_BACKEND,
+    UNSUPPORTED_BACKEND(500),
     /** Hard delete of a HEAD that still has a version set was refused; use deleteVersionSet. */
-    HEAD_DELETE_REFUSED,
+    HEAD_DELETE_REFUSED(409),
     /** Version snapshots are turned off (ENTITY_SNAPSHOTTING_ENABLED is false); not retryable. */
-    FEATURE_DISABLED
+    FEATURE_DISABLED(501);
+
+    /** The HTTP status both the REST and GraphQL APIs report for this code. */
+    private final int httpStatus;
+
+    Code(final int httpStatus) {
+      this.httpStatus = httpStatus;
+    }
+
+    public int getHttpStatus() {
+      return httpStatus;
+    }
   }
 
   private final Code code;

@@ -83,6 +83,8 @@ import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.EntityVersioningService;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.models.AspectSpec;
@@ -1666,6 +1668,99 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                       .contains(
                           "Version Set urn urn:li:dataset:invalid-version-set must be of type Version Set."));
             });
+  }
+
+  @DataProvider
+  public Object[][] snapshotErrorStatusCases() {
+    return new Object[][] {
+      {VersionSnapshotException.Code.NOT_FOUND, 404},
+      {VersionSnapshotException.Code.LABEL_EXISTS, 409},
+      {VersionSnapshotException.Code.STALE_LATEST, 409},
+      {VersionSnapshotException.Code.HEAD_MODIFIED, 409},
+      {VersionSnapshotException.Code.SNAPSHOT_TOO_LARGE, 413},
+      {VersionSnapshotException.Code.CREATE_LIMIT_REACHED, 503},
+      {VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY, 500},
+      {VersionSnapshotException.Code.RESERVED_LABEL, 400},
+      {VersionSnapshotException.Code.FEATURE_DISABLED, 501},
+    };
+  }
+
+  @Test(dataProvider = "snapshotErrorStatusCases")
+  public void testCreateVersionSnapshotMapsCodeToHttpStatus(
+      VersionSnapshotException.Code code, int expectedStatus) throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.createVersionSnapshot(any(), any(), any()))
+        .thenThrow(new VersionSnapshotException(code, "refused"));
+    final FeatureFlags flags = snapshottingFlags(true);
+    when(configurationProvider.getFeatureFlags()).thenReturn(flags);
+
+    final Object controller = AopTestUtils.getUltimateTargetObject(entityController);
+    final Object previous = ReflectionTestUtils.getField(controller, "entityVersioningService");
+    ReflectionTestUtils.setField(controller, "entityVersioningService", service);
+    try {
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post(
+                      "/openapi/v3/entity/versioning/snapshot/"
+                          + "urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap,PROD)")
+                  .content("{}")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().is(expectedStatus))
+          .andExpect(MockMvcResultMatchers.jsonPath("$.error").value(code.name()));
+    } finally {
+      ReflectionTestUtils.setField(controller, "entityVersioningService", previous);
+    }
+  }
+
+  @Test
+  public void testCreateVersionSnapshotLimitReachedAsksClientToRetry() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.createVersionSnapshot(any(), any(), any()))
+        .thenThrow(
+            new VersionSnapshotException(
+                VersionSnapshotException.Code.CREATE_LIMIT_REACHED, "busy"));
+    final FeatureFlags flags = snapshottingFlags(true);
+    when(configurationProvider.getFeatureFlags()).thenReturn(flags);
+
+    final Object controller = AopTestUtils.getUltimateTargetObject(entityController);
+    final Object previous = ReflectionTestUtils.getField(controller, "entityVersioningService");
+    ReflectionTestUtils.setField(controller, "entityVersioningService", service);
+    try {
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post(
+                      "/openapi/v3/entity/versioning/snapshot/"
+                          + "urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap,PROD)")
+                  .content("{}")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().isServiceUnavailable())
+          .andExpect(MockMvcResultMatchers.header().exists("Retry-After"))
+          .andExpect(MockMvcResultMatchers.jsonPath("$.retryable").value(true));
+    } finally {
+      ReflectionTestUtils.setField(controller, "entityVersioningService", previous);
+    }
+  }
+
+  @Test
+  public void testVersionSnapshotEndpointsRefusedWhenSnapshottingDisabled() throws Exception {
+    final FeatureFlags flags = snapshottingFlags(false);
+    when(configurationProvider.getFeatureFlags()).thenReturn(flags);
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get(
+                    "/openapi/v3/entity/versioning/resolve/"
+                        + "urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap,PROD)")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isNotImplemented());
+  }
+
+  private static FeatureFlags snapshottingFlags(boolean snapshotting) {
+    final FeatureFlags flags = mock(FeatureFlags.class);
+    when(flags.isEntityVersioning()).thenReturn(true);
+    when(flags.isEntitySnapshotting()).thenReturn(snapshotting);
+    return flags;
   }
 
   @Test

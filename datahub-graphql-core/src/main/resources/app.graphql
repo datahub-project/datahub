@@ -824,6 +824,12 @@ type FeatureFlagsConfig {
   entityVersioningEnabled: Boolean!
 
   """
+  Work in progress. If turned on (with entityVersioningEnabled), exposes version snapshots: create,
+  resolve, list and delete version sets.
+  """
+  entitySnapshottingEnabled: Boolean!
+
+  """
   If turned on, show the "has siblings" filter in search
   """
   showHasSiblingsFilter: Boolean!

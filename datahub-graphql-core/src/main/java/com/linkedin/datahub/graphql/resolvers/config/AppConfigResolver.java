@@ -293,6 +293,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setShowNavBarRedesign(_featureFlags.isShowNavBarRedesign())
                   .setShowAutoCompleteResults(_featureFlags.isShowAutoCompleteResults())
                   .setEntityVersioningEnabled(_featureFlags.isEntityVersioning())
+                  .setEntitySnapshottingEnabled(_featureFlags.isEntitySnapshotting())
                   .setShowHasSiblingsFilter(_featureFlags.isShowHasSiblingsFilter())
                   .setShowSearchBarAutocompleteRedesign(
                       _featureFlags.isShowSearchBarAutocompleteRedesign())

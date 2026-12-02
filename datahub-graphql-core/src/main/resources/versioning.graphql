@@ -54,6 +54,17 @@ type VersionProperties {
   isLatest: Boolean!
 
   """
+  Whether this entity is the live entity (HEAD) of a snapshot-style version set: labelled HEAD and
+  without an isLatest flag, which only members of ordinary version sets carry
+  """
+  isHead: Boolean!
+
+  """
+  Whether this entity is an immutable version snapshot (or a snapshot copy), not a live entity
+  """
+  isSnapshot: Boolean!
+
+  """
   Timestamp reflecting when the metadata for this version was created in DataHub
   """
   created: ResolvedAuditStamp
@@ -158,4 +169,223 @@ extend type Mutation {
 extend type Api implements SupportsVersions {
   versionProperties: VersionProperties
     @aspectMapping(aspects: ["versionProperties"])
+}
+
+"""
+A caller-supplied snapshot label and the sortId that orders it
+"""
+input SnapshotVersionInput {
+  """
+  The label, e.g. 1.2.0. 1-64 characters: letters, digits and . + - only. HEAD and latest are
+  reserved, in any letter case.
+  """
+  version: String!
+
+  """
+  Orders the snapshot in its set, compared as plain strings (zero-pad semver parts)
+  """
+  sortId: String!
+}
+
+"""
+Input for createVersionSnapshot
+"""
+input CreateVersionSnapshotInput {
+  """
+  The live entity to snapshot. It must be unversioned or HEAD of its version set.
+  """
+  urn: String!
+
+  """
+  Caller-supplied label and sortId. Omit for a server-assigned integer label. A set's first
+  snapshot fixes which mode it uses.
+  """
+  snapshotVersion: SnapshotVersionInput
+
+  """
+  The latest label the caller based its decision on (HEAD before the first snapshot); the call
+  fails with STALE_LATEST if latest has moved since. Required for server-assigned labels, which
+  are not idempotent. Caller-supplied labels are idempotent: a retry returns the existing snapshot.
+  """
+  expectedLatest: String
+
+  """
+  Epoch ms; the call fails with HEAD_MODIFIED if HEAD or any of its columns was written after it.
+  Pass the created time of your own last write. Best effort: a write in flight at this time can
+  slip in.
+  """
+  ifUnmodifiedSince: Long
+}
+
+"""
+The result of createVersionSnapshot
+"""
+type CreateVersionSnapshotResult {
+  """
+  The new read-only snapshot
+  """
+  snapshot: Entity!
+
+  """
+  The snapshot's label
+  """
+  version: String!
+
+  """
+  The version set holding the live entity and its snapshots
+  """
+  versionSet: VersionSet!
+
+  """
+  True when a caller-supplied label already named this snapshot (e.g. a retry); nothing was written
+  """
+  alreadyExisted: Boolean!
+
+  """
+  The pin report: URN references found in the copied aspects and what the copy did with them.
+  Empty when alreadyExisted.
+  """
+  pins: [PinnedReference!]!
+}
+
+"""
+What createVersionSnapshot did with one URN reference in a copied aspect
+"""
+type PinnedReference {
+  """
+  The aspect holding the reference
+  """
+  aspect: String!
+
+  """
+  The reference as it was on the live entity
+  """
+  from: String!
+
+  """
+  The reference as written on the snapshot
+  """
+  to: String!
+
+  status: PinnedReferenceStatus!
+}
+
+enum PinnedReferenceStatus {
+  """
+  The target was HEAD of a version set and now points at that set's latest snapshot
+  """
+  PINNED
+
+  """
+  Pinned, but the pinned snapshot is older than its HEAD's last change
+  """
+  STALE
+
+  """
+  Left pointing at a live entity, which may change or dangle later
+  """
+  LIVE
+}
+
+"""
+A live entity resolved to one of its versions
+"""
+type ResolvedVersion {
+  """
+  The live entity's URN
+  """
+  urn: String!
+
+  """
+  The resolved label (HEAD for the live entity); null for an unversioned entity
+  """
+  version: String
+
+  """
+  The resolved entity; null when the label does not exist
+  """
+  entity: Entity
+}
+
+"""
+One request of batchResolveVersions
+"""
+input BatchResolveVersionInput {
+  """
+  The live entity
+  """
+  urn: String!
+
+  """
+  HEAD, latest or a snapshot label. Defaults to latest.
+  """
+  version: String
+}
+
+"""
+The outcome of one batchResolveVersions item: either resolved or an error
+"""
+type BatchResolveVersionResult {
+  """
+  The live URN that was asked about
+  """
+  urn: String!
+
+  """
+  The label that was asked for
+  """
+  requestedVersion: String!
+
+  """
+  The resolved version; its entity is null when the label does not exist. Null when the item failed.
+  """
+  resolved: ResolvedVersion
+
+  """
+  Why the item failed (a VersionSnapshotException code such as NOT_SNAPSHOTTABLE); null on success
+  """
+  errorCode: String
+
+  errorMessage: String
+}
+
+"""
+A page of versioned live entities with their latest versions
+"""
+type ListCurrentVersionsResult {
+  results: [ResolvedVersion!]!
+  nextScrollId: String
+}
+
+extend type Mutation {
+  """
+  Copy a live entity into a new labelled, read-only snapshot
+  """
+  createVersionSnapshot(
+    input: CreateVersionSnapshotInput!
+  ): CreateVersionSnapshotResult!
+}
+
+extend type Query {
+  """
+  Resolve a live URN and a version (HEAD, latest or a snapshot label) to an entity
+  """
+  resolveVersion(urn: String!, version: String!): Entity
+
+  """
+  Resolve many (live URN, version) pairs. A bad item fails only itself (errorCode/errorMessage).
+  Results come back in request order. At most 1000 items.
+  """
+  batchResolveVersions(
+    items: [BatchResolveVersionInput!]!
+  ): [BatchResolveVersionResult!]!
+
+  """
+  Page through every versioned live entity of a type, with its latest version
+  """
+  listCurrentVersions(
+    entityType: EntityType!
+    count: Int
+    scrollId: String
+  ): ListCurrentVersionsResult!
 }

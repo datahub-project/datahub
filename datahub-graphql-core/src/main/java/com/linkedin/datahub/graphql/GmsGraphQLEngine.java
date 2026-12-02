@@ -102,6 +102,7 @@ import com.linkedin.datahub.graphql.resolvers.entity.EntityExistsResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.EntityPrivilegesResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.LinkAssetVersionResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.UnlinkAssetVersionResolver;
+import com.linkedin.datahub.graphql.resolvers.entity.versioning.VersionSnapshotResolvers;
 import com.linkedin.datahub.graphql.resolvers.file.CreateDataHubFileResolver;
 import com.linkedin.datahub.graphql.resolvers.files.GetPresignedUploadUrlResolver;
 import com.linkedin.datahub.graphql.resolvers.form.BatchAssignFormResolver;
@@ -1306,6 +1307,18 @@ public class GmsGraphQLEngine {
                 .dataFetcher("view", getResolver(dataHubViewType))
                 .dataFetcher("structuredProperty", getResolver(structuredPropertyType))
                 .dataFetcher("versionSet", getResolver(versionSetType))
+                .dataFetcher(
+                    "resolveVersion",
+                    new VersionSnapshotResolvers.ResolveVersionResolver(
+                        this.entityVersioningService, this.featureFlags, entityTypes))
+                .dataFetcher(
+                    "batchResolveVersions",
+                    new VersionSnapshotResolvers.BatchResolveVersionsResolver(
+                        this.entityVersioningService, this.featureFlags))
+                .dataFetcher(
+                    "listCurrentVersions",
+                    new VersionSnapshotResolvers.ListCurrentVersionsResolver(
+                        this.entityVersioningService, this.featureFlags))
                 .dataFetcher("listPolicies", new ListPoliciesResolver(this.entityClient))
                 .dataFetcher("getGrantedPrivileges", new GetGrantedPrivilegesResolver())
                 .dataFetcher("listUsers", new ListUsersResolver(this.entityClient))
@@ -1853,6 +1866,10 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "unlinkAssetVersion",
                     new UnlinkAssetVersionResolver(this.entityVersioningService, this.featureFlags))
+                .dataFetcher(
+                    "createVersionSnapshot",
+                    new VersionSnapshotResolvers.CreateVersionSnapshotResolver(
+                        this.entityVersioningService, this.featureFlags, this.entityClient))
                 .dataFetcher(
                     "createGlossaryTermVersion",
                     new CreateGlossaryTermVersionResolver(
@@ -4580,6 +4597,21 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "versionsSearch",
                     new VersionsSearchResolver(this.entityClient, this.viewService)));
+    builder.type(
+        "CreateVersionSnapshotResult",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "snapshot",
+                new EntityTypeResolver(
+                    entityTypes,
+                    (env) -> ((CreateVersionSnapshotResult) env.getSource()).getSnapshot())));
+    builder.type(
+        "ResolvedVersion",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "entity",
+                new EntityTypeResolver(
+                    entityTypes, (env) -> ((ResolvedVersion) env.getSource()).getEntity())));
   }
 
   private void configureMcpSettingsResolvers(final RuntimeWiring.Builder builder) {
