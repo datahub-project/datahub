@@ -335,7 +335,6 @@ class UnityMetricViewSemanticModelMapper:
         }
 
         column_types = {c.name.lower(): c.type_text for c in table.columns}
-        dimension_names = {entry["name"] for entry in spec.dimensions}
 
         multi_alias_dimensions: List[str] = []
         expression_issues = _ExpressionIssues()
@@ -349,6 +348,14 @@ class UnityMetricViewSemanticModelMapper:
                 multi_alias_dimensions=multi_alias_dimensions,
                 expression_issues=expression_issues,
             )
+        # Taken before join keys are added as fields: a key can share a
+        # dimension's name on another table, and must not take its properties
+        # or its lineage redirect.
+        dimension_homes: Dict[str, str] = {
+            field_path: key
+            for key, lt in logical_tables.items()
+            for field_path in lt.fields
+        }
         if multi_alias_dimensions:
             self._report_later(
                 lambda: self._report_multi_alias_dimensions(
@@ -364,7 +371,7 @@ class UnityMetricViewSemanticModelMapper:
             BrowsePathEntryClass(id=view_ref.table, urn=ids.model_urn)
         ]
         custom_properties = self._dataset_custom_properties(
-            spec, logical_tables, dimension_names=dimension_names
+            spec, logical_tables, dimension_homes=dimension_homes
         )
         datasets = [
             self._logical_dataset(
@@ -423,9 +430,7 @@ class UnityMetricViewSemanticModelMapper:
             dataset_urns=[str(ds.urn) for ds in datasets],
             field_urns={
                 field_path.lower(): make_schema_field_urn(dataset_urns[key], field_path)
-                for key, lt in logical_tables.items()
-                for field_path in lt.fields
-                if field_path in dimension_names
+                for field_path, key in dimension_homes.items()
             },
         )
         for report_update in self._pending_reports:
@@ -565,7 +570,7 @@ class UnityMetricViewSemanticModelMapper:
         spec: MetricViewSpec,
         logical_tables: Dict[str, _LogicalTable],
         *,
-        dimension_names: Set[str],
+        dimension_homes: Dict[str, str],
     ) -> Dict[str, Dict[str, str]]:
         """`metric_view.*` properties per logical table key.
 
@@ -579,10 +584,8 @@ class UnityMetricViewSemanticModelMapper:
         root.update(spec.custom_properties.spec_level)
         for entry in spec.measures:
             root.update(per_field.get(entry["name"].lower(), {}))
-        for key, lt in logical_tables.items():
-            for field_path in lt.fields:
-                if field_path in dimension_names:
-                    props[key].update(per_field.get(field_path.lower(), {}))
+        for field_path, key in dimension_homes.items():
+            props[key].update(per_field.get(field_path.lower(), {}))
         return props
 
     def _attach_lineage_fallback(

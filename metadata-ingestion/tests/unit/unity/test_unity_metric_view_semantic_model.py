@@ -25,8 +25,12 @@ from datahub.ingestion.source.unity.proxy_types import (
 from datahub.ingestion.source.unity.source import UnityCatalogSource
 from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
+    DatasetLineageTypeClass,
     DatasetPropertiesClass,
     ERModelRelationshipCardinalityClass,
+    FineGrainedLineageClass,
+    FineGrainedLineageDownstreamTypeClass,
+    FineGrainedLineageUpstreamTypeClass,
     MetricInfoClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
@@ -37,6 +41,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelInfoClass,
     SemanticModelPropertiesClass,
     SubTypesClass,
+    UpstreamClass,
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
@@ -886,6 +891,65 @@ measures:
         "metric_view.field.region.format.decimal_places.type": "exact",
         "metric_view.field.region.format.decimal_places.places": "2",
     }
+
+
+def test_dimension_properties_stay_on_the_dataset_holding_it(
+    source: UnityCatalogSource,
+) -> None:
+    # `customer_id` is a dimension on `source` and also the joined table's key,
+    # which is added to `customer` as a join-key field of the same name.
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.customer_id
+dimensions:
+  - name: customer_id
+    expr: customer_id
+    display_name: Customer
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+    )
+
+    props = _aspects(workunits, DatasetPropertiesClass)
+    root = props[_dataset("source")]
+    assert isinstance(root, DatasetPropertiesClass)
+    assert root.customProperties["metric_view.field.customer_id.display_name"] == (
+        "Customer"
+    )
+    customer = props.get(_dataset("customer"))
+    assert customer is None or not any(
+        key.startswith("metric_view.field.customer_id.")
+        for key in customer.customProperties  # type: ignore[attr-defined]
+    )
+    mapper = source._metric_view_semantic_model_mapper
+    assert mapper is not None
+    redirected = mapper.redirect_lineage(
+        UpstreamLineageClass(
+            upstreams=[
+                UpstreamClass(
+                    dataset=_physical(VIEW), type=DatasetLineageTypeClass.VIEW
+                )
+            ],
+            fineGrainedLineages=[
+                FineGrainedLineageClass(
+                    upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                    upstreams=[make_schema_field_urn(_physical(VIEW), "customer_id")],
+                    downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
+                    downstreams=[make_schema_field_urn(_physical("c.s.t"), "c")],
+                )
+            ],
+        )
+    )
+    assert [fgl.upstreams for fgl in redirected.fineGrainedLineages or []] == [
+        [make_schema_field_urn(_dataset("source"), "customer_id")]
+    ]
 
 
 def test_join_without_cardinality_has_no_cardinality_property(
