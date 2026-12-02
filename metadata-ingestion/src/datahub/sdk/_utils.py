@@ -29,11 +29,10 @@ def remove_list_unique(
 ) -> None:
     # Poor man's patch implementation.
     item_key = key(item)
-    removed = False
-    for i, existing in enumerate(lst):
-        if key(existing) == item_key:
-            lst.pop(i)
-            removed = True
-            # Tricky: no break. In case there's already duplicates, we want to remove all of them.
+    # Filter in place rather than popping while enumerating, which skips the
+    # element after each removal and so can leave an adjacent duplicate behind.
+    kept = [existing for existing in lst if key(existing) != item_key]
+    removed = len(kept) != len(lst)
+    lst[:] = kept
     if not removed and not missing_ok:
         raise ItemNotFoundError(f"Cannot remove item {item} from list: not found")
