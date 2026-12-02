@@ -63,7 +63,8 @@ async function ensureUser(adminCtx: APIRequestContext, userCtx: APIRequestContex
     `query getInviteToken($input: GetInviteTokenInput!) { getInviteToken(input: $input) { inviteToken } }`,
     { input: {} },
   );
-  const signUp = await adminCtx.post('/signUp', {
+  // /signUp starts a session for the new user; post on userCtx so adminCtx keeps the admin cookie.
+  const signUp = await userCtx.post('/signUp', {
     data: {
       fullName: COLLECTION_USER.fullName,
       email: COLLECTION_USER.email,
