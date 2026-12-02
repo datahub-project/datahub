@@ -18,6 +18,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
     EntityTypeInfoClass,
+    MetadataAttributionClass,
     PropertyValueClass,
     StructuredPropertiesClass,
     StructuredPropertyDefinitionClass,
@@ -555,6 +556,89 @@ def test_dataset_structured_property_patch(ingest_cleanup_data, graph_client, ca
         graph=graph_client,
     )
     assert actual_property_values == [property_value_other]
+
+
+def test_dataset_structured_property_patch_replaces_entry_from_another_source(
+    ingest_cleanup_data, graph_client
+):
+    existing_property_name = f"attributionExisting{randint(10, 10000)}"
+    new_property_name = f"attributionNew{randint(10, 10000)}"
+    existing_property_urn = (
+        f"urn:li:structuredProperty:{default_namespace}.{existing_property_name}"
+    )
+    new_property_urn = (
+        f"urn:li:structuredProperty:{default_namespace}.{new_property_name}"
+    )
+    action_urn = "urn:li:dataHubAction:smoke-test-sp-attribution"
+    target_urn = dataset_urns[2]
+
+    # Registered before creation so the module fixture's teardown deletes both
+    # definitions even if an assertion below fails.
+    generated_urns.extend([existing_property_urn, new_property_urn])
+    create_property_definition(existing_property_name, graph_client)
+    create_property_definition(new_property_name, graph_client)
+
+    # Only the first property is already on the entity, set without attribution.
+    attach_property_to_entity(
+        target_urn, existing_property_name, "30d", graph=graph_client
+    )
+
+    def attributed(
+        property_urn: str, values: List[Union[str, float]]
+    ) -> StructuredPropertyValueAssignmentClass:
+        return StructuredPropertyValueAssignmentClass(
+            propertyUrn=property_urn,
+            values=values,
+            attribution=MetadataAttributionClass(
+                source=action_urn,
+                time=0,
+                actor="urn:li:corpuser:__datahub_system",
+            ),
+        )
+
+    # One patch writing both properties under another source: the existing entry is
+    # replaced rather than duplicated, so the patch is accepted and the new property is
+    # written too.
+    dataset_patcher = DatasetPatchBuilder(urn=target_urn)
+    dataset_patcher.add_structured_property_manual(
+        attributed(existing_property_urn, ["60d"])
+    )
+    dataset_patcher.add_structured_property_manual(
+        attributed(new_property_urn, ["90d"])
+    )
+    for mcp in dataset_patcher.build():
+        graph_client.emit(mcp)
+    wait_for_writes_to_sync()
+
+    structured_properties = graph_client.get_aspect(
+        target_urn, StructuredPropertiesClass
+    )
+    assert structured_properties is not None
+    entries = {
+        urn: [p for p in structured_properties.properties if p.propertyUrn == urn]
+        for urn in (existing_property_urn, new_property_urn)
+    }
+    for property_urn, expected in (
+        (existing_property_urn, ["60d"]),
+        (new_property_urn, ["90d"]),
+    ):
+        (entry,) = entries[property_urn]
+        assert entry.values == expected
+        assert entry.attribution is not None
+        assert entry.attribution.source == action_urn
+
+    # A plain set from yet another writer replaces the attributed entry the same way.
+    dataset_patcher = DatasetPatchBuilder(urn=target_urn)
+    dataset_patcher.set_structured_property(existing_property_urn, "120d")
+    for mcp in dataset_patcher.build():
+        graph_client.emit(mcp)
+    wait_for_writes_to_sync()
+
+    assert get_property_from_entity(
+        target_urn,
+        f"{default_namespace}.{existing_property_name}",
+        graph=graph_client,
+    ) == ["120d"]
 
 
 def test_dataset_structured_property_soft_delete_validation(

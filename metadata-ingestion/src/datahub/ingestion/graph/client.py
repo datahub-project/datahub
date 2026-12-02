@@ -2026,18 +2026,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             if len(merged) == existing_count:
                 return False
 
+            # The set replaces the property's entry whoever wrote it, so the merged list
+            # goes out as a single conditional write.
             patch = HasStructuredPropertiesPatch(entity_urn)
-            # Patch entries are keyed by attribution source. Remove the attributed entries so
-            # the manual entry below is the only one; the add replaces an unattributed entry.
-            # Removing the whole property instead would also drop the map the add writes to.
-            for source in {
-                entry.attribution.source
-                for entry in entries
-                if entry.attribution and entry.attribution.source
-            }:
-                patch.remove_structured_property(
-                    key=property_urn, attribution_source=source
-                )
             # Stamp the entry the way the SDK's Entity.set_structured_property does: keep the
             # stored `created` (the earliest, when entries are merged), else now; and set
             # `lastModified` to now. A bare set would write the entry without either.

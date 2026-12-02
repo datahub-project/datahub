@@ -3,12 +3,15 @@ package com.linkedin.metadata.aspect.patch.builder;
 import static com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
+import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.PrimitivePropertyValueArray;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -29,6 +32,21 @@ public class StructuredPropertiesPatchBuilder
   private static final String ATTRIBUTION_SOURCE_KEY = "attribution\u241fsource";
 
   /**
+   * The server keeps at most one entry per property, so sets and whole-property removes are keyed
+   * on the property urn alone: a set replaces the existing entry whoever wrote it.
+   */
+  private static final Map<String, List<String>> PROPERTY_APK =
+      Collections.singletonMap("properties", Collections.singletonList(URN_KEY));
+
+  /** A source-scoped remove keys on the source too, so it only matches that source's entry. */
+  private static final Map<String, List<String>> SOURCE_REMOVE_APK =
+      Collections.singletonMap(
+          "properties",
+          Collections.unmodifiableList(Arrays.asList(URN_KEY, ATTRIBUTION_SOURCE_KEY)));
+
+  private final List<ImmutableTriple<String, String, JsonNode>> sourceRemoveOps = new ArrayList<>();
+
+  /**
    * Remove a property from a structured properties aspect. If the property doesn't exist, this is a
    * no-op.
    *
@@ -42,9 +60,16 @@ public class StructuredPropertiesPatchBuilder
     return this;
   }
 
+  /**
+   * Removes the property only if {@code attributionSource} wrote it.
+   *
+   * <p>This needs a different {@code arrayPrimaryKeys} from the other operations, so {@link
+   * #build()} rejects a builder that mixes them; use {@link #buildAll()} to send it as a separate
+   * MCP.
+   */
   public StructuredPropertiesPatchBuilder removeProperty(
       @Nonnull Urn propertyUrn, @Nonnull Urn attributionSource) {
-    pathValues.add(
+    sourceRemoveOps.add(
         ImmutableTriple.of(
             PatchOperationType.REMOVE.getValue(),
             BASE_PATH
@@ -70,11 +95,7 @@ public class StructuredPropertiesPatchBuilder
     pathValues.add(
         ImmutableTriple.of(
             PatchOperationType.ADD.getValue(),
-            BASE_PATH
-                + "/"
-                + encodeValueUrn(propertyUrn)
-                + "/"
-                + encodeValue(attributionSource.toString()),
+            BASE_PATH + "/" + encodeValueUrn(propertyUrn),
             newProperty));
     return this;
   }
@@ -93,7 +114,7 @@ public class StructuredPropertiesPatchBuilder
     pathValues.add(
         ImmutableTriple.of(
             PatchOperationType.ADD.getValue(),
-            BASE_PATH + "/" + encodeValueUrn(propertyUrn) + "/",
+            BASE_PATH + "/" + encodeValueUrn(propertyUrn),
             newProperty));
     return this;
   }
@@ -115,7 +136,7 @@ public class StructuredPropertiesPatchBuilder
     pathValues.add(
         ImmutableTriple.of(
             PatchOperationType.ADD.getValue(),
-            BASE_PATH + "/" + encodeValueUrn(propertyUrn) + "/",
+            BASE_PATH + "/" + encodeValueUrn(propertyUrn),
             newProperty));
     return this;
   }
@@ -134,7 +155,7 @@ public class StructuredPropertiesPatchBuilder
     pathValues.add(
         ImmutableTriple.of(
             PatchOperationType.ADD.getValue(),
-            BASE_PATH + "/" + encodeValueUrn(propertyUrn) + "/",
+            BASE_PATH + "/" + encodeValueUrn(propertyUrn),
             newProperty));
     return this;
   }
@@ -156,7 +177,7 @@ public class StructuredPropertiesPatchBuilder
     pathValues.add(
         ImmutableTriple.of(
             PatchOperationType.ADD.getValue(),
-            BASE_PATH + "/" + encodeValueUrn(propertyUrn) + "/",
+            BASE_PATH + "/" + encodeValueUrn(propertyUrn),
             newProperty));
     return this;
   }
@@ -189,15 +210,62 @@ public class StructuredPropertiesPatchBuilder
     pathValues.add(
         ImmutableTriple.of(
             PatchOperationType.ADD.getValue(),
-            BASE_PATH + "/" + encodeValueUrn(propertyUrn) + "/",
+            BASE_PATH + "/" + encodeValueUrn(propertyUrn),
             newProperty));
     return this;
   }
 
+  /**
+   * Builds a single patch MCP.
+   *
+   * @throws IllegalStateException if source-scoped removes are mixed with other operations; use
+   *     {@link #buildAll()} then
+   */
+  @Override
+  public MetadataChangeProposal build() {
+    if (sourceRemoveOps.isEmpty()) {
+      return super.build();
+    }
+    if (!pathValues.isEmpty()) {
+      throw new IllegalStateException(
+          "Cannot build a single patch that mixes source-scoped removes with other structured "
+              + "property operations; they need different arrayPrimaryKeys. Use buildAll().");
+    }
+    return buildSourceRemoves();
+  }
+
+  /** Builds one MCP for the other operations, then one for the source-scoped removes, if any. */
+  @Override
+  public List<MetadataChangeProposal> buildAll() {
+    if (pathValues.isEmpty() && sourceRemoveOps.isEmpty()) {
+      throw new IllegalArgumentException("No patches specified.");
+    }
+    List<MetadataChangeProposal> result = new ArrayList<>();
+    if (!pathValues.isEmpty()) {
+      result.add(super.build());
+    }
+    if (!sourceRemoveOps.isEmpty()) {
+      result.add(buildSourceRemoves());
+    }
+    return result;
+  }
+
+  // Reuses the base envelope (and its headers) with the source-scoped ops and key swapped in.
+  private MetadataChangeProposal buildSourceRemoves() {
+    List<ImmutableTriple<String, String, JsonNode>> otherOps = pathValues;
+    pathValues = sourceRemoveOps;
+    arrayPrimaryKeysOverride = SOURCE_REMOVE_APK;
+    try {
+      return super.build();
+    } finally {
+      pathValues = otherOps;
+      arrayPrimaryKeysOverride = null;
+    }
+  }
+
   @Override
   protected Map<String, List<String>> getArrayPrimaryKeys() {
-    return Collections.singletonMap(
-        "properties", Collections.unmodifiableList(Arrays.asList(URN_KEY, ATTRIBUTION_SOURCE_KEY)));
+    return PROPERTY_APK;
   }
 
   @Override
