@@ -15,6 +15,7 @@ import static org.testng.Assert.assertTrue;
 import com.datahub.util.exception.ModelConversionException;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.ByteString;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
 import com.linkedin.metadata.models.AspectSpec;
@@ -23,6 +24,7 @@ import com.linkedin.metadata.queue.PgQueuePayloadCompression;
 import com.linkedin.metadata.queue.QueueMessageHandle;
 import com.linkedin.metadata.queue.QueueTopicDefaults;
 import com.linkedin.metadata.registry.SchemaRegistryService;
+import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.GenericPayload;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -33,6 +35,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -265,6 +268,10 @@ public class PgQueueEventProducerTest {
     MetadataChangeProposal mcp =
         new MetadataChangeProposal()
             .setEntityType("entityFromNewerBuild")
+            .setEntityKeyAspect(
+                new GenericAspect()
+                    .setContentType("application/json")
+                    .setValue(ByteString.copyString("{\"id\":\"x\"}", StandardCharsets.UTF_8)))
             .setAspectName("someAspect")
             .setChangeType(ChangeType.UPSERT);
 

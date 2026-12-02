@@ -244,7 +244,7 @@ public class KafkaEventProducerTest {
                 ByteString.copyString("{\"id\":\"x\"}", java.nio.charset.StandardCharsets.UTF_8)));
 
     eventProducer.produceFailedMetadataChangeProposalAsync(
-        opContext, mcp, Set.of(new RuntimeException("Unknown entity type")));
+        mockOpContext, mcp, Set.of(new RuntimeException("Unknown entity type")));
 
     ArgumentCaptor<ProducerRecord> sent = ArgumentCaptor.forClass(ProducerRecord.class);
     verify(mockProducer, times(1)).send(sent.capture(), any(Callback.class));
