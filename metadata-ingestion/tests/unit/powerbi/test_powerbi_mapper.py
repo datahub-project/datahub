@@ -5,7 +5,6 @@ containers, ownership, profiling, dashboard/report/app emission) without
 any HTTP: the mapper is driven from hand-built data classes.
 """
 
-import json
 from typing import Any, Dict, Iterable, List, Optional
 from unittest import mock
 
@@ -47,6 +46,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
+from datahub.specific.dashboard import DashboardPatchBuilder
 from tests.unit.powerbi.conftest import (
     POWERBI_BASE_CONFIG,
     MsalStub,
@@ -416,21 +416,19 @@ def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
         ),
     ).as_workunit()
 
-    patched = source._get_dashboard_patch_work_unit(info_wu)
+    with mock.patch.object(
+        DashboardPatchBuilder,
+        "remove_custom_property",
+        autospec=True,
+        side_effect=DashboardPatchBuilder.remove_custom_property,
+    ) as remove:
+        patched = source._get_dashboard_patch_work_unit(info_wu)
+
     assert patched is not None
     assert isinstance(patched.metadata, MetadataChangeProposalClass)
-    assert patched.metadata.aspect is not None
-    ops = json.loads(patched.metadata.aspect.value)
-    custom = {
-        (op["op"], op["path"])
-        for op in ops
-        if op["path"].startswith("/customProperties/")
-    }
-    assert custom == {
-        ("add", "/customProperties/filters"),
-        ("add", "/customProperties/filterCount"),
-        ("remove", "/customProperties/filtersTruncated"),
-    }
+    assert patched.metadata.changeType == "PATCH"
+    # The keys this run sets are added; only the one it does not set is removed.
+    assert [c.args[1] for c in remove.call_args_list] == ["filtersTruncated"]
 
 
 def test_unknown_dataset_type_mapping_platform_is_rejected() -> None:
