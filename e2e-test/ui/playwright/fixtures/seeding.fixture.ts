@@ -173,7 +173,7 @@ function dataFilePath(featureName: string): string {
 /**
  * Ingest MCPs from a data file into the GMS. Throws, naming each failed URN, if any record is rejected.
  */
-async function ingestMcps(
+export async function ingestMcps(
   featureName: string,
   gmsToken: string,
   gmsBaseUrl: string,
@@ -223,8 +223,10 @@ async function ingestMcps(
       // "aspect.json: {...}" shorthand to the required GenericAspect format.
       const normalized = normalizeMcp(mcp);
 
+      // async=false: without it GMS falls back to ASYNC_INGEST_DEFAULT, and an async response is
+      // returned before validation, so a rejected record would not be seen here.
       const response = await apiContext.post(`${gmsBaseUrl}/aspects?action=ingestProposal`, {
-        data: { proposal: normalized },
+        data: { proposal: normalized, async: 'false' },
         failOnStatusCode: false,
       });
 
