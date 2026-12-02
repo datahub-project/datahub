@@ -380,6 +380,28 @@ export class LineageV3Page extends LineageBasePage {
     await this.getContractControl(nodeUrn, direction).getByTestId('show-more').click();
   }
 
+  /**
+   * Click show-more until the count reaches `expected`; only clicks while it still reads `from`, so a late click
+   * can't double-advance.
+   */
+  async contractControlShowMoreUntil(
+    nodeUrn: string,
+    direction: 'up' | 'down',
+    from: string,
+    expected: string,
+  ): Promise<void> {
+    const count = this.getContractControl(nodeUrn, direction).getByTestId(
+      `children-shown-${nodeUrn}-${LineageV3Page.directionEnum(direction)}`,
+    );
+    await expect(async () => {
+      if ((await count.textContent())?.trim() === from) {
+        await this.openContractControlPanel(nodeUrn, direction);
+        await this.getContractControl(nodeUrn, direction).getByTestId('show-more').click({ timeout: 2_000 });
+      }
+      await expect(count).toHaveText(expected, { timeout: 2_000 });
+    }).toPass({ timeout: TIMEOUTS.LONG });
+  }
+
   // show-less and show-all are revealed only while the show-more button is hovered.
   async contractControlShowLess(nodeUrn: string, direction: 'up' | 'down'): Promise<void> {
     await this.openContractControlPanel(nodeUrn, direction);
