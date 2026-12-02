@@ -78,13 +78,16 @@ class MetricPatchBuilder(MetadataPatchProposal):
 
         The column's parent dataset is added to ``datasetUpstreams`` in the
         same proposal, because the server requires it there. Other edges are
-        kept; adding an edge that is already there replaces it.
+        kept; adding an edge that is already there replaces it. That includes
+        the parent dataset edge: if the metric already reads that dataset, its
+        edge is replaced by ``dataset_edge``, so pass one to set its stamps.
 
         Args:
             field: The schema field URN, or an Edge pointing at one. A URN is
                 added without audit stamps.
             dataset_edge: The edge to write for the parent dataset. Defaults to
-                one without audit stamps.
+                one without audit stamps, which replaces any stamps the existing
+                edge had.
 
         Returns:
             The MetricPatchBuilder instance.

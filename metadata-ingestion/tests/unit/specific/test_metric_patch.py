@@ -51,3 +51,22 @@ def test_non_metric_urns_are_rejected() -> None:
         ChartPatchBuilder("urn:li:chart:(looker,c)").add_upstream_metric(_ORDERS)
     with pytest.raises(InvalidUrnError):
         ChartPatchBuilder("urn:li:chart:(looker,c)").remove_upstream_metric(_ORDERS)
+    with pytest.raises(InvalidUrnError):
+        ChartPatchBuilder("urn:li:chart:(looker,c)").add_upstream_metric(
+            EdgeClass(destinationUrn=_ORDERS)
+        )
+
+
+def test_remove_upstream_metric_patch() -> None:
+    (mcp,) = (
+        ChartPatchBuilder("urn:li:chart:(looker,c)")
+        .remove_upstream_metric(_METRIC)
+        .build()
+    )
+
+    assert mcp.aspectName == "upstreamMetrics"
+    value = json.loads(mcp.aspect.value)  # type: ignore[union-attr]
+    assert value["arrayPrimaryKeys"] == {"metrics": ["destinationUrn"]}
+    assert value["patch"] == [
+        {"op": "remove", "path": f"/metrics/{_METRIC}", "value": {}}
+    ]
