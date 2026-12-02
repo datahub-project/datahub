@@ -244,3 +244,24 @@ def test_resolve_and_report_emission_enabled_has_no_warning():
     assert report.semantic_model_emission_effective is True
     assert report.semantic_model_emission_metrics_enabled is True
     assert not report.warnings
+
+
+def test_each_gate_fallback_logs_one_warning(caplog):
+    import logging
+
+    for graph in (
+        _make_graph(
+            is_cloud=True,
+            version="nightly-abc123",
+            metrics_flags={"metricsEnabled": True},
+        ),
+        _make_graph(
+            is_cloud=True,
+            version="2.1.0",
+            metrics_error=GraphError("Unauthorized: token expired"),
+        ),
+    ):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            _resolve_and_report(graph, None)
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1

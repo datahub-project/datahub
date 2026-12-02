@@ -93,7 +93,8 @@ def _probe_metrics_enabled(graph: DataHubGraph) -> _MetricsProbe:
         message = str(e)
         if _FIELD_UNDEFINED_MARKER in message and _METRICS_ENABLED_FIELD in message:
             return _MetricsProbe.FIELD_ABSENT
-        logger.warning(
+        # The caller reports this as a warning; the traceback goes to debug.
+        logger.debug(
             "metricsEnabled probe failed with a GraphQL error; failing closed to "
             "legacy dataset mode.",
             exc_info=True,
@@ -101,7 +102,7 @@ def _probe_metrics_enabled(graph: DataHubGraph) -> _MetricsProbe:
         return _MetricsProbe.PROBE_FAILED
     except Exception:
         # Transport/auth/unexpected failure - cannot verify the kill-switch.
-        logger.warning(
+        logger.debug(
             "metricsEnabled probe failed; failing closed to legacy dataset mode.",
             exc_info=True,
         )
@@ -175,7 +176,8 @@ def resolve_emit_semantic_model_entities(
             # value (git-sha tag, two-part version, unexpected suffix). This resolver
             # runs by default on a managed server, so an unparseable version must not
             # abort the whole ingestion run - fail closed (feature off) instead.
-            logger.warning(
+            # The caller reports this as a warning; the traceback goes to debug.
+            logger.debug(
                 "Could not parse DataHub server version %r for the semanticModel/"
                 "metric capability check; treating the server as unsupported and "
                 "keeping the feature off.",
