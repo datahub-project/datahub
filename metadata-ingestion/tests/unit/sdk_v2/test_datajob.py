@@ -587,6 +587,13 @@ def test_datajob_no_op_without_aspect_emits_no_inputoutput(
     assert "dataJobInputOutput" not in _emitted_aspect_names(job)
 
 
+def test_datajob_reading_inlets_outlets_emits_no_inputoutput() -> None:
+    job = _bare_job()
+    assert job.inlets == []
+    assert job.outlets == []
+    assert "dataJobInputOutput" not in _emitted_aspect_names(job)
+
+
 def test_datajob_set_inlets_rejects_bad_input_atomically() -> None:
     a = DatasetUrn("snowflake", "db.a")
     job = DataJob(

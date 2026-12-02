@@ -318,8 +318,12 @@ class DataJob(
     @property
     def inlets(self) -> List[DatasetUrn]:
         """Get the inlets of the data job."""
-        inlets = self._ensure_datajob_inputoutput_props().inputDatasets
-        return [DatasetUrn.from_string(inlet) for inlet in inlets]
+        # Read without materializing the aspect: an empty dataJobInputOutput
+        # would be emitted on upsert and clear the server's lineage.
+        props = self._get_datajob_inputoutput_props()
+        if props is None:
+            return []
+        return [DatasetUrn.from_string(inlet) for inlet in props.inputDatasets]
 
     def set_inlets(self, inlets: List[DatasetUrnOrStr]) -> None:
         """Set the inlets of the data job, replacing any existing ones."""
@@ -353,8 +357,10 @@ class DataJob(
     @property
     def outlets(self) -> List[DatasetUrn]:
         """Get the outlets of the data job."""
-        outlets = self._ensure_datajob_inputoutput_props().outputDatasets
-        return [DatasetUrn.from_string(outlet) for outlet in outlets]
+        props = self._get_datajob_inputoutput_props()
+        if props is None:
+            return []
+        return [DatasetUrn.from_string(outlet) for outlet in props.outputDatasets]
 
     def set_outlets(self, outlets: List[DatasetUrnOrStr]) -> None:
         """Set the outlets of the data job, replacing any existing ones."""
