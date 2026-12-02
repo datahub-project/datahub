@@ -117,10 +117,11 @@ class SnowflakeMetadataProbe(SqlCatalogPassthrough):
     # is where the text-bearing views are relations rather than functions, so that
     # schema is admitted by named relation only.
     #
-    # The two tag functions return one object's tag assignments -- the rows of
-    # ACCOUNT_USAGE.TAG_REFERENCES, without that view's lag of up to two hours, so
-    # a tag applied minutes ago can be confirmed. QUERY_HISTORY() and the schema's
-    # other table functions stay refused.
+    # The two tag functions return one object's tags without the lag of up to two
+    # hours on ACCOUNT_USAGE.TAG_REFERENCES, so a tag applied minutes ago can be
+    # confirmed. Unlike that view they also return tags inherited from the schema
+    # or database: LEVEL and APPLY_METHOD tell an inherited row from a direct one.
+    # QUERY_HISTORY() and the schema's other table functions stay refused.
     catalog_scope = CatalogScope(
         schemas=frozenset({INFORMATION_SCHEMA}),
         relations=_ACCOUNT_USAGE_RELATIONS,

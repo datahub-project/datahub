@@ -1043,6 +1043,11 @@ REFUSED_TABLE_FUNCTION_SHAPE: List[Tuple[str, str]] = [
         "SELECT * FROM TABLE(information_schema.tag_references("
         "(SELECT MAX(table_name) FROM information_schema.tables), 'table'))",
     ),
+    # String literals only: a number is not an object name or domain.
+    (
+        "number argument",
+        "SELECT * FROM TABLE(information_schema.tag_references(1, 'table'))",
+    ),
     (
         "named arguments",
         "SELECT * FROM TABLE(information_schema.tag_references("
@@ -1097,13 +1102,22 @@ def test_a_table_function_is_admitted_in_one_shape_only(query: str) -> None:
         check_query_scope(query, platform="snowflake", scope=_scope("snowflake"))
 
 
-def test_a_refused_listed_function_says_how_to_call_it() -> None:
-    with pytest.raises(SqlScopeError, match=r"(?i)TABLE\(information_schema\."):
-        check_query_scope(
-            "SELECT * FROM TABLE(tag_references('t', 'table'))",
-            platform="snowflake",
-            scope=_scope("snowflake"),
-        )
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM TABLE(tag_references('t', 'table'))",
+        "SELECT * FROM TABLE('my_db.my_schema.events') "
+        "JOIN information_schema.tables ON true",
+    ],
+    ids=["listed function", "table literal"],
+)
+def test_a_refusal_suggests_a_database_qualified_call(query: str) -> None:
+    # A probe session may have no current database, where Snowflake rejects
+    # information_schema.<function> unqualified, so the suggested shape names one.
+    with pytest.raises(
+        SqlScopeError, match=r"(?i)TABLE\(<database>\.information_schema\."
+    ):
+        check_query_scope(query, platform="snowflake", scope=_scope("snowflake"))
 
 
 def test_no_dialect_admits_a_table_function_it_does_not_list() -> None:

@@ -493,8 +493,8 @@ def _check_table_calls(statement: exp.Expr, scope: CatalogScope) -> None:
         raise SqlScopeError(
             "TABLE(...) here reads an object the probe cannot check; only a "
             "catalog table function this source lists may be called in "
-            "TABLE(...), e.g. TABLE(information_schema.<function>('<object>', "
-            "'<domain>'))"
+            "TABLE(...), e.g. TABLE(<database>.information_schema.<function>("
+            "'<object>', '<domain>'))"
         )
 
 
@@ -526,11 +526,13 @@ def _check_functions(
             if entry.lower().rsplit(".", 1)[-1] == func.name.lower()
         )
         if listed:
+            # Database-qualified: the probe session may have no current
+            # database, where the schema alone does not resolve.
             raise SqlScopeError(
-                f"'{func.name}' is read only as TABLE({listed[0]}(...)) in FROM, "
-                f"qualified with that schema unquoted and given string literals "
-                f"alone, e.g. SELECT * FROM TABLE({listed[0]}('<object>', "
-                f"'<domain>'))"
+                f"'{func.name}' is read only as TABLE(<database>.{listed[0]}(...)) "
+                f"in FROM, qualified with that schema unquoted and given string "
+                f"literals alone, e.g. SELECT * FROM "
+                f"TABLE(<database>.{listed[0]}('<object>', '<domain>'))"
             )
         raise SqlScopeError(
             f"'{func.name}' is a vendor-specific function whose output the probe "

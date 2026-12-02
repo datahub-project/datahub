@@ -14,7 +14,6 @@ from datahub.ingestion.agent.sql_gate import (
     check_query_scope,
 )
 from datahub.ingestion.source.bigquery_v2.bigquery_probe import BigQueryMetadataProbe
-from datahub.ingestion.source.snowflake.snowflake_probe import SnowflakeMetadataProbe
 from datahub.ingestion.source.sql.mysql import MySQLConfig
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
 from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
@@ -222,12 +221,17 @@ TABLE_CALLS_OUTSIDE_THE_SCOPE = [
 
 
 @pytest.mark.parametrize("query", TABLE_CALLS_OUTSIDE_THE_SCOPE)
-@pytest.mark.parametrize(
-    "scope",
-    [None, SnowflakeMetadataProbe.catalog_scope],
-    ids=["information_schema only", "snowflake probe scope"],
-)
-def test_rejects_a_table_named_by_a_string(query, scope):
+@pytest.mark.parametrize("with_probe_scope", [False, True])
+def test_rejects_a_table_named_by_a_string(query, with_probe_scope):
+    scope = None
+    if with_probe_scope:
+        # Here, not at module level: the Snowflake probe needs the snowflake
+        # extra, and the rest of this module does not.
+        from datahub.ingestion.source.snowflake.snowflake_probe import (
+            SnowflakeMetadataProbe,
+        )
+
+        scope = SnowflakeMetadataProbe.catalog_scope
     with pytest.raises(SqlScopeError):
         check_query_scope(query, platform="snowflake", scope=scope)
 
