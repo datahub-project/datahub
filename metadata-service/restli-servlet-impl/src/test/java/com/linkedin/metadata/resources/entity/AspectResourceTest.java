@@ -501,7 +501,7 @@ public class AspectResourceTest {
   }
 
   private static final String INVALID_ORIGIN_URN =
-      "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,NOT_A_FABRIC_TYPE)";
+      "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,not_a_fabric_type)";
 
   @Test
   public void testInvalidProposalIsBadRequestNotSilentSuccess() throws URISyntaxException {
@@ -517,7 +517,7 @@ public class AspectResourceTest {
     MetadataChangeProposal keyPartsMismatch = new MetadataChangeProposal();
     keyPartsMismatch.setEntityType("assertion");
     keyPartsMismatch.setEntityUrn(
-        com.linkedin.common.urn.UrnUtils.getUrn("urn:li:assertion:(my_assertion,NOT_A_FABRIC_TYPE)"));
+        com.linkedin.common.urn.UrnUtils.getUrn("urn:li:assertion:(my_assertion,not_a_fabric_type)"));
     keyPartsMismatch.setAspectName(STATUS_ASPECT_NAME);
     keyPartsMismatch.setChangeType(ChangeType.UPSERT);
     keyPartsMismatch.setAspect(GenericRecordUtils.serializeAspect(new com.linkedin.common.Status()));
@@ -549,7 +549,7 @@ public class AspectResourceTest {
 
         for (RestLiServiceException error : List.of(single, batch)) {
           assertEquals(error.getStatus(), HttpStatus.S_400_BAD_REQUEST, error.getMessage());
-          org.testng.Assert.assertTrue(error.getMessage().contains("NOT_A_FABRIC_TYPE"), error.getMessage());
+          org.testng.Assert.assertTrue(error.getMessage().contains("not_a_fabric_type"), error.getMessage());
         }
       }
     }

@@ -117,7 +117,7 @@ public class UpdateEmbedResolverTest {
     // A dataset whose environment is not a FabricType value cannot be written; the mutation must
     // not report success for it.
     final String invalidUrn =
-        "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,NOT_A_FABRIC_TYPE)";
+        "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_table,not_a_fabric_type)";
     EntityService<?> mockService = getMockEntityService();
     Mockito.when(mockService.exists(any(), eq(Urn.createFromString(invalidUrn)), eq(true)))
         .thenReturn(true);
