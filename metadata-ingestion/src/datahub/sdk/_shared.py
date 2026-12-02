@@ -448,6 +448,8 @@ class HasOwnership(Entity):
 ParentContainerInputType: TypeAlias = Union[
     "Container", ContainerKey, Sequence[UrnOrStr]
 ]
+# browse_path also takes a single urn or raw id as a one-entry path.
+BrowsePathInputType: TypeAlias = Union[ParentContainerInputType, UrnOrStr]
 
 
 def _resolve_parent_path(
@@ -473,13 +475,7 @@ def _resolve_parent_path(
                 urn=container_urn,
             ),
         ]
-    elif isinstance(container, str):
-        # A bare string is a Sequence too; without this it would fall through
-        # to the empty-path branch and silently drop the entity from browse.
-        raise SdkUsageError(
-            "Parent must be a Container, ContainerKey, or a sequence of urns, not a single string."
-        )
-    elif isinstance(container, (list, tuple)):
+    elif isinstance(container, list):
         parsed_path = [_maybe_parse_as_urn(entry) for entry in container]
 
         # Use the last container in the path as the container urn.
@@ -561,7 +557,13 @@ class HasBrowsePath(Entity):
 
     __slots__ = ()
 
-    def set_browse_path(self, parent: ParentContainerInputType) -> None:
+    def set_browse_path(self, parent: BrowsePathInputType) -> None:
+        # A single string or a tuple is a one-entry or fixed path, not a
+        # container; normalize to a list so it is not taken as "no parent".
+        if isinstance(parent, str):
+            parent = [parent]
+        elif isinstance(parent, tuple):
+            parent = list(parent)
         _, path = _resolve_parent_path(parent)
         self._set_aspect(models.BrowsePathsV2Class(path=path))
 

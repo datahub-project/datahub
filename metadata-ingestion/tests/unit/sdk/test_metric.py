@@ -523,12 +523,14 @@ def test_metric_external_url_subtype_and_browse_path() -> None:
     assert "container" not in aspects
 
 
-def test_metric_browse_path_accepts_tuple_and_rejects_string() -> None:
+def test_metric_browse_path_accepts_tuple_and_single_string() -> None:
     metric = _metric(browse_path=("analytics", "orders_model"))
     assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
         "analytics",
         "orders_model",
     ]
-    # A bare string would otherwise silently write an empty browse path.
-    with pytest.raises(SdkUsageError):
-        metric.set_browse_path("analytics")  # type: ignore[arg-type]
+    # A bare string is a one-entry path, not an empty one.
+    metric.set_browse_path("analytics")
+    assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
+        "analytics"
+    ]

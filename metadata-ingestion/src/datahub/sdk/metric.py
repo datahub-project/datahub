@@ -46,6 +46,7 @@ from datahub.sdk._semantic_shared import (
     validate_semantic_model_urn,
 )
 from datahub.sdk._shared import (
+    BrowsePathInputType,
     DomainInputType,
     HasBrowsePath,
     HasDomain,
@@ -58,7 +59,6 @@ from datahub.sdk._shared import (
     HasTerms,
     LinksInputType,
     OwnersInputType,
-    ParentContainerInputType,
     StructuredPropertyInputType,
     TagsInputType,
     TermsInputType,
@@ -230,7 +230,7 @@ class Metric(
         upstream_fields: Optional[_UpstreamFieldsInputType] = None,
         ai_context: Optional[AiContextInput] = None,
         subtype: Optional[str] = None,
-        browse_path: Optional[ParentContainerInputType] = None,
+        browse_path: Optional[BrowsePathInputType] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
