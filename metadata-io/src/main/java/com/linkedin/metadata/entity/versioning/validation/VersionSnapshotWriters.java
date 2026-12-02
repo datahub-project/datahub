@@ -50,6 +50,17 @@ public final class VersionSnapshotWriters {
     }
   }
 
+  /**
+   * True for the system actor or a named snapshot writer: the callers allowed to manage HEAD and
+   * the server-managed version set fields. System auth is trusted on purpose: it is only held by
+   * server-side code, never by an API caller.
+   *
+   * @param ctx the write's context
+   */
+  public static boolean isServerWriter(@Nullable OperationFingerprint ctx) {
+    return ctx != null && (ctx.isSystemAuth() || isExempt(ctx));
+  }
+
   /** True when the current operation was marked exempt with {@link #markExempt}. */
   public static boolean isExempt(@Nullable OperationFingerprint ctx) {
     return exemptWriter(ctx) != null;

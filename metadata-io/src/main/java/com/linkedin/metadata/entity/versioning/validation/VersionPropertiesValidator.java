@@ -9,6 +9,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
@@ -203,6 +204,11 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
                 + versionSetKey.getEntityType());
       }
 
+      final boolean serverWriter = VersionSnapshotWriters.isServerWriter(operationFingerprint);
+      if (!serverWriter && aspects != null) {
+        checkSnapshotSetIntegrity(mcpItem, versionProperties, aspects, exceptions);
+      }
+
       if (aspects != null && !aspects.isEmpty()) {
         // Validate sort ID scheme
         String sortId = versionProperties.getSortId();
@@ -283,6 +289,50 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * In a set that has a HEAD (a snapshot set) only HEAD and snapshots belong; HEAD's own
+   * versionProperties is changed by the server only (an identical re-write passes). Sets without a
+   * HEAD are untouched.
+   *
+   * @param item the versionProperties write
+   * @param proposed its value
+   * @param setAspects the stored aspects of its version set
+   * @param exceptions collects the rejection
+   */
+  private static void checkSnapshotSetIntegrity(
+      @Nonnull BatchItem item,
+      @Nonnull VersionProperties proposed,
+      @Nonnull Map<String, Aspect> setAspects,
+      @Nonnull ValidationExceptionCollection exceptions) {
+    final Aspect setAspect = setAspects.get(VERSION_SET_PROPERTIES_ASPECT_NAME);
+    if (setAspect == null) {
+      return;
+    }
+    final VersionSetProperties set =
+        RecordUtils.toRecordTemplate(VersionSetProperties.class, setAspect.data());
+    if (!set.hasHead()) {
+      return;
+    }
+    if (!item.getUrn().equals(set.getHead())) {
+      exceptions.addException(
+          item,
+          String.format(
+              "%s is a snapshot version set: only its HEAD %s and its snapshots can be members.",
+              proposed.getVersionSet(), set.getHead()));
+      return;
+    }
+    final RecordTemplate previous =
+        item instanceof ChangeMCP ? ((ChangeMCP) item).getPreviousRecordTemplate() : null;
+    if (previous == null || !previous.data().equals(proposed.data())) {
+      exceptions.addException(
+          item,
+          String.format(
+              "versionProperties of %s is the HEAD of a snapshot version set and is managed by the"
+                  + " server.",
+              item.getUrn()));
+    }
   }
 
   private static void validateDataHubGeneratedScheme(

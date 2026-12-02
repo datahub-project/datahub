@@ -149,4 +149,28 @@ public class VersionSetPropertiesValidatorTest {
             .findAny()
             .isPresent());
   }
+
+  @Test
+  public void testLatestIsServerManagedOnceTheSetHasAHead() {
+    VersionSetProperties stored =
+        set()
+            .setHead(HEAD_URN)
+            .setUrnKeyField("name")
+            .setLatest(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,s2,PROD)"));
+    VersionSetProperties proposed =
+        set()
+            .setHead(HEAD_URN)
+            .setUrnKeyField("name")
+            .setLatest(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,x,PROD)"));
+
+    Assert.assertTrue(validate(OperationFingerprint.EMPTY, stored, proposed).findAny().isPresent());
+  }
+
+  @Test
+  public void testSystemActorMayIntroduceAHead() {
+    OperationFingerprint system = mock(OperationFingerprint.class);
+    when(system.isSystemAuth()).thenReturn(true);
+
+    Assert.assertTrue(validate(system, set(), set().setHead(HEAD_URN)).findAny().isEmpty());
+  }
 }

@@ -307,6 +307,41 @@ public class PropertyDefinitionDeleteSideEffectTest {
     verify(mockSearchRetriever, times(0)).scroll(any(), any(), nullable(String.class), anyInt());
   }
 
+  @Test
+  public void testPatchPathEscapesSlashAndTildeInPropertyUrn() {
+    Urn awkwardUrn = UrnUtils.getUrn("urn:li:structuredProperty:io.acryl.privacy/retention~Time");
+    when(mockAspectRetriever.getLatestAspectObject(
+            any(OperationFingerprint.class),
+            eq(awkwardUrn),
+            eq(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)))
+        .thenReturn(new Aspect(TEST_PROPERTY_DEFINITION.data()));
+    PropertyDefinitionDeleteSideEffect test = new PropertyDefinitionDeleteSideEffect();
+    test.setConfig(TEST_PLUGIN_CONFIG);
+
+    List<MCPItem> result =
+        test.postMCPSideEffect(
+                OperationFingerprint.EMPTY,
+                Set.of(
+                    TestMCL.builder()
+                        .changeType(ChangeType.DELETE)
+                        .urn(awkwardUrn)
+                        .entitySpec(TEST_REGISTRY.getEntitySpec("structuredProperty"))
+                        .aspectSpec(
+                            TEST_REGISTRY
+                                .getEntitySpec("structuredProperty")
+                                .getAspectSpec(STRUCTURED_PROPERTY_KEY_ASPECT_NAME))
+                        .build()),
+                retrieverContext)
+            .collect(Collectors.toList());
+
+    assertEquals(result.size(), 1);
+    JsonPatch expectedPatch =
+        Json.createPatchBuilder()
+            .remove("/properties/urn:li:structuredProperty:io.acryl.privacy~1retention~0Time")
+            .build();
+    assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
+  }
+
   private List<MCPItem> runDefinitionDelete(StructuredPropertyDefinition definition) {
     PropertyDefinitionDeleteSideEffect test = new PropertyDefinitionDeleteSideEffect();
     test.setConfig(TEST_PLUGIN_CONFIG);

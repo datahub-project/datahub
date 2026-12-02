@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -397,5 +398,97 @@ public class VersionPropertiesValidatorTest {
 
     Assert.assertFalse(
         rejected(exempt, null, labelled(VersionSnapshotMarker.HEAD_LABEL).setIsSnapshot(false)));
+  }
+
+  private static final Urn SNAPSHOT_SET_URN =
+      UrnUtils.getUrn("urn:li:versionSet:(snapshots,dataset)");
+  private static final Urn HEAD_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,head,PROD)");
+
+  private void storeSnapshotSet() {
+    Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(
+        SNAPSHOT_SET_URN,
+        Arrays.asList(
+            new VersionSetKey().setEntityType(DATASET_ENTITY_NAME),
+            new VersionSetProperties()
+                .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+                .setHead(HEAD_URN)
+                .setLatest(HEAD_URN)));
+    mockAspectRetriever = new MockAspectRetriever(data);
+    mockAspectRetriever.setEntityRegistry(new TestEntityRegistry());
+    retrieverContext =
+        io.datahubproject.metadata.context.RetrieverContext.builder()
+            .aspectRetriever(mockAspectRetriever)
+            .searchRetriever(mockSearchRetriever)
+            .graphRetriever(mockGraphRetriever)
+            .build();
+  }
+
+  private static VersionProperties snapshotSetMember(String label) {
+    return new VersionProperties()
+        .setVersionSet(SNAPSHOT_SET_URN)
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setSortId("AAAAAAAA")
+        .setVersion(new VersionTag().setVersionTag(label));
+  }
+
+  private static OperationFingerprint systemWriter() {
+    OperationFingerprint ctx = Mockito.mock(OperationFingerprint.class);
+    when(ctx.isSystemAuth()).thenReturn(true);
+    return ctx;
+  }
+
+  @Test
+  public void testUserCannotJoinASetThatHasAHead() {
+    storeSnapshotSet();
+    VersionProperties member = snapshotSetMember("manual");
+
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(TEST_ENTITY_URN, member, new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        1);
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                systemWriter(),
+                TestMCP.ofOneMCP(TEST_ENTITY_URN, member, new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        0);
+  }
+
+  @Test
+  public void testHeadVersionPropertiesChangeOnlyThroughTheServer() {
+    storeSnapshotSet();
+    VersionProperties head = snapshotSetMember("HEAD");
+    VersionProperties changedHead = snapshotSetMember("HEAD").setSortId("AAAAAAAB");
+
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(HEAD_URN, head, changedHead, new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        1,
+        "a user cannot change HEAD's versionProperties");
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(
+                    HEAD_URN, head, snapshotSetMember("HEAD"), new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        0,
+        "an identical re-write passes");
+    Assert.assertEquals(
+        VersionPropertiesValidator.validatePropertiesUpserts(
+                systemWriter(),
+                TestMCP.ofOneMCP(HEAD_URN, head, changedHead, new TestEntityRegistry()),
+                retrieverContext)
+            .count(),
+        0);
   }
 }
