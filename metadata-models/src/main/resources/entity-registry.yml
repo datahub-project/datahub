@@ -620,7 +620,7 @@ entities:
       - aiContext
       - ownership
       - domains
-      - schemaFieldSnapshotProperties
+      - snapshotProperties
   - name: globalSettings
     viewUnrestricted: true
     doc: Global settings for an the platform

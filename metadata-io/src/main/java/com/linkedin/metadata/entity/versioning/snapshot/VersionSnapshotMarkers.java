@@ -30,11 +30,12 @@ import javax.annotation.Nullable;
  * <p>Cost control, in order:
  *
  * <ol>
- *   <li>Cheap pre-filter, no I/O: only URNs whose string contains {@code ~} and whose entity type
- *       is snapshottable (its registry spec has {@code versionProperties}, or it is a {@code
- *       schemaField} whose parent URN contains {@code ~}) are ever looked up. {@code ~} is only a
- *       pre-filter; the marker decides. A live entity whose name happens to contain {@code ~} costs
- *       one lookup per call and is never cached as a snapshot.
+ *   <li>Cheap pre-filter, no I/O: only URNs whose string contains {@link
+ *       VersionSnapshotMarker#URN_SEPARATOR} and whose entity type is snapshottable (its registry
+ *       spec has {@code versionProperties}, or it is a {@code schemaField} whose parent URN
+ *       contains the separator) are ever looked up. The separator is only a pre-filter; the marker
+ *       decides. A live entity whose name happens to contain it costs one lookup per call and is
+ *       never cached as a snapshot.
  *   <li>Positive cache, forever: snapshots are immutable, so a URN once seen marked stays marked.
  *       Bounded to {@value #MAX_CACHE_ENTRIES} entries (least recently used are evicted). The cache
  *       is per JVM: a hard delete on another pod leaves a stale positive here, so correctness of
@@ -135,11 +136,12 @@ public final class VersionSnapshotMarkers {
 
   /** Pre-filter only: false means certainly not a snapshot, true means "look it up". */
   public static boolean mightBeSnapshot(@Nonnull EntityRegistry registry, @Nonnull Urn urn) {
-    if (!urn.toString().contains("~")) {
+    if (!urn.toString().contains(VersionSnapshotMarker.URN_SEPARATOR)) {
       return false;
     }
     if (SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType())) {
-      return urn.getEntityKey().size() > 0 && urn.getEntityKey().get(0).contains("~");
+      return urn.getEntityKey().size() > 0
+          && urn.getEntityKey().get(0).contains(VersionSnapshotMarker.URN_SEPARATOR);
     }
     return registry
         .findEntitySpec(urn.getEntityType())
