@@ -82,7 +82,9 @@ async def _run(tool: Tool, **args: Any) -> dict:
     "keywords,expected,matching",
     [
         (["email"], ["z_email", "a_contact", "b_user", "c_other"], 3),
-        (["USER", "email"], ["z_email", "b_user", "a_contact", "c_other"], 3),
+        # "user" names one column and "email" three, so the rarer keyword outweighs
+        # the column that repeats "email" across its metadata.
+        (["USER", "email"], ["b_user", "z_email", "a_contact", "c_other"], 3),
         (["user"], ["b_user", "a_contact", "c_other", "z_email"], 1),
     ],
 )

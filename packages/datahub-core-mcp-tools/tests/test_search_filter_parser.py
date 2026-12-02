@@ -154,6 +154,10 @@ def test_over_escaped_quotes_read_as_ordinary_quotes():
         ("", "cannot be empty"),
         ('platform = "snowflake', "Unterminated string"),
         ("platform snowflake", "Expected ="),
+        (
+            '  {"and": [{"platform": ["snowflake"]}, {"entity_type": ["dataset"]}]}',
+            "JSON filters are not supported",
+        ),
         ("subtype = Fact Sheet platform = notion", "Unexpected token"),
         ("deprecated = yes", "expected 'true' or 'false'"),
         ("status IN (ALL, ONLY_SOFT_DELETED)", "exactly one value"),
