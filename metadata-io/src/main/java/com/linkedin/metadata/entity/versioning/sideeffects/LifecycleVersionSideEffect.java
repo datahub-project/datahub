@@ -150,8 +150,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
     VersionProperties vp = new VersionProperties(vpAspect.data());
     // HEAD is never latest: a stage change on it must not demote or promote anything. Head sets
     // are otherwise handled like any other set: a user-driven soft delete (stage change) of the
-    // latest snapshot promotes the next visible snapshot. Re-electing latest when the last
-    // snapshot is hidden, so latest falls back to HEAD, is not handled; hard delete is.
+    // latest snapshot promotes the next visible snapshot.
     if (item.getUrn()
         .equals(
             VersioningSideEffectSupport.storedHeadOf(
