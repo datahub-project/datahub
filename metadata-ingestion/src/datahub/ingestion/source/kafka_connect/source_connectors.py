@@ -6,6 +6,7 @@ from typing import (
     ClassVar,
     Dict,
     Final,
+    FrozenSet,
     Iterable,
     List,
     Optional,
