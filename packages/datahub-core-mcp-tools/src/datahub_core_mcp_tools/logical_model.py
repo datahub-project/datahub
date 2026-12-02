@@ -130,6 +130,7 @@ def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
     grouped: Dict[str, List[Link]] = {}
     dropped = 0
     start = 0
+    seen: set[str] = set()
     total: object = None
     for _ in range(_MAX_CHILD_PAGES):
         variables: JsonObject = {
@@ -157,6 +158,8 @@ def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
                 dropped_here += 1
                 continue
             urn = _str(child["urn"])
+            if urn in seen:
+                continue
             try:
                 platform = (
                     DatasetUrn.from_string(urn).get_data_platform_urn().platform_name
@@ -170,13 +173,14 @@ def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
             name = _str(_dict(child.get("properties")).get("name")) or _str(
                 child.get("name")
             )
+            seen.add(urn)
             grouped.setdefault(parent, []).append(
                 Link(urn=urn, name=name, platform=platform)
             )
         dropped += dropped_here
-        # GMS can serve a smaller page than asked for, so step by what it served.
-        served = response.get("count")
-        start += served if isinstance(served, int) else len(hits)
+        # GMS can serve a smaller page than asked for, and its reported page size is
+        # the one requested. Step by the hits received; a hit seen twice is kept once.
+        start += len(hits)
         more = isinstance(total, int) and total > start and bool(hits)
         enough = bool(grouped) and all(
             len(links) >= MAX_PHYSICAL_CHILDREN for links in grouped.values()

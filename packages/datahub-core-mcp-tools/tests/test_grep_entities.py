@@ -198,6 +198,19 @@ class TestGrepEntities:
         assert result["matchCount"] == 1
 
     @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_the_line_search_reads_the_whole_property_line(
+        self, mock_get_backend
+    ):
+        mock_get_backend.return_value = self._backend_with_property(
+            {_PROP_URN: {"displayName": "Data Freshness SLA"}}
+        )
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="SLA: Hourly$"
+        )
+        assert result["searched"] == "lines"
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
     async def test_an_anchored_pattern_still_matches_a_property_value(
         self, mock_get_backend
     ):

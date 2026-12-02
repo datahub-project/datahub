@@ -50,6 +50,7 @@ class Backend:
         children: Optional[dict[str, list[str]]] = None,
         stale: Iterable[JsonObject] = (),
         page_cap: Optional[int] = None,
+        reports_requested_count: bool = False,
     ) -> None:
         self.inside = set(inside)
         self.fail = fail
@@ -58,6 +59,8 @@ class Backend:
         self.stale = list(stale)
         # A page size GMS enforces whatever the request asks for.
         self.page_cap = page_cap
+        # GMS reports the page size that was requested, not what it served.
+        self.reports_requested_count = reports_requested_count
         self.searches: list[JsonObject] = []
         self.starts: list[int] = []
 
@@ -85,7 +88,9 @@ class Backend:
         page = hits[start : start + count]
         return {
             "total": len(hits),
-            "count": len(page),
+            "count": cast(int, variables["count"])
+            if self.reports_requested_count
+            else len(page),
             "searchResults": cast(Any, page),
         }
 
@@ -199,6 +204,19 @@ def test_a_capped_single_model_search_keeps_paging_to_ten_children() -> None:
 
     assert _urns(contract["physicalChildren"]) == many[:10]
     assert contract["physicalChildren"]["total"] == 12
+    assert backend.starts == [0, 5]
+
+
+def test_paging_steps_by_the_hits_served_not_the_page_size_reported() -> None:
+    many = [
+        f"urn:li:dataset:(urn:li:dataPlatform:hive,t{i:02d},PROD)" for i in range(12)
+    ]
+    backend = Backend(
+        children={CONTRACT: many}, page_cap=5, reports_requested_count=True
+    )
+    [contract] = _read([CONTRACT], backend)
+
+    assert _urns(contract["physicalChildren"]) == many[:10]
     assert backend.starts == [0, 5]
 
 

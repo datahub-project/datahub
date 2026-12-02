@@ -437,7 +437,7 @@ def grep_entities(
         previous_excerpt: _Excerpt | None = None
         previous_match_end: int | None = None
         if search_lines:
-            text = stream[entry.start : entry.value_start + entry.searched]
+            text = stream[entry.start : entry.value_start + len(entry.value)]
             base = entry.start
         else:
             text, base = entry.value[: entry.searched], entry.value_start
