@@ -12,13 +12,14 @@ Give [Gemini CLI](https://github.com/google-gemini/gemini-cli) access to your en
 Gemini CLI natively supports streamable HTTP with custom headers.
 
 ```bash
+read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
 gemini mcp add --transport http \
-  --header "Authorization: Bearer <token>" \
+  --header "Authorization: Bearer $DATAHUB_TOKEN" \
   datahub-cloud \
   "https://<tenant>.acryl.io/mcp"
 ```
 
-Replace `<tenant>` with your DataHub Cloud tenant name and `<token>` with your personal access token.
+Replace `<tenant>` with your DataHub Cloud tenant name. `read -rs` takes your personal access token without showing it, so it stays out of your shell history.
 
 Or add it directly to your `settings.json` (`~/.gemini/settings.json` for user-level, or `.gemini/settings.json` for project-level):
 
@@ -40,8 +41,9 @@ Or add it directly to your `settings.json` (`~/.gemini/settings.json` for user-l
 DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI, once the MCP server is [turned on](../../features/feature-guides/mcp.md#turn-it-on) (`MCP_SERVER_ENABLED=true`). Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart):
 
 ```bash
+read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
 gemini mcp add --transport http \
-  --header "Authorization: Bearer <your-datahub-token>" \
+  --header "Authorization: Bearer $DATAHUB_TOKEN" \
   datahub \
   "<your-datahub-url>/mcp"
 ```

@@ -340,10 +340,13 @@ With DataHub's [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-ser
 needs no token, every call runs as DataHub's system user, and the write tools are on: anyone who can reach port 9002
 can read and change all of your metadata.
 
-- Before you expose port 9002, even through a tunnel or port forward, set `METADATA_SERVICE_AUTH_ENABLED: 'true'` on
-  `datahub-gms` in a copy of the quickstart compose file and start with
-  `datahub docker quickstart --quickstart-compose-file <your-file>`. Each MCP client then sends its own
-  [personal access token](./authentication/personal-access-tokens.md).
+- Keep quickstart's MCP server on your own machine: don't expose port 9002, even through a tunnel or port forward.
+  Turning on authentication alone isn't enough, since quickstart also keeps its
+  [default credentials](#default-credentials) and shared secrets.
+- To give other people or remote agents MCP access, [deploy DataHub for production](./deploy/kubernetes.md) with
+  [Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) on (on both GMS
+  and the frontend) and the [default credentials changed](./authentication/changing-default-credentials.md). Each MCP
+  client then sends its own [personal access token](./authentication/personal-access-tokens.md).
 - Text in your catalog can carry instructions to an agent (prompt injection). Give agents the least privilege they
   need, and turn the write tools off where they don't need them, on the
   [MCP settings page](./features/feature-guides/mcp.md#mcp-settings-page) or with `TOOLS_IS_MUTATION_ENABLED=false`.

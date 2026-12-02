@@ -589,19 +589,20 @@ The MCP server is off by default. While it is off, `/mcp` returns 404 and the UI
 After changing `MCP_SERVER_ENABLED`, restart GMS; the service notices within a minute.
 
 :::caution
-While GMS authentication is off, every MCP call runs as DataHub's system user, with the write tools on. Anyone who can reach port 9002 can read and change your metadata. Turn on authentication before you expose it; see [Move To Production](../../quickstart.md#mcp-server).
+While GMS authentication is off, every MCP call runs as DataHub's system user, with the write tools on, so anyone who can reach port 9002 can read and change your metadata. Keep a quickstart's MCP server on your own machine; for remote access, deploy DataHub for production as [Move To Production](../../quickstart.md#mcp-server) describes.
 :::
 
 ### Connect a Client {#connect-a-client}
 
-The settings page (**Settings > Platform > AI > MCP Server**, **Connect a client**) shows these setups filled in with your URL. Below, replace `<your-datahub-url>` with the address you open DataHub at and `<your-access-token>` with a [personal access token](../../authentication/personal-access-tokens.md). Without GMS authentication, leave the token out.
+The settings page (**Settings > Platform > AI > MCP Server**, **Connect a client**) shows these setups filled in with your URL. Below, replace `<your-datahub-url>` with the address you open DataHub at and `<your-access-token>` with a [personal access token](../../authentication/personal-access-tokens.md). The shell examples read the token into `DATAHUB_TOKEN` with `read -rs`, so it never appears on a command line or in your shell history. Without GMS authentication, leave the token out.
 
 <details>
   <summary>Claude Code</summary>
 
 ```bash
+read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
 claude mcp add --transport http datahub <your-datahub-url>/mcp \
-  --header "Authorization: Bearer <your-access-token>"
+  --header "Authorization: Bearer $DATAHUB_TOKEN"
 ```
 
 Run `claude mcp list` to check the connection. See also the [Claude integration guide](../../dev-guides/agent-context/claude.md).
@@ -644,7 +645,7 @@ url = "<your-datahub-url>/mcp"
 bearer_token_env_var = "DATAHUB_TOKEN"
 ```
 
-Set the `DATAHUB_TOKEN` environment variable to your token before you start Codex, or leave out `bearer_token_env_var` without GMS authentication. In the Codex app, add a **Streamable HTTP** server with the URL and `DATAHUB_TOKEN` as the **Bearer token env var**.
+Before you start Codex, set `DATAHUB_TOKEN` without typing the token on the command line, for example with `read -rs DATAHUB_TOKEN && export DATAHUB_TOKEN`. Without GMS authentication, leave out `bearer_token_env_var`. In the Codex app, add a **Streamable HTTP** server with the URL and `DATAHUB_TOKEN` as the **Bearer token env var**.
 
 </details>
 
@@ -695,8 +696,9 @@ Add to `.vscode/mcp.json`:
   <summary>Gemini CLI</summary>
 
 ```bash
+read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
 gemini mcp add --transport http \
-  --header "Authorization: Bearer <your-access-token>" \
+  --header "Authorization: Bearer $DATAHUB_TOKEN" \
   datahub \
   "<your-datahub-url>/mcp"
 ```
@@ -830,10 +832,11 @@ The standalone [`mcp-server-datahub`](https://github.com/acryldata/mcp-server-da
 - **Keep a local server:** in the client's config, replace `mcp-server-datahub@latest` with `--from datahub-core-mcp-tools datahub-mcp-stdio`. The same `DATAHUB_GMS_URL`, `DATAHUB_GMS_TOKEN` or `~/.datahubenv` apply. For example, with Claude Code:
 
   ```bash
+  read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
   claude mcp remove datahub
   claude mcp add datahub \
     -e DATAHUB_GMS_URL="<your-gms-url>" \
-    -e DATAHUB_GMS_TOKEN="<your-access-token>" \
+    -e DATAHUB_GMS_TOKEN="$DATAHUB_TOKEN" \
     -- uvx --from datahub-core-mcp-tools datahub-mcp-stdio
   ```
 

@@ -30,31 +30,19 @@ Prefer your tenant URL directly? Swap the URL for `https://<tenant>.acryl.io/mcp
 For service accounts or DataHub Cloud versions prior to v1.0.2, use a [personal access token](../../authentication/personal-access-tokens.md):
 
 ```bash
-claude mcp add --transport http \
-  --header "Authorization: Bearer <token>" \
-  datahub-cloud \
-  "https://<tenant>.acryl.io/mcp"
-```
-
-:::tip Keep Your Token Secret
-To avoid putting the token in your shell history, set it as an environment variable first:
-
-```bash
-export DATAHUB_TOKEN="<your-token>"
+read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
 claude mcp add --transport http \
   --header "Authorization: Bearer $DATAHUB_TOKEN" \
   datahub-cloud \
   "https://<tenant>.acryl.io/mcp"
 ```
 
-:::
-
 ### DataHub Core
 
-DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI, once the MCP server is [turned on](../../features/feature-guides/mcp.md#turn-it-on) (`MCP_SERVER_ENABLED=true`). Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart), and export your token first so it stays out of your shell history:
+DataHub Core v1.10.0+ serves MCP at `/mcp` on the same address as the UI, once the MCP server is [turned on](../../features/feature-guides/mcp.md#turn-it-on) (`MCP_SERVER_ENABLED=true`). Replace `<your-datahub-url>` with that address (for example `http://localhost:9002` on a quickstart). `read -rs` takes your token without showing it, so it stays out of your shell history:
 
 ```bash
-export DATAHUB_TOKEN=<your-datahub-token>
+read -rs DATAHUB_TOKEN  # paste your access token; it isn't shown or saved in your history
 claude mcp add --transport http datahub <your-datahub-url>/mcp \
   --header "Authorization: Bearer $DATAHUB_TOKEN"
 ```
