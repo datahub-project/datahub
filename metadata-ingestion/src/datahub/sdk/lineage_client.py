@@ -34,6 +34,8 @@ from datahub.sdk._shared import (
     DashboardUrnOrStr,
     DatajobUrnOrStr,
     DatasetUrnOrStr,
+    MetricUrnOrStr,
+    SchemaFieldUrnOrStr,
 )
 from datahub.sdk._utils import DEFAULT_ACTOR_URN
 from datahub.sdk.dataset import ColumnLineageMapping, parse_cll_mapping
@@ -58,9 +60,6 @@ _empty_audit_stamp = models.AuditStampClass(
 
 
 logger = logging.getLogger(__name__)
-
-MetricUrnOrStr = Union[str, MetricUrn]
-SchemaFieldUrnOrStr = Union[str, SchemaFieldUrn]
 
 
 @dataclass

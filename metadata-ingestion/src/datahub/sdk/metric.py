@@ -21,7 +21,6 @@ from datahub.metadata.schema_classes import (
     AiContextClass,
     DerivedMetricInputClass,
     DialectClass,
-    EdgeClass,
     MetricExpressionClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -64,6 +63,7 @@ from datahub.sdk._shared import (
     TermsInputType,
     parse_dataset_urn_input,
 )
+from datahub.sdk._utils import replace_edges
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -79,7 +79,7 @@ __all__ = [
 ]
 
 SemanticModelInputType: TypeAlias = Union[str, SemanticModelUrn]
-DerivedFromInputType: TypeAlias = Union[str, MetricUrn]
+DerivedFromInputType: TypeAlias = Union[str, MetricUrn, "Metric"]
 UpstreamDatasetInputType: TypeAlias = Union[str, DatasetUrn]
 UpstreamFieldInputType: TypeAlias = Union[str, SchemaFieldUrn]
 # A single field or a list of them; a bare URN string is one field.
@@ -94,6 +94,8 @@ _UPSTREAM_DATASETS_HINT = "For metric-to-dataset lineage, use upstream_datasets.
 
 
 def _parse_derived_from(value: DerivedFromInputType) -> str:
+    if isinstance(value, Metric):
+        return str(value.urn)
     if isinstance(value, MetricUrn):
         return str(value)
     try:
@@ -445,23 +447,12 @@ class Metric(
 
     def _write_upstreams(self, resolved: _ResolvedUpstreams) -> None:
         upstreams = self._ensure_metric_upstreams()
-        # Keep the existing edge object for an unchanged URN, so a graph-hydrated
-        # metric does not lose the edge's created/properties on re-emit.
-        existing: Dict[str, EdgeClass] = {
-            edge.destinationUrn: edge
-            for edge in [
-                *(upstreams.datasetUpstreams or []),
-                *(upstreams.fieldUpstreams or []),
-            ]
-        }
-        upstreams.datasetUpstreams = [
-            existing.get(urn) or EdgeClass(destinationUrn=urn)
-            for urn in resolved.datasets
-        ]
-        upstreams.fieldUpstreams = [
-            existing.get(urn) or EdgeClass(destinationUrn=urn)
-            for urn in resolved.fields
-        ]
+        upstreams.datasetUpstreams = replace_edges(
+            upstreams.datasetUpstreams, resolved.datasets
+        )
+        upstreams.fieldUpstreams = replace_edges(
+            upstreams.fieldUpstreams, resolved.fields
+        )
 
     def set_upstream_datasets(
         self,
