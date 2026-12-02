@@ -23,6 +23,7 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
@@ -777,6 +778,27 @@ public class VersionPropertiesSideEffectTest {
   }
 
   @Test
+  public void testSnapshotLinkedBelowLatestIsWrittenNotLatest() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(SNAPSHOT_SET_URN, List.of(storedSnapshotSet(SNAPSHOT_2_URN)));
+    data.put(SNAPSHOT_2_URN, List.of(snapshotProperties("2", "AAAAAAAB").setIsLatest(true)));
+
+    final List<MCPItem> results =
+        applyTo(
+            data,
+            List.of(
+                versionPropertiesItem(
+                    SNAPSHOT_1_URN,
+                    snapshotProperties("1", "AAAAAAAA"),
+                    markedFor(SNAPSHOT_1_URN))));
+
+    final MCPItem written =
+        results.stream().filter(i -> i.getUrn().equals(SNAPSHOT_1_URN)).findFirst().get();
+    assertEquals(written.getAspect(VersionProperties.class).isIsLatest(), Boolean.FALSE);
+    assertTrue(results.stream().noneMatch(i -> i.getUrn().equals(SNAPSHOT_SET_URN)));
+  }
+
+  @Test
   public void testFirstSnapshotAfterHeadOnlyKeepsHeadUntouched() {
     // The set exists with latest == HEAD (no snapshot yet).
     final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
@@ -925,7 +947,7 @@ public class VersionPropertiesSideEffectTest {
             .get();
     assertEquals(
         ((ChangeMCP) create).getHeader(HTTP_HEADER_IF_VERSION_MATCH).orElse(null),
-        "-1",
+        ConditionalWriteValidator.UNVERSIONED_ASPECT_VERSION,
         "a first snapshot creates the set create-only");
   }
 }

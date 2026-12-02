@@ -27,6 +27,7 @@ import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -258,10 +259,44 @@ public class VersionPropertiesValidatorTest {
 
     Stream<AspectValidationException> validationResult =
         VersionPropertiesValidator.validatePropertiesProposals(
+            OperationFingerprint.EMPTY,
             TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()));
 
     AspectValidationException exception = validationResult.findAny().get();
     Assert.assertNotNull(exception);
     Assert.assertTrue(exception.getMessage().contains("IsLatest should not be specified"));
+  }
+
+  @Test
+  public void testClientCannotMarkVersionAsSnapshot() {
+    VersionProperties properties = new VersionProperties();
+    properties.setVersionSet(MANAGED_VERSION_SET_URN);
+    properties.setSortId("ABCDEFGH");
+    properties.setIsSnapshot(true);
+
+    Assert.assertTrue(
+        VersionPropertiesValidator.validatePropertiesProposals(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()))
+            .findAny()
+            .isPresent());
+  }
+
+  @Test
+  public void testSnapshotWriterMayMarkVersionAsSnapshot() {
+    VersionProperties properties = new VersionProperties();
+    properties.setVersionSet(MANAGED_VERSION_SET_URN);
+    properties.setSortId("ABCDEFGH");
+    properties.setIsSnapshot(true);
+    OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+
+    Assert.assertTrue(
+        VersionPropertiesValidator.validatePropertiesProposals(
+                exempt,
+                TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()))
+            .findAny()
+            .isEmpty());
   }
 }
