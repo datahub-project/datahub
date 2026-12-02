@@ -1,9 +1,9 @@
 """
-Smoke tests for creating, resolving and listing version snapshots.
+Smoke tests for creating and resolving version snapshots.
 
 Covers server-assigned and caller-supplied labels, the conflict codes, column
 copies, the markers that keep snapshots inert, resolve (OpenAPI and GraphQL),
-batch resolve, list, and a data product snapshot with its pin report.
+batch resolve and the HEAD and snapshot flags.
 """
 
 from __future__ import annotations
@@ -169,23 +169,6 @@ def test_batch_resolve_reports_bad_items_per_item(
     assert items[1]["resolved"]["entity"]["urn"] == first["urn"], body
 
 
-def test_list_current_versions_is_capped(
-    auth_session: TestSessionWrapper, orders: str
-) -> None:
-    sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
-
-    code, page = sh.list_current(auth_session, "dataset", 100000)
-    assert code == 200, page
-    assert len(page["results"]) <= 1000
-
-    body = sh.graphql(
-        auth_session,
-        """query{ listCurrentVersions(entityType: DATASET, count: 100000){
-          results { urn } nextScrollId } }""",
-    )
-    assert len(body["data"]["listCurrentVersions"]["results"]) <= 1000
-
-
 def test_caller_supplied_labels(
     auth_session: TestSessionWrapper, live_entities: Callable[[str, str], str]
 ) -> None:
@@ -245,6 +228,7 @@ def test_graphql_create_and_head_flags(
     )
     created = body["data"]["createVersionSnapshot"]
     assert created["snapshot"]["urn"] == _snapshot_urn(orders, "1"), body
+    sh.record_snapshot(orders, created["snapshot"]["urn"])
 
     flags = sh.graphql(
         auth_session,
