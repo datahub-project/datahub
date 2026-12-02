@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql.exception;
 import com.datahub.util.exception.DatabaseTransactionConflictException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.graph.LineageTimeoutException;
 import com.linkedin.metadata.search.QueryEmbeddingException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateNoAnchorException;
@@ -28,8 +29,9 @@ public class DataHubDataFetcherExceptionHandler implements DataFetcherExceptionH
 
   /**
    * Priority (first match wins via cause walk): {@link QueryEmbeddingException} → {@link
-   * SearchTemplateNoAnchorException} → {@link DataHubGraphQLException} → metadata-io's {@code
-   * ValidationException} → {@link ValidationException} → {@link IllegalArgumentException} → {@link
+   * SearchTemplateNoAnchorException} → {@link DataHubGraphQLException} → {@link
+   * VersionSnapshotException} → metadata-io's {@code ValidationException} → {@link
+   * ValidationException} → {@link IllegalArgumentException} → {@link
    * DatabaseTransactionConflictException} → {@link LineageTimeoutException} → {@link
    * PartialHardDeleteException} → {@link IllegalStateException} → {@link ActorAccessException} →
    * {@link RuntimeException} → fallback. Conflict must stay above {@code RuntimeException} because
@@ -88,6 +90,21 @@ public class DataHubDataFetcherExceptionHandler implements DataFetcherExceptionH
           graphQLException.errorCode(),
           path,
           sourceLocation);
+    }
+
+    // A refused version snapshot call carries its own code; above IllegalArgumentException so a
+    // client error is not logged as a server fault.
+    VersionSnapshotException snapshotException =
+        findFirstThrowableCauseOfClass(exception, VersionSnapshotException.class);
+    if (snapshotException != null) {
+      final DataHubGraphQLErrorCode code = VersionSnapshotErrorCodes.of(snapshotException);
+      if (code == DataHubGraphQLErrorCode.SERVER_ERROR) {
+        log.error("Failed to execute", snapshotException);
+      } else {
+        log.warn("Failed to execute: {}", snapshotException.getMessage());
+      }
+      return completedResult(
+          VersionSnapshotErrorCodes.messageOf(snapshotException), code, path, sourceLocation);
     }
 
     // Before the graphql-layer ValidationException branch: that branch would surface this

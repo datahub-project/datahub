@@ -11,6 +11,7 @@ import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollec
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.throttle.ThrottleMechanismType;
 import com.linkedin.metadata.throttle.ThrottleResponseHeaders;
 import com.linkedin.metadata.throttle.ThrottleResponseSource;
@@ -602,5 +603,37 @@ public class GlobalControllerExceptionHandlerTest {
     Field field = GlobalControllerExceptionHandler.class.getDeclaredField("metricUtils");
     field.setAccessible(true);
     field.set(handler, metricUtils);
+  }
+
+  @Test
+  public void testVersionSnapshotExceptionMapsCodeToHttpStatus() {
+    final Object[][] cases = {
+      {VersionSnapshotException.Code.NOT_FOUND, HttpStatus.NOT_FOUND},
+      {VersionSnapshotException.Code.LABEL_EXISTS, HttpStatus.CONFLICT},
+      {VersionSnapshotException.Code.SNAPSHOT_TOO_LARGE, HttpStatus.valueOf(413)},
+      {VersionSnapshotException.Code.CREATE_LIMIT_REACHED, HttpStatus.SERVICE_UNAVAILABLE},
+      {VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY, HttpStatus.INTERNAL_SERVER_ERROR},
+      {VersionSnapshotException.Code.FEATURE_DISABLED, HttpStatus.NOT_IMPLEMENTED},
+      {VersionSnapshotException.Code.RESERVED_LABEL, HttpStatus.BAD_REQUEST},
+    };
+    for (Object[] c : cases) {
+      final ResponseEntity<VersionSnapshotErrorResponses.ErrorBody> response =
+          GlobalControllerExceptionHandler.handleVersionSnapshotException(
+              new VersionSnapshotException((VersionSnapshotException.Code) c[0], "refused"));
+
+      assertEquals(response.getStatusCode(), c[1], String.valueOf(c[0]));
+      assertEquals(response.getBody().error(), c[0].toString());
+    }
+  }
+
+  @Test
+  public void testVersionSnapshotLimitReachedAsksClientToRetry() {
+    final ResponseEntity<VersionSnapshotErrorResponses.ErrorBody> response =
+        GlobalControllerExceptionHandler.handleVersionSnapshotException(
+            new VersionSnapshotException(
+                VersionSnapshotException.Code.CREATE_LIMIT_REACHED, "busy"));
+
+    assertNotNull(response.getHeaders().getFirst("Retry-After"));
+    assertEquals(response.getBody().retryable(), true);
   }
 }

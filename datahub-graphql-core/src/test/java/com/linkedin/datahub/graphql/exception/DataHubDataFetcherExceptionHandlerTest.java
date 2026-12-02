@@ -9,6 +9,7 @@ import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.entity.GraphReferenceLimitExceededException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.graph.LineageTimeoutException;
 import com.linkedin.metadata.search.QueryEmbeddingException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFailClosedException;
@@ -897,5 +898,42 @@ public class DataHubDataFetcherExceptionHandlerTest {
     assertEquals(error.getMessage(), "Invalid input");
     assertEquals(error.getErrorCode(), 400);
     assertEquals(error.getExtensions().get("errorSource"), "VALIDATION");
+  }
+
+  @Test
+  public void testHandleVersionSnapshotExceptionMapsCodeToErrorCode() throws Exception {
+    final Object[][] cases = {
+      {VersionSnapshotException.Code.NOT_FOUND, 404},
+      {VersionSnapshotException.Code.LABEL_EXISTS, 409},
+      {VersionSnapshotException.Code.NOT_LIVE, 400},
+      {VersionSnapshotException.Code.SNAPSHOT_TOO_LARGE, 400},
+      {VersionSnapshotException.Code.FEATURE_DISABLED, 400},
+      {VersionSnapshotException.Code.CREATE_LIMIT_REACHED, 503},
+      {VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY, 500},
+    };
+    for (Object[] c : cases) {
+      final VersionSnapshotException exception =
+          new VersionSnapshotException((VersionSnapshotException.Code) c[0], "refused");
+      // A resolver's async wrapper puts the failure under a CompletionException.
+      Mockito.when(mockParameters.getException()).thenReturn(new CompletionException(exception));
+
+      final DataHubGraphQLError error =
+          (DataHubGraphQLError) handler.handleException(mockParameters).get().getErrors().get(0);
+
+      assertEquals(error.getErrorCode(), c[1], String.valueOf(c[0]));
+      assertTrue(error.getMessage().startsWith(c[0].toString()), error.getMessage());
+    }
+  }
+
+  @Test
+  public void testHandleVersionSnapshotExceptionFlagsRetryable() throws Exception {
+    Mockito.when(mockParameters.getException())
+        .thenReturn(
+            new VersionSnapshotException(VersionSnapshotException.Code.STALE_LATEST, "moved"));
+
+    final DataHubGraphQLError error =
+        (DataHubGraphQLError) handler.handleException(mockParameters).get().getErrors().get(0);
+
+    assertTrue(error.getMessage().endsWith("(retryable)"), error.getMessage());
   }
 }
