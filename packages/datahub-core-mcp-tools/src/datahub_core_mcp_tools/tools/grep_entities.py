@@ -35,7 +35,8 @@ _ID_KEYS = ("fieldPath", "urn", "propertyUrn", "tag", "name", "key")
 # An entity's structuredProperties aspect holds only property URNs and values; the
 # display name and description live on each property's definition. Without them a
 # search for "Update Frequency" or "schedule" cannot find the property.
-_MAX_NAMED_PROPERTIES = 50
+# Definitions read per request, so an entity with many properties takes a few.
+_DEFINITION_BATCH = 50
 
 
 def _list_item_label(item: Any) -> str | None:
@@ -198,15 +199,20 @@ def _name_structured_properties(aspects: Dict[str, Any], backend: ReadBackend) -
         return
     named = [
         entry
-        for entry in entries[:_MAX_NAMED_PROPERTIES]
+        for entry in entries
         if isinstance(entry, dict) and isinstance(entry.get("propertyUrn"), str)
     ]
     if not named:
         return
+    urns = list(dict.fromkeys(entry["propertyUrn"] for entry in named))
+    definitions: Dict[str, Any] = {}
     try:
-        definitions = backend.structured_property_definitions(
-            list(dict.fromkeys(entry["propertyUrn"] for entry in named))
-        )
+        for start in range(0, len(urns), _DEFINITION_BATCH):
+            definitions.update(
+                backend.structured_property_definitions(
+                    urns[start : start + _DEFINITION_BATCH]
+                )
+            )
     except Exception as e:
         # The entity's own aspects are still searchable without the names.
         logger.warning(f"Could not read structured property definitions: {e}")

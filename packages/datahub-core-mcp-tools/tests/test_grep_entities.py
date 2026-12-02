@@ -102,6 +102,32 @@ class TestGrepEntities:
         assert "Hourly" in snippet
 
     @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_every_property_is_named_however_many_there_are(
+        self, mock_get_backend
+    ):
+        urns = [f"urn:li:structuredProperty:p{i}" for i in range(120)]
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": urn, "values": [{"string": "x"}]} for urn in urns
+                ]
+            }
+        }
+        backend.structured_property_definitions.side_effect = lambda batch: {
+            urn: {"displayName": f"Name of {urn[-4:]}"} for urn in batch
+        }
+        mock_get_backend.return_value = backend
+
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern=f"Name of {urns[-1][-4:]}"
+        )
+
+        assert result["matchCount"] == 1
+        assert backend.structured_property_definitions.call_count == 3
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
     async def test_failed_definition_read_still_searches_values(self, mock_get_backend):
         mock_get_backend.return_value = self._backend_with_property(
             ConnectionError("GMS unavailable")
