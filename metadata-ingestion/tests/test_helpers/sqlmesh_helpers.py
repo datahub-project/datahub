@@ -1,11 +1,16 @@
+import inspect
 import sys
 import types
+from collections import defaultdict
 from typing import Any, Dict, Set
 
 import pytest
 import sqlglot
 from sqlglot import exp
+from sqlglot.lineage import Node, lineage as sqlglot_lineage
+from sqlglot.optimizer import build_scope, qualify
 from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
+from sqlglot.schema import MappingSchema
 
 
 def install_dialect_aware_column_dependencies(
@@ -30,17 +35,96 @@ def install_dialect_aware_column_dependencies(
             raise sqlglot.errors.SqlglotError(f"Cannot find column '{name}' in query.")
         return deps_by_model.get(model_name, {}).get(name, {})
 
+    _patch_sqlmesh(
+        monkeypatch, "sqlmesh.core.lineage", column_dependencies=_column_dependencies
+    )
+
+
+def _patch_sqlmesh(
+    monkeypatch: pytest.MonkeyPatch, module_name: str, **attrs: Any
+) -> None:
+    """Set ``attrs`` on a sqlmesh module, stubbing the module tree into
+    sys.modules when sqlmesh isn't installed (CI keeps it out of ``all``)."""
     try:
-        import sqlmesh.core.lineage as lineage_mod
+        module = __import__(module_name, fromlist=["_"])
     except ImportError:
-        lineage_mod = types.ModuleType("sqlmesh.core.lineage")
-        for name, mod in [
-            ("sqlmesh", types.ModuleType("sqlmesh")),
-            ("sqlmesh.core", types.ModuleType("sqlmesh.core")),
-            ("sqlmesh.core.lineage", lineage_mod),
-        ]:
-            if name not in sys.modules:
-                monkeypatch.setitem(sys.modules, name, mod)
-    monkeypatch.setattr(
-        lineage_mod, "column_dependencies", _column_dependencies, raising=False
+        module = sys.modules.get(module_name) or types.ModuleType(module_name)
+        parts = module_name.split(".")
+        for i in range(1, len(parts)):
+            parent = ".".join(parts[:i])
+            if parent not in sys.modules:
+                monkeypatch.setitem(sys.modules, parent, types.ModuleType(parent))
+        if module_name not in sys.modules:
+            monkeypatch.setitem(sys.modules, module_name, module)
+    for attr, value in attrs.items():
+        monkeypatch.setattr(module, attr, value, raising=False)
+
+
+def install_sqlglot_backed_column_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand-ins for the SQLMesh lineage functions, built on real sqlglot the
+    way SQLMesh builds them: the model's whole query is qualified against
+    ``model.mapping_schema`` before one column is traced, so a source column
+    missing from its declared schema raises sqlglot's "Unknown column" for
+    every column of the model. Models need ``render_query_or_raise()``,
+    ``mapping_schema`` (normalized, unquoted keys) and ``dialect``; upstream
+    names come back as ``CATALOG.DB.TABLE`` without quotes."""
+
+    def _normalize_mapping_schema(schema: Dict, dialect: str) -> MappingSchema:
+        return MappingSchema(schema, dialect=dialect, normalize=False)
+
+    def _normalize_model_name(
+        table: exp.Table, default_catalog: Any, dialect: str
+    ) -> str:
+        return ".".join(part.name for part in table.parts)
+
+    def _lineage(
+        column: str | exp.Column, model: Any, trim_selects: bool = True, **kwargs: Any
+    ) -> Node:
+        options = {"validate_qualify_columns": False, "infer_schema": True, **kwargs}
+        # Newer sqlglot (the CI pin) dropped infer_schema from qualify().
+        accepted = inspect.signature(qualify.qualify).parameters
+        query = qualify.qualify(
+            model.render_query_or_raise().copy(),
+            dialect=model.dialect,
+            schema=_normalize_mapping_schema(model.mapping_schema, model.dialect),
+            **{k: v for k, v in options.items() if k in accepted},
+        )
+        result = sqlglot_lineage(
+            column,
+            sql=query,
+            # Already qualified: like SQLMesh, hand over the scope so sqlglot
+            # doesn't qualify again (strictly) against a schema.
+            schema={},
+            scope=build_scope(query),
+            trim_selects=trim_selects,
+            dialect=model.dialect,
+        )
+        assert isinstance(result, Node)
+        return result
+
+    def _column_dependencies(
+        ctx: Any, model_name: str, column: str | exp.Column
+    ) -> Dict[str, Set[str]]:
+        model = ctx.get_model(model_name)
+        parents: Dict[str, Set[str]] = defaultdict(set)
+        for node in _lineage(column, model, trim_selects=False).walk():
+            if node.downstream:
+                continue
+            table = node.expression.find(exp.Table)
+            if table:
+                name = _normalize_model_name(table, None, model.dialect)
+                parents[name].add(exp.to_column(node.name).name)
+        return dict(parents)
+
+    _patch_sqlmesh(
+        monkeypatch,
+        "sqlmesh.core.lineage",
+        column_dependencies=_column_dependencies,
+        lineage=_lineage,
+    )
+    _patch_sqlmesh(
+        monkeypatch,
+        "sqlmesh.core.dialect",
+        normalize_mapping_schema=_normalize_mapping_schema,
+        normalize_model_name=_normalize_model_name,
     )

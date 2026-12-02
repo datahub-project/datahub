@@ -1,6 +1,9 @@
 import logging
+from collections import defaultdict
 from typing import (
+    TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     List,
     Optional,
@@ -27,7 +30,123 @@ from datahub.metadata.schema_classes import (
     FineGrainedLineageUpstreamTypeClass,
 )
 
+if TYPE_CHECKING:
+    from sqlglot import exp
+
 logger = logging.getLogger(__name__)
+
+# Keeps one long parser error (sqlglot can echo the whole query) from swamping
+# the report entry that lists a model's failed columns.
+_MAX_REASON_LENGTH = 200
+
+
+class _UnknownSourceColumnError(Exception):
+    """A traced column names a source column its declared schema doesn't have."""
+
+
+def _failure_reason(e: BaseException) -> str:
+    lines = str(e).strip().splitlines()
+    reason = lines[0].strip() if lines else ""
+    if not reason:
+        return type(e).__name__
+    if len(reason) > _MAX_REASON_LENGTH:
+        return reason[: _MAX_REASON_LENGTH - 3] + "..."
+    return reason
+
+
+def _lenient_column_dependencies(
+    sqlmesh_ctx: "SqlmeshContextType",
+    model: "SqlmeshModel",
+    column: "exp.Column",
+) -> Dict[str, Set[str]]:
+    """``column_dependencies`` with SQLMesh's schema check applied per column.
+
+    SQLMesh qualifies a model's whole query before it traces any column, so one
+    column that doesn't match its source's declared schema ("Unknown column")
+    fails every column of the model. Qualifying with
+    ``allow_partial_qualification`` skips that model-wide check; it is applied
+    here to the source columns this one column traces to instead, so a column
+    that reads the bad source column still fails and the others resolve.
+    """
+    # Imported lazily like column_dependencies: sqlmesh is an optional extra.
+    from sqlglot import exp
+    from sqlmesh.core.dialect import normalize_mapping_schema, normalize_model_name
+    from sqlmesh.core.lineage import lineage
+
+    dialect = model.dialect
+    schema = normalize_mapping_schema(model.mapping_schema, dialect=dialect)
+    parents: Dict[str, Set[str]] = defaultdict(set)
+    unknown: Set[str] = set()
+    root = lineage(column, model, trim_selects=False, allow_partial_qualification=True)
+    for node in root.walk():
+        if node.downstream:
+            continue
+        table = node.expression.find(exp.Table)
+        if not table:
+            continue
+        source_column = exp.to_column(node.name).name
+        declared = schema.column_names(table)
+        # The same test sqlglot's qualify_columns applies: a source with no
+        # declared columns, or with "*", accepts any column.
+        if declared and source_column not in declared and "*" not in declared:
+            unknown.add(source_column)
+            continue
+        parents[
+            normalize_model_name(
+                table, default_catalog=sqlmesh_ctx.default_catalog, dialect=dialect
+            )
+        ].add(source_column)
+    if unknown:
+        # Fail the whole column, not just these sources: an edge set missing an
+        # input would read as complete lineage.
+        raise _UnknownSourceColumnError(f"Unknown column: {', '.join(sorted(unknown))}")
+    return dict(parents)
+
+
+class _ModelColumnDependencies:
+    """Resolves one model's columns, falling back to the lenient path.
+
+    The strict call is tried first, so models SQLMesh resolves keep exactly
+    SQLMesh's answer. After the first failure every later column of the model
+    goes through the lenient path: SQLMesh caches the qualified query per
+    model, and once the lenient call has cached its partially qualified query
+    a strict call would reuse it without the schema check.
+    """
+
+    def __init__(
+        self,
+        column_dependencies: Callable[..., Dict[str, Set[str]]],
+        sqlmesh_ctx: "SqlmeshContextType",
+        model: "SqlmeshModel",
+        model_name: str,
+    ) -> None:
+        self._column_dependencies = column_dependencies
+        self._sqlmesh_ctx = sqlmesh_ctx
+        self._model = model
+        self._model_name = model_name
+        self._lenient = False
+
+    def resolve(self, column: "exp.Column") -> Dict[str, Set[str]]:
+        strict_error: Optional[Exception] = None
+        if not self._lenient:
+            try:
+                return self._column_dependencies(
+                    self._sqlmesh_ctx, self._model_name, column
+                )
+            except Exception as e:
+                strict_error = e
+                self._lenient = True
+        try:
+            return _lenient_column_dependencies(self._sqlmesh_ctx, self._model, column)
+        except ImportError:
+            # No lenient path in this sqlmesh version: report the strict error
+            # and keep trying the strict call for the remaining columns. Only
+            # reachable on the column whose strict call just failed, since a
+            # failed import resets the switch.
+            self._lenient = False
+            if strict_error is None:
+                raise
+            raise strict_error from None
 
 
 class LineageMixin(SqlmeshSourceBase):
@@ -176,8 +295,12 @@ class LineageMixin(SqlmeshSourceBase):
         Build column-level lineage using SQLMesh's column_dependencies API.
 
         SQLMesh parses all SQL through SQLGlot, so column lineage is available natively
-        for SQL models without a separate parsing step. Python DataFrame models may not
-        have column-level lineage available.
+        for SQL models without a separate parsing step. Python models have no SQL to
+        trace, so they get no column-level lineage.
+
+        Columns fail one at a time: a column whose dependencies can't be resolved is
+        skipped and reported with SQLMesh's reason, and the model's other columns
+        keep their lineage.
 
         The first call per model is CPU-expensive (renders Jinja + qualifies full AST)
         but SQLMesh caches the result per model object identity.
@@ -206,25 +329,32 @@ class LineageMixin(SqlmeshSourceBase):
 
         model_name = str(getattr(model, "name", ""))
 
+        # A Python model has no SQL for SQLMesh to trace, so every column would
+        # fail; say that once instead of reporting it as a lineage failure.
+        if getattr(model, "is_python", False) is True:
+            self.report.info(
+                title="Column lineage not available for Python models",
+                message="SQLMesh traces column lineage through SQL only; these Python models have table lineage but no column lineage.",
+                context=model_name,
+            )
+            return []
+
+        resolver = _ModelColumnDependencies(
+            column_dependencies, sqlmesh_ctx, model, model_name
+        )
+        failed_columns_by_reason: Dict[str, List[str]] = defaultdict(list)
         fine_grained: List[FineGrainedLineageClass] = []
         for col_name in columns_to_types:
             try:
                 # Quoted, or sqlglot re-cases the name ("FirstName" -> FIRSTNAME).
-                deps: Dict[str, Set[str]] = column_dependencies(
-                    sqlmesh_ctx, model_name, exp.column(col_name, quoted=True)
+                deps: Dict[str, Set[str]] = resolver.resolve(
+                    exp.column(col_name, quoted=True)
                 )
             except Exception as e:
-                # Column lineage is a headline feature (include_column_lineage
-                # defaults on), so a parse failure must be visible in the
-                # summary — not just counted and logged at debug.
-                self.report.num_column_lineage_parse_failures += 1
-                self.report.column_lineage_failures.append(f"{model_name}.{col_name}")
-                self.report.warning(
-                    title="Column lineage extraction failed",
-                    message="Could not resolve column dependencies; column lineage skipped for this column (Python model or unsupported SQL).",
-                    context=f"{model_name}.{col_name}",
-                    exc=e,
+                logger.debug(
+                    "Column lineage failed for %s.%s", model_name, col_name, exc_info=e
                 )
+                failed_columns_by_reason[_failure_reason(e)].append(col_name)
                 continue
 
             if not deps:
@@ -276,4 +406,25 @@ class LineageMixin(SqlmeshSourceBase):
                     )
                 )
 
+        if failed_columns_by_reason:
+            self._report_column_lineage_failures(model_name, failed_columns_by_reason)
+
         return fine_grained
+
+    def _report_column_lineage_failures(
+        self, model_name: str, failed_columns_by_reason: Dict[str, List[str]]
+    ) -> None:
+        # Column lineage is a headline feature (include_column_lineage defaults
+        # on), so failures must be visible in the summary — one entry per
+        # model, naming the columns and SQLMesh's reason for each.
+        details = []
+        for reason, columns in sorted(failed_columns_by_reason.items()):
+            self.report.num_column_lineage_parse_failures += len(columns)
+            for col_name in columns:
+                self.report.column_lineage_failures.append(f"{model_name}.{col_name}")
+            details.append(f"{', '.join(columns)}: {reason}")
+        self.report.warning(
+            title="Column lineage extraction failed",
+            message="Could not resolve the upstream columns of some columns; they have no column lineage, while the model's other columns keep theirs.",
+            context=f"{model_name} ({'; '.join(details)})",
+        )

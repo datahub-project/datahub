@@ -13,6 +13,7 @@ from typing import Any, Iterable, List, Type, TypeVar
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
+import sqlglot
 from sqlglot import exp
 
 from datahub.configuration.common import ConfigurationWarning
@@ -67,7 +68,10 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.metadata.urns import TagUrn
-from tests.test_helpers.sqlmesh_helpers import install_dialect_aware_column_dependencies
+from tests.test_helpers.sqlmesh_helpers import (
+    install_dialect_aware_column_dependencies,
+    install_sqlglot_backed_column_dependencies,
+)
 
 WAREHOUSE_PLATFORM = "snowflake"
 
@@ -1472,6 +1476,118 @@ class TestQuotedColumnsAcrossDialects:
         }
         assert lineage == {f"{c})": [f"{c})"] for c in columns}
         assert source.report.num_column_lineage_parse_failures == 0
+
+
+def _make_sql_model(
+    name: str, sql: str, columns: List[str], mapping_schema: dict, dialect: str
+) -> MagicMock:
+    model = _make_mock_model(
+        name,
+        columns={c: MagicMock(__str__=lambda s: "VARCHAR") for c in columns},
+        depends_on={"placeholder.upstream"},
+    )
+    model.is_python = False
+    model.dialect = dialect
+    model.mapping_schema = mapping_schema
+    model.render_query_or_raise.return_value = sqlglot.parse_one(sql, dialect=dialect)
+    return model
+
+
+class TestColumnLineageFailures:
+    """One column that can't be resolved must not cost the model's other
+    columns their lineage, and the report must say why it failed."""
+
+    # The external model declares ProductCategory unquoted, so Snowflake stores
+    # it as PRODUCTCATEGORY; the query reads the quoted "ProductCategory".
+    # SQLMesh qualifies the whole query first, so on its own this one mismatch
+    # fails every column with "Unknown column: ProductCategory".
+    PRODUCT_ITEMS_SQL = """
+        SELECT s.id AS event_id, p.product_name, p."ProductCategory" AS product_category
+        FROM sf.sqlmesh_example.seed_model AS s
+        JOIN sf.raw.products AS p ON s.item_id = p.product_id
+    """
+    MAPPING_SCHEMA = {
+        "SF": {
+            "SQLMESH_EXAMPLE": {"SEED_MODEL": {"ID": "INT", "ITEM_ID": "INT"}},
+            "RAW": {
+                "PRODUCTS": {
+                    "PRODUCT_ID": "INT",
+                    "PRODUCT_NAME": "VARCHAR",
+                    "PRODUCTCATEGORY": "VARCHAR",
+                }
+            },
+        }
+    }
+
+    def test_one_unresolvable_column_keeps_the_others(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        source = _make_source()
+        model = _make_sql_model(
+            "marts.product_items",
+            self.PRODUCT_ITEMS_SQL,
+            ["EVENT_ID", "PRODUCT_NAME", "PRODUCT_CATEGORY"],
+            self.MAPPING_SCHEMA,
+            "snowflake",
+        )
+
+        workunits = _run_project(source, {"marts.product_items": model}, {})
+
+        lineage = {
+            fgl.downstreams[0].rsplit(",", 1)[1]: [
+                u.rsplit(",", 1)[1] for u in fgl.upstreams
+            ]
+            for fgl in _column_lineage(workunits)
+        }
+        # No edge at all for the failed column, not even a partial one.
+        assert lineage == {"event_id)": ["id)"], "product_name)": ["product_name)"]}
+        assert source.report.num_column_lineage_parse_failures == 1
+        assert list(source.report.column_lineage_failures) == [
+            "marts.product_items.PRODUCT_CATEGORY"
+        ]
+
+    def test_warning_names_the_real_reason_once_per_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        source = _make_source()
+        model = _make_sql_model(
+            "marts.product_items",
+            self.PRODUCT_ITEMS_SQL,
+            ["EVENT_ID", "PRODUCT_NAME", "PRODUCT_CATEGORY"],
+            self.MAPPING_SCHEMA,
+            "snowflake",
+        )
+
+        _run_project(source, {"marts.product_items": model}, {})
+
+        [warning] = [
+            w
+            for w in source.report.warnings
+            if w.title == "Column lineage extraction failed"
+        ]
+        [context] = list(warning.context)
+        assert "marts.product_items" in context
+        assert "PRODUCT_CATEGORY" in context
+        assert "Unknown column: ProductCategory" in context
+        assert "Python" not in warning.message + context
+
+    def test_python_model_is_reported_as_python_not_as_a_failure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        source = _make_source()
+        model = _make_mock_model("marts.py_model", depends_on={"raw.events"})
+        model.is_python = True
+
+        _run_project(source, {"marts.py_model": model}, {})
+
+        assert source.report.num_column_lineage_parse_failures == 0
+        assert "Column lineage extraction failed" not in _warning_titles(source)
+        assert [
+            list(i.context) for i in source.report.infos if "Python" in (i.title or "")
+        ] == [["marts.py_model"]]
 
 
 class TestLineageCategories:
