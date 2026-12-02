@@ -9,6 +9,7 @@ from datahub_core_mcp_tools.mcp_server import ToolType, register_tool
 from datahub_core_mcp_tools.openapi_client import RawVersionedBatch, VersionedAspectPair
 from datahub_core_mcp_tools.read_backend import (
     GraphQLReadBackend,
+    JsonObject,
     ReadBackendBinding,
     get_read_backend,
 )
@@ -192,6 +193,11 @@ def test_a_bound_backend_replaces_graphql_reads() -> None:
 
         def tags_named(self, name: str, count: int) -> list:
             return []
+
+        def structured_property_definitions(
+            self, urns: list[str]
+        ) -> dict[str, JsonObject]:
+            return {}
 
         def structured_property(self, urn: str) -> dict | None:
             return None

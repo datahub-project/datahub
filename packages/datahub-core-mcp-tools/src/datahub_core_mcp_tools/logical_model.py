@@ -1,0 +1,146 @@
+"""Logical model links on a dataset.
+
+A table names the logical model or ODCS contract it implements in its logicalParent
+aspect. This is not lineage, so get_lineage does not return it.
+"""
+
+from dataclasses import dataclass
+from typing import Dict, List, NamedTuple, Optional, TypedDict, cast
+
+from datahub.ingestion.graph.client import DataHubGraph
+from datahub.metadata.urns import DatasetUrn
+from loguru import logger
+from pydantic import JsonValue
+
+from .read_backend import JsonObject, get_read_backend
+from .view_preference import resolve_view_urn
+
+LOGICAL_PARENT_KEY = "logicalParent"
+PHYSICAL_CHILDREN_KEY = "physicalChildren"
+MAX_PHYSICAL_CHILDREN = 10
+DATASET_URN_PREFIX = "urn:li:dataset:"
+
+
+class Link(TypedDict):
+    urn: str
+    name: str
+    platform: str
+
+
+class PhysicalChildren(TypedDict):
+    total: int
+    entities: List[Link]
+
+
+class ChildSearch(NamedTuple):
+    children: Dict[str, PhysicalChildren]
+    # True when the page left out some hits, so per-parent totals are not exact.
+    cut: bool
+
+
+@dataclass(frozen=True)
+class PhysicalChildrenLookup:
+    """The children of the datasets in one call, or why they could not be found."""
+
+    children: Dict[str, PhysicalChildren]
+    error: Optional[Exception] = None
+
+    def of(self, urn: str) -> Optional[PhysicalChildren]:
+        """The children of ``urn``; raises the lookup's error for any dataset, so the
+        read of each one fails rather than showing a model with no tables."""
+        if self.error is not None and urn.startswith(DATASET_URN_PREFIX):
+            raise self.error
+        return self.children.get(urn)
+
+
+def _dict(value: Optional[JsonValue]) -> JsonObject:
+    return value if isinstance(value, dict) else {}
+
+
+def _str(value: Optional[JsonValue]) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def shape_logical_parent(entity: JsonObject) -> None:
+    """Replace the raw GraphQL logicalParent with a Link, in place."""
+    parent = _dict(entity.pop(LOGICAL_PARENT_KEY, None))
+    if parent.get("urn"):
+        link = Link(
+            urn=_str(parent["urn"]),
+            name=_str(parent.get("name")),
+            platform=_str(_dict(parent.get("platform")).get("name")),
+        )
+        entity[LOGICAL_PARENT_KEY] = cast(JsonObject, link)
+
+
+def lookup_physical_children(
+    graph: DataHubGraph, urns: List[str]
+) -> PhysicalChildrenLookup:
+    """``find_physical_children``, with a failure kept for the datasets it concerns."""
+    try:
+        return PhysicalChildrenLookup(find_physical_children(graph, urns))
+    except Exception as e:
+        logger.warning(f"Physical children search failed: {e}")
+        return PhysicalChildrenLookup({}, error=e)
+
+
+def find_physical_children(
+    graph: DataHubGraph, urns: List[str]
+) -> Dict[str, PhysicalChildren]:
+    """The tables whose logicalParent is each URN, in the caller's View.
+
+    Up to 10 per URN, sorted by URN, with the total. URNs with none are left out.
+    """
+    if not urns:
+        return {}
+    view_urn = resolve_view_urn(graph)
+    found = _search_children(urns, view_urn)
+    if not found.cut or len(urns) == 1:
+        return found.children
+    # One parent filled the shared page, so search each URN alone.
+    children: Dict[str, PhysicalChildren] = {}
+    for urn in urns:
+        children.update(_search_children([urn], view_urn).children)
+    return children
+
+
+def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
+    count = MAX_PHYSICAL_CHILDREN * len(urns)
+    variables: JsonObject = {
+        "query": "*",
+        "types": ["DATASET"],
+        "orFilters": [{"and": [{"field": LOGICAL_PARENT_KEY, "values": list(urns)}]}],
+        "start": 0,
+        "count": count,
+        "viewUrn": view_urn,
+        "sortInput": {"sortCriteria": [{"field": "urn", "sortOrder": "ASCENDING"}]},
+        "searchFlags": {"skipAggregates": True},
+    }
+    response = get_read_backend().search_entities(variables)
+    hits = response.get("searchResults")
+    grouped: Dict[str, List[Link]] = {}
+    for hit in hits if isinstance(hits, list) else []:
+        child = _dict(_dict(hit).get("entity"))
+        parent = _str(_dict(child.get(LOGICAL_PARENT_KEY)).get("urn"))
+        # The index can lag the aspect: a table just unlinked still matches.
+        if parent not in urns or not _str(child.get("urn")):
+            continue
+        urn = _str(child["urn"])
+        platform = DatasetUrn.from_string(urn).get_data_platform_urn().platform_name
+        name = _str(_dict(child.get("properties")).get("name")) or _str(
+            child.get("name")
+        )
+        grouped.setdefault(parent, []).append(
+            Link(urn=urn, name=name, platform=platform)
+        )
+    total = response.get("total")
+    cut = isinstance(total, int) and total > count
+    children = {
+        parent: PhysicalChildren(
+            # A one-URN search counts that URN's children exactly.
+            total=total if len(urns) == 1 and isinstance(total, int) else len(links),
+            entities=links[:MAX_PHYSICAL_CHILDREN],
+        )
+        for parent, links in grouped.items()
+    }
+    return ChildSearch(children=children, cut=cut)

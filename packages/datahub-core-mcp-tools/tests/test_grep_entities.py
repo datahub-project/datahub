@@ -62,9 +62,55 @@ class _FakeReadBackend:
 
 
 DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.wide_table,PROD)"
+_PROP_URN = "urn:li:structuredProperty:io.example.freshness_sla"
 
 
 class TestGrepEntities:
+    @staticmethod
+    def _backend_with_property(definitions: object) -> MagicMock:
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": _PROP_URN, "values": [{"string": "Hourly"}]}
+                ]
+            }
+        }
+        if isinstance(definitions, Exception):
+            backend.structured_property_definitions.side_effect = definitions
+        else:
+            backend.structured_property_definitions.return_value = definitions
+        return backend
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_finds_structured_property_by_definition(self, mock_get_backend):
+        mock_get_backend.return_value = self._backend_with_property(
+            {
+                _PROP_URN: {
+                    "qualifiedName": "io.example.freshness_sla",
+                    "displayName": "Data Freshness SLA",
+                    "description": "How often the table is refreshed",
+                }
+            }
+        )
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="(?i)refresh"
+        )
+        snippet = result["matches"][0]["snippet"]
+        assert "Data Freshness SLA" in snippet
+        assert "Hourly" in snippet
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_failed_definition_read_still_searches_values(self, mock_get_backend):
+        mock_get_backend.return_value = self._backend_with_property(
+            ConnectionError("GMS unavailable")
+        )
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="Hourly"
+        )
+        assert result["matchCount"] == 1
+
     @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
     async def test_finds_column_in_schema(self, mock_get_backend):
         mock_get_backend.return_value = _FakeReadBackend(

@@ -1,0 +1,171 @@
+"""get_entities shows logical model links."""
+
+import copy
+from typing import Any, Iterable, Optional, cast
+from unittest.mock import MagicMock
+
+import pytest
+from fastmcp.exceptions import ToolError
+
+from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
+from datahub_core_mcp_tools.read_backend import (
+    JsonObject,
+    ReadBackend,
+    ReadBackendBinding,
+)
+from datahub_core_mcp_tools.tool_context import ToolContext
+from datahub_core_mcp_tools.tools.entities import get_entities
+from datahub_core_mcp_tools.view_preference import CustomView, NoView, ViewPreference
+
+VIEW = "urn:li:dataHubView:scoped"
+CONTRACT = "urn:li:dataset:(urn:li:dataPlatform:odcs,shipping.orders,PROD)"
+TABLE = "urn:li:dataset:(urn:li:dataPlatform:databricks,prod.orders,PROD)"
+OTHER_TABLE = "urn:li:dataset:(urn:li:dataPlatform:snowflake,prod.orders,PROD)"
+COPY = "urn:li:dataset:(urn:li:dataPlatform:databricks,sandbox.orders,PROD)"
+CHART = "urn:li:chart:(looker,orders)"
+PARENT: JsonObject = {
+    "urn": CONTRACT,
+    "name": "orders",
+    "platform": {"name": "odcs"},
+}
+
+# Raw GetEntity results, as GMS returns them.
+ENTITIES: dict[str, JsonObject] = {
+    CONTRACT: {"urn": CONTRACT, "name": "orders"},
+    TABLE: {"urn": TABLE, "name": "orders", "logicalParent": PARENT},
+    COPY: {"urn": COPY, "name": "orders"},
+    CHART: {"urn": CHART, "name": "orders"},
+}
+CHILDREN = {CONTRACT: [OTHER_TABLE, TABLE]}
+
+
+class Backend:
+    """Serves ENTITIES and CHILDREN. Its View keeps only ``inside``."""
+
+    def __init__(
+        self,
+        inside: Iterable[str] = (),
+        fail: bool = False,
+        children: Optional[dict[str, list[str]]] = None,
+        stale: Iterable[JsonObject] = (),
+    ) -> None:
+        self.inside = set(inside)
+        self.fail = fail
+        self.children = CHILDREN if children is None else children
+        # Hits the index still matches but whose aspect no longer links them.
+        self.stale = list(stale)
+        self.searches: list[JsonObject] = []
+
+    def exists(self, urn: str) -> bool:
+        return urn in ENTITIES
+
+    def entity(self, urn: str, **_: object) -> Optional[JsonObject]:
+        return copy.deepcopy(ENTITIES.get(urn))
+
+    def search_entities(self, variables: JsonObject) -> JsonObject:
+        self.searches.append(variables)
+        if self.fail:
+            raise RuntimeError("search timed out")
+        filters = cast(list[Any], variables["orFilters"])
+        parents = filters[0]["and"][0]["values"]
+        hits = [
+            {"entity": {"urn": child, "name": "orders", "logicalParent": {"urn": p}}}
+            for p in parents
+            for child in self.children.get(p, [])
+            if not variables.get("viewUrn") or child in self.inside
+        ] + [{"entity": entity} for entity in self.stale]
+        count = cast(int, variables["count"])
+        return {"total": len(hits), "searchResults": cast(Any, hits[:count])}
+
+
+def _context(backend: Backend, view: Optional[ViewPreference]) -> ToolContext:
+    return ToolContext(
+        [view or NoView(), ReadBackendBinding(cast(ReadBackend, backend))]
+    )
+
+
+def _read(urns: list[str], backend: Backend, view: Optional[ViewPreference] = None):
+    with with_datahub_client(MagicMock(), tool_context=_context(backend, view)):
+        result = get_entities(urns)
+    assert isinstance(result, list)
+    return result
+
+
+def _urns(children: dict) -> list[str]:
+    return [child["urn"] for child in children["entities"]]
+
+
+def test_contract_lists_its_tables() -> None:
+    [contract] = _read([CONTRACT], Backend())
+
+    assert contract["physicalChildren"] == {
+        "total": 2,
+        "entities": [
+            {"urn": OTHER_TABLE, "name": "orders", "platform": "snowflake"},
+            {"urn": TABLE, "name": "orders", "platform": "databricks"},
+        ],
+    }
+
+
+def test_table_names_its_contract_and_copy_has_no_links() -> None:
+    table, copy_ = _read([TABLE, COPY], Backend())
+
+    assert table["logicalParent"] == {
+        "urn": CONTRACT,
+        "name": "orders",
+        "platform": "odcs",
+    }
+    assert "physicalChildren" not in table
+    assert "logicalParent" not in copy_
+    assert "physicalChildren" not in copy_
+
+
+def test_one_search_in_the_view_for_all_datasets() -> None:
+    backend = Backend(inside=[TABLE])
+    contract, _, _ = _read([CONTRACT, TABLE, COPY], backend, CustomView(VIEW))
+
+    [search] = backend.searches
+    filters = cast(list[Any], search["orFilters"])
+    assert filters[0]["and"][0]["values"] == [CONTRACT, TABLE, COPY]
+    assert search["viewUrn"] == VIEW
+    assert contract["physicalChildren"]["total"] == 1
+    assert _urns(contract["physicalChildren"]) == [TABLE]
+
+
+def test_hits_no_longer_linked_are_skipped() -> None:
+    other = "urn:li:dataset:(urn:li:dataPlatform:logical,other,PROD)"
+    stale: list[JsonObject] = [
+        {"urn": COPY, "logicalParent": None},
+        {"urn": COPY, "logicalParent": {"urn": other}},
+    ]
+    contract, copy_ = _read([CONTRACT, COPY], Backend(stale=stale))
+
+    assert _urns(contract["physicalChildren"]) == [OTHER_TABLE, TABLE]
+    assert "physicalChildren" not in copy_
+
+
+def test_crowded_page_searches_each_urn_for_exact_totals() -> None:
+    many = [f"urn:li:dataset:(urn:li:dataPlatform:hive,t{i},PROD)" for i in range(25)]
+    backend = Backend(children={CONTRACT: many, TABLE: [COPY]})
+    contract, table = _read([CONTRACT, TABLE], backend)
+
+    assert contract["physicalChildren"]["total"] == 25
+    assert len(contract["physicalChildren"]["entities"]) == 10
+    assert table["physicalChildren"] == {
+        "total": 1,
+        "entities": [{"urn": COPY, "name": "orders", "platform": "databricks"}],
+    }
+    assert len(backend.searches) == 3
+
+
+def test_failed_child_search_fails_each_dataset_only() -> None:
+    backend = Backend(fail=True)
+    contract, chart = _read([CONTRACT, CHART], backend)
+    assert "search timed out" in contract["error"]
+    assert chart["name"] == "orders"
+
+    with (
+        with_datahub_client(MagicMock(), tool_context=_context(backend, None)),
+        pytest.raises(ToolError),
+    ):
+        get_entities(CONTRACT)

@@ -16,11 +16,12 @@ from typing import Annotated, Any, Dict, Optional, TypedDict
 
 import re2  # type: ignore[import-untyped]
 from fastmcp.exceptions import ToolError
+from loguru import logger
 from pydantic import Field
 
 from .. import arg_validation
 from ..graphql_helpers import GREP_OUTPUT_CHAR_BUDGET
-from ..read_backend import get_read_backend
+from ..read_backend import ReadBackend, get_read_backend
 from ..result_policy import (
     POLICY_DOCUMENT_SUBTYPE,
     configuration_response,
@@ -30,7 +31,11 @@ from ..result_policy import (
 from ..version_requirements import read_only
 from .documents import RE2_MAX_REPEAT, clamp_repetitions, re2_error_text
 
-_ID_KEYS = ("fieldPath", "urn", "tag", "name", "key")
+_ID_KEYS = ("fieldPath", "urn", "propertyUrn", "tag", "name", "key")
+# An entity's structuredProperties aspect holds only property URNs and values; the
+# display name and description live on each property's definition. Without them a
+# search for "Update Frequency" or "schedule" cannot find the property.
+_MAX_NAMED_PROPERTIES = 50
 
 
 def _list_item_label(item: Any) -> str | None:
@@ -182,6 +187,49 @@ def _build_stream(aspects: Dict[str, Any]) -> str:
     return _index_stream(aspects).text
 
 
+def _name_structured_properties(aspects: Dict[str, Any], backend: ReadBackend) -> None:
+    """Add a ``property`` line to each structured property, in place.
+
+    The line holds the display name, the definition's description and the value, so a
+    match on any of them shows all three in one snippet.
+    """
+    entries = (aspects.get("structuredProperties") or {}).get("properties")
+    if not isinstance(entries, list):
+        return
+    named = [
+        entry
+        for entry in entries[:_MAX_NAMED_PROPERTIES]
+        if isinstance(entry, dict) and isinstance(entry.get("propertyUrn"), str)
+    ]
+    if not named:
+        return
+    try:
+        definitions = backend.structured_property_definitions(
+            list(dict.fromkeys(entry["propertyUrn"] for entry in named))
+        )
+    except Exception as e:
+        # The entity's own aspects are still searchable without the names.
+        logger.warning(f"Could not read structured property definitions: {e}")
+        return
+    for entry in named:
+        definition = definitions.get(entry["propertyUrn"]) or {}
+        name = definition.get("displayName") or definition.get("qualifiedName")
+        if not isinstance(name, str) or not name:
+            continue
+        # A value is a bare scalar or a one-key union such as {"string": "x"}.
+        values = [
+            str(v)
+            for item in entry.get("values") or []
+            for v in (item.values() if isinstance(item, dict) else [item])
+            if isinstance(v, (str, int, float))
+        ]
+        description = definition.get("description")
+        about = (
+            f" ({description})" if isinstance(description, str) and description else ""
+        )
+        entry["property"] = f"{name}{about}: {'; '.join(values)}"
+
+
 @read_only
 def grep_entities(
     urn: Annotated[str, Field(validation_alias=arg_validation.URN_ALIASES)],
@@ -222,6 +270,8 @@ def grep_entities(
     has searched: "lines". There ^ anchors at the start of the path, $ at the end
     of the value, and patterns cannot span entries. If any value matches, paths
     are not searched; search a path term in a separate call.
+
+    Structured properties are searchable by name, description and value.
 
     Returns matches with path, snippet, position, and snippet_start, plus
     matchCount and streamLength. Snippets come from a deterministic "path: value"
@@ -303,6 +353,7 @@ def grep_entities(
     if reader.get("withheld"):
         return reader
 
+    _name_structured_properties(aspects, backend)
     indexed = _index_stream(aspects)
     stream = indexed.text
     stream_length = len(stream)

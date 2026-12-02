@@ -204,7 +204,7 @@ def register_tools(
             DataHub Core; on DataHub Cloud, every group except the opt-in ones
             (``ingestion``), which are registered only when named.
         schema_field_matcher: How the schema tools rank columns against names
-            and keywords on this server; substring matching by default.
+            and keywords on this server; lexical matching by default.
 
     Returns:
         The names of the tools registered.

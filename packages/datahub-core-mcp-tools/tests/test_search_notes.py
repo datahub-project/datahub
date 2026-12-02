@@ -80,6 +80,9 @@ class CountingBackend:
     def tags_named(self, name: str, count: int) -> list[JsonObject]:
         return []
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        return {}
+
     def structured_property(self, urn: str) -> dict | None:
         return None
 
