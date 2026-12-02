@@ -386,8 +386,14 @@ class Chart(
         self, input_dataset: Union[DatasetUrnOrStr, Dataset]
     ) -> None:
         """Remove an input from the chart."""
+        if isinstance(input_dataset, Dataset):
+            input_dataset_urn = input_dataset.urn
+        else:
+            input_dataset_urn = parse_dataset_urn_input(
+                input_dataset, input_name="input_datasets"
+            )
         chart_props = self._ensure_chart_props()
         inputs = chart_props.inputs or []
-        if input_dataset in inputs:
-            inputs.remove(str(input_dataset))
+        if str(input_dataset_urn) in inputs:
+            inputs.remove(str(input_dataset_urn))
             chart_props.inputs = inputs
