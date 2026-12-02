@@ -258,8 +258,13 @@ clickhouse_common = {
     # Clickhouse 0.2.0 adds support for SQLAlchemy 1.4.x
     # Disallow 0.2.5 because of https://github.com/xzkostyan/clickhouse-sqlalchemy/issues/272.
     # Note that there's also a known issue around nested map types: https://github.com/xzkostyan/clickhouse-sqlalchemy/issues/269.
-    # zstd needs to be pinned because the latest version causes issues on arm
-    "zstd<1.5.6.8",
+    # zstd comes in through clickhouse-sqlalchemy -> asynch and is capped at releases
+    # that install on Linux without a C compiler: 1.5.6.8 and 1.5.7.0 have no aarch64
+    # wheels. On Linux with Python 3.12 the cap is lower: 1.5.6.3 to 1.5.6.7 have no
+    # x86_64 or aarch64 wheel for cp312 and 1.5.6.2 is yanked, which leaves 1.5.6.1.
+    # 1.5.6.1 has no macOS wheel for cp312, so the lower cap is for Linux only.
+    'zstd<1.5.6.8; python_version != "3.12" or sys_platform != "linux"',
+    'zstd<1.5.6.2; python_version == "3.12" and sys_platform == "linux"',
     "clickhouse-sqlalchemy>=0.3.0,<0.4.0",
 }
 
