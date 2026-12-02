@@ -5038,6 +5038,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         names: List[str],
     ) -> Optional[List[PromptElement]]:
         found: Dict[str, PromptElement] = {}
+        seen_ids: Set[str] = set()
         offset = 0
         while len(found) < len(set(names)):
             page = self.client.get_document_prompt_elements(
@@ -5048,11 +5049,14 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 offset=offset,
                 limit=self.config.page_size,
             )
+            new_ids = {element.id for element in page} - seen_ids
             for element in page:
                 if element.name in names and element.name not in found:
                     found[element.name] = element
-            if len(page) < self.config.page_size:
+            # A page with nothing new means the server ignored the offset.
+            if len(page) < self.config.page_size or not new_ids:
                 break
+            seen_ids |= new_ids
             offset += len(page)
         if len(found) < len(set(names)):
             return None

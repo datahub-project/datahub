@@ -302,3 +302,28 @@ def test_prefetch_keeps_every_execution_outcome_of_a_dashboard() -> None:
         ExecutionOutcome.TIMED_OUT,
         ExecutionOutcome.TIMED_OUT,
     ]
+
+
+class _OffsetIgnoringClient(_PromptedClient):
+    def get_document_prompt_elements(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+        prompt_key: str,
+        offset: int,
+        limit: int,
+    ) -> List[PromptElement]:
+        return _ELEMENTS[prompt_key][:limit]
+
+
+def test_element_lookup_stops_when_the_server_ignores_the_offset() -> None:
+    client = _OffsetIgnoringClient([_LOCATION])
+
+    source, _, complete = _enrich(
+        client, {"dashboard_prompt_answers": {"Enter Location": ["1037"]}}
+    )
+
+    assert complete
+    assert client.answers is None
+    assert source.report.visualizations_prompt_blocked == 2
