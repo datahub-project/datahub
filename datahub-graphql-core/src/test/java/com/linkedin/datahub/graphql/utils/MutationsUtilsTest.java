@@ -49,7 +49,7 @@ public class MutationsUtilsTest {
             MutationUtils.persistAspect(
                 TestOperationContexts.systemContextNoSearchAuthorization(),
                 UrnUtils.getUrn(
-                    "urn:li:dataset:(urn:li:dataPlatform:hive,my_table,NOT_A_FABRIC_TYPE)"),
+                    "urn:li:dataset:(urn:li:dataPlatform:hive,my_table,not_a_fabric_type)"),
                 STATUS_ASPECT_NAME,
                 new Status().setRemoved(false),
                 UrnUtils.getUrn("urn:li:corpuser:test"),
