@@ -27,7 +27,12 @@ public class PageModuleVisibilityMapper
         new com.linkedin.datahub.graphql.generated.DataHubPageModuleVisibility();
 
     if (visibility.hasScope()) {
-      result.setScope(UnknownEnumValues.mapOrNull(PageModuleScope.class, visibility.getScope()));
+      // A scope only a newer version defines is shown as GLOBAL: the UI deletes a module removed
+      // from a personal template, and edits it in place, unless it is GLOBAL, so a null or PERSONAL
+      // guess could delete or change a module other users share.
+      result.setScope(
+          UnknownEnumValues.map(
+              PageModuleScope.class, visibility.getScope(), PageModuleScope.GLOBAL));
     }
 
     return result;

@@ -58,11 +58,10 @@ public class FieldAssertionMapper extends AssertionMapper {
     result.setExcludeNulls(gmsFieldValuesAssertion.isExcludeNulls());
 
     if (gmsFieldValuesAssertion.hasTransform()) {
-      result.setTransform(
-          UnknownEnumValues.leaveOutIfUnrepresentable(
-              UNREPRESENTABLE,
-              "field transform",
-              () -> mapFieldTransform(gmsFieldValuesAssertion.getTransform())));
+      // The transform applies before the operator, so without it the assertion would read as a
+      // check of raw values: a transform type only a newer version defines leaves out the whole
+      // field values assertion instead (see mapFieldAssertionInfo).
+      result.setTransform(mapFieldTransform(gmsFieldValuesAssertion.getTransform()));
     }
 
     if (gmsFieldValuesAssertion.hasParameters()) {
