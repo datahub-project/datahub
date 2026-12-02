@@ -484,3 +484,27 @@ message Signup {
         "urn:li:tag:contact",
     ]
 
+
+def test_avro_topics_have_no_schema_record_name_property() -> None:
+    payment = {
+        "type": "record",
+        "name": "Payment",
+        "namespace": "acme.payments",
+        "doc": "A payment was made.",
+        "fields": [{"name": "amount", "type": "long"}],
+    }
+    aspects = _aspects(
+        _workunits(
+            RECIPE,
+            subjects={
+                "payments-value": _registered(
+                    "payments-value", json.dumps(payment), "AVRO"
+                )
+            },
+        ),
+        TOPIC_URN.format("payments"),
+    )
+    properties = aspects["datasetProperties"]
+    assert isinstance(properties, DatasetPropertiesClass)
+    assert properties.description == "A payment was made."
+    assert "Schema Record Name" not in properties.customProperties

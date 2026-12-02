@@ -1391,7 +1391,17 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
         document_meta = self._get_document_schema_meta(schema_metadata, dataset_name)
         if document_meta is not None:
             description = document_meta.description
-            if document_meta.name and not is_subject:
+            # Avro topics never had this property, and an Avro record name is the
+            # schema's top-level name; keep Avro output unchanged. For Protobuf it says
+            # which of the file's messages was read as the value record.
+            if (
+                document_meta.name
+                and not is_subject
+                and schema_metadata is not None
+                and isinstance(schema_metadata.platformSchema, KafkaSchemaClass)
+                and schema_metadata.platformSchema.documentSchemaType
+                != SCHEMA_TYPE_AVRO
+            ):
                 custom_props[SCHEMA_RECORD_NAME_PROPERTY] = document_meta.name
             all_tags += self._schema_tags(document_meta.props, dataset_name)
 
