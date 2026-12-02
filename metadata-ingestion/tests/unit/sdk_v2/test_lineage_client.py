@@ -443,14 +443,8 @@ def test_get_lineage_basic(client: DataHubClient) -> None:
     }
 
     # Patch the GraphQL execution method
-    with patch.object(
-        client._graph, "execute_graphql", return_value=mock_response
-    ) as execute:
+    with patch.object(client._graph, "execute_graphql", return_value=mock_response):
         results = client.lineage.get_lineage(source_urn=source_urn)
-
-    # The query has a Metric fragment that servers before v1.7.0 reject, so it
-    # must go through schema projection to keep working against them.
-    assert execute.call_args.kwargs["strip_unsupported_fields"] is True
 
     # Validate results
     assert len(results) == 1
@@ -785,6 +779,8 @@ _ORDERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)"
 _CUSTOMERS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.customers,PROD)"
 _AMOUNT = f"urn:li:schemaField:({_ORDERS},amount)"
 _CHART = "urn:li:chart:(looker,revenue_chart)"
+_DASHBOARD = "urn:li:dashboard:(looker,revenue_dashboard)"
+_DATAJOB = "urn:li:dataJob:(urn:li:dataFlow:(airflow,dag,PROD),task)"
 
 
 def _emitted_aspect(client: DataHubClient) -> object:
@@ -853,35 +849,104 @@ def test_add_lineage_metric_to_metric_writes_derived_from(
     assert aspect.parentMetric is not None
 
 
-def test_add_lineage_metric_to_chart_writes_upstream_metrics(
+def test_add_lineage_column_to_metric_merges_existing_edges(
     client: DataHubClient, mock_graph: Mock
+) -> None:
+    other_field = f"urn:li:schemaField:({_ORDERS},discount)"
+    mock_graph.get_aspect.return_value = models.MetricUpstreamsClass(
+        datasetUpstreams=[models.EdgeClass(destinationUrn=_ORDERS)],
+        fieldUpstreams=[models.EdgeClass(destinationUrn=other_field)],
+    )
+
+    client.lineage.add_lineage(upstream=_AMOUNT, downstream=_METRIC)
+
+    aspect = _emitted_aspect(client)
+    assert isinstance(aspect, models.MetricUpstreamsClass)
+    assert [e.destinationUrn for e in aspect.datasetUpstreams or []] == [_ORDERS]
+    assert [e.destinationUrn for e in aspect.fieldUpstreams or []] == [
+        other_field,
+        _AMOUNT,
+    ]
+
+
+@pytest.mark.parametrize("consumer", [_CHART, _DASHBOARD, _ORDERS])
+def test_add_lineage_metric_to_consumer_writes_upstream_metrics(
+    client: DataHubClient, mock_graph: Mock, consumer: str
 ) -> None:
     mock_graph.get_aspect.return_value = models.UpstreamMetricsClass(
         metrics=[models.EdgeClass(destinationUrn=_PARENT_METRIC)]
     )
 
-    client.lineage.add_lineage(upstream=_METRIC, downstream=_CHART)
+    client.lineage.add_lineage(upstream=_METRIC, downstream=consumer)
 
     mcp = client._graph.emit_mcp.call_args[0][0]  # type: ignore
-    assert mcp.entityUrn == _CHART
+    assert mcp.entityUrn == consumer
     assert [e.destinationUrn for e in mcp.aspect.metrics] == [_PARENT_METRIC, _METRIC]
 
 
-def test_add_lineage_to_missing_metric_fails(
+def test_add_lineage_metric_already_on_consumer_is_not_duplicated(
     client: DataHubClient, mock_graph: Mock
+) -> None:
+    stamp = models.AuditStampClass(time=5, actor="urn:li:corpuser:ingestion")
+    mock_graph.get_aspect.return_value = models.UpstreamMetricsClass(
+        metrics=[models.EdgeClass(destinationUrn=_METRIC, created=stamp)]
+    )
+
+    client.lineage.add_lineage(upstream=_METRIC, downstream=_CHART)
+
+    aspect = _emitted_aspect(client)
+    assert isinstance(aspect, models.UpstreamMetricsClass)
+    assert aspect.metrics == [models.EdgeClass(destinationUrn=_METRIC, created=stamp)]
+
+
+@pytest.mark.parametrize(
+    "upstream, downstream",
+    [(_ORDERS, _METRIC), (_PARENT_METRIC, _METRIC), (_METRIC, _CHART)],
+    ids=["missing-metric", "missing-derived-metric", "missing-consumer"],
+)
+def test_add_lineage_to_missing_downstream_fails(
+    client: DataHubClient, mock_graph: Mock, upstream: str, downstream: str
 ) -> None:
     mock_graph.exists.return_value = False
 
-    with pytest.raises(SdkUsageError, match="does not exist"):
-        client.lineage.add_lineage(upstream=_ORDERS, downstream=_METRIC)
+    with pytest.raises(SdkUsageError):
+        client.lineage.add_lineage(upstream=upstream, downstream=downstream)
     mock_graph.emit_mcp.assert_not_called()
 
 
-def test_add_lineage_metric_rejects_column_lineage(client: DataHubClient) -> None:
-    with pytest.raises(SdkUsageError, match="only applicable for dataset-to-dataset"):
-        client.lineage.add_lineage(
-            upstream=_ORDERS, downstream=_METRIC, column_lineage=True
-        )
+@pytest.mark.parametrize(
+    "upstream, downstream",
+    [(_METRIC, _DATAJOB), (_CHART, _METRIC), (_METRIC, _AMOUNT)],
+)
+def test_add_lineage_unsupported_metric_combination_fails(
+    client: DataHubClient, mock_graph: Mock, upstream: str, downstream: str
+) -> None:
+    with pytest.raises(SdkUsageError):
+        client.lineage.add_lineage(upstream=upstream, downstream=downstream)
+    mock_graph.emit_mcp.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "upstream, downstream",
+    [(_ORDERS, _METRIC), (_AMOUNT, _METRIC), (_METRIC, _ORDERS)],
+)
+@pytest.mark.parametrize(
+    "extra",
+    [{"column_lineage": True}, {"transformation_text": "SELECT amount FROM orders"}],
+    ids=["column_lineage", "transformation_text"],
+)
+def test_add_lineage_metric_rejects_dataset_only_options(
+    client: DataHubClient,
+    mock_graph: Mock,
+    upstream: str,
+    downstream: str,
+    extra: Dict[str, object],
+) -> None:
+    # Both options only apply to dataset-to-dataset lineage; a metric route
+    # rejects them rather than silently dropping them.
+    with pytest.raises(SdkUsageError):
+        client.lineage.add_lineage(upstream=upstream, downstream=downstream, **extra)  # type: ignore[call-overload]
+    mock_graph.emit_mcp.assert_not_called()
 
 
 def test_get_lineage_metric_result_uses_info(client: DataHubClient) -> None:

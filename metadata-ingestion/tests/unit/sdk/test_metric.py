@@ -32,6 +32,7 @@ from datahub.sdk.semantic_model import (
     AiContextInput,
     DialectExpressionInput,
 )
+from datahub.utilities.urns.error import InvalidUrnError
 
 
 def _aspects_by_name(entity: Entity) -> dict[str, Any]:
@@ -506,18 +507,39 @@ def test_dataset_and_field_add_remove() -> None:
     assert metric.upstream_fields == [_DISCOUNT]
 
 
-def test_bad_upstream_input_raises_one_error_type() -> None:
-    metric_urn = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,other)"
-    for kwargs in (
-        {"upstream_datasets": [metric_urn]},
+_OTHER_METRIC = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,other)"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"upstream_datasets": [_OTHER_METRIC]},
         {"upstream_fields": ["not-a-urn"]},
-        {"upstream_fields": [f"urn:li:schemaField:({metric_urn},x)"]},
-    ):
-        with pytest.raises(InvalidUpstreamUrnError):
-            _metric(**kwargs)
+        {"upstream_fields": [f"urn:li:schemaField:({_OTHER_METRIC},x)"]},
+        {"derived_from": [_ORDERS]},
+    ],
+    ids=["metric-as-dataset", "bad-field", "field-of-metric", "dataset-as-metric"],
+)
+def test_bad_upstream_input_raises_one_error_type(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(InvalidUpstreamUrnError) as excinfo:
+        _metric(**kwargs)
     # Callers catching either base class keep working.
-    with pytest.raises(SdkUsageError, match="derived_from"):
-        _metric(upstream_datasets=[metric_urn])
+    assert isinstance(excinfo.value, SdkUsageError)
+    assert isinstance(excinfo.value, InvalidUrnError)
+
+
+@pytest.mark.parametrize(
+    "kwargs, hint",
+    [
+        ({"upstream_datasets": [_OTHER_METRIC]}, "derived_from"),
+        ({"derived_from": [_ORDERS]}, "upstream_datasets"),
+    ],
+)
+def test_wrong_entity_type_points_at_the_right_input(
+    kwargs: dict[str, Any], hint: str
+) -> None:
+    with pytest.raises(InvalidUpstreamUrnError, match=hint):
+        _metric(**kwargs)
 
 
 def test_hydrated_metric_keeps_fields_and_edge_metadata_on_dataset_update() -> None:
@@ -570,9 +592,15 @@ def test_remove_on_hydrated_metric_without_aspect_emits_nothing(
     assert aspect_name not in _aspects_by_name(hydrated)
 
 
+def test_derived_from_accepts_metric_entity() -> None:
+    parent = Metric(
+        platform="snowflake", path="analytics", id="orders", semantic_model=_SM
+    )
+    metric = _metric(derived_from=[parent])
+    assert [d.destinationUrn for d in metric.derived_from] == [str(parent.urn)]
+
+
 def test_derived_from_rejects_non_metric_input() -> None:
-    with pytest.raises(InvalidUpstreamUrnError, match="upstream_datasets"):
-        _metric(derived_from=[_ORDERS])
     metric = _metric()
     for mutate in (metric.add_derived_from, metric.remove_derived_from):
         with pytest.raises(InvalidUpstreamUrnError):
