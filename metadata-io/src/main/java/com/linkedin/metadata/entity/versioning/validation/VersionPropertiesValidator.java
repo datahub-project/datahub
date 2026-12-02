@@ -155,6 +155,12 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         }
       }
 
+      // Named snapshot writers pick labels and sort ids themselves under their own checks; a
+      // search-based check would only trip over index lag (e.g. right after a delete).
+      if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
+        continue;
+      }
+
       // Best effort validate on uniqueness for sort ID and version label, search has potential
       // timing gap
       SearchRetriever searchRetriever = retrieverContext.getSearchRetriever();

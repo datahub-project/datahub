@@ -86,7 +86,11 @@ public class VersionSetSideEffect extends MCPSideEffect {
                 .getAspectRetriever()
                 .getLatestAspectObject(
                     operationFingerprint, previousLatest, VERSION_PROPERTIES_ASPECT_NAME);
-        if (!newLatest.equals(previousLatest) && previousLatestEntity != null) {
+        // HEAD is never latest and never carries isLatest; "latest" may name it when a set has no
+        // snapshot left.
+        if (!newLatest.equals(previousLatest)
+            && previousLatestEntity != null
+            && !previousLatest.equals(versionSetProperties.getHead())) {
           EntitySpec entitySpec =
               retrieverContext
                   .getAspectRetriever()
@@ -110,10 +114,18 @@ public class VersionSetSideEffect extends MCPSideEffect {
                           .build()
                           .getJsonPatch())
                   .auditStamp(changeMCP.getAuditStamp())
-                  .systemMetadata(changeMCP.getSystemMetadata())
+                  .systemMetadata(
+                      VersioningSideEffectSupport.systemMetadataFor(
+                          previousLatest, previousLatestProperties, changeMCP))
                   .build(retrieverContext.getAspectRetriever().getEntityRegistry())
                   .applyPatch(previousLatestProperties, retrieverContext.getAspectRetriever()));
         }
+      }
+
+      // Latest names HEAD once every snapshot is gone. HEAD carries no isLatest, so there is
+      // nothing to promote, and the lookup below would fail for it.
+      if (newLatest.equals(versionSetProperties.getHead())) {
+        return mcpItems.stream();
       }
 
       // Explicitly error here to avoid downstream patch error with less context
@@ -149,7 +161,9 @@ public class VersionSetSideEffect extends MCPSideEffect {
                 .patch(
                     GenericJsonPatch.builder().patch(List.of(currentPatch)).build().getJsonPatch())
                 .auditStamp(changeMCP.getAuditStamp())
-                .systemMetadata(changeMCP.getSystemMetadata())
+                .systemMetadata(
+                    VersioningSideEffectSupport.systemMetadataFor(
+                        newLatest, newLatestProperties, changeMCP))
                 .build(retrieverContext.getAspectRetriever().getEntityRegistry())
                 .applyPatch(newLatestProperties, retrieverContext.getAspectRetriever()));
       }
