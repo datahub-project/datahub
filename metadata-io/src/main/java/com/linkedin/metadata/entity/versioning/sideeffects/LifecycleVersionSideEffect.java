@@ -148,6 +148,16 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
     VersionProperties vp = new VersionProperties(vpAspect.data());
+    // HEAD is never latest: a stage change on it must not demote or promote anything. Head sets
+    // are otherwise handled like any other set: a user-driven soft delete (stage change) of the
+    // latest snapshot promotes the next visible snapshot. Re-electing latest when the last
+    // snapshot is hidden, so latest falls back to HEAD, is not handled; hard delete is.
+    if (item.getUrn()
+        .equals(
+            VersioningSideEffectSupport.storedHeadOf(
+                operationContext, retrieverContext.getAspectRetriever(), vp.getVersionSet()))) {
+      return Stream.empty();
+    }
 
     boolean newIsHidden = isHiddenStage(operationContext, newStageUrn, retrieverContext);
     boolean prevIsHidden = isHiddenStage(operationContext, prevStageUrn, retrieverContext);
@@ -191,10 +201,16 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
     Urn bestCandidateUrn = null;
     VersionProperties bestCandidateVp = null;
 
+    final Urn head =
+        VersioningSideEffectSupport.storedHeadOf(
+            operationContext, retrieverContext.getAspectRetriever(), versionSetUrn);
     for (SearchEntity sibling : siblings) {
       Urn siblingUrn = sibling.getEntity();
       if (siblingUrn.equals(entityUrn)) {
         continue; // skip — this entity is going hidden
+      }
+      if (siblingUrn.equals(head)) {
+        continue; // HEAD is never latest
       }
       Status siblingStatus = getSiblingStatus(operationContext, siblingUrn, retrieverContext);
       Urn siblingStageUrn =
@@ -208,8 +224,9 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
                 .getLatestAspectObject(
                     operationContext, siblingUrn, VERSION_PROPERTIES_ASPECT_NAME);
         if (candidateVpAspect != null) {
+          final VersionProperties candidateVp = new VersionProperties(candidateVpAspect.data());
           bestCandidateUrn = siblingUrn;
-          bestCandidateVp = new VersionProperties(candidateVpAspect.data());
+          bestCandidateVp = candidateVp;
           break;
         }
       }
@@ -381,7 +398,11 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       }
     }
     byUrn.putIfAbsent(entityUrn, new VersionedSibling(entityUrn, entityVp));
+    final Urn head =
+        VersioningSideEffectSupport.storedHeadOf(
+            operationContext, retrieverContext.getAspectRetriever(), versionSetUrn);
     return byUrn.values().stream()
+        .filter(s -> !s.urn().equals(head))
         .sorted(
             Comparator.comparing(
                     (VersionedSibling s) -> s.versionProperties().getSortId(),
@@ -494,7 +515,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
         .aspectSpec(entitySpec.getAspectSpec(VERSION_PROPERTIES_ASPECT_NAME))
         .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
         .auditStamp(item.getAuditStamp())
-        .systemMetadata(item.getSystemMetadata())
+        .systemMetadata(VersioningSideEffectSupport.systemMetadataFor(targetUrn, currentVp, item))
         .build(retrieverContext.getAspectRetriever().getEntityRegistry())
         .applyPatch(currentVp, retrieverContext.getAspectRetriever());
   }
@@ -519,7 +540,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
         .changeType(ChangeType.UPSERT)
         .recordTemplate(withIsLatest)
         .auditStamp(item.getAuditStamp())
-        .systemMetadata(item.getSystemMetadata())
+        .systemMetadata(VersioningSideEffectSupport.systemMetadataFor(targetUrn, currentVp, item))
         .build(retrieverContext.getAspectRetriever());
   }
 
@@ -535,17 +556,26 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       @Nonnull VersionProperties newLatestVp,
       @Nonnull ChangeMCP item,
       @Nonnull RetrieverContext retrieverContext) {
+    // Keep head, naming rule, label counter and custom properties of the stored set.
+    final Aspect storedVsp =
+        retrieverContext
+            .getAspectRetriever()
+            .getLatestAspectObject(
+                operationContext, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
     VersionSetProperties updatedVsp =
-        new VersionSetProperties()
-            .setVersioningScheme(newLatestVp.getVersioningScheme())
-            .setLatest(newLatestUrn);
+        storedVsp != null
+            ? VersioningSideEffectSupport.copyOf(new VersionSetProperties(storedVsp.data()))
+                .setLatest(newLatestUrn)
+            : new VersionSetProperties()
+                .setVersioningScheme(newLatestVp.getVersioningScheme())
+                .setLatest(newLatestUrn);
     return ChangeItemImpl.builder()
         .urn(versionSetUrn)
         .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
         .changeType(ChangeType.UPSERT)
         .recordTemplate(updatedVsp)
         .auditStamp(item.getAuditStamp())
-        .systemMetadata(item.getSystemMetadata())
+        .systemMetadata(VersioningSideEffectSupport.systemMetadataFor(versionSetUrn, null, item))
         .build(retrieverContext.getAspectRetriever());
   }
 }

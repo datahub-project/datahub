@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
@@ -13,6 +14,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
@@ -20,14 +22,19 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
+import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
+import com.linkedin.versionset.VersioningScheme;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -56,7 +63,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       Collection<ChangeMCP> changeMCPS,
       @Nonnull RetrieverContext retrieverContext) {
     return changeMCPS.stream()
-        .flatMap(item -> processMCP(operationContext, item, retrieverContext));
+        .flatMap(item -> processMCP(operationContext, item, changeMCPS, retrieverContext));
   }
 
   @Override
@@ -70,6 +77,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   private static Stream<ChangeMCP> processMCP(
       OperationFingerprint operationFingerprint,
       ChangeMCP changeMCP,
+      Collection<ChangeMCP> batch,
       @Nonnull RetrieverContext retrieverContext) {
     Urn entityUrn = changeMCP.getUrn();
 
@@ -83,36 +91,65 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
-    Urn versionSetUrn = versionProperties.getVersionSet();
-    Aspect versionSetPropertiesAspect =
+    // One read of the stored set feeds both its properties and the precondition version.
+    final Urn versionSetUrn = versionProperties.getVersionSet();
+    final SystemAspect storedSetAspect =
         retrieverContext
             .getAspectRetriever()
-            .getLatestAspectObject(
+            .getLatestSystemAspect(
                 operationFingerprint, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
-    if (versionSetPropertiesAspect == null) {
-      return createVersionSet(versionProperties, changeMCP, retrieverContext);
+    final VersionSetProperties versionSetProperties =
+        storedSetAspect == null
+            ? null
+            : RecordUtils.toRecordTemplate(
+                VersionSetProperties.class, storedSetAspect.getRecordTemplate().data());
+
+    // HEAD (the live entity of a snapshot-style set) is never latest and its isLatest stays unset.
+    // It is decided from the set, not from the label: connector-managed sets may carry a version
+    // labelled "HEAD" that behaves like any other.
+    final Urn head = VersioningSideEffectSupport.headOf(versionSetProperties, batch, versionSetUrn);
+    if (entityUrn.equals(head)) {
+      return Stream.empty();
+    }
+    if (VersioningSideEffectSupport.isSnapshot(versionProperties) && head == null) {
+      throw new IllegalStateException(
+          String.format(
+              "Snapshot %s of version set %s has no HEAD in its batch or on the stored set",
+              entityUrn, versionSetUrn));
+    }
+
+    if (versionSetProperties == null) {
+      return createVersionSet(versionProperties, changeMCP, head, retrieverContext);
     }
 
     // Version set exists -- only update if there is a new latest
-    VersionSetProperties versionSetProperties =
-        RecordUtils.toRecordTemplate(VersionSetProperties.class, versionSetPropertiesAspect.data());
     Urn prevLatest = versionSetProperties.getLatest();
     if (prevLatest.equals(entityUrn)) {
       return Stream.empty();
     }
 
+    // In a snapshot-style set "latest" may name HEAD (no snapshot yet); HEAD is never demoted.
+    final boolean prevLatestIsHead = prevLatest.equals(head);
     VersionProperties prevLatestVersionProperties = null;
-    Aspect prevLatestVersionPropertiesAspect =
-        retrieverContext
-            .getAspectRetriever()
-            .getLatestAspectObject(
-                operationFingerprint, prevLatest, VERSION_PROPERTIES_ASPECT_NAME);
-    if (prevLatestVersionPropertiesAspect != null) {
-      prevLatestVersionProperties =
-          RecordUtils.toRecordTemplate(
-              VersionProperties.class, prevLatestVersionPropertiesAspect.data());
-      if (!supersedes(versionProperties, prevLatestVersionProperties)) {
-        return Stream.empty();
+    if (!prevLatestIsHead) {
+      Aspect prevLatestVersionPropertiesAspect =
+          retrieverContext
+              .getAspectRetriever()
+              .getLatestAspectObject(
+                  operationFingerprint, prevLatest, VERSION_PROPERTIES_ASPECT_NAME);
+      if (prevLatestVersionPropertiesAspect != null) {
+        prevLatestVersionProperties =
+            RecordUtils.toRecordTemplate(
+                VersionProperties.class, prevLatestVersionPropertiesAspect.data());
+        if (!supersedes(versionProperties, prevLatestVersionProperties)) {
+          // A member linked below latest gets an explicit isLatest=false (snapshot-style sets).
+          if (versionSetProperties.hasHead() && !versionProperties.hasIsLatest()) {
+            return Stream.of(
+                buildIsLatestChange(
+                    entityUrn, versionProperties, false, changeMCP, retrieverContext));
+          }
+          return Stream.empty();
+        }
       }
     }
 
@@ -126,7 +163,32 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
 
     // New version properties is the new latest
     return updateVersionSetLatest(
-        versionProperties, prevLatestVersionProperties, prevLatest, changeMCP, retrieverContext);
+        versionProperties,
+        prevLatestVersionProperties,
+        prevLatest,
+        versionSetProperties,
+        storedSetAspect,
+        changeMCP,
+        retrieverContext);
+  }
+
+  /**
+   * Compare-and-set for a snapshot advancing an existing HEAD set: the write carries the version of
+   * the set row it was computed from, and the transaction (which re-reads the row under lock)
+   * rejects it when another create got there first. Two creates racing in one set can then never
+   * both end up latest; the loser gets a retryable precondition failure.
+   */
+  @Nonnull
+  private static Map<String, String> setVersionPrecondition(
+      @Nonnull SystemAspect storedSetAspect,
+      @Nonnull VersionSetProperties stored,
+      @Nonnull VersionProperties trigger) {
+    if (!stored.hasHead() || !VersioningSideEffectSupport.isSnapshot(trigger)) {
+      return Map.of();
+    }
+    return Map.of(
+        HTTP_HEADER_IF_VERSION_MATCH,
+        String.valueOf(ConditionalWriteValidator.resolveAspectVersion(storedSetAspect)));
   }
 
   /**
@@ -142,9 +204,13 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   private static Stream<ChangeMCP> createVersionSet(
       @Nonnull VersionProperties versionProperties,
       ChangeMCP changeMCP,
+      @Nullable Urn head,
       @Nonnull RetrieverContext retrieverContext) {
     Urn entityUrn = changeMCP.getUrn();
     Urn versionSetUrn = versionProperties.getVersionSet();
+    // Other rows written here must not carry the snapshot marker of the trigger.
+    final SystemMetadata setMetadata =
+        VersioningSideEffectSupport.systemMetadataFor(versionSetUrn, null, changeMCP);
 
     AspectSpec keyAspectSpec =
         retrieverContext
@@ -161,21 +227,33 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
             .changeType(ChangeType.UPSERT)
             .recordTemplate(versionSetKey)
             .auditStamp(changeMCP.getAuditStamp())
-            .systemMetadata(changeMCP.getSystemMetadata())
+            .systemMetadata(setMetadata)
             .build(retrieverContext.getAspectRetriever());
 
     VersionSetProperties versionSetPropertiesWithNewLatest =
         new VersionSetProperties()
             .setVersioningScheme(versionProperties.getVersioningScheme())
             .setLatest(entityUrn);
+    if (VersioningSideEffectSupport.isSnapshot(versionProperties)) {
+      // First snapshot: record HEAD, the naming rule and the label high-water mark on the set.
+      versionSetPropertiesWithNewLatest.setHead(head);
+      applySnapshotFields(versionSetPropertiesWithNewLatest, versionProperties, changeMCP);
+    }
+    // A snapshot creates the set create-only: when two first snapshots race, the loser fails its
+    // precondition (retryable) instead of overwriting the winner's set.
+    final Map<String, String> createOnly =
+        VersioningSideEffectSupport.isSnapshot(versionProperties)
+            ? Map.of(HTTP_HEADER_IF_VERSION_MATCH, "-1")
+            : Map.of();
     ChangeMCP createVersionSetProperties =
         ChangeItemImpl.builder()
+            .headers(createOnly)
             .urn(versionSetUrn)
             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
             .changeType(ChangeType.UPSERT)
             .recordTemplate(versionSetPropertiesWithNewLatest)
             .auditStamp(changeMCP.getAuditStamp())
-            .systemMetadata(changeMCP.getSystemMetadata())
+            .systemMetadata(setMetadata)
             .build(retrieverContext.getAspectRetriever());
 
     // Set isLatest=true via a separate ChangeItemImpl rather than mutating versionProperties
@@ -183,38 +261,72 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
     // on transaction retry validateProposedAspects re-runs on the same ChangeItemImpl and would
     // then see isLatest=true and incorrectly reject the proposal.
     ChangeMCP setIsLatest =
-        buildSetIsLatestChange(entityUrn, versionProperties, changeMCP, retrieverContext);
+        buildIsLatestChange(entityUrn, versionProperties, true, changeMCP, retrieverContext);
 
     return Stream.of(createVersionSetKey, createVersionSetProperties, setIsLatest);
+  }
+
+  /**
+   * Stores what the snapshot create call asked the set to remember: the key field naming snapshots
+   * (only while unset) and the high-water mark of server-assigned labels (never lowered).
+   */
+  private static void applySnapshotFields(
+      @Nonnull VersionSetProperties target,
+      @Nonnull VersionProperties snapshotProperties,
+      @Nonnull ChangeMCP trigger) {
+    final String naming =
+        trigger.getSystemMetadata() != null && trigger.getSystemMetadata().hasProperties()
+            ? trigger.getSystemMetadata().getProperties().get(VersionSnapshotMarker.NAMING_HINT_KEY)
+            : null;
+    if (naming != null && !target.hasUrnKeyField()) {
+      target.setUrnKeyField(naming);
+    }
+    if (snapshotProperties.getVersioningScheme()
+        == VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB) {
+      final Long label = VersioningSideEffectSupport.serverLabel(snapshotProperties);
+      if (label != null) {
+        target.setLastServerLabel(
+            Math.max(target.hasLastServerLabel() ? target.getLastServerLabel() : 0L, label));
+      }
+    }
   }
 
   private static Stream<ChangeMCP> updateVersionSetLatest(
       @Nonnull VersionProperties versionProperties,
       @Nullable VersionProperties prevLatestVersionProperties,
       @Nonnull Urn prevLatest,
+      @Nonnull VersionSetProperties storedVersionSetProperties,
+      @Nonnull SystemAspect storedSetAspect,
       ChangeMCP changeMCP,
       @Nonnull RetrieverContext retrieverContext) {
     Urn entityUrn = changeMCP.getUrn();
     Urn versionSetUrn = versionProperties.getVersionSet();
 
+    // Start from the stored properties so head, naming rule, label counter and custom properties
+    // survive the update.
     VersionSetProperties versionSetPropertiesWithNewLatest =
-        new VersionSetProperties()
-            .setVersioningScheme(versionProperties.getVersioningScheme())
-            .setLatest(entityUrn);
+        VersioningSideEffectSupport.copyOf(storedVersionSetProperties).setLatest(entityUrn);
+    if (VersioningSideEffectSupport.isSnapshot(versionProperties)) {
+      applySnapshotFields(versionSetPropertiesWithNewLatest, versionProperties, changeMCP);
+    }
     ChangeMCP updateVersionSetProperties =
         ChangeItemImpl.builder()
+            .headers(
+                setVersionPrecondition(
+                    storedSetAspect, storedVersionSetProperties, versionProperties))
             .urn(versionSetUrn)
             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
             .changeType(ChangeType.UPSERT)
             .recordTemplate(versionSetPropertiesWithNewLatest)
             .auditStamp(changeMCP.getAuditStamp())
-            .systemMetadata(changeMCP.getSystemMetadata())
+            .systemMetadata(
+                VersioningSideEffectSupport.systemMetadataFor(versionSetUrn, null, changeMCP))
             .build(retrieverContext.getAspectRetriever());
 
     // See createVersionSet for why we use a separate ChangeItemImpl rather than mutating
     // versionProperties in-place.
     ChangeMCP setIsLatest =
-        buildSetIsLatestChange(entityUrn, versionProperties, changeMCP, retrieverContext);
+        buildIsLatestChange(entityUrn, versionProperties, true, changeMCP, retrieverContext);
 
     if (prevLatestVersionProperties == null) {
       return Stream.of(updateVersionSetProperties, setIsLatest);
@@ -237,7 +349,9 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
             .aspectSpec(entitySpec.getAspectSpec(VERSION_PROPERTIES_ASPECT_NAME))
             .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
             .auditStamp(changeMCP.getAuditStamp())
-            .systemMetadata(changeMCP.getSystemMetadata())
+            .systemMetadata(
+                VersioningSideEffectSupport.systemMetadataFor(
+                    prevLatest, prevLatestVersionProperties, changeMCP))
             .build(retrieverContext.getAspectRetriever().getEntityRegistry())
             .applyPatch(prevLatestVersionProperties, retrieverContext.getAspectRetriever());
 
@@ -285,17 +399,18 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   }
 
   /**
-   * Builds a new ChangeItemImpl that writes the entity's versionProperties with isLatest=true,
+   * Builds a new ChangeItemImpl that writes the entity's versionProperties with the given isLatest,
    * using a shallow copy of the DataMap so the original ChangeItemImpl.recordTemplate is not
    * mutated.
    */
-  private static ChangeMCP buildSetIsLatestChange(
+  private static ChangeMCP buildIsLatestChange(
       @Nonnull Urn entityUrn,
       @Nonnull VersionProperties versionProperties,
+      boolean isLatest,
       @Nonnull ChangeMCP changeMCP,
       @Nonnull RetrieverContext retrieverContext) {
     VersionProperties withIsLatest =
-        new VersionProperties(new DataMap(versionProperties.data())).setIsLatest(true);
+        new VersionProperties(new DataMap(versionProperties.data())).setIsLatest(isLatest);
     return ChangeItemImpl.builder()
         .urn(entityUrn)
         .aspectName(VERSION_PROPERTIES_ASPECT_NAME)

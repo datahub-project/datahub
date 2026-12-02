@@ -252,6 +252,81 @@ public class LifecycleVersionSideEffectTest {
   }
 
   // ---------------------------------------------------------------------------
+  // Version sets with a HEAD
+  // ---------------------------------------------------------------------------
+
+  private Map.Entry<Urn, VersionSetProperties> setWithHead(Urn head) {
+    VersionSetProperties properties =
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setLatest(ENTITY_V2_URN);
+    if (head != null) {
+      properties.setHead(head);
+    }
+    return Map.entry(VERSION_SET_URN, properties);
+  }
+
+  private ChangeItemImpl goesHidden(Urn urn, MockAspectRetriever aspectRetriever) {
+    EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
+    return ChangeItemImpl.builder()
+        .urn(urn)
+        .aspectName(STATUS_ASPECT_NAME)
+        .entitySpec(entitySpec)
+        .aspectSpec(entitySpec.getAspectSpec(STATUS_ASPECT_NAME))
+        .recordTemplate(new Status().setLifecycleStage(HIDDEN_STAGE_URN))
+        .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+        .build(aspectRetriever);
+  }
+
+  @Test
+  public void testHeadSet_stageChangeOnHeadIsNoOp() {
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(v2IsLatest(), v1NotLatest(), setWithHead(ENTITY_V1_URN));
+    RetrieverContext ctx = buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V1_URN)));
+
+    assertEquals(runSideEffect(goesHidden(ENTITY_V1_URN, aspectRetriever), ctx).size(), 0);
+  }
+
+  @Test
+  public void testHeadSet_latestSnapshotGoingHiddenDoesNotPromoteHead() {
+    // Intended behaviour: the snapshot is demoted and HEAD is never promoted. Moving latest back
+    // to HEAD when the last snapshot is hidden is not handled (hard delete is).
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(v2IsLatest(), v1NotLatest(), setWithHead(ENTITY_V1_URN));
+    RetrieverContext ctx =
+        buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
+
+    List<ChangeMCP> results = runSideEffect(goesHidden(ENTITY_V2_URN, aspectRetriever), ctx);
+
+    assertEquals(results.size(), 1);
+    assertEquals(results.get(0).getUrn(), ENTITY_V2_URN);
+    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+  }
+
+  @Test
+  public void testSetWithoutHead_versionLabelledHeadIsPromotedLikeAnyOther() {
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(
+            v2IsLatest(),
+            Map.entry(
+                ENTITY_V1_URN,
+                new VersionProperties()
+                    .setVersionSet(VERSION_SET_URN)
+                    .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+                    .setVersion(new VersionTag().setVersionTag("HEAD"))
+                    .setSortId("aaa")
+                    .setIsLatest(false)),
+            setWithHead(null));
+    RetrieverContext ctx =
+        buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
+
+    List<ChangeMCP> results = runSideEffect(goesHidden(ENTITY_V2_URN, aspectRetriever), ctx);
+
+    assertEquals(results.size(), 3, "demote V2, promote the HEAD-labelled V1, update the set");
+    assertTrue(results.get(1).getAspect(VersionProperties.class).isIsLatest());
+  }
+
+  // ---------------------------------------------------------------------------
   // Returning from hidden
   // ---------------------------------------------------------------------------
 

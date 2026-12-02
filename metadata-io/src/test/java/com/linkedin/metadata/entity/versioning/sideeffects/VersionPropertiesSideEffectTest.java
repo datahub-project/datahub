@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.*;
 import static org.mockito.Mockito.mock;
 import static org.testng.Assert.*;
@@ -14,18 +15,22 @@ import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.lifecycle.LifecycleStageSettings;
 import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.AuditStampUtils;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.test.metadata.aspect.MockAspectRetriever;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.versionset.VersionSetProperties;
@@ -640,5 +645,287 @@ public class VersionPropertiesSideEffectTest {
         retryResults.stream().filter(item -> item.getUrn().equals(ENTITY_URN)).findFirst();
     assertTrue(setIsLatestMCP.isPresent());
     assertTrue(setIsLatestMCP.get().getAspect(VersionProperties.class).isIsLatest());
+  }
+
+  private static final Urn SNAPSHOT_SET_URN = UrnUtils.getUrn("urn:li:versionSet:(snap,dataset)");
+  private static final Urn HEAD_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,head,PROD)");
+  private static final Urn SNAPSHOT_1_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot1,PROD)");
+  private static final Urn SNAPSHOT_2_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot2,PROD)");
+
+  private static VersionProperties headProperties() {
+    return new VersionProperties()
+        .setVersionSet(SNAPSHOT_SET_URN)
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setVersion(new VersionTag().setVersionTag("HEAD"))
+        .setSortId("AAAAAAAA");
+  }
+
+  private static VersionProperties snapshotProperties(String label, String sortId) {
+    return new VersionProperties()
+        .setVersionSet(SNAPSHOT_SET_URN)
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setVersion(new VersionTag().setVersionTag(label))
+        .setSortId(sortId)
+        .setIsSnapshot(true);
+  }
+
+  private static SystemMetadata markedFor(Urn snapshot) {
+    final SystemMetadata systemMetadata = new SystemMetadata();
+    VersionSnapshotMarker.mark(systemMetadata, snapshot);
+    final StringMap properties = new StringMap(systemMetadata.getProperties());
+    properties.put(VersionSnapshotMarker.NAMING_HINT_KEY, "name");
+    systemMetadata.setProperties(properties);
+    return systemMetadata;
+  }
+
+  private List<MCPItem> applyTo(
+      Map<Urn, List<RecordTemplate>> data, List<ChangeItemImpl> triggers) {
+    final MockAspectRetriever aspectRetriever = new MockAspectRetriever(data);
+    aspectRetriever.setEntityRegistry(TEST_REGISTRY);
+    final RetrieverContext context =
+        RetrieverContext.builder()
+            .searchRetriever(mock(SearchRetriever.class))
+            .aspectRetriever(aspectRetriever)
+            .graphRetriever(mock(GraphRetriever.class))
+            .build();
+    return sideEffect
+        .applyMCPSideEffect(mockOpContext, List.copyOf(triggers), context)
+        .collect(Collectors.toList());
+  }
+
+  private ChangeItemImpl versionPropertiesItem(
+      Urn urn, VersionProperties properties, SystemMetadata systemMetadata) {
+    final EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
+    final MockAspectRetriever aspectRetriever = new MockAspectRetriever(new HashMap<>());
+    aspectRetriever.setEntityRegistry(TEST_REGISTRY);
+    return ChangeItemImpl.builder()
+        .urn(urn)
+        .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+        .entitySpec(entitySpec)
+        .aspectSpec(entitySpec.getAspectSpec(VERSION_PROPERTIES_ASPECT_NAME))
+        .recordTemplate(properties)
+        .previousSystemAspect(mock(SystemAspect.class))
+        .systemMetadata(systemMetadata)
+        .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+        .build(aspectRetriever);
+  }
+
+  private static VersionSetProperties storedSnapshotSet(Urn latest) {
+    return new VersionSetProperties()
+        .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+        .setHead(HEAD_URN)
+        .setUrnKeyField("name")
+        .setLastServerLabel(1L)
+        .setLatest(latest)
+        .setCustomProperties(new StringMap(Map.of("owner", "team-a")));
+  }
+
+  @Test
+  public void testHeadNeverBecomesLatest() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(SNAPSHOT_SET_URN, List.of(storedSnapshotSet(SNAPSHOT_1_URN)));
+    data.put(SNAPSHOT_1_URN, List.of(snapshotProperties("1", "AAAAAAAA")));
+
+    assertEquals(
+        applyTo(data, List.of(versionPropertiesItem(HEAD_URN, headProperties(), null))).size(), 0);
+  }
+
+  @Test
+  public void testSnapshotAdvancesSetKeepingServerManagedFieldsAndMovesIsLatest() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(SNAPSHOT_SET_URN, List.of(storedSnapshotSet(SNAPSHOT_1_URN)));
+    data.put(SNAPSHOT_1_URN, List.of(snapshotProperties("1", "AAAAAAAA").setIsLatest(true)));
+
+    final List<MCPItem> results =
+        applyTo(
+            data,
+            List.of(
+                versionPropertiesItem(
+                    SNAPSHOT_2_URN,
+                    snapshotProperties("2", "AAAAAAAB"),
+                    markedFor(SNAPSHOT_2_URN))));
+
+    final MCPItem setWrite =
+        results.stream().filter(i -> i.getUrn().equals(SNAPSHOT_SET_URN)).findFirst().get();
+    final VersionSetProperties written = setWrite.getAspect(VersionSetProperties.class);
+    assertEquals(written.getLatest(), SNAPSHOT_2_URN);
+    assertEquals(written.getHead(), HEAD_URN);
+    assertEquals(written.getUrnKeyField(), "name");
+    assertEquals(written.getLastServerLabel(), Long.valueOf(2L));
+    assertEquals(written.getCustomProperties().get("owner"), "team-a");
+    assertFalse(
+        VersionSnapshotMarker.hasMarker(setWrite.getSystemMetadata()),
+        "the set row is not a snapshot row and must not carry the trigger's marker");
+    assertTrue(
+        setWrite.getSystemMetadata().getProperties() == null
+            || !setWrite
+                .getSystemMetadata()
+                .getProperties()
+                .containsKey(VersionSnapshotMarker.NAMING_HINT_KEY));
+
+    final MCPItem demoted =
+        results.stream().filter(i -> i.getUrn().equals(SNAPSHOT_1_URN)).findFirst().get();
+    assertFalse(demoted.getAspect(VersionProperties.class).isIsLatest());
+    assertTrue(VersionSnapshotMarker.isSnapshotRow(demoted));
+    final MCPItem promoted =
+        results.stream().filter(i -> i.getUrn().equals(SNAPSHOT_2_URN)).findFirst().get();
+    assertTrue(promoted.getAspect(VersionProperties.class).isIsLatest());
+    assertTrue(results.stream().noneMatch(i -> i.getUrn().equals(HEAD_URN)));
+  }
+
+  @Test
+  public void testFirstSnapshotAfterHeadOnlyKeepsHeadUntouched() {
+    // The set exists with latest == HEAD (no snapshot yet).
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(SNAPSHOT_SET_URN, List.of(storedSnapshotSet(HEAD_URN)));
+    data.put(HEAD_URN, List.of(headProperties()));
+
+    final List<MCPItem> results =
+        applyTo(
+            data,
+            List.of(
+                versionPropertiesItem(
+                    SNAPSHOT_1_URN,
+                    snapshotProperties("2", "AAAAAAAB"),
+                    markedFor(SNAPSHOT_1_URN))));
+
+    assertTrue(results.stream().noneMatch(i -> i.getUrn().equals(HEAD_URN)));
+    assertEquals(
+        results.stream()
+            .filter(i -> i.getUrn().equals(SNAPSHOT_SET_URN))
+            .findFirst()
+            .get()
+            .getAspect(VersionSetProperties.class)
+            .getLatest(),
+        SNAPSHOT_1_URN);
+  }
+
+  @Test
+  public void testFirstSnapshotCreatesSetWithHeadAndNamingRuleOnSetRowsOnly() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    final List<MCPItem> results =
+        applyTo(
+            data,
+            List.of(
+                versionPropertiesItem(HEAD_URN, headProperties(), null),
+                versionPropertiesItem(
+                    SNAPSHOT_1_URN,
+                    snapshotProperties("1", "AAAAAAAA"),
+                    markedFor(SNAPSHOT_1_URN))));
+
+    final VersionSetProperties created =
+        results.stream()
+            .filter(i -> i.getUrn().equals(SNAPSHOT_SET_URN))
+            .filter(i -> VERSION_SET_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
+            .findFirst()
+            .get()
+            .getAspect(VersionSetProperties.class);
+    assertEquals(created.getHead(), HEAD_URN);
+    assertEquals(created.getLatest(), SNAPSHOT_1_URN);
+    assertEquals(created.getUrnKeyField(), "name");
+    assertEquals(created.getLastServerLabel(), Long.valueOf(1L));
+    results.stream()
+        .filter(i -> i.getUrn().equals(SNAPSHOT_SET_URN))
+        .forEach(i -> assertFalse(VersionSnapshotMarker.hasMarker(i.getSystemMetadata())));
+  }
+
+  @Test
+  public void testVersionLabelledHeadInASetWithoutAHeadIsAnOrdinaryVersion() {
+    // Connector-managed sets may contain a version labelled "HEAD"; it must still be elected.
+    VersionProperties labelled =
+        new VersionProperties()
+            .setVersionSet(HAS_SET_PROPERTIES_VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("HEAD"))
+            .setSortId("bbb");
+
+    List<MCPItem> results =
+        applyTo(
+            mockAspectRetrieverData(), List.of(versionPropertiesItem(ENTITY_URN, labelled, null)));
+
+    assertEquals(results.size(), 3, "set write, old latest demotion and isLatest write");
+    assertTrue(
+        results.stream()
+            .anyMatch(
+                i ->
+                    i.getUrn().equals(ENTITY_URN)
+                        && Boolean.TRUE.equals(i.getAspect(VersionProperties.class).isIsLatest())));
+  }
+
+  private Map<Urn, List<RecordTemplate>> mockAspectRetrieverData() {
+    Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(
+        PREVIOUS_LATEST_URN,
+        List.of(
+            new VersionProperties()
+                .setVersionSet(HAS_SET_PROPERTIES_VERSION_SET_URN)
+                .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+                .setVersion(new VersionTag().setVersionTag("v1"))
+                .setSortId("abc")));
+    data.put(
+        HAS_SET_PROPERTIES_VERSION_SET_URN,
+        List.of(
+            new VersionSetProperties()
+                .setLatest(PREVIOUS_LATEST_URN)
+                .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)));
+    return data;
+  }
+
+  @Test
+  public void testSnapshotWithoutAHeadFailsLoudly() {
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            applyTo(
+                new HashMap<>(),
+                List.of(
+                    versionPropertiesItem(
+                        SNAPSHOT_1_URN,
+                        snapshotProperties("1", "AAAAAAAA"),
+                        markedFor(SNAPSHOT_1_URN)))));
+  }
+
+  @Test
+  public void testSetWritesCarryTheirPreconditions() {
+    final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
+    data.put(SNAPSHOT_SET_URN, List.of(storedSnapshotSet(HEAD_URN)));
+    data.put(HEAD_URN, List.of(headProperties()));
+    final MCPItem advance =
+        applyTo(
+                data,
+                List.of(
+                    versionPropertiesItem(
+                        SNAPSHOT_1_URN,
+                        snapshotProperties("2", "AAAAAAAB"),
+                        markedFor(SNAPSHOT_1_URN))))
+            .stream()
+            .filter(i -> i.getUrn().equals(SNAPSHOT_SET_URN))
+            .findFirst()
+            .get();
+    assertEquals(
+        ((ChangeMCP) advance).getHeader(HTTP_HEADER_IF_VERSION_MATCH).orElse(null),
+        "1",
+        "advancing a set matches the stored version");
+
+    final MCPItem create =
+        applyTo(
+                new HashMap<>(),
+                List.of(
+                    versionPropertiesItem(HEAD_URN, headProperties(), null),
+                    versionPropertiesItem(
+                        SNAPSHOT_1_URN,
+                        snapshotProperties("1", "AAAAAAAA"),
+                        markedFor(SNAPSHOT_1_URN))))
+            .stream()
+            .filter(i -> VERSION_SET_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
+            .findFirst()
+            .get();
+    assertEquals(
+        ((ChangeMCP) create).getHeader(HTTP_HEADER_IF_VERSION_MATCH).orElse(null),
+        "-1",
+        "a first snapshot creates the set create-only");
   }
 }
