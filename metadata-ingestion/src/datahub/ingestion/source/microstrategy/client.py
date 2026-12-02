@@ -54,6 +54,7 @@ from datahub.ingestion.source.microstrategy.models import (
     ModelTablesResponse,
     PredefinedFolder,
     Project,
+    PromptElement,
     ReportPrompt,
     SqlView,
 )
@@ -755,6 +756,61 @@ class MicroStrategyClient:
             max_attempts=1,
         )
 
+    def get_document_instance_prompts(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+    ) -> List[ReportPrompt]:
+        """Prompts of a dashboard instance; the document endpoint serves dossiers too."""
+        payload = self._get_json(
+            f"/api/documents/{document_id}/instances/{instance_id}/prompts",
+            project_id=project_id,
+        )
+        return [
+            ReportPrompt.model_validate(prompt)
+            for prompt in self._extract_list(payload, "prompts")
+            if isinstance(prompt, dict)
+        ]
+
+    def get_document_prompt_elements(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+        prompt_key: str,
+        offset: int,
+        limit: int,
+    ) -> List[PromptElement]:
+        payload = self._get_json(
+            f"/api/documents/{document_id}/instances/{instance_id}"
+            f"/prompts/{prompt_key}/elements",
+            project_id=project_id,
+            params={"offset": offset, "limit": limit},
+        )
+        return [
+            PromptElement.model_validate(element)
+            for element in self._extract_list(payload, "elements")
+            if isinstance(element, dict) and element.get("id")
+        ]
+
+    def answer_document_prompts(
+        self,
+        project_id: str,
+        document_id: str,
+        instance_id: str,
+        answers: List[Dict[str, object]],
+    ) -> None:
+        self._request(
+            "PUT",
+            f"/api/documents/{document_id}/instances/{instance_id}/prompts/answers",
+            project_id=project_id,
+            expected_statuses={200, 204},
+            json={"prompts": answers},
+            timeout_seconds=self.config.warehouse_lineage_sql_timeout_seconds,
+            max_attempts=1,
+        )
+
     def delete_dossier_instance(
         self,
         project_id: str,
@@ -808,7 +864,18 @@ class MicroStrategyClient:
         instance_id: str,
         chapter_key: str,
         visualization_key: str,
+        executes: bool = False,
     ) -> Dict[str, object]:
+        """`executes` marks a read that runs the dashboard (after its prompts
+        were answered), so it gets the execution timeout and one attempt."""
+        execution: Dict[str, Any] = (
+            {
+                "timeout_seconds": self.config.warehouse_lineage_sql_timeout_seconds,
+                "max_attempts": 1,
+            }
+            if executes
+            else {}
+        )
         path = (
             f"/api/v2/dossiers/{dossier_id}/instances/{instance_id}"
             f"/chapters/{chapter_key}/visualizations/{visualization_key}"
@@ -823,6 +890,7 @@ class MicroStrategyClient:
                     project_id=project_id,
                     params={"limit": MSTR_VISUALIZATION_RESULT_ROW_LIMIT},
                     uncounted_statuses={HTTPStatus.BAD_REQUEST},
+                    **execution,
                 )
             except MicroStrategyAPIError as error:
                 if error.status_code != HTTPStatus.BAD_REQUEST:
@@ -830,10 +898,10 @@ class MicroStrategyClient:
             # Some server versions reject the limit. Only a retry that succeeds
             # without it shows the limit was the cause; then the rest of the run
             # skips the failing call. A 400 for a bad key fails both ways.
-            payload = self._get_json(path, project_id=project_id)
+            payload = self._get_json(path, project_id=project_id, **execution)
             self._visualization_limit_rejected.set()
             return payload
-        return self._get_json(path, project_id=project_id)
+        return self._get_json(path, project_id=project_id, **execution)
 
     def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
         """Raw cube definition JSON with availableObjects (attributes with
@@ -842,6 +910,14 @@ class MicroStrategyClient:
             f"/api/v2/cubes/{cube_id}",
             project_id=project_id,
         )
+
+    def get_cube_sql_view(self, project_id: str, cube_id: str) -> str:
+        """The SQL that publishes an intelligent or super cube. Live-connect and
+        file-import cubes answer 400."""
+        payload = self._get_json(
+            f"/api/v2/cubes/{cube_id}/sqlView", project_id=project_id
+        )
+        return SqlView.model_validate(payload).get_statement()
 
     def execute_cube_query(
         self,

@@ -1,6 +1,8 @@
+import contextlib
 import itertools
 import json
 import logging
+from collections import Counter
 from types import GeneratorType
 from typing import (
     Any,
@@ -30,6 +32,7 @@ from datahub.ingestion.source.microstrategy import spill_cache
 from datahub.ingestion.source.microstrategy.checkpoint_state import (
     CheckpointDraft,
     ObjectCheckpoint,
+    ReportDatasetCheckpoint,
 )
 from datahub.ingestion.source.microstrategy.client import (
     MicroStrategyAPIError,
@@ -43,11 +46,15 @@ from datahub.ingestion.source.microstrategy.constants import (
     ReportObjectLookupKind,
     UsageTargetKind,
 )
+from datahub.ingestion.source.microstrategy.incremental import ReportDatasetPlan
 from datahub.ingestion.source.microstrategy.lineage import (
     ModelFieldLineage,
     ModelLineageIndex,
     SqlViewLineage,
     WarehouseLineageContext,
+    model_table_read_by_sql,
+    project_warehouse_contexts,
+    sql_source_tables,
 )
 from datahub.ingestion.source.microstrategy.microstrategy_semantic_model import (
     MicroStrategySemanticModelMapper,
@@ -72,6 +79,8 @@ from datahub.ingestion.source.microstrategy.report import MicroStrategyReport
 from datahub.ingestion.source.microstrategy.source import (
     MicroStrategySource,
     _LazyProjectLineage,
+    _report_dataset_key,
+    _ReportDatasetEntry,
     _ReportObjectLookup,
     _ReportSqlOutcome,
 )
@@ -5805,8 +5814,13 @@ def test_semantic_model_reuses_metric_models_from_dashboard_enrichment() -> None
 
     # M-NET is fetched once for both passes; the failed M-BROKEN is retried by
     # the semantic model and, with no graph to confirm it exists, skipped, and
-    # only the metric the dashboards never saw is new.
-    assert client.metric_model_calls == ["M-NET", "M-BROKEN", "M-BROKEN", "M-CATALOG"]
+    # only the metric the dashboards never saw is new. The semantic model reads
+    # metrics on parallel workers, so the calls are counted, not ordered.
+    assert Counter(client.metric_model_calls) == {
+        "M-NET": 1,
+        "M-BROKEN": 2,
+        "M-CATALOG": 1,
+    }
     assert not source.report.failures
     assert "MicroStrategy Metric Model Unavailable" in {
         warning.title for warning in source.report.warnings
@@ -7265,6 +7279,511 @@ def test_turning_the_semantic_model_off_clears_metric_links(
         assert links == {}
 
 
+class _CubeObjectClient:
+    def get_object_info(
+        self, project_id: str, object_id: str, object_type: int
+    ) -> MicroStrategyObject:
+        subtype = "779" if object_id.startswith("cube") else "768"
+        return MicroStrategyObject.model_validate(
+            {"id": object_id, "name": object_id, "type": "3", "subtype": subtype}
+        )
+
+
+def _view_report_entry(source_id: str) -> _ReportDatasetEntry:
+    return _ReportDatasetEntry(
+        dataset=DatasetObject(id="report-on-cube", name="Report On Cube"),
+        report_definition=ReportDefinition(
+            id="report-on-cube", name="Report On Cube", source_id=source_id
+        ),
+    )
+
+
+_CUBE_URN = "urn:li:dataset:(urn:li:dataPlatform:microstrategy,project-1.cube-1,PROD)"
+
+
+@pytest.mark.parametrize(
+    "source_id, cube_emitted, expected",
+    [
+        ("cube-1", True, [_CUBE_URN]),
+        # The cube's dataset is not emitted or kept, so the edge would dangle.
+        ("cube-1", False, []),
+        # A report sourced from another report is not a cube.
+        ("report-base", True, []),
+    ],
+)
+def test_view_report_links_to_its_cube_only_when_the_cube_is_emitted(
+    source_id: str, cube_emitted: bool, expected: List[str]
+) -> None:
+    source = _per_report_source()
+    source.client = _CubeObjectClient()  # type: ignore[assignment]
+    if cube_emitted:
+        source._existing_report_dataset_ids = {source_id.upper()}
+
+    urns = source._source_cube_urns(
+        _PROJECT.id, _view_report_entry(source_id), cached_only=False
+    )
+
+    assert urns == expected
+    assert source.report.view_report_cube_edges == len(expected)
+
+
+def test_view_report_dataset_lists_its_cube_as_upstream() -> None:
+    source = _per_report_source()
+    dataset = DatasetObject(id="report-on-cube", name="Report On Cube")
+    dataset.source_dataset_urns = [_CUBE_URN]
+
+    workunits = list(
+        source.mapper.gen_report_dataset_workunits(
+            _PROJECT.id,
+            dataset,
+            source.mapper.project_key(_PROJECT.id),
+            dataset_object=None,
+            dashboard_ids=[],
+        )
+    )
+
+    [lineage] = _aspects_by_urn(workunits, UpstreamLineageClass).values()
+    assert [upstream.dataset for upstream in lineage.upstreams] == [_CUBE_URN]
+
+
+def test_cube_entries_sort_before_the_reports_that_read_them() -> None:
+    source = _per_report_source()
+    cube = _ReportDatasetEntry(
+        dataset=DatasetObject(id="cube-1", name="Cube"),
+        report_object=MicroStrategyObject.model_validate(
+            {"id": "cube-1", "name": "Cube", "subtype": "779"}
+        ),
+    )
+    cube.referenced_by_report = True
+    view_report = _view_report_entry("cube-1")
+    view_report.report_object = MicroStrategyObject.model_validate(
+        {"id": "report-on-cube", "name": "Report On Cube", "subtype": "768"}
+    )
+    source.client = _CubeObjectClient()  # type: ignore[assignment]
+    # Registered report first, so only the production ordering puts the cube first.
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "report-on-cube")] = (
+        view_report
+    )
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "cube-1")] = cube
+
+    workunits = list(source._gen_report_dataset_workunits(_PROJECT.id))
+
+    report_urn = source.lineage.report_dataset_urn_for_id(_PROJECT.id, "report-on-cube")
+    lineage = _aspects_by_urn(workunits, UpstreamLineageClass)[report_urn]
+    assert [upstream.dataset for upstream in lineage.upstreams] == [
+        source.lineage.report_dataset_urn_for_id(_PROJECT.id, "cube-1")
+    ]
+
+
+class _CubeSqlClient:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.status_code = 400
+        self.calls: List[str] = []
+
+    def get_cube_sql_view(self, project_id: str, cube_id: str) -> str:
+        self.calls.append(cube_id)
+        if self.fail:
+            raise MicroStrategyAPIError(
+                "Live Intelligent Cubes cannot be published",
+                status_code=self.status_code,
+            )
+        return "select region, amount from finance.dbo.orders"
+
+
+_CUBE_OBJECT = MicroStrategyObject.model_validate(
+    {"id": "cube-1", "name": "Orders Cube", "subtype": "779"}
+)
+
+
+def _cube_mapping_source(mapping_key: str) -> MicroStrategySource:
+    return _per_report_source(
+        {
+            "extract_warehouse_lineage": True,
+            "cube_platform_mapping": {
+                mapping_key: {"platform": "mssql", "platform_instance": "salon"}
+            },
+        }
+    )
+
+
+@pytest.mark.parametrize("mapping_key", ["Orders Cube", "CUBE-1"])
+def test_mapped_cube_gets_warehouse_lineage_from_its_sql(mapping_key: str) -> None:
+    source = _cube_mapping_source(mapping_key)
+    client = _CubeSqlClient()
+    source.client = client  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+
+    assert dataset.warehouse_upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,salon.finance.dbo.orders,PROD)"
+    ]
+    # Read once per project, however many dashboards embed the cube.
+    assert client.calls == ["cube-1"]
+    assert source.report.cube_sql_views_scanned == 2
+
+
+def test_unmapped_cube_sql_is_not_read() -> None:
+    source = _cube_mapping_source("Another Cube")
+    client = _CubeSqlClient()
+    source.client = client  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+
+    assert client.calls == []
+    assert dataset.warehouse_upstream_urns == []
+
+
+def test_mapping_wins_over_lineage_a_dossier_already_settled() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    source.client = _CubeSqlClient()  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    dataset.warehouse_upstream_urns = [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,finance.dbo.orders,PROD)"
+    ]
+    entry = _ReportDatasetEntry(dataset=dataset, lineage_resolved=True)
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT, entry)
+
+    assert dataset.warehouse_upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,salon.finance.dbo.orders,PROD)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "status_code, outcome",
+    [
+        (503, MicroStrategyReadOutcome.INCOMPLETE),
+        (400, MicroStrategyReadOutcome.COMPLETE),
+    ],
+)
+def test_transient_cube_sql_failure_leaves_the_checkpoint_incomplete(
+    status_code: int, outcome: MicroStrategyReadOutcome
+) -> None:
+    source = _cube_mapping_source("Orders Cube")
+    client = _CubeSqlClient(fail=True)
+    client.status_code = status_code
+    source.client = client  # type: ignore[assignment]
+    checkpoints = [CheckpointDraft(), CheckpointDraft()]
+
+    for checkpoint in checkpoints:
+        source._attach_cube_sql_lineage(
+            _PROJECT.id,
+            DatasetObject(id="cube-1", name="Orders Cube"),
+            _CUBE_OBJECT,
+            checkpoint=checkpoint,
+        )
+
+    # The second dataset reads the cached failure and is flagged the same way.
+    assert [checkpoint.outcome for checkpoint in checkpoints] == [outcome, outcome]
+    assert client.calls == ["cube-1"]
+
+
+def test_mapped_live_cube_without_sql_is_warned() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    source.client = _CubeSqlClient(fail=True)  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+
+    assert dataset.warehouse_upstream_urns == []
+    [warning] = source.report.warnings
+    assert warning.title == "Cube SQL unavailable"
+
+
+def test_unmapped_live_intelligent_cube_is_not_warned() -> None:
+    source = _per_report_source({"extract_warehouse_lineage": True})
+    source.client = _CubeSqlClient(fail=True)  # type: ignore[assignment]
+    source._project_lineage = mock.MagicMock()
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    intelligent_cube = MicroStrategyObject.model_validate(
+        {"id": "cube-1", "name": "Orders Cube", "subtype": "776"}
+    )
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, intelligent_cube)
+
+    assert dataset.warehouse_upstream_urns == []
+    assert not list(source.report.warnings)
+
+
+def test_cube_without_a_statement_is_counted() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    client = _CubeSqlClient()
+    client.get_cube_sql_view = lambda project_id, cube_id: ""  # type: ignore[method-assign]
+    source.client = client  # type: ignore[assignment]
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, _CUBE_OBJECT)
+
+    assert source.report.sql_views_without_statement == 1
+    assert source.report.cube_sql_views_scanned == 0
+
+
+def test_cube_sql_failure_does_not_replace_a_cached_statement() -> None:
+    source = _cube_mapping_source("Orders Cube")
+    client = _CubeSqlClient(fail=True)
+    key = object_cache_key(_PROJECT.id, _CUBE_OBJECT.id)
+    failing_read = client.get_cube_sql_view
+
+    def another_worker_stores_first(project_id: str, cube_id: str) -> str:
+        source._cube_sql_statements[key] = "select 1 from finance.dbo.orders"
+        return failing_read(project_id, cube_id)
+
+    client.get_cube_sql_view = another_worker_stores_first  # type: ignore[method-assign]
+    source.client = client  # type: ignore[assignment]
+
+    assert (
+        source._cube_sql(_PROJECT.id, _CUBE_OBJECT, mapped=True)
+        == "select 1 from finance.dbo.orders"
+    )
+
+
+def test_view_report_links_no_cube_without_extract_lineage() -> None:
+    source = _per_report_source({"extract_lineage": False})
+    source.client = _CubeObjectClient()  # type: ignore[assignment]
+    cube = _ReportDatasetEntry(
+        dataset=DatasetObject(id="cube-1", name="Cube"),
+        report_object=MicroStrategyObject.model_validate(
+            {"id": "cube-1", "name": "Cube", "subtype": "779"}
+        ),
+        referenced_by_report=True,
+    )
+    view_report = _view_report_entry("cube-1")
+    view_report.report_object = MicroStrategyObject.model_validate(
+        {"id": "report-on-cube", "name": "Report On Cube", "subtype": "768"}
+    )
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "cube-1")] = cube
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "report-on-cube")] = (
+        view_report
+    )
+
+    workunits = list(source._gen_report_dataset_workunits(_PROJECT.id))
+
+    assert _aspects_by_urn(workunits, UpstreamLineageClass) == {}
+
+
+def test_cube_mapping_needs_a_platform_and_warehouse_lineage() -> None:
+    base = {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
+    with pytest.raises(ValueError, match="need a platform"):
+        MicroStrategyConfig.model_validate(
+            {
+                **base,
+                "extract_warehouse_lineage": True,
+                "cube_platform_mapping": {"Orders Cube": {"platform_instance": "x"}},
+            }
+        )
+    mapping = {"Orders Cube": {"platform": "mssql"}}
+    with pytest.raises(ValueError, match="requires extract_lineage"):
+        MicroStrategyConfig.model_validate({**base, "cube_platform_mapping": mapping})
+    with pytest.raises(ValueError, match="requires extract_lineage"):
+        MicroStrategyConfig.model_validate(
+            {
+                **base,
+                "extract_lineage": False,
+                "extract_warehouse_lineage": True,
+                "cube_platform_mapping": mapping,
+            }
+        )
+
+
+class _CubeDefinitionClient(_CubeObjectClient):
+    def __init__(self) -> None:
+        self.definitions: List[str] = []
+
+    def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+        self.definitions.append(cube_id)
+        return {
+            "definition": {
+                "availableObjects": {
+                    "metrics": [{"id": "metric-1", "name": "Amount", "type": "metric"}]
+                }
+            }
+        }
+
+
+def _register(source: MicroStrategySource, source_id: str) -> None:
+    source._register_source_cube(
+        _PROJECT.id,
+        MicroStrategyObject.model_validate(
+            {"id": "report-on-cube", "name": "Report On Cube"}
+        ),
+        ReportDefinition(
+            id="report-on-cube", name="Report On Cube", source_id=source_id
+        ),
+    )
+
+
+def test_cube_only_a_view_report_reads_is_emitted_with_its_schema() -> None:
+    source = _per_report_source()
+    client = _CubeDefinitionClient()
+    source.client = client  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and source._emits_report_dataset(entry)
+    assert entry.dataset.object_ids == ["metric-1"]
+    assert client.definitions == ["cube-1"]
+
+
+def test_cube_a_dashboard_already_registered_is_not_read_again() -> None:
+    source = _per_report_source()
+    client = _CubeDefinitionClient()
+    source.client = client  # type: ignore[assignment]
+    source._report_datasets[_report_dataset_key(_PROJECT.id, "cube-1")] = (
+        _ReportDatasetEntry(dataset=DatasetObject(id="cube-1", name="Cube"))
+    )
+
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.referenced_by_report
+    assert client.definitions == []
+
+
+def test_cube_definition_read_after_a_failed_one_keeps_its_schema() -> None:
+    source = _per_report_source()
+    failed = DatasetObject(id="cube-1", name="Cube", definition_unread=True)
+
+    class _RacingClient(_CubeDefinitionClient):
+        def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+            # Another view report's failed read registers while this one is in flight.
+            source._report_datasets[_report_dataset_key(project_id, cube_id)] = (
+                _ReportDatasetEntry(dataset=failed, cube_definition_retryable=True)
+            )
+            return super().get_cube_definition(project_id, cube_id)
+
+    source.client = _RacingClient()  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.referenced_by_report
+    assert not entry.dataset.definition_unread
+    assert entry.dataset.object_ids == ["metric-1"]
+    # The schema arrived, so the cube is no longer read again next run.
+    assert not entry.cube_definition_retryable
+
+
+class _FlakyCubeDefinitionClient(_CubeDefinitionClient):
+    def __init__(self, error: MicroStrategyAPIError) -> None:
+        super().__init__()
+        self._error: Optional[MicroStrategyAPIError] = error
+
+    def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+        error, self._error = self._error, None
+        if error is not None:
+            self.definitions.append(cube_id)
+            raise error
+        return super().get_cube_definition(project_id, cube_id)
+
+
+def test_cube_schema_a_timeout_left_out_is_read_by_a_later_reader() -> None:
+    source = _per_report_source()
+    client = _FlakyCubeDefinitionClient(MicroStrategyAPIError("timed out"))
+    source.client = client  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None
+    assert client.definitions == ["cube-1", "cube-1"]
+    assert entry.dataset.object_ids == ["metric-1"]
+    assert not entry.cube_definition_retryable
+
+
+def test_cube_schema_refused_for_good_is_not_read_again() -> None:
+    source = _per_report_source()
+    client = _FlakyCubeDefinitionClient(
+        MicroStrategyAPIError("forbidden", status_code=403)
+    )
+    source.client = client  # type: ignore[assignment]
+
+    _register(source, "cube-1")
+    _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.dataset.definition_unread
+    assert client.definitions == ["cube-1"]
+
+
+def test_cube_retry_refused_for_good_stops_later_retries() -> None:
+    source = _per_report_source()
+    errors = [
+        MicroStrategyAPIError("timed out"),
+        MicroStrategyAPIError("forbidden", status_code=403),
+    ]
+
+    class _TimeoutThenRefusedClient(_CubeDefinitionClient):
+        def get_cube_definition(self, project_id: str, cube_id: str) -> Dict[str, Any]:
+            self.definitions.append(cube_id)
+            if errors:
+                raise errors.pop(0)
+            return super().get_cube_definition(project_id, cube_id)
+
+    client = _TimeoutThenRefusedClient()
+    source.client = client  # type: ignore[assignment]
+
+    for _ in range(3):
+        _register(source, "cube-1")
+
+    entry = source._report_dataset_entry(_PROJECT.id, "cube-1")
+    assert entry is not None and entry.dataset.definition_unread
+    assert not entry.cube_definition_retryable
+    assert client.definitions == ["cube-1", "cube-1"]
+
+
+@pytest.mark.parametrize("with_plan", [False, True])
+def test_emitted_cube_keeps_previous_readers_not_read_again(with_plan: bool) -> None:
+    source = _per_report_source()
+    source._changes.failed_reports.add("REPORT-1")
+    source._changes.unread_report_definitions.add("REPORT-2")
+    source._changes.unread_linked_reports.add("REPORT-4")
+    previous = ReportDatasetCheckpoint(
+        reader_report_ids=["REPORT-1", "REPORT-2", "REPORT-3", "REPORT-4", "REPORT-5"]
+    )
+    plan = None
+    if with_plan:
+        plan = ReportDatasetPlan(
+            previous_dashboards={},
+            previous_reports={"CUBE-1": previous},
+            candidates=[],
+            unchanged=set(),
+        )
+        # REPORT-3 was re-read and did not register the cube; REPORT-5 was
+        # skipped as unchanged and still reads it.
+        plan.dirty.update({"REPORT-1", "REPORT-2", "REPORT-3", "REPORT-4"})
+
+    with mock.patch.object(
+        source._object_state, "previous_report_dataset", return_value=previous
+    ):
+        readers = source._carried_previous_readers(_PROJECT.id, "CUBE-1", plan)
+
+    failed = {"REPORT-1", "REPORT-2", "REPORT-4"}
+    assert readers == (failed | {"REPORT-5"} if with_plan else failed)
+
+
+def test_cube_is_kept_when_its_reader_lookup_failed() -> None:
+    source = _per_report_source()
+    source._changes.unread_linked_reports.add("REPORT-1")
+    previous = ReportDatasetCheckpoint(reader_report_ids=["REPORT-1"])
+
+    assert source._failed_reader("CUBE-1", previous)
+
+
+def test_report_sourced_from_another_report_registers_nothing() -> None:
+    source = _per_report_source()
+    source.client = _CubeDefinitionClient()  # type: ignore[assignment]
+
+    _register(source, "report-base")
+
+    assert source._report_dataset_entry(_PROJECT.id, "report-base") is None
+
+
 def test_derived_metric_with_an_expression_still_404s_quietly() -> None:
     # Fetched by another path first (dataset enrichment), but known to be a
     # report-level derived metric, so its 404 is expected.
@@ -7284,6 +7803,482 @@ def test_derived_metric_with_an_expression_still_404s_quietly() -> None:
 
     assert source.report.report_derived_metric_models_absent == 1
     assert source.report.metric_expression_api_failures == 0
+
+
+def test_cube_kept_unchanged_counts_as_existing_before_the_loop() -> None:
+    source = _per_report_source()
+    plan = mock.MagicMock()
+    plan.kept_reports.return_value = {"CUBE-1": mock.MagicMock()}
+
+    kept = source._report_datasets_kept_after_loop(_PROJECT.id, plan, [])
+
+    assert kept == {"CUBE-1"}
+
+
+def test_cube_without_a_search_subtype_is_recognised_by_lookup() -> None:
+    source = _per_report_source()
+    source.client = _CubeObjectClient()  # type: ignore[assignment]
+    entry = _ReportDatasetEntry(
+        dataset=DatasetObject(id="cube-1", name="Cube"),
+        report_object=MicroStrategyObject.model_validate(
+            {"id": "cube-1", "name": "Cube"}
+        ),
+    )
+
+    assert source._is_cube_entry(_PROJECT.id, entry, cached_only=False)
+
+
+_ENGINE_CUBE_SQL = """create volatile table ZZSP00 (REGION_ID INTEGER, WJXBFS1 FLOAT)
+
+insert into ZZSP00
+select a12.REGION_ID REGION_ID, sum(a11.AMT) WJXBFS1
+from FINANCE.ORDERS_FACT a11
+  join FINANCE.REGION_DIM a12 on (a11.REGION_ID = a12.REGION_ID)
+group by a12.REGION_ID
+
+select pa11.REGION_ID, pa11.WJXBFS1 from ZZSP00 pa11"""
+
+
+def _names(sql: str, platform: str = "snowflake") -> Set[Tuple[Optional[str], str]]:
+    tables = sql_source_tables(sql, platform)
+    assert tables is not None
+    return {(table.schema_name, table.name) for table in tables}
+
+
+def test_engine_sql_source_tables_leave_out_the_ones_it_creates() -> None:
+    assert _names(_ENGINE_CUBE_SQL) == {
+        ("finance", "orders_fact"),
+        ("finance", "region_dim"),
+    }
+
+
+@pytest.mark.parametrize(
+    "sql, platform, expected",
+    [
+        (
+            "select extract(year from a11.ORDER_DATE), trim(both '(' from a11.NAME), "
+            "substring(a11.CODE from 1 for 2) from FINANCE.ORDERS_FACT a11 "
+            "where a11.ID in (select ID from FINANCE.KEEP_IDS)",
+            "teradata",
+            {("finance", "orders_fact"), ("finance", "keep_ids")},
+        ),
+        (
+            "select a.ID, 'from fake_table' as note from SALES.ORDERS a, SALES.REGIONS b "
+            "where a.REGION_ID = b.ID",
+            "snowflake",
+            {("sales", "orders"), ("sales", "regions")},
+        ),
+        (
+            'select o.ID from "SALES"."Fact Sales" o',
+            "snowflake",
+            {("sales", "fact sales")},
+        ),
+        (
+            "select o.ID from [dbo].[Fact Sales] o join [dbo].[Regions] r on o.R = r.ID",
+            "mssql",
+            {("dbo", "fact sales"), ("dbo", "regions")},
+        ),
+        (
+            "select o.ID from `sales`.`orders` o",
+            "databricks",
+            {("sales", "orders")},
+        ),
+        (
+            "with recent as (select ID from SALES.ORDERS) select ID from recent",
+            "snowflake",
+            {("sales", "orders")},
+        ),
+    ],
+)
+def test_engine_sql_source_tables_read_quoting_lists_and_literals(
+    sql: str, platform: str, expected: Set[Tuple[Optional[str], str]]
+) -> None:
+    assert _names(sql, platform) == expected
+
+
+@pytest.mark.parametrize(
+    "sql, platform",
+    [
+        (
+            "select a11.ID into #STAGE from SALES.ORDERS a11\n"
+            "select s.ID from #STAGE s",
+            "mssql",
+        ),
+        ("insert into STAGE.LOAD select * from SALES.ORDERS", "snowflake"),
+    ],
+)
+def test_engine_sql_source_tables_leave_out_select_into_and_insert_targets(
+    sql: str, platform: str
+) -> None:
+    assert _names(sql, platform) == {("sales", "orders")}
+
+
+def test_engine_sql_source_tables_keep_a_table_sharing_a_created_leaf_name() -> None:
+    # The temp table is STAGE.ORDERS; the real SALES.ORDERS is still read.
+    sql = (
+        "select a11.ID into STAGE.ORDERS from SALES.ORDERS a11\n"
+        "select s.ID from STAGE.ORDERS s"
+    )
+
+    assert _names(sql, "mssql") == {("sales", "orders")}
+
+
+def test_engine_sql_source_tables_unknown_dialect_is_none() -> None:
+    assert sql_source_tables("select * from SALES.ORDERS", "not_a_platform") is None
+
+
+def test_engine_sql_source_tables_unparseable_in_dialect_is_none() -> None:
+    assert sql_source_tables("select from from where", "snowflake") is None
+
+
+def _model_table(name: str, datasource_id: str) -> Dict[str, object]:
+    return {
+        "physicalTable": {"tableName": name},
+        "primaryDataSource": {"objectId": datasource_id, "name": datasource_id},
+    }
+
+
+@contextlib.contextmanager
+def _two_warehouse_project(
+    source: MicroStrategySource, dim_datasource: str, database: Optional[str] = None
+) -> Iterator[_LazyProjectLineage]:
+    # ORDERS_FACT is on Snowflake (DS-A), UNRELATED on Oracle (DS-B), and
+    # REGION_DIM on whichever datasource the test picks.
+    contexts = {
+        "DS-A": WarehouseLineageContext(
+            platform="snowflake", env="PROD", database=database
+        ),
+        "DS-B": WarehouseLineageContext(platform="oracle", env="PROD"),
+    }
+    tables = [
+        _model_table("ORDERS_FACT", "DS-A"),
+        _model_table("REGION_DIM", dim_datasource),
+        _model_table("UNRELATED", "DS-B"),
+    ]
+    datasources = [
+        Datasource.model_validate({"id": datasource_id, "name": datasource_id})
+        for datasource_id in contexts
+    ]
+    with (
+        mock.patch.object(
+            _LazyProjectLineage,
+            "contexts",
+            new_callable=mock.PropertyMock,
+            return_value=project_warehouse_contexts(contexts.values()),
+        ),
+        mock.patch.object(
+            _LazyProjectLineage,
+            "model_tables",
+            new_callable=mock.PropertyMock,
+            return_value=tables,
+        ),
+        mock.patch.object(
+            _LazyProjectLineage,
+            "_datasource_context",
+            side_effect=lambda datasource: contexts[datasource.id],
+            autospec=False,
+        ),
+    ):
+        yield _LazyProjectLineage(source, _PROJECT.id, datasources)
+
+
+@pytest.mark.parametrize(
+    "dim_datasource, expected",
+    [("DS-A", "snowflake"), ("DS-B", None)],
+)
+def test_intelligent_cube_sql_runs_on_the_datasource_of_its_model_tables(
+    dim_datasource: str, expected: Optional[str]
+) -> None:
+    with _two_warehouse_project(_source(), dim_datasource) as lineage:
+        context = lineage.context_for_sql_tables(_ENGINE_CUBE_SQL)
+
+    # Tables from two datasources leave the connection unknown.
+    assert (context.platform if context else None) == expected
+
+
+def test_sql_tables_connection_is_not_resolved_without_model_lineage() -> None:
+    source = _source({"extract_model_lineage": False})
+    lineage = _LazyProjectLineage(source, "project-1", [])
+    contexts = [
+        WarehouseLineageContext(platform="snowflake", env="PROD"),
+        WarehouseLineageContext(platform="oracle", env="PROD"),
+    ]
+    with (
+        mock.patch.object(
+            _LazyProjectLineage,
+            "contexts",
+            new_callable=mock.PropertyMock,
+            return_value=project_warehouse_contexts(contexts),
+        ),
+        mock.patch.object(
+            _LazyProjectLineage, "model_tables", new_callable=mock.PropertyMock
+        ) as model_tables,
+    ):
+        assert lineage.context_for_sql_tables(_ENGINE_CUBE_SQL) is None
+
+    model_tables.assert_not_called()
+
+
+def test_model_table_match_respects_a_schema_on_both_sides() -> None:
+    tables = sql_source_tables(_ENGINE_CUBE_SQL, "snowflake")
+    assert tables is not None
+
+    def table(prefix: Optional[str]) -> Dict[str, object]:
+        physical: Dict[str, object] = {"tableName": "ORDERS_FACT"}
+        if prefix:
+            physical["tablePrefix"] = prefix
+        return {"physicalTable": physical}
+
+    assert model_table_read_by_sql(table(None), tables)
+    assert model_table_read_by_sql(table("FINANCE."), tables)
+    assert not model_table_read_by_sql(table("ARCHIVE."), tables)
+
+    qualified = sql_source_tables("select * from DB_A.FINANCE.ORDERS_FACT", "snowflake")
+    assert qualified is not None
+    assert model_table_read_by_sql(table("FINANCE."), qualified, "db_a")
+    assert model_table_read_by_sql(table("FINANCE."), qualified, None)
+    assert not model_table_read_by_sql(table("FINANCE."), qualified, "DB_B")
+
+
+def test_unmapped_intelligent_cube_gets_lineage_through_the_schema() -> None:
+    source = _per_report_source({"extract_warehouse_lineage": True})
+    client = _CubeSqlClient()
+    source.client = client  # type: ignore[assignment]
+    project_lineage = mock.MagicMock()
+    project_lineage.context_for_sql_tables.return_value = WarehouseLineageContext(
+        platform="snowflake", env="PROD"
+    )
+    source._project_lineage = project_lineage
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    intelligent_cube = MicroStrategyObject.model_validate(
+        {"id": "cube-1", "name": "Orders Cube", "subtype": "776"}
+    )
+
+    source._attach_cube_sql_lineage(_PROJECT.id, dataset, intelligent_cube)
+
+    assert dataset.warehouse_upstream_urns == [
+        "urn:li:dataset:(urn:li:dataPlatform:snowflake,finance.dbo.orders,PROD)"
+    ]
+
+
+def test_cube_sql_is_not_read_without_extract_warehouse_lineage() -> None:
+    source = _per_report_source(
+        {"extract_warehouse_lineage": False, "extract_model_lineage": True}
+    )
+    client = _CubeSqlClient()
+    source.client = client  # type: ignore[assignment]
+    source._project_lineage = mock.MagicMock()
+    intelligent_cube = MicroStrategyObject.model_validate(
+        {"id": "cube-1", "name": "Orders Cube", "subtype": "776"}
+    )
+
+    source._attach_cube_sql_lineage(
+        _PROJECT.id, DatasetObject(id="cube-1", name="Orders Cube"), intelligent_cube
+    )
+
+    assert client.calls == []
+
+
+def test_cube_sql_lineage_reattaches_the_model_field_lineage() -> None:
+    source = _per_report_source({"extract_warehouse_lineage": True})
+    source.client = _CubeSqlClient()  # type: ignore[assignment]
+    project_lineage = mock.MagicMock()
+    project_lineage.context_for_sql_tables.return_value = WarehouseLineageContext(
+        platform="snowflake", env="PROD"
+    )
+    source._project_lineage = project_lineage
+    dataset = DatasetObject(id="cube-1", name="Orders Cube")
+    intelligent_cube = MicroStrategyObject.model_validate(
+        {"id": "cube-1", "name": "Orders Cube", "subtype": "776"}
+    )
+
+    with mock.patch.object(
+        source.mapper, "attach_dataset_model_lineage"
+    ) as attach_model:
+        source._attach_cube_sql_lineage(_PROJECT.id, dataset, intelligent_cube)
+
+    attach_model.assert_called_once_with(dataset, project_lineage.model_lineage_index)
+
+
+class _ReportSqlClient:
+    def __init__(self) -> None:
+        self.instances_created = 0
+
+    def create_report_instance(self, project_id: str, report_id: str) -> str:
+        self.instances_created += 1
+        return "instance-1"
+
+    def get_report_sql_view(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> SqlView:
+        return SqlView(sql_statement=_ENGINE_CUBE_SQL)
+
+    def delete_report_instance(
+        self, project_id: str, report_id: str, instance_id: str
+    ) -> bool:
+        return True
+
+
+def _multi_warehouse_lineage(
+    sql_context: Optional[WarehouseLineageContext], has_several: bool = True
+) -> mock.MagicMock:
+    lineage_context = mock.MagicMock()
+    lineage_context.warehouse_context = None
+    lineage_context.contexts.has_several = has_several
+    lineage_context.context_for_sql_tables.return_value = sql_context
+    return lineage_context
+
+
+@pytest.mark.parametrize(
+    "sql_context, expected_upstreams, unresolved",
+    [
+        (
+            WarehouseLineageContext(
+                platform="snowflake", env="PROD", database="sales_db"
+            ),
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.finance.orders_fact,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.finance.region_dim,PROD)",
+            ],
+            0,
+        ),
+        (None, [], 1),
+    ],
+)
+def test_report_sql_in_multi_warehouse_project_runs_on_its_model_tables_connection(
+    sql_context: Optional[WarehouseLineageContext],
+    expected_upstreams: List[str],
+    unresolved: int,
+) -> None:
+    source = _source({"extract_report_sql_lineage": True})
+    client = _ReportSqlClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+    dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
+
+    complete = source._enrich_report_dataset_sql_lineage(
+        _PROJECT.id,
+        report_object,
+        dataset,
+        _multi_warehouse_lineage(sql_context),
+        None,
+    )
+
+    assert complete
+    assert client.instances_created == 1
+    assert sorted(dataset.warehouse_upstream_urns) == expected_upstreams
+    assert source.report.report_sql_connection_unresolved == unresolved
+
+
+@pytest.mark.parametrize("model_tables", [None, []])
+def test_report_sql_is_not_read_when_model_tables_are_unavailable(
+    model_tables: Optional[List[Dict[str, object]]],
+) -> None:
+    source = _source({"extract_report_sql_lineage": True})
+    client = _ReportSqlClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+    dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
+    lineage_context = _multi_warehouse_lineage(None)
+    lineage_context.model_tables = model_tables
+
+    complete = source._enrich_report_dataset_sql_lineage(
+        _PROJECT.id, report_object, dataset, lineage_context, None
+    )
+
+    # Nothing could name the connection, so the report is not executed.
+    assert complete
+    assert client.instances_created == 0
+    assert source.report.report_sql_connection_unresolved == 1
+
+
+def test_report_sql_is_not_read_when_the_project_has_no_warehouse() -> None:
+    source = _source({"extract_report_sql_lineage": True})
+    client = _ReportSqlClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+    dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
+
+    complete = source._enrich_report_dataset_sql_lineage(
+        _PROJECT.id,
+        report_object,
+        dataset,
+        _multi_warehouse_lineage(None, has_several=False),
+        None,
+    )
+
+    assert complete
+    assert client.instances_created == 0
+    assert source.report.report_sql_connection_unresolved == 0
+
+
+@pytest.mark.parametrize(
+    "dim_datasource, expected_upstreams",
+    [
+        (
+            "DS-A",
+            [
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.finance.orders_fact,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales_db.finance.region_dim,PROD)",
+            ],
+        ),
+        # Tables on two datasources leave the connection unknown.
+        ("DS-B", []),
+    ],
+)
+def test_report_sql_runs_on_its_model_tables_connection_end_to_end(
+    dim_datasource: str, expected_upstreams: List[str]
+) -> None:
+    source = _source({"extract_report_sql_lineage": True})
+    client = _ReportSqlClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+    dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
+
+    with _two_warehouse_project(source, dim_datasource, "sales_db") as lineage:
+        skipped = source._prefetch_report_dataset_enrichment(
+            _PROJECT.id, report_object.id, dataset, lineage
+        )
+        complete = source._enrich_report_dataset_sql_lineage(
+            _PROJECT.id, report_object, dataset, lineage, None
+        )
+
+    assert not skipped
+    assert complete
+    assert client.instances_created == 1
+    assert sorted(dataset.warehouse_upstream_urns) == expected_upstreams
+    assert source.report.report_sql_connection_unresolved == int(not expected_upstreams)
+
+
+def test_report_sql_is_not_read_without_model_lineage() -> None:
+    source = _source(
+        {"extract_report_sql_lineage": True, "extract_model_lineage": False}
+    )
+    client = _ReportSqlClient()
+    source.client = client  # type: ignore[assignment]
+    report_object = MicroStrategyObject.model_validate(
+        {"id": "report-1", "name": "Sales Report", "type": "3"}
+    )
+    dataset = DatasetObject.model_validate({"id": "report-1", "name": "Sales Report"})
+
+    with _two_warehouse_project(source, "DS-A", "sales_db") as lineage:
+        complete = source._enrich_report_dataset_sql_lineage(
+            _PROJECT.id, report_object, dataset, lineage, None
+        )
+
+    # The connection could only come from model tables, so nothing is run,
+    # and the skipped report is counted.
+    assert complete
+    assert client.instances_created == 0
+    assert source.report.report_sql_connection_unresolved == 1
 
 
 def test_failed_report_definition_marks_a_dashboard_registered_dataset_unread() -> None:

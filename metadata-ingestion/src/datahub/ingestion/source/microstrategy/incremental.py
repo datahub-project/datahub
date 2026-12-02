@@ -65,6 +65,10 @@ class ReportDatasetPlan(BaseModel):
     dirty: Set[str] = Field(default_factory=set)
     reports_in_pass: Set[str] = Field(default_factory=set)
     _embedders: Dict[str, Set[str]] = PrivateAttr(default_factory=dict)
+    # Report id -> the view reports that registered it as their cube this run.
+    _registered_readers: Dict[str, Set[str]] = PrivateAttr(default_factory=dict)
+    # View reports whose read failed this run; they may still read their cube.
+    _failed_readers: Set[str] = PrivateAttr(default_factory=set)
 
     def model_post_init(self, __context: object) -> None:
         candidates = set(self.candidates)
@@ -101,24 +105,79 @@ class ReportDatasetPlan(BaseModel):
         self.dirty.add(report_id)
         return True
 
+    def mark_readers_of_changed_cubes(self) -> None:
+        # An unchanged view report is skipped, and a cube only it reads is
+        # registered by reading it, so a changed cube re-reads its readers.
+        for report_id, previous in self.previous_reports.items():
+            if report_id in self.dirty:
+                self.dirty.update(previous.reader_report_ids)
+
+    def mark_cubes_without_readers(self, registered: Set[str]) -> None:
+        # Every reader was re-read or left and none registered the cube, so no
+        # report reads it any more and it is not kept. A cube the report pass
+        # lists itself is still in use, and its own read settles it.
+        for report_id, previous in self.previous_reports.items():
+            readers = set(previous.reader_report_ids)
+            if (
+                readers
+                and report_id not in registered
+                and report_id not in self.reports_in_pass
+                and readers <= self.dirty
+                # A reader whose read failed may still read the cube.
+                and not readers & self._failed_readers
+            ):
+                self.dirty.add(report_id)
+
     def keep_unread(self, report_id: str) -> None:
         # A failed lookup does not mean the report left the pass.
         self.reports_in_pass.add(report_id)
 
     def mark_reports_left_report_pass(self) -> None:
-        for report_id, previous in self.previous_reports.items():
-            if previous.from_report_pass and report_id not in self.reports_in_pass:
-                self.dirty.add(report_id)
+        left = {
+            report_id
+            for report_id, previous in self.previous_reports.items()
+            if previous.from_report_pass
+            and report_id not in self.reports_in_pass
+            and report_id not in self.dirty
+        }
+        self.dirty.update(left)
+        for report_id in left:
+            readers = set(self.previous_reports[report_id].reader_report_ids)
+            if readers - self.dirty:
+                # An unchanged view report is skipped and still reads this cube,
+                # so the cube stays although the search no longer lists it.
+                self.dirty.discard(report_id)
 
     def emits(self, report_id: str) -> bool:
         return report_id in self.dirty or report_id not in self.previous_reports
 
+    def note_registered_readers(self, report_id: str, readers: Set[str]) -> None:
+        self._registered_readers.setdefault(report_id, set()).update(readers)
+
+    def note_failed_readers(self, report_ids: Set[str]) -> None:
+        self._failed_readers.update(report_ids)
+
     def kept_reports(self) -> Dict[str, ReportDatasetCheckpoint]:
         return {
-            report_id: previous
+            report_id: self._with_current_readers(report_id, previous)
             for report_id, previous in self.previous_reports.items()
             if report_id not in self.dirty
         }
+
+    def _with_current_readers(
+        self, report_id: str, previous: ReportDatasetCheckpoint
+    ) -> ReportDatasetCheckpoint:
+        # A reader skipped as unchanged still reads the cube; a re-read one
+        # counts only if it registered the cube again this run, or failed to
+        # read and so may still read it.
+        readers = {
+            reader
+            for reader in previous.reader_report_ids
+            if reader not in self.dirty or reader in self._failed_readers
+        } | self._registered_readers.get(report_id, set())
+        if readers == set(previous.reader_report_ids):
+            return previous
+        return previous.model_copy(update={"reader_report_ids": sorted(readers)})
 
     def dashboards_to_read(self) -> Set[str]:
         found: Set[str] = set()
