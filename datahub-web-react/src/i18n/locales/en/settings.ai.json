@@ -111,6 +111,8 @@
     "platform.ai.mcpConnect.chatGptStepHeader": "Under <strong>Headers</strong>, add the <strong>{{header}}</strong> header with your access token.",
     "platform.ai.mcpConnect.chatGptStepNoAuth": "Leave <strong>Bearer token env var</strong> and <strong>Headers</strong> empty.",
     "platform.ai.mcpConnect.chatGptStepSave": "Save the server, then turn it on in a conversation.",
+    "platform.ai.mcpConnect.chatGptPrivateTitle": "ChatGPT on the web can't reach this URL",
+    "platform.ai.mcpConnect.chatGptPrivateBody": "ChatGPT on the web connects from OpenAI's servers, so DataHub needs a public HTTPS URL there, and this one looks private or isn't HTTPS. These steps are for the ChatGPT desktop app, which connects from your computer. Or use <codex>Codex</codex>.",
     "platform.ai.mcpConnect.chatGptDesktopNote": "These steps are for the ChatGPT desktop app, which connects from your computer and shares Codex's MCP settings, so a private DataHub URL works. ChatGPT on the web connects from OpenAI's servers, so it can't reach a private URL or send this header.",
     "platform.ai.mcpConnect.docsPrompt": "Using another AI tool?",
     "platform.ai.mcpConnect.docsLink": "Connect it with MCP"

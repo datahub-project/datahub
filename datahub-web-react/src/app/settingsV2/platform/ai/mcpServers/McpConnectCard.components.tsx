@@ -386,12 +386,41 @@ export function McpConnectorSetupView({ setup, onSelectClient }: ConnectorSetupP
  * https://learn.chatgpt.com/docs/extend/mcp.md. ChatGPT on the web connects from OpenAI's
  * servers instead, which the note below says.
  */
-export function McpChatGptSetupView({ setup }: { setup: McpChatGptSetup }) {
+export function McpChatGptSetupView({
+    setup,
+    onSelectClient,
+}: {
+    setup: McpChatGptSetup;
+    /** Switches the setup to another client, for the "use Codex instead" link. */
+    onSelectClient: (client: McpClient) => void;
+}) {
     const { t } = useTranslation('settings.ai');
     const strong = <strong />;
+    const isPublic = isPublicHttpsUrl(setup.url);
+    const switchToCodex = (
+        <SwitchClientButton
+            type="button"
+            onClick={() => onSelectClient(McpClient.Codex)}
+            data-testid="mcp-connect-use-codex"
+        />
+    );
 
     return (
         <SetupColumn data-testid="mcp-connect-chatgpt">
+            {!isPublic && (
+                <Alert
+                    variant="warning"
+                    title={t('platform.ai.mcpConnect.chatGptPrivateTitle')}
+                    description={
+                        <Trans
+                            t={t}
+                            i18nKey="platform.ai.mcpConnect.chatGptPrivateBody"
+                            components={{ codex: switchToCodex }}
+                        />
+                    }
+                    data-testid="mcp-connect-chatgpt-private"
+                />
+            )}
             <Steps>
                 <li>
                     <Text>
@@ -419,9 +448,11 @@ export function McpChatGptSetupView({ setup }: { setup: McpChatGptSetup }) {
                     <Text>{t('platform.ai.mcpConnect.chatGptStepSave')}</Text>
                 </li>
             </Steps>
-            <Text color="gray" size="sm" data-testid="mcp-connect-chatgpt-desktop">
-                {t('platform.ai.mcpConnect.chatGptDesktopNote')}
-            </Text>
+            {isPublic && (
+                <Text color="gray" size="sm" data-testid="mcp-connect-chatgpt-desktop">
+                    {t('platform.ai.mcpConnect.chatGptDesktopNote')}
+                </Text>
+            )}
         </SetupColumn>
     );
 }

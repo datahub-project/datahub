@@ -66,6 +66,7 @@ describe('McpConnectCard', () => {
     });
 
     it('walks through adding DataHub in the ChatGPT app with the token as a request header', () => {
+        (window.location as { origin: string }).origin = 'https://datahub.example.com';
         renderCard();
         fireEvent.click(screen.getByTestId('mcp-connect-client-chatgpt'));
 
@@ -77,6 +78,18 @@ describe('McpConnectCard', () => {
         // The value goes under the Authorization header, not any other name.
         expect(header.previousElementSibling).toHaveTextContent(/^Authorization$/);
         expect(screen.getByTestId('mcp-connect-chatgpt-desktop')).toHaveTextContent('desktop app');
+        expect(screen.queryByTestId('mcp-connect-chatgpt-private')).not.toBeInTheDocument();
+    });
+
+    it('warns that ChatGPT on the web cannot reach a private URL and points to Codex', () => {
+        (window.location as { origin: string }).origin = 'http://localhost:9002';
+        renderCard();
+        fireEvent.click(screen.getByTestId('mcp-connect-client-chatgpt'));
+
+        expect(screen.getByTestId('mcp-connect-chatgpt-private')).toHaveTextContent('desktop app');
+        expect(screen.getByTestId('mcp-connect-chatgpt-url')).toHaveTextContent('http://localhost:9002/mcp');
+        fireEvent.click(screen.getByTestId('mcp-connect-use-codex'));
+        expect(snippet()).toContain('url = "http://localhost:9002/mcp"');
     });
 
     it('adds DataHub in the ChatGPT app without a header when token auth is off', () => {

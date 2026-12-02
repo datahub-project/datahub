@@ -86,7 +86,7 @@ export function McpConnectSetup({ initialClient = McpClient.ClaudeCode }: McpCon
             />
 
             {active.kind === 'connector' && <McpConnectorSetupView setup={active} onSelectClient={setActiveClient} />}
-            {active.kind === 'chatgpt' && <McpChatGptSetupView setup={active} />}
+            {active.kind === 'chatgpt' && <McpChatGptSetupView setup={active} onSelectClient={setActiveClient} />}
             {active.kind === 'snippet' && <McpSnippetSetupView setup={active} />}
 
             <Text color="gray" size="sm">
