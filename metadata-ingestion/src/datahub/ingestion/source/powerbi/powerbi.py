@@ -2574,6 +2574,12 @@ class Mapper:
             reporter.report_visuals_without_fields += 1
         elif resolved.mcp is None:
             reporter.report_visuals_fields_unresolved += 1
+        # Always written, empty when nothing resolved: InputFields is upserted
+        # whole, so an absent aspect would leave fields from an earlier run that
+        # disagree with the now-empty ChartInfo.inputs.
+        input_fields_mcp = resolved.mcp or MetadataChangeProposalWrapper(
+            entityUrn=chart_urn, aspect=InputFieldsClass(fields=[])
+        )
         return [
             info_mcp,
             *self._chart_common_mcps(
@@ -2581,7 +2587,7 @@ class Mapper:
                 BIAssetSubTypes.POWERBI_VISUAL,
                 workspace,
                 report,
-                resolved.mcp,
+                input_fields_mcp,
                 page=page,
             ),
         ]
@@ -2916,8 +2922,8 @@ class Mapper:
     "Enabled by default, configured using `extract_column_level_lineage`. In "
     "`metadata_api_mode: workspace_apis`, `extract_report_field_usage` adds the "
     "model fields each report page reads as `inputFields` on the page chart, and "
-    "`extract_report_visuals` emits every visual as its own chart with the fields "
-    "it reads.",
+    "`extract_report_visuals` emits each named, non-group visual as its own chart "
+    "with the fields it reads.",
 )
 @capability(
     SourceCapability.DATA_PROFILING,

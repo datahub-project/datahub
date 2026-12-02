@@ -1228,12 +1228,13 @@ class PowerBiDashboardSourceConfig(
     )
     extract_report_visuals: bool = pydantic.Field(
         default=False,
-        description="Emit each visual of a report page as its own Chart entity "
+        description="Emit each visual of a report page (except visual groups and "
+        "visuals without a unique name on their page) as its own Chart entity "
         "(subtype `PowerBI Visual`) under the report, with `inputFields` for exactly "
         "the model columns and measures that visual reads, the visual's title and "
         "type, and its visual-level filters as `filters` / `filterCount` properties. "
-        "Page charts are unchanged. Requires `metadata_api_mode: workspace_apis` and "
-        "`extract_report_field_usage`. Note: with `patch_metadata: true` the "
+        "Page charts are unchanged. Requires `extract_report_field_usage`, and so "
+        "either `metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`. Note: with `patch_metadata: true` the "
         "report's chart list is patched add-only, so a visual removed from the "
         "report (or all visuals when this flag is turned off again) stays listed on "
         "the report dashboard even though its chart is soft-deleted; run once with "

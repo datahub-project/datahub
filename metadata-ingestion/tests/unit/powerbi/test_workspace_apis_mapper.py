@@ -2061,10 +2061,11 @@ def test_visual_chart_input_fields_and_counters() -> None:
         _urn(mapper, policies),
         _urn(mapper, claims),
     ]
-    # An unresolved field leaves the chart without inputFields but still
-    # emitted; a text box reads nothing at all. Neither claims table inputs.
-    assert "InputFieldsClass" not in _aspects_of(chart_mcps, CARD_URN)
-    assert "InputFieldsClass" not in _aspects_of(chart_mcps, TEXT_URN)
+    # An unresolved field leaves the chart with empty inputFields but still
+    # emitted; a text box reads nothing at all. Neither claims table inputs,
+    # and the empty aspect clears fields an earlier run may have written.
+    assert _aspects_of(chart_mcps, CARD_URN)["InputFieldsClass"].fields == []
+    assert _aspects_of(chart_mcps, TEXT_URN)["InputFieldsClass"].fields == []
     assert _aspects_of(chart_mcps, CARD_URN)["ChartInfoClass"].inputs == []
     assert _aspects_of(chart_mcps, TEXT_URN)["ChartInfoClass"].inputs == []
 
