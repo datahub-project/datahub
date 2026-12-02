@@ -371,3 +371,21 @@ def test_chart_audit_stamps_golden() -> None:
         GOLDEN_DIR / "test_chart_audit_stamps_golden.json",
         ["lastRefreshed"],  # Exclude timestamp fields that might vary between test runs
     )
+
+
+def test_chart_upstream_metrics_golden() -> None:
+    c = Chart(
+        platform="looker",
+        name="revenue_chart",
+        input_datasets=[
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders,PROD)"
+        ],
+        upstream_metrics=[
+            "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+        ],
+    )
+    c.add_upstream_metric(
+        "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,order_count)"
+    )
+
+    assert_entity_golden(c, GOLDEN_DIR / "test_chart_upstream_metrics_golden.json")

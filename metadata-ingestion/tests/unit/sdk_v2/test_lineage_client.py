@@ -37,7 +37,12 @@ def client(mock_graph: Mock) -> DataHubClient:
 def assert_client_golden(
     client: DataHubClient, golden_path: pathlib.Path, ignore_paths: Sequence[str] = ()
 ) -> None:
-    mcps = client._graph.emit_mcps.call_args[0][0]  # type: ignore
+    graph = client._graph
+    if graph.emit_mcps.called:  # type: ignore
+        mcps = graph.emit_mcps.call_args[0][0]  # type: ignore
+    else:
+        # Metric routes read-modify-write one aspect at a time via emit_mcp.
+        mcps = [c.args[0] for c in graph.emit_mcp.call_args_list]  # type: ignore
 
     mce_helpers.check_goldens_stream(
         outputs=mcps,
@@ -972,3 +977,64 @@ def test_get_lineage_metric_result_uses_info(client: DataHubClient) -> None:
     assert results[0].type == "METRIC"
     assert results[0].name == "Revenue"
     assert results[0].platform == "snowflake"
+
+
+_EXISTING_EDGE_STAMP = models.AuditStampClass(
+    time=1735689600000, actor="urn:li:corpuser:ingestion"
+)
+
+
+def test_add_lineage_dataset_to_metric_golden(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.get_aspect.return_value = models.MetricUpstreamsClass(
+        datasetUpstreams=[
+            models.EdgeClass(destinationUrn=_CUSTOMERS, created=_EXISTING_EDGE_STAMP)
+        ],
+        fieldUpstreams=[],
+    )
+
+    client.lineage.add_lineage(upstream=_ORDERS, downstream=_METRIC)
+
+    assert_client_golden(
+        client, _GOLDEN_DIR / "test_lineage_dataset_to_metric_golden.json"
+    )
+
+
+def test_add_lineage_column_to_metric_golden(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.get_aspect.return_value = None
+
+    client.lineage.add_lineage(upstream=_AMOUNT, downstream=_METRIC)
+
+    assert_client_golden(
+        client, _GOLDEN_DIR / "test_lineage_column_to_metric_golden.json"
+    )
+
+
+def test_add_lineage_metric_to_metric_golden(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.get_aspect.return_value = models.MetricRelationshipsClass(
+        parentMetric="urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,base)",
+        derivedFrom=[],
+    )
+
+    client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
+
+    assert_client_golden(
+        client, _GOLDEN_DIR / "test_lineage_metric_to_metric_golden.json"
+    )
+
+
+def test_add_lineage_metric_to_chart_golden(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    mock_graph.get_aspect.return_value = None
+
+    client.lineage.add_lineage(upstream=_METRIC, downstream=_CHART)
+
+    assert_client_golden(
+        client, _GOLDEN_DIR / "test_lineage_metric_to_chart_golden.json"
+    )

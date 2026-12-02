@@ -8,10 +8,12 @@ the required-expression fallback, and aiContext-only-when-non-empty.
 """
 
 import logging
+import pathlib
 from datetime import datetime, timezone
 from typing import Any, Callable
 
 import pytest
+import time_machine
 
 from datahub.emitter.mcp_builder import DatabaseKey, SchemaKey
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
@@ -27,6 +29,7 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
 )
 from datahub.metadata.urns import (
+    CorpUserUrn,
     DataPlatformUrn,
     DatasetUrn,
     SchemaFieldUrn,
@@ -42,6 +45,9 @@ from datahub.sdk.semantic_model import (
     SemanticModelDataset,
     SemanticModelRelationshipInput,
 )
+from datahub.testing.sdk_v2_helpers import assert_entity_golden
+
+_GOLDEN_DIR = pathlib.Path(__file__).parent / "semantic_model_golden"
 
 
 def _aspects_by_name(entity: Entity) -> dict[str, Any]:
@@ -1470,3 +1476,65 @@ def test_semantic_field_terms_and_structured_properties() -> None:
         a.ASPECT_NAME for a in by_urn[str(SchemaFieldUrn(smd.urn, "order_id"))]
     }
     assert "structuredProperties" not in order_id_aspects
+
+
+# Field structured properties are stamped with the current time.
+@time_machine.travel("2025-01-01T00:00:00Z", tick=False)
+def test_semantic_model_and_dataset_golden() -> None:
+    orders = SemanticModelDataset(
+        platform="snowflake",
+        name="analytics.orders_model.orders_ds",
+        semantic_model=_SM_URN,
+        alias="ORDERS",
+        schema=[
+            SemanticFieldInput(
+                field_path="order_id",
+                type="NUMBER",
+                semantic_type=SemanticFieldTypeClass.DIMENSION,
+                is_part_of_key=True,
+            ),
+            SemanticFieldInput(
+                field_path="amount",
+                type="NUMBER",
+                semantic_type=SemanticFieldTypeClass.MEASURE,
+                description="Order amount.",
+                aggregation_function="SUM",
+                terms=["urn:li:glossaryTerm:Revenue"],
+                structured_properties={
+                    "urn:li:structuredProperty:io.example.pii": ["false"]
+                },
+            ),
+        ],
+        description="Orders exposed by the orders model.",
+        display_name="Orders",
+        qualified_name="analytics.orders_model.orders_ds",
+        external_url="https://example.com/models/orders/orders_ds",
+        custom_properties={"source": "semantic_view"},
+        created=datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        last_modified=datetime(2025, 1, 3, 3, 4, 5, tzinfo=timezone.utc),
+        upstreams=[
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,raw.public.orders,PROD)"
+        ],
+        parent_container=SchemaKey(
+            platform="snowflake", database="analytics", schema="sales"
+        ),
+    )
+    model = SemanticModel(
+        platform="snowflake",
+        path="analytics",
+        id="orders_model",
+        name="Orders Model",
+        description="Orders semantic model.",
+        external_url="https://example.com/models/orders",
+        created=datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        last_modified=datetime(2025, 1, 3, 3, 4, 5, tzinfo=timezone.utc),
+        datasets=[orders],
+        subtype="Semantic View",
+        browse_path=DatabaseKey(platform="snowflake", database="analytics"),
+        owners=[CorpUserUrn("jdoe")],
+    )
+
+    assert_entity_golden(model, _GOLDEN_DIR / "test_semantic_model_golden.json")
+    assert_entity_golden(
+        orders, _GOLDEN_DIR / "test_semantic_model_dataset_golden.json"
+    )

@@ -8,6 +8,7 @@ upstreams), aiContext-only-when-non-empty, and ``metricUpstreams`` for
 Metric → SMD table and column lineage.
 """
 
+import pathlib
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -25,14 +26,22 @@ from datahub.metadata.schema_classes import (
     MetricUpstreamsClass,
     StatusClass,
 )
-from datahub.metadata.urns import DataPlatformUrn, MetricUrn, SchemaFieldUrn
+from datahub.metadata.urns import (
+    CorpUserUrn,
+    DataPlatformUrn,
+    MetricUrn,
+    SchemaFieldUrn,
+)
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     AiContextInput,
     DialectExpressionInput,
 )
+from datahub.testing.sdk_v2_helpers import assert_entity_golden
 from datahub.utilities.urns.error import InvalidUrnError
+
+_GOLDEN_DIR = pathlib.Path(__file__).parent / "metric_golden"
 
 
 def _aspects_by_name(entity: Entity) -> dict[str, Any]:
@@ -635,3 +644,39 @@ def test_metric_browse_path_accepts_tuple_and_single_string() -> None:
     assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
         "analytics"
     ]
+
+
+def test_metric_full_golden() -> None:
+    orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD)"
+    customers = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.customers_ds,PROD)"
+    metric = Metric(
+        platform="snowflake",
+        path="analytics",
+        id="revenue_per_customer",
+        semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
+        name="Revenue per Customer",
+        description="Order amount divided by distinct customers.",
+        external_url="https://example.com/metrics/revenue_per_customer",
+        created=datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        last_modified=datetime(2025, 1, 3, 3, 4, 5, tzinfo=timezone.utc),
+        expression=DialectExpressionInput(
+            expression="SUM(ORDERS.amount) / COUNT(DISTINCT CUSTOMERS.customer_id)",
+            dialect=DialectClass.SNOWFLAKE,
+        ),
+        upstream_datasets=[orders],
+        # The customers field's dataset is not listed above: it is added to
+        # the upstream datasets automatically.
+        upstream_fields=[
+            f"urn:li:schemaField:({orders},amount)",
+            f"urn:li:schemaField:({customers},customer_id)",
+        ],
+        derived_from=[
+            "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+        ],
+        subtype="Derived Metric",
+        browse_path=["analytics", "orders_model"],
+        owners=[CorpUserUrn("jdoe")],
+        tags=["urn:li:tag:finance"],
+    )
+
+    assert_entity_golden(metric, _GOLDEN_DIR / "test_metric_full_golden.json")
