@@ -17,6 +17,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
@@ -31,6 +32,7 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.EventUtils;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.client.SystemJavaEntityClient;
 import com.linkedin.metadata.config.MetadataChangeProposalConfig;
 import com.linkedin.metadata.config.cache.client.EntityClientCacheConfig;
@@ -312,6 +314,32 @@ public class BatchMetadataChangeProposalsProcessorTest {
 
     // Verify that kafkaProducer was not called (since ingestion was successful)
     verify(mockKafkaProducer, never()).produceFailedMetadataChangeProposal(any(), any(), any());
+  }
+
+  @Test
+  public void testSnapshotMarkersFromTheTopicAreStripped() throws Exception {
+    when(mockProvider.getMetadataChangeProposal())
+        .thenReturn(
+            new MetadataChangeProposalConfig()
+                .setConsumer(
+                    new MetadataChangeProposalConfig.ConsumerBatchConfig()
+                        .setBatch(
+                            new MetadataChangeProposalConfig.BatchConfig()
+                                .setSize(Integer.MAX_VALUE))));
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    com.linkedin.common.urn.Urn entityUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:test,snap~1,PROD)");
+    mcp.setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), entityUrn));
+    mcp.setChangeType(ChangeType.UPSERT);
+    mcp.setEntityUrn(entityUrn);
+    mcp.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+    mcp.setEntityType("dataset");
+    mcp.setAspectName("status");
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord1)).thenReturn(mcp);
+
+    processor.consume(List.of(mockConsumerRecord1));
+
+    assertFalse(VersionSnapshotMarker.hasMarker(mcp.getSystemMetadata()));
   }
 
   @Test

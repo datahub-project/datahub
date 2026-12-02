@@ -115,6 +115,34 @@ public class MCLBatchKafkaListenerTest {
   }
 
   @Test
+  public void testConsumeBatchHidesSnapshotEventsFromHooksThatDoNotOptIn() throws Exception {
+    Urn snapshotUrn =
+        com.linkedin.common.urn.UrnUtils.getUrn(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~1,PROD)");
+    MetadataChangeLog live = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    MetadataChangeLog snapshot = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    snapshot.setEntityUrn(snapshotUrn);
+    snapshot.setSystemMetadata(
+        com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker.mark(
+            new com.linkedin.mxe.SystemMetadata(), snapshotUrn));
+
+    List<ConsumerRecord<String, GenericRecord>> records =
+        List.of(createMockConsumerRecord(0), createMockConsumerRecord(1));
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils
+          .when(() -> EventUtils.avroToPegasusMCL(any()))
+          .thenReturn(live)
+          .thenReturn(snapshot);
+
+      listener.consumeBatch(records);
+
+      verify(mockHook1)
+          .invokeBatch(any(OperationContext.class), argThat(events -> events.size() == 1));
+    }
+  }
+
+  @Test
   public void testConsumeBatchFiltersDroppedAspects() throws Exception {
     MetadataChangeLog kept = createTestMCL("datasetProperties", ChangeType.UPSERT);
     MetadataChangeLog dropped = createTestMCL("deprecation", ChangeType.UPSERT);

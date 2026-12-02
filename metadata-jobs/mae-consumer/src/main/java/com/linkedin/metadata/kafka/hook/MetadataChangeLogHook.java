@@ -1,9 +1,12 @@
 package com.linkedin.metadata.kafka.hook;
 
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.kafka.listener.EventHook;
 import com.linkedin.mxe.MetadataChangeLog;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.Collection;
+import java.util.List;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 
 /**
@@ -18,6 +21,44 @@ public interface MetadataChangeLogHook extends EventHook<MetadataChangeLog> {
   /** Initialize the hook */
   default MetadataChangeLogHook init(@Nonnull OperationContext systemOperationContext) {
     return this;
+  }
+
+  /**
+   * Version snapshots are inert: hooks don't see their writes unless they return true here. Search
+   * indexing does, since snapshots stay searchable; the versioning side effects do through {@code
+   * MCPSideEffect}, not through this interface.
+   */
+  default boolean appliesToVersionSnapshots() {
+    return false;
+  }
+
+  /**
+   * True when {@code event} concerns a version snapshot and {@code hook} did not opt in. Hard
+   * deletes carry the marker only on the previous system metadata, which is why both sides are
+   * checked.
+   */
+  static boolean isVersionSnapshotEventSkippedBy(
+      @Nonnull MetadataChangeLogHook hook, @Nonnull MetadataChangeLog event) {
+    return !hook.appliesToVersionSnapshots()
+        && event.getEntityUrn() != null
+        && VersionSnapshotMarker.isSnapshotEvent(
+            event.getEntityUrn(), event.getSystemMetadata(), event.getPreviousSystemMetadata());
+  }
+
+  /**
+   * The events {@code hook} may see. Returns {@code events} itself when none is skipped, which is
+   * every batch that holds no snapshot event.
+   */
+  @Nonnull
+  static List<MetadataChangeLog> visibleTo(
+      @Nonnull MetadataChangeLogHook hook, @Nonnull List<MetadataChangeLog> events) {
+    if (hook.appliesToVersionSnapshots()
+        || events.stream().noneMatch(e -> isVersionSnapshotEventSkippedBy(hook, e))) {
+      return events;
+    }
+    return events.stream()
+        .filter(e -> !isVersionSnapshotEventSkippedBy(hook, e))
+        .collect(Collectors.toList());
   }
 
   /**

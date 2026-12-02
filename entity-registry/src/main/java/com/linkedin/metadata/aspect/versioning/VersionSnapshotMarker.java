@@ -189,7 +189,10 @@ public final class VersionSnapshotMarker {
    */
   @Nullable
   public static SystemMetadata strip(@Nullable SystemMetadata systemMetadata) {
-    if (systemMetadata == null || !systemMetadata.hasProperties()) {
+    if (systemMetadata == null
+        || !systemMetadata.hasProperties()
+        || (!systemMetadata.getProperties().containsKey(SYSTEM_METADATA_KEY)
+            && !systemMetadata.getProperties().containsKey(HEAD_KEY))) {
       return systemMetadata;
     }
     StringMap properties = new StringMap(systemMetadata.getProperties());

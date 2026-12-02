@@ -10,6 +10,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
@@ -17,17 +18,21 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
+import java.util.concurrent.CompletableFuture;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.BeforeMethod;
@@ -55,6 +60,38 @@ public class EntityServiceImplPreprocessEventTest {
             new EntityServiceConfiguration().setAlwaysEmitChangeLog(false).setEnableBrowseV2(true),
             mock(MetricUtils.class));
     entityService.setUpdateIndicesService(mockUpdateIndicesService);
+  }
+
+  @Test
+  public void testReplayForASnapshotUrnIsStampedWithItsOwnMarker() {
+    final Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)");
+    final Urn headUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)");
+    final OperationContext opContext =
+        io.datahubproject.test.metadata.context.TestOperationContexts
+            .systemContextNoSearchAuthorization();
+    when(mockEventProducer.produceMetadataChangeLog(any(), any(), any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+    VersionSnapshotMarkers.clearCache();
+    VersionSnapshotMarkers.remember(snapshotUrn, headUrn);
+    try {
+      final MetadataChangeLog replay = createTestEvent(snapshotUrn.toString());
+      replay.setEntityUrn(snapshotUrn);
+      replay.setSystemMetadata(new SystemMetadata());
+      replay.setCreated(
+          new com.linkedin.common.AuditStamp()
+              .setActor(UrnUtils.getUrn("urn:li:corpuser:test"))
+              .setTime(0L));
+      final AspectSpec aspectSpec =
+          opContext.getEntityRegistry().getEntitySpec("dataset").getAspectSpec("status");
+
+      entityService.alwaysProduceMCLAsync(opContext, snapshotUrn, aspectSpec, replay);
+
+      assertTrue(VersionSnapshotMarker.isSnapshotWrite(snapshotUrn, replay.getSystemMetadata()));
+      assertEquals(VersionSnapshotMarker.headOf(replay.getSystemMetadata()), headUrn);
+    } finally {
+      VersionSnapshotMarkers.clearCache();
+    }
   }
 
   @Test

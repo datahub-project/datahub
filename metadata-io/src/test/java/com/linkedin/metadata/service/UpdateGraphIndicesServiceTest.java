@@ -26,6 +26,8 @@ import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.Status;
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.CorpuserUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
@@ -40,7 +42,9 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.TestEntityRegistry;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.graph.GraphFilters;
 import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
 import com.linkedin.metadata.graph.elastic.ESGraphWriteDAO;
@@ -65,6 +69,7 @@ import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.SearchTestUtils;
@@ -919,6 +924,113 @@ public class UpdateGraphIndicesServiceTest {
     // Verify that we have documents for both the update and the addition
     assertTrue(documents.stream().anyMatch(doc -> doc.contains("updatedUser")));
     assertTrue(documents.stream().anyMatch(doc -> doc.contains(upstream3.toString())));
+  }
+
+  @Test
+  public void testSnapshotEventKeepsOnlyEdgesToSnapshots() throws URISyntaxException {
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
+    Urn snapshotUpstream =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream~1,PROD)");
+    Urn liveUpstream = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,live,PROD)");
+    VersionSnapshotMarkers.remember(snapshotUpstream, null);
+    try {
+      UpstreamArray upstreams = new UpstreamArray();
+      upstreams.add(createUpstream(liveUpstream));
+      upstreams.add(createUpstream(snapshotUpstream));
+
+      test.handleChangeEvent(
+          TEST_OP_CONTEXT,
+          new MetadataChangeLog()
+              .setChangeType(ChangeType.UPSERT)
+              .setEntityType("dataset")
+              .setEntityUrn(snapshotUrn)
+              .setAspectName(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
+              .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn))
+              .setAspect(
+                  GenericRecordUtils.serializeAspect(
+                      new UpstreamLineage().setUpstreams(upstreams))));
+
+      ArgumentCaptor<String> documentCaptor = ArgumentCaptor.forClass(String.class);
+      verify(mockWriteDAO, times(1))
+          .upsertDocument(any(OperationContext.class), any(String.class), documentCaptor.capture());
+      assertTrue(documentCaptor.getValue().contains(snapshotUpstream.toString()));
+      assertFalse(documentCaptor.getValue().contains(liveUpstream.toString()));
+    } finally {
+      VersionSnapshotMarkers.forget(snapshotUpstream);
+    }
+  }
+
+  @Test
+  public void testSnapshotEventUpdateStillRemovesDroppedEdges() throws URISyntaxException {
+    test.setGraphDiffMode(true);
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
+    Urn upstream1 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream1,PROD)");
+    Urn upstream2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream2,PROD)");
+    UpstreamArray before = new UpstreamArray();
+    before.add(createUpstream(upstream1));
+    before.add(createUpstream(upstream2));
+    UpstreamArray after = new UpstreamArray();
+    after.add(createUpstream(upstream1));
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityType("dataset")
+            .setEntityUrn(snapshotUrn)
+            .setAspectName(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
+            .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn))
+            .setPreviousAspectValue(
+                GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(before)))
+            .setAspect(
+                GenericRecordUtils.serializeAspect(new UpstreamLineage().setUpstreams(after))));
+
+    verify(mockWriteDAO, times(1)).deleteDocument(any(OperationContext.class), any(String.class));
+  }
+
+  @Test
+  public void testSnapshotEventKeepsVersionOfEdge() {
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
+    Urn versionSet = UrnUtils.getUrn("urn:li:versionSet:(abc,dataset)");
+    VersionProperties versionProperties =
+        new VersionProperties()
+            .setVersionSet(versionSet)
+            .setVersion(new VersionTag().setVersionTag("v1"))
+            .setSortId("AAAAAAAA")
+            .setIsSnapshot(true);
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityType("dataset")
+            .setEntityUrn(snapshotUrn)
+            .setAspectName(Constants.VERSION_PROPERTIES_ASPECT_NAME)
+            .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn))
+            .setAspect(GenericRecordUtils.serializeAspect(versionProperties)));
+
+    verify(mockWriteDAO, times(1))
+        .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+  }
+
+  @Test
+  public void testDeleteMarkedOnlyInPreviousSystemMetadataStillRemovesEdges() {
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.DELETE)
+            .setEntityType("dataset")
+            .setEntityUrn(snapshotUrn)
+            .setAspectName("datasetKey")
+            .setPreviousSystemMetadata(
+                VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn)));
+
+    verify(mockWriteDAO, atLeastOnce()).deleteByQuery(any(OperationContext.class), any(), any());
   }
 
   // Helper method
