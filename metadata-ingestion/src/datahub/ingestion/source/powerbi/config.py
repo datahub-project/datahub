@@ -1246,7 +1246,8 @@ class PowerBiDashboardSourceConfig(
         "schedule. The latest completed and the latest failed refresh are emitted as "
         "Operation aspects on the dataset's tables, and the schedule as "
         "`refreshSchedule.*` custom properties. Adds two API calls per dataset; works "
-        "in both metadata API modes and needs only the Viewer role, but uses the "
+        "in both metadata API modes, but reading the refresh history needs write "
+        "permission on the dataset (for example the Contributor role), and it uses the "
         "workspace API, so it cannot be combined with `admin_apis_only`.",
     )
 
