@@ -109,8 +109,8 @@ class SemanticFieldInput:
     references its own logical dataset by alias.
 
     ``terms`` are stored on the schema field. ``structured_properties`` are
-    emitted on the field's ``schemaField`` entity and, like the annotation,
-    are create-only (see :class:`SemanticModelDataset`).
+    emitted on the field's ``schemaField`` entity and, like the annotation and
+    ``ai_context``, are create-only (see :class:`SemanticModelDataset`).
     """
 
     field_path: str
@@ -574,11 +574,12 @@ class SemanticModelDataset(Dataset):
     The dataset ``name`` should encode ``<sm_path>.<sm_id>.<view_name>`` so
     logical datasets stay unique across semantic models.
 
-    Per-field ``semanticFieldAnnotation`` and field-level ``aiContext`` are
-    **create-only**: they are field-anchored (on ``schemaField`` URNs), not part
-    of the dataset aspect bag. A logical dataset shares the ``dataset`` entity
-    type, so ``client.entities.get(...)`` hydrates it as a base :class:`Dataset`
-    and the annotations are not carried back on a read. To update one, rebuild a
+    Per-field ``semanticFieldAnnotation``, field-level ``aiContext`` and
+    field-level ``structuredProperties`` are **create-only**: they are
+    field-anchored (on ``schemaField`` URNs), not part of the dataset aspect
+    bag. A logical dataset shares the ``dataset`` entity type, so
+    ``client.entities.get(...)`` hydrates it as a base :class:`Dataset` and
+    these field aspects are not carried back on a read. To update one, rebuild a
     fresh ``SemanticModelDataset`` and re-attach its fields via the ``schema``
     constructor kwarg rather than read-modify-writing the fetched ``Dataset``.
 
