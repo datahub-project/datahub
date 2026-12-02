@@ -525,7 +525,9 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             )
             fields = list(
                 JsonSchemaTranslator.get_fields_from_schema(
-                    jsonref_schema, is_key_schema=is_key_schema
+                    jsonref_schema,
+                    is_key_schema=is_key_schema,
+                    keep_annotations=True,
                 )
             )
         elif not self.source_config.ignore_warnings_on_schema_type:

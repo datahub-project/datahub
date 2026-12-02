@@ -90,6 +90,9 @@ class FieldPath:
     path: List[FieldElement] = Field(default_factory=list)
     is_key_schema: bool = False
     use_v2_paths_always: bool = True
+    # Copy keywords outside the JSON Schema vocabulary into jsonProps. Off by default
+    # so the sources sharing this translator keep their output; Kafka turns it on.
+    keep_annotations: bool = False
 
     def _needs_v2_path(self) -> bool:
         if self.use_v2_paths_always:
@@ -139,14 +142,18 @@ class FieldPath:
 
     def clone_plus(self, element: FieldElement) -> "FieldPath":
         """Add a new element to a path and return a new fieldpath"""
-        fpath = FieldPath(is_key_schema=self.is_key_schema)
+        fpath = FieldPath(
+            is_key_schema=self.is_key_schema, keep_annotations=self.keep_annotations
+        )
         fpath.path = [x for x in self.path]
         fpath.path.append(element)
         return fpath
 
     def expand_type(self, type: str, type_schema: Dict) -> "FieldPath":
         """Expand the type of the last element of the path and return a new fieldpath"""
-        fpath = FieldPath(is_key_schema=self.is_key_schema)
+        fpath = FieldPath(
+            is_key_schema=self.is_key_schema, keep_annotations=self.keep_annotations
+        )
         fpath.path = [x.clone() for x in self.path]
         if fpath.path:
             fpath.path[-1].type.append(type)
@@ -193,6 +200,8 @@ _JSON_SCHEMA_VOCABULARY = frozenset(
         "$dynamicAnchor",
         "$dynamicRef",
         "$id",
+        "$recursiveAnchor",
+        "$recursiveRef",
         "$ref",
         "$schema",
         "$vocabulary",
@@ -318,7 +327,9 @@ class JsonSchemaTranslator:
                 nativeDataType=native_type,
                 nullable=nullable,
                 jsonProps=JsonSchemaTranslator._get_jsonprops_for_any_schema(
-                    schema, required=required
+                    schema,
+                    required,
+                    keep_annotations=field_path.keep_annotations,
                 ),
                 isPartOfKey=field_path.is_key_schema,
             )
@@ -332,7 +343,9 @@ class JsonSchemaTranslator:
                 description=f"One of: {', '.join(schema_enums)}",
                 nullable=nullable,
                 jsonProps=JsonSchemaTranslator._get_jsonprops_for_any_schema(
-                    schema, required=required
+                    schema,
+                    required,
+                    keep_annotations=field_path.keep_annotations,
                 ),
                 isPartOfKey=field_path.is_key_schema,
             )
@@ -416,7 +429,7 @@ class JsonSchemaTranslator:
 
     @staticmethod
     def _get_jsonprops_for_any_schema(
-        schema: Dict, required: Optional[bool] = None
+        schema: Dict, required: Optional[bool] = None, keep_annotations: bool = False
     ) -> Optional[str]:
         json_props = {}
         if "default" in schema:
@@ -425,7 +438,7 @@ class JsonSchemaTranslator:
             json_props["required"] = required
         # Keep annotations outside the JSON Schema vocabulary (`x-owner`, `tags`, ...) the
         # way Avro keeps its custom props, so field_meta_mapping can act on them.
-        for keyword, value in schema.items():
+        for keyword, value in schema.items() if keep_annotations else ():
             if keyword in _JSON_SCHEMA_VOCABULARY or keyword in json_props:
                 continue
             try:
@@ -473,7 +486,9 @@ class JsonSchemaTranslator:
                         schema
                     ),
                     jsonProps=JsonSchemaTranslator._get_jsonprops_for_any_schema(
-                        schema, required
+                        schema,
+                        required,
+                        keep_annotations=field_path.keep_annotations,
                     ),
                     isPartOfKey=field_path.is_key_schema,
                     recursive=True,
@@ -494,7 +509,9 @@ class JsonSchemaTranslator:
                         schema
                     ),
                     jsonProps=JsonSchemaTranslator._get_jsonprops_for_any_schema(
-                        schema, required
+                        schema,
+                        required,
+                        keep_annotations=field_path.keep_annotations,
                     ),
                     isPartOfKey=field_path.is_key_schema,
                 )
@@ -524,7 +541,9 @@ class JsonSchemaTranslator:
                 ),
                 nullable=nullable,
                 jsonProps=JsonSchemaTranslator._get_jsonprops_for_any_schema(
-                    schema, required=required
+                    schema,
+                    required,
+                    keep_annotations=field_path.keep_annotations,
                 ),
                 isPartOfKey=field_path.is_key_schema,
             )
@@ -604,7 +623,9 @@ class JsonSchemaTranslator:
                         schema
                     ),
                     jsonProps=JsonSchemaTranslator._get_jsonprops_for_any_schema(
-                        schema, required
+                        schema,
+                        required,
+                        keep_annotations=field_path.keep_annotations,
                     ),
                     isPartOfKey=field_path.is_key_schema,
                 )
@@ -703,9 +724,13 @@ class JsonSchemaTranslator:
         schema_dict: Dict,
         is_key_schema: bool = False,
         swallow_exceptions: bool = True,
+        keep_annotations: bool = False,
     ) -> Iterable[SchemaField]:
         """Takes a json schema which can contain references and returns an iterator over schema fields.
         Preserves behavior similar to schema_util.avro_schema_to_mce which swallows exceptions by default
+
+        With `keep_annotations`, keywords outside the JSON Schema vocabulary are kept in
+        each field's jsonProps (as Avro keeps custom props) for meta mapping to act on.
         """
         with unittest.mock.patch("jsonref.JsonRef.callback", title_swapping_callback):
             try:
@@ -733,7 +758,9 @@ class JsonSchemaTranslator:
                 json_type,
                 jsonref_schema_dict,
                 required=False,
-                base_field_path=FieldPath(is_key_schema=is_key_schema),
+                base_field_path=FieldPath(
+                    is_key_schema=is_key_schema, keep_annotations=keep_annotations
+                ),
             )
 
     @staticmethod
