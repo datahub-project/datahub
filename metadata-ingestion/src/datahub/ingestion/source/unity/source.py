@@ -2668,7 +2668,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         downstream_urn = self.gen_dataset_urn(table.ref)
         fine: List[FineGrainedLineage] = []
         unresolved_qualifiers: Set[str] = set()
-        skipped_entries = spec.unnamed_entries
+        # Unnamed entries are already counted when the spec is loaded.
+        skipped_entries = 0
         for entries in (spec.dimensions, spec.measures):
             for entry in entries:
                 col_name: str = entry["name"]
