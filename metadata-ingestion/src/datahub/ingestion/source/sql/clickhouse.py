@@ -890,10 +890,10 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
         default_db: Optional[str],
     ) -> Optional[str]:
         """Extract the TO table URN from a ClickHouse materialized view definition."""
+        # SQL that raises or parses to a bare Command gives the aggregator no lineage either.
         try:
             statement = parse_statement(view_definition, get_dialect("clickhouse"))
         except (sqlglot.errors.SqlglotError, TypeError, RecursionError):
-            # The aggregator parses this SQL the same way, so it has no lineage to give.
             return None
         properties = statement.args.get("properties")
         to_table = properties.find(sqlglot.exp.ToTableProperty) if properties else None

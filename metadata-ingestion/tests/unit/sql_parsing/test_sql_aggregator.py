@@ -2390,7 +2390,60 @@ def test_parse_failures_are_kept_per_defining_object() -> None:
     list(aggregator.gen_metadata())
 
     assert aggregator.report.num_views_failed == 2
-    assert len(aggregator.report.views_parse_failures) == 2
+    assert set(aggregator.report.views_parse_failures) == {
+        DatasetUrn("clickhouse", "db.mv_a").urn(),
+        DatasetUrn("clickhouse", "db.mv_b").urn(),
+    }
+
+
+def test_definitions_with_defining_urn_merge_onto_one_view() -> None:
+    aggregator = SqlParsingAggregator(
+        platform="clickhouse",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+    urn = {
+        n: DatasetUrn("clickhouse", f"db.{n}").urn()
+        for n in ("src_a", "src_b", "target", "fallback", "mv_a", "mv_b", "view_a")
+    }
+    for n in ("src_a", "src_b", "target"):
+        aggregator._schema_resolver.add_raw_schema_info(urn[n], {"id": "Int32"})
+    for mv, src in (("mv_a", "src_a"), ("mv_b", "src_b")):
+        aggregator.add_view_definition(
+            urn["target"],
+            f"CREATE MATERIALIZED VIEW db.{mv} TO db.target AS SELECT id FROM db.{src}",
+            defining_urn=urn[mv],
+        )
+        aggregator.add_view_definition(
+            urn["fallback"],
+            "SELECT FROM (((",
+            table_level_fallback_upstreams=[urn[src]],
+            defining_urn=urn[mv],
+        )
+    aggregator.add_view_definition(
+        urn["view_a"],
+        "CREATE VIEW db.view_a AS SELECT id FROM db.src_a",
+        defining_urn=urn["view_a"],
+    )
+    mcps = list(aggregator.gen_metadata())
+
+    target = _upstream_lineage_aspect(mcps, urn["target"])
+    assert target is not None and target.fineGrainedLineages
+    assert {
+        SchemaFieldUrn.from_string(u).parent
+        for f in target.fineGrainedLineages
+        for u in f.upstreams or []
+    } == {urn["src_a"], urn["src_b"]}
+    fallback = _upstream_lineage_aspect(mcps, urn["fallback"])
+    assert fallback is not None
+    assert {u.dataset for u in fallback.upstreams} == {urn["src_a"], urn["src_b"]}
+    view = _upstream_lineage_aspect(mcps, urn["view_a"])
+    assert view is not None
+    # A view naming itself as its defining object keeps the plain view query id.
+    assert {u.query for u in view.upstreams} == {
+        f"urn:li:query:{SqlParsingAggregator._view_query_id(urn['view_a'])}"
+    }
 
 
 def test_table_level_fallback_excludes_self() -> None:
