@@ -345,12 +345,13 @@ class KafkaSourceConfig(
         "A dotted path reaches into nested annotations, e.g. `acme.event.tags`.",
     )
     write_semantics: WriteSemantics = Field(
-        default=WriteSemantics.PATCH,
+        default=WriteSemantics.OVERRIDE,
         description="How topic-level tags, glossary terms, owners and structured properties from the schema "
-        "meet the ones already in DataHub. `PATCH` merges: edits made in the UI or by other sources are kept "
-        "and only owners this source added (and tags with `tag_prefix`, when set) are replaced. `OVERRIDE` "
-        "replaces them with the schema's. `PATCH` reads the current values from DataHub, so without a "
-        "DataHub connection (e.g. a file sink) the source falls back to `OVERRIDE`.",
+        "meet the ones already in DataHub. `OVERRIDE` (the default, and how earlier releases behave) replaces "
+        "them with the schema's. `PATCH` merges: edits made in the UI or by other sources are kept and only "
+        "owners this source added (and tags with `tag_prefix`, when set) are replaced. `PATCH` reads the "
+        "current values from DataHub, so without a DataHub connection (e.g. a file sink) the source falls "
+        "back to `OVERRIDE`.",
     )
     enable_meta_mapping: bool = Field(
         default=True,
