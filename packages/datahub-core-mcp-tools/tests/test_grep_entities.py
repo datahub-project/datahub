@@ -154,6 +154,28 @@ class TestGrepEntities:
         assert result["matchCount"] == 1
 
     @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_a_numeric_property_value_is_searchable(self, mock_get_backend):
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": _PROP_URN, "values": [{"double": 123.45}]}
+                ]
+            }
+        }
+        backend.structured_property_definitions.return_value = {
+            _PROP_URN: {"displayName": "Monthly Cost"}
+        }
+        mock_get_backend.return_value = backend
+
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern=r"^123\.45$"
+        )
+
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
     async def test_an_anchored_pattern_still_matches_a_property_value(
         self, mock_get_backend
     ):

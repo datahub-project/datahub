@@ -190,6 +190,18 @@ def test_a_dropped_hit_is_replaced_from_the_next_page() -> None:
     assert backend.starts == [0, 10]
 
 
+def test_a_capped_single_model_search_keeps_paging_to_ten_children() -> None:
+    many = [
+        f"urn:li:dataset:(urn:li:dataPlatform:hive,t{i:02d},PROD)" for i in range(12)
+    ]
+    backend = Backend(children={CONTRACT: many}, page_cap=5)
+    [contract] = _read([CONTRACT], backend)
+
+    assert _urns(contract["physicalChildren"]) == many[:10]
+    assert contract["physicalChildren"]["total"] == 12
+    assert backend.starts == [0, 5]
+
+
 def test_a_first_page_of_only_dropped_hits_does_not_end_the_search() -> None:
     valid = [f"urn:li:dataset:(urn:li:dataPlatform:hive,t{i}0,PROD)" for i in range(2)]
     broken = [f"urn:li:dataset:(oops{i}" for i in range(10)]

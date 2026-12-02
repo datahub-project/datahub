@@ -119,8 +119,9 @@ def find_physical_children(
     return children
 
 
-# Pages read for one URN when hits had to be dropped, so a dropped hit does not take
-# a child's place. More than this is a model with a great many tables.
+# Pages read for one URN until it has ten children, since GMS can serve fewer than
+# asked for and hits can be dropped. More than this is a model with a great many
+# tables.
 _MAX_CHILD_PAGES = 4
 
 
@@ -180,7 +181,7 @@ def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
         enough = bool(grouped) and all(
             len(links) >= MAX_PHYSICAL_CHILDREN for links in grouped.values()
         )
-        if not more or len(urns) != 1 or not dropped_here or enough:
+        if not more or len(urns) != 1 or enough:
             break
     cut = isinstance(total, int) and total > start
     children = {

@@ -249,6 +249,15 @@ def _name_structured_properties(
             for v in (item.values() if isinstance(item, dict) else [item])
             if isinstance(v, (str, int, float))
         ]
+        # The flattener keeps strings only, so numbers get an entry of their own.
+        numbers = [
+            str(v)
+            for item in entry.get("values") or []
+            for v in (item.values() if isinstance(item, dict) else [item])
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        if numbers:
+            entry["numericValues"] = numbers
         label = f"{name}{about}"
         entry["property"] = f"{label}: {'; '.join(values)}"
         searched[
