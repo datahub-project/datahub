@@ -75,6 +75,35 @@ def test_every_read_form_is_recognised(sample_scan: ScanResult, name: str) -> No
     )
 
 
+SPEC_SAMPLE = """
+from datahub.configuration.env_var_registry import EnvVarGroup, declare_env_var
+
+SPEC_READ = declare_env_var(
+    name="SPEC_BACKED_READ",
+    description="Reads itself.",
+    group=EnvVarGroup.MISC,
+)
+
+
+def use() -> None:
+    SPEC_READ.get()
+"""
+
+
+def test_a_spec_that_reads_itself_counts_as_a_read(tmp_path: pathlib.Path) -> None:
+    """Once the spec performs the read there is no os.getenv to find.
+
+    Without this the completeness check would report every migrated variable as declared but
+    never read, which is the opposite of the truth.
+    """
+    root = tmp_path / "datahub"
+    root.mkdir()
+    (root / "mod.py").write_text(textwrap.dedent(SPEC_SAMPLE))
+    scan = scan_tree(root)
+    assert "SPEC_BACKED_READ" in scan.declared
+    assert "SPEC_BACKED_READ" in scan.reads
+
+
 def test_a_write_is_not_counted_as_a_read(sample_scan: ScanResult) -> None:
     """Setting a variable for a subprocess is not the SDK reading its own configuration."""
     assert "WRITE_ONLY" not in sample_scan.reads

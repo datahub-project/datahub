@@ -22,6 +22,11 @@ _READ_HELPERS = {
 
 _DECLARATORS = {"env_var", "declare_env_var", "EnvVarSpec"}
 
+# A spec that performs its own read: `_GMS_URL = declare_env_var(name="DATAHUB_GMS_URL", ...)`
+# followed by `_GMS_URL.get()`. The read is inside EnvVarSpec, so there is no os.getenv here
+# to find -- the binding is what makes it visible.
+_SPEC_READ_METHODS = {"get", "get_str", "get_bool", "get_int"}
+
 
 @dataclass
 class ScanResult:
@@ -88,6 +93,29 @@ def _env_aliases(tree: ast.Module) -> Dict[str, str]:
                 if alias.name in ("getenv", "environ"):
                     aliases[alias.asname or alias.name] = alias.name
     return aliases
+
+
+def _spec_bindings(tree: ast.Module) -> Dict[str, str]:
+    """Names bound to a declaration, mapped to the variable that declaration names."""
+    specs: Dict[str, str] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        call = node.value
+        callee = (
+            call.func.id
+            if isinstance(call.func, ast.Name)
+            else getattr(call.func, "attr", "")
+        )
+        if callee not in _DECLARATORS:
+            continue
+        declared = _keyword_str(call, "name")
+        if not declared:
+            continue
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                specs[target.id] = declared
+    return specs
 
 
 def _names_of(node: ast.expr, bindings: Dict[str, List[str]]) -> List[str]:
@@ -163,6 +191,7 @@ def scan_tree(root: pathlib.Path, package: str = "datahub") -> ScanResult:
 
         bindings = _string_bindings(tree)
         aliases = _env_aliases(tree)
+        spec_bindings = _spec_bindings(tree)
 
         for node in ast.walk(tree):
             names: List[str] = []
@@ -170,7 +199,15 @@ def scan_tree(root: pathlib.Path, package: str = "datahub") -> ScanResult:
             if id(node) in declared_subtrees:
                 continue
             if isinstance(node, ast.Call):
-                if _is_env_read(node, aliases) and node.args:
+                func = node.func
+                if (
+                    isinstance(func, ast.Attribute)
+                    and func.attr in _SPEC_READ_METHODS
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id in spec_bindings
+                ):
+                    names = [spec_bindings[func.value.id]]
+                elif _is_env_read(node, aliases) and node.args:
                     names = _names_of(node.args[0], bindings)
             elif isinstance(node, ast.Subscript):
                 if _is_environ(node.value, aliases):

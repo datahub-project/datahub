@@ -146,6 +146,21 @@ class EnvVarSpec:
         value = os.getenv(self.name)
         return self.default if value is None else value  # type: ignore[return-value]
 
+    def get_str(self) -> str:
+        """The value, or the declared default, for a variable that always has one.
+
+        Separate from ``get()`` so the common "string with a default" accessor keeps its
+        precise return type instead of leaking Optional to every caller.
+        """
+        value = os.getenv(self.name)
+        if value is not None:
+            return value
+        if self.default is None:
+            raise ValueError(
+                f"{self.name} has no declared default; use get() for an optional value."
+            )
+        return str(self.default)
+
     def get_bool(self) -> bool:
         """``True`` when the value is one this variable accepts.
 
@@ -162,6 +177,22 @@ class EnvVarSpec:
             return bool(self.default)
         candidate = raw.lower() if self.case_insensitive else raw
         return candidate in (self.choices or ())
+
+    def get_int(self) -> int:
+        """The value as an integer, or ``default`` when unset or blank.
+
+        The error names the variable: a bare ``invalid literal for int()`` leaves an operator
+        with no way to tell which ConfigMap key is wrong.
+        """
+        raw = os.getenv(self.name)
+        if raw is None or raw.strip() == "":
+            return int(self.default)  # type: ignore[call-overload]
+        try:
+            return int(raw)
+        except ValueError:
+            raise ValueError(
+                f"Environment variable {self.name}={raw!r} is not a valid integer."
+            ) from None
 
     @property
     def is_documented(self) -> bool:
