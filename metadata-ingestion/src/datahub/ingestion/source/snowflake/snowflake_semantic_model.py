@@ -12,7 +12,10 @@ from datahub.emitter.mce_builder import (
     make_ts_millis,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.emitter.mcp_builder import add_structured_properties_to_entity_wu
+from datahub.emitter.mcp_builder import (
+    add_domain_to_entity_wu,
+    add_structured_properties_to_entity_wu,
+)
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.snowflake.constants import SemanticViewColumnSubtype
@@ -29,7 +32,7 @@ from datahub.ingestion.source.snowflake.snowflake_utils import (
 )
 from datahub.ingestion.source.sql.sql_utils import (
     add_table_to_schema_container,
-    get_domain_wu,
+    gen_domain_urn,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
     DateType,
@@ -44,18 +47,13 @@ from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
     DatasetLineageTypeClass,
     DatasetPropertiesClass,
-    DerivedMetricInputClass,
     DialectClass,
     DialectExpressionClass,
     DimensionClass,
-    EdgeClass,
     ERModelRelationshipCardinalityClass,
     FineGrainedLineageClass,
     GlobalTagsClass,
     MetricExpressionClass,
-    MetricInfoClass,
-    MetricRelationshipsClass,
-    MetricUpstreamsClass,
     MySqlDDLClass,
     SchemaFieldClass,
     SchemaFieldDataTypeClass,
@@ -73,9 +71,11 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import (
     DataPlatformUrn,
+    MetricUrn,
     SchemaFieldUrn,
     StructuredPropertyUrn,
 )
+from datahub.sdk.metric import AiContextInput, Metric
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
@@ -94,6 +94,14 @@ class _MetricKey:
 
     name_key: str
     logical_table: Optional[str]
+
+
+@dataclass(frozen=True)
+class _MetricUpstreamUrns:
+    """Sorted Semantic Model Dataset and schema-field URNs a metric reads."""
+
+    datasets: List[str]
+    fields: List[str]
 
 
 @dataclass(frozen=True)
@@ -597,17 +605,29 @@ class SnowflakeSemanticModelMapper:
         schema_name: str,
         db_name: str,
     ) -> Iterable[MetadataWorkUnit]:
+        domain_urn = self._domain_urn(semantic_view, schema_name, db_name)
+        if domain_urn:
+            yield from add_domain_to_entity_wu(
+                entity_urn=entity_urn, domain_urn=domain_urn
+            )
+
+    def _domain_urn(
+        self,
+        semantic_view: SnowflakeSemanticView,
+        schema_name: str,
+        db_name: str,
+    ) -> Optional[str]:
         # Match the domain pattern against the view identifier so the model,
         # its metrics, and its logical datasets all land in the same domain.
-        if self.domain_registry and self.config.domain:
-            yield from get_domain_wu(
-                dataset_name=self.identifiers.get_dataset_identifier(
-                    semantic_view.name, schema_name, db_name
-                ),
-                entity_urn=entity_urn,
-                domain_config=self.config.domain,
-                domain_registry=self.domain_registry,
-            )
+        if not (self.domain_registry and self.config.domain):
+            return None
+        return gen_domain_urn(
+            self.identifiers.get_dataset_identifier(
+                semantic_view.name, schema_name, db_name
+            ),
+            self.config.domain,
+            self.domain_registry,
+        )
 
     def _gen_logical_dataset_workunits(
         self,
@@ -881,90 +901,82 @@ class SnowflakeSemanticModelMapper:
             logical_table=logical_table,
         )
 
-        yield MetadataChangeProposalWrapper(
-            entityUrn=metric_urn, aspect=StatusClass(removed=False)
-        ).as_workunit()
-
-        yield MetadataChangeProposalWrapper(
-            entityUrn=metric_urn,
-            aspect=MetricInfoClass(
-                name=occurrence.name,
-                description=occurrence.comment,
-                created=self._audit_stamp(make_ts_millis(semantic_view.created)),
-                lastModified=self._audit_stamp(
-                    make_ts_millis(semantic_view.last_altered)
-                ),
-                expression=self._metric_expression(occurrence),
-                semanticModel=model_urn,
+        # Parse and fold once; derivedFrom and metricUpstreams read the same refs.
+        refs = self._metric_column_refs(occurrence, semantic_view)
+        upstreams = self._metric_upstreams(
+            logical_table=logical_table,
+            logical_dataset_urns=logical_dataset_urns,
+            table_columns=table_columns,
+            refs=refs,
+            context=f"{semantic_view.name}.{occurrence.name}",
+        )
+        tags = semantic_view.column_tags.get(occurrence.name, [])
+        tags_as_properties = self.config.extract_tags_as_structured_properties
+        urn = MetricUrn.from_string(metric_urn)
+        # The SDK always writes metricRelationships and metricUpstreams, so an
+        # empty derivedFrom still indexes hasParentMetric as false (the /metrics
+        # sidebar lists root metrics that way). No reverse upstreamMetrics edge
+        # is written on the logical datasets: the logical dataset is already
+        # this metric's upstream, so a dataset -> metric edge would close a
+        # dataset-metric lineage cycle, which the server rejects.
+        metric = Metric(
+            platform=urn.platform,
+            path=urn.path,
+            id=urn.id,
+            semantic_model=model_urn,
+            platform_instance=self.config.platform_instance,
+            name=occurrence.name,
+            description=occurrence.comment,
+            created=semantic_view.created,
+            last_modified=semantic_view.last_altered,
+            expression=self._metric_expression(occurrence),
+            derived_from=self._derived_from_metrics(
+                occurrence=occurrence,
+                logical_table=logical_table,
+                table_bound_metrics=table_bound_metrics,
+                view_scoped_metrics=view_scoped_metrics,
+                shadowed_metric_names=shadowed_metric_names,
+                semantic_view=semantic_view,
+                schema_name=schema_name,
+                db_name=db_name,
+                refs=refs,
             ),
-        ).as_workunit()
-
-        # Read synonyms from this metric's own occurrence rather than the
-        # view-merged map so they don't leak across same-named metrics on
-        # different logical tables.
-        metric_synonyms = occurrence.synonyms or []
-        if metric_synonyms:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=metric_urn,
-                aspect=AiContextClass(synonyms=list(metric_synonyms)),
-            ).as_workunit()
-
-        yield from self._gen_common_entity_aspects(
-            entity_urn=metric_urn,
-            browse_path=self._browse_path_entries(db_name, schema_name)
-            + [
-                BrowsePathEntryClass(
-                    id=self.identifiers.snowflake_identifier(semantic_view.name),
-                    urn=model_urn,
+            upstream_datasets=upstreams.datasets,
+            # None, not [], when there are no columns: the aspect is replaced
+            # whole on upsert, so stale column edges are cleared either way.
+            upstream_fields=upstreams.fields or None,
+            # Read synonyms from this metric's own occurrence rather than the
+            # view-merged map so they don't leak across same-named metrics on
+            # different logical tables.
+            ai_context=AiContextInput(synonyms=occurrence.synonyms or None),
+            tags=(
+                self._tag_associations(tags)
+                if tags and not tags_as_properties
+                else None
+            ),
+            domain=self._domain_urn(semantic_view, schema_name, db_name),
+            # The platform-instance and view entries are named by the instance
+            # and view name, not by their URN, which the SDK's browse_path
+            # input cannot express.
+            extra_aspects=[
+                BrowsePathsV2Class(
+                    path=self._browse_path_entries(db_name, schema_name)
+                    + [
+                        BrowsePathEntryClass(
+                            id=self.identifiers.snowflake_identifier(
+                                semantic_view.name
+                            ),
+                            urn=model_urn,
+                        )
+                    ]
                 )
             ],
         )
-
-        yield from self._emit_tags_for_entity(
-            metric_urn, semantic_view.column_tags.get(occurrence.name, [])
-        )
-
-        yield from self._gen_domain_workunits(
-            metric_urn, semantic_view, schema_name, db_name
-        )
-
-        # Parse and fold once; derivedFrom and metricUpstreams read the same refs.
-        refs = self._metric_column_refs(occurrence, semantic_view)
-
-        derived_from = self._derived_from_metrics(
-            occurrence=occurrence,
-            logical_table=logical_table,
-            table_bound_metrics=table_bound_metrics,
-            view_scoped_metrics=view_scoped_metrics,
-            shadowed_metric_names=shadowed_metric_names,
-            semantic_view=semantic_view,
-            schema_name=schema_name,
-            db_name=db_name,
-            refs=refs,
-        )
-        # Always emit metricRelationships (even with empty derivedFrom) so
-        # hasParentMetric is indexed as false - the /metrics sidebar lists root
-        # metrics via hasParentMetric=false. These metrics have no parent, so
-        # parentMetric is left unset.
-        yield MetadataChangeProposalWrapper(
-            entityUrn=metric_urn,
-            aspect=MetricRelationshipsClass(derivedFrom=derived_from),
-        ).as_workunit()
-
-        # No reverse upstreamMetrics edge is written on the logical datasets:
-        # the logical dataset is already this metric's upstream, so a dataset
-        # -> metric edge would close a dataset-metric lineage cycle, which the
-        # server rejects.
-        yield MetadataChangeProposalWrapper(
-            entityUrn=metric_urn,
-            aspect=self._metric_upstreams(
-                logical_table=logical_table,
-                logical_dataset_urns=logical_dataset_urns,
-                table_columns=table_columns,
-                refs=refs,
-                context=f"{semantic_view.name}.{occurrence.name}",
-            ),
-        ).as_workunit()
+        yield from metric.as_workunits()
+        # Structured properties go through the shared helper, which honours
+        # structured_properties_write_mode (PATCH or UPSERT).
+        if tags_as_properties:
+            yield from self._emit_tags_for_entity(metric_urn, tags)
 
     def _metric_column_refs(
         self,
@@ -1013,12 +1025,11 @@ class SnowflakeSemanticModelMapper:
         table_columns: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
         refs: List[FoldedColumnRef],
         context: str,
-    ) -> MetricUpstreamsClass:
+    ) -> _MetricUpstreamUrns:
         """Resolve the Semantic Model Datasets and their fields a metric reads.
 
         Dataset and column edges come from one walk, so every field's parent is
-        a dataset upstream, as MetricUpstreamsValidator requires. Both lists are
-        always written (even empty) so re-ingestion clears stale edges.
+        a dataset upstream, as MetricUpstreamsValidator requires.
 
         A table-bound metric always reads its own logical table. Each column ref
         that is not a metric ref adds the logical dataset it names: a qualified
@@ -1093,11 +1104,8 @@ class SnowflakeSemanticModelMapper:
                 "for them. The table-level lineage is kept.",
                 context=f"{context}: {sorted(base_table_columns)}",
             )
-        return MetricUpstreamsClass(
-            datasetUpstreams=[
-                EdgeClass(destinationUrn=u) for u in sorted(dataset_urns)
-            ],
-            fieldUpstreams=[EdgeClass(destinationUrn=u) for u in sorted(field_urns)],
+        return _MetricUpstreamUrns(
+            datasets=sorted(dataset_urns), fields=sorted(field_urns)
         )
 
     def _derived_from_metrics(
@@ -1111,7 +1119,7 @@ class SnowflakeSemanticModelMapper:
         schema_name: str,
         db_name: str,
         refs: List[FoldedColumnRef],
-    ) -> List[DerivedMetricInputClass]:
+    ) -> List[str]:
         # A derived metric references other metrics. Snowflake qualifies a
         # table-bound metric reference by its logical table (ORDERS.GROSS_REVENUE)
         # and leaves a view-scoped derived metric unqualified. So:
@@ -1130,7 +1138,7 @@ class SnowflakeSemanticModelMapper:
             logical_table=logical_table,
         )
         # Deduplicate by destination URN, keeping deterministic ordering.
-        edges: Dict[str, DerivedMetricInputClass] = {}
+        edges: Set[str] = set()
         for ref in refs:
             name_key = self.identifiers.column_identity_key(ref.name)
             if ref.table is not None:
@@ -1157,8 +1165,8 @@ class SnowflakeSemanticModelMapper:
             )
             if dest_urn == self_urn:
                 continue
-            edges.setdefault(dest_urn, DerivedMetricInputClass(destinationUrn=dest_urn))
-        return [edges[urn] for urn in sorted(edges)]
+            edges.add(dest_urn)
+        return sorted(edges)
 
     def _table_columns(
         self, semantic_view: SnowflakeSemanticView
@@ -1339,8 +1347,9 @@ class SnowflakeSemanticModelMapper:
     def _metric_expression(
         self, occurrence: SemanticViewColumnMetadata
     ) -> Optional[MetricExpressionClass]:
-        # MetricInfo.expression is optional - omit it rather than fabricating a name.
-        if not occurrence.expression:
+        # MetricInfo.expression is optional - omit it rather than fabricating a
+        # name. A blank expression is omitted too: the SDK rejects it.
+        if not (occurrence.expression and occurrence.expression.strip()):
             return None
         return MetricExpressionClass(
             dialects=[

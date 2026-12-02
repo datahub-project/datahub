@@ -974,7 +974,7 @@ def test_view_scoped_metric_qualified_by_quoted_table_emits_smd_upstream():
     assert [e.destinationUrn for e in upstreams[0].datasetUpstreams] == [orders_urn]
     # Unquoted `amount` resolves to AMOUNT, not the fact stored as `amount`, so
     # the table edge stays but no column edge is emitted.
-    assert upstreams[0].fieldUpstreams == []
+    assert not upstreams[0].fieldUpstreams
     assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 1
 
 
@@ -2883,11 +2883,11 @@ def _metric_upstreams(
 ) -> Tuple[List[str], List[str]]:
     aspects = _aspects_for(workunits, metric_urn, MetricUpstreamsClass)
     assert len(aspects) == 1
-    # Both lists are always written so re-ingestion clears stale edges.
+    # fieldUpstreams is left unset when there are no columns; the aspect is
+    # replaced whole on upsert, so stale column edges are cleared either way.
     assert aspects[0].datasetUpstreams is not None
-    assert aspects[0].fieldUpstreams is not None
     datasets = [e.destinationUrn for e in aspects[0].datasetUpstreams]
-    fields = [e.destinationUrn for e in aspects[0].fieldUpstreams]
+    fields = [e.destinationUrn for e in aspects[0].fieldUpstreams or []]
     # MetricUpstreamsValidator: every field's parent is a dataset upstream.
     for field in fields:
         assert SchemaFieldUrn.from_string(field).parent in datasets

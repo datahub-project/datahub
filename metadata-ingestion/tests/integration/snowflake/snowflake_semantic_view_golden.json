@@ -4073,6 +4073,22 @@
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,Total_Amount)",
     "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:snowflake"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796215599127,
+        "runId": "snowflake-2026_12_02-12_46_38-10b6x5",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,Total_Amount)",
+    "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {
         "json": {
@@ -4209,6 +4225,22 @@
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,Double_Amount)",
     "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:snowflake"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796215599128,
+        "runId": "snowflake-2026_12_02-12_46_38-10b6x5",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,Double_Amount)",
+    "changeType": "UPSERT",
     "aspectName": "metricInfo",
     "aspect": {
         "json": {
@@ -4270,8 +4302,7 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,PROD)"
                 }
-            ],
-            "fieldUpstreams": []
+            ]
         }
     },
     "systemMetadata": {
