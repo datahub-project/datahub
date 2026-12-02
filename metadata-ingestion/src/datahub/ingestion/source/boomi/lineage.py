@@ -170,12 +170,10 @@ class InsertColumns:
     parsed: bool
     is_insert: bool = False
     is_merge: bool = False
-    # Lowercased SELECT output name -> target column. None when the INSERT has
-    # no column list, so its target columns are not known.
-    by_output: Optional[Dict[str, str]] = None
-    # False when an output names more than one target column, so some of the
-    # columns the SELECT fills are missing from by_output.
-    unambiguous: bool = True
+    # Lowercased target column name -> target column. None when the INSERT has
+    # no column list, so its target columns are not known; empty when the SELECT
+    # cannot be matched to the list by position.
+    by_target: Optional[Dict[str, str]] = None
 
 
 def _parse_sql(sql: str, platform: str) -> Optional[sqlglot.exp.Expression]:
@@ -201,9 +199,9 @@ def insert_column_list(sql: str, platform: str) -> Dict[str, str]:
 
 
 def insert_columns(sql: str, platform: str) -> InsertColumns:
-    # The SQL parser names an INSERT's target columns after the SELECT's
-    # output names and ignores the INSERT's column list, so they are mapped
-    # back by position here.
+    # The SQL parser names an INSERT's target columns after its column list,
+    # position by position, when the SELECT lists the same number of columns and
+    # no `*`; otherwise it keeps the SELECT's names, so the targets are unknown.
     statement = _parse_sql(sql, platform)
     if statement is None:
         return InsertColumns(parsed=False)
@@ -220,25 +218,11 @@ def insert_columns(sql: str, platform: str) -> InsertColumns:
         or query.is_star
         or len(query.selects) != len(columns)
     ):
-        return InsertColumns(parsed=True, is_insert=True, by_output={})
-    by_output: Dict[str, str] = {}
-    duplicates: Set[str] = set()
-    for projection, column in zip(query.selects, columns, strict=True):
-        output = projection.alias_or_name.lower()
-        if not output:
-            continue
-        if output in by_output:
-            duplicates.add(output)
-        by_output[output] = column
+        return InsertColumns(parsed=True, is_insert=True, by_target={})
     return InsertColumns(
         parsed=True,
         is_insert=True,
-        by_output={
-            output: column
-            for output, column in by_output.items()
-            if output not in duplicates
-        },
-        unambiguous=not duplicates,
+        by_target={column.lower(): column for column in columns},
     )
 
 
@@ -706,8 +690,7 @@ class BoomiLineageResolver:
             bool(written)
             and insert.parsed
             and not insert.is_merge
-            and (not insert.is_insert or bool(insert.by_output))
-            and insert.unambiguous
+            and (not insert.is_insert or bool(insert.by_target))
         )
         if shape_name and reads_tables and not columns_known:
             edges.sql_owned_writes.add(shape_name)
@@ -722,10 +705,10 @@ class BoomiLineageResolver:
             if not insert.parsed:
                 column = None
             elif insert.is_insert:
-                if insert.by_output is None:
+                if insert.by_target is None:
                     self._skip_column(ColumnSkipReason.INSERT_WITHOUT_COLUMN_LIST)
                     continue
-                column = insert.by_output.get(info.downstream.column.lower())
+                column = insert.by_target.get(info.downstream.column.lower())
             if column is None or info.downstream.table is None:
                 self._skip_column(ColumnSkipReason.UNMAPPED_SQL_COLUMN)
                 continue
