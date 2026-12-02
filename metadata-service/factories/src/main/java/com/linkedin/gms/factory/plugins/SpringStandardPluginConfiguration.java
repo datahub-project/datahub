@@ -76,10 +76,13 @@ import com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideE
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
 import com.linkedin.metadata.entity.versioning.validation.SnapshotPropertiesValidator;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotPolicyProvider;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotMarkerMutator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyInfoValidator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyWritableAspects;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriteValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
 import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
@@ -586,6 +589,21 @@ public class SpringStandardPluginConfiguration {
                             .entityName(VERSION_SET_ENTITY_NAME)
                             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
                             .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator versionSnapshotWriteValidator(
+      ObjectProvider<VersionSnapshotPolicyProvider> snapshotPolicyProvider) {
+    // Resolved on first use: the provider reads through the entity service, built after plugins.
+    return new VersionSnapshotWriteValidator(
+            new VersionSnapshotPolicyWritableAspects(snapshotPolicyProvider::getObject))
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(VersionSnapshotWriteValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
+                .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
                 .build());
   }
 

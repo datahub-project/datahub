@@ -45,6 +45,7 @@ import lombok.experimental.Accessors;
 @Getter
 @Accessors(chain = true)
 public class ConditionalWriteValidator extends AspectPayloadValidator {
+
   public static final String UNVERSIONED_ASPECT_VERSION = "-1";
   public static final long DEFAULT_LAST_MODIFIED_TIME = Long.MIN_VALUE;
   public static final String HTTP_HEADER_IF_VERSION_MATCH = "If-Version-Match";
@@ -52,6 +53,13 @@ public class ConditionalWriteValidator extends AspectPayloadValidator {
       ImmutableSet.of(ChangeType.CREATE, ChangeType.CREATE_ENTITY);
 
   @Nonnull private AspectPluginConfig config;
+
+  // Opts in: create-only and If-Version-Match headers are batch mechanics the snapshot create
+  // relies on.
+  @Override
+  protected boolean appliesToVersionSnapshots() {
+    return true;
+  }
 
   private static boolean hasTimePrecondition(ChangeMCP item) {
     return item.getHeader(HttpHeaders.IF_MODIFIED_SINCE).isPresent()

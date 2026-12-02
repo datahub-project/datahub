@@ -6,6 +6,7 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.PluginSpec;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.util.Pair;
 import java.util.Collection;
 import java.util.stream.Collectors;
@@ -27,6 +28,15 @@ public abstract class MutationHook extends PluginSpec {
   }
 
   /**
+   * Whether this hook must also see writes to version snapshot rows (system metadata carries the
+   * snapshot marker for the item's own URN). Default false: a snapshot is a verbatim copy, content
+   * hooks must not rewrite it.
+   */
+  protected boolean appliesToVersionSnapshots() {
+    return false;
+  }
+
+  /**
    * Mutating hook, original objects are potentially modified.
    *
    * @param operationContext
@@ -42,6 +52,7 @@ public abstract class MutationHook extends PluginSpec {
         operationContext,
         changeMCPS.stream()
             .filter(i -> shouldApply(i.getChangeType(), i.getEntitySpec(), i.getAspectName()))
+            .filter(i -> appliesToVersionSnapshots() || !VersionSnapshotMarker.isSnapshotRow(i))
             .collect(Collectors.toList()),
         retrieverContext);
   }
@@ -75,6 +86,7 @@ public abstract class MutationHook extends PluginSpec {
         operationContext,
         mcpItems.stream()
             .filter(i -> shouldApply(i.getChangeType(), i.getEntitySpec(), i.getAspectName()))
+            .filter(i -> appliesToVersionSnapshots() || !VersionSnapshotMarker.isSnapshotRow(i))
             .collect(Collectors.toList()),
         retrieverContext);
   }
