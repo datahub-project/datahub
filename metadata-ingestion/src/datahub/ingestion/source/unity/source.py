@@ -991,6 +991,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     # as a dataset would flip its type between runs.
                     mapped = False
                     if metric_view_spec is None:
+                        # Table lineage also finds the notebooks reading the view,
+                        # which keep pointing at what is carried forward for it.
+                        self._fetch_table_lineage(table)
                         self._skip_unmapped_metric_view(table, error=None)
                     else:
                         mapped = yield from self._process_metric_view_as_semantic_model(

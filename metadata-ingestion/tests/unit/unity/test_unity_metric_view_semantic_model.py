@@ -1,6 +1,6 @@
 import contextlib
 import json
-from typing import ContextManager, Dict, Iterable, List, Optional, Tuple
+from typing import ContextManager, Dict, Iterable, Iterator, List, Optional, Tuple
 from unittest.mock import Mock, patch
 
 import pytest
@@ -56,10 +56,12 @@ def _skip_without_metric_view_enum() -> None:
 
 @pytest.fixture
 def source() -> Iterable[UnityCatalogSource]:
-    yield from _source(emit_semantic_model_entities=True)
+    with _source(emit_semantic_model_entities=True) as instance:
+        yield instance
 
 
-def _source(**config: object) -> Iterable[UnityCatalogSource]:
+@contextlib.contextmanager
+def _source(**config: object) -> Iterator[UnityCatalogSource]:
     # Ingestion attribution, as in a pipeline: outside one the SDK parses a
     # logical dataset's view definition for lineage itself.
     with (
@@ -80,9 +82,11 @@ def _source(**config: object) -> Iterable[UnityCatalogSource]:
                 }
             ),
         )
-        instance._resolve_semantic_model_emission()
-        yield instance
-        instance.close()
+        try:
+            instance._resolve_semantic_model_emission()
+            yield instance
+        finally:
+            instance.close()
 
 
 def _metric_view(yaml_body: str, columns: Tuple[str, ...] = ()) -> Tuple[Table, Schema]:
@@ -223,11 +227,11 @@ def test_metric_view_replaces_dataset_with_semantic_model(
 
 
 def test_metric_view_is_not_profiled_in_semantic_model_mode() -> None:
-    for instance in _source(
+    with _source(
         emit_semantic_model_entities=True,
         warehouse_id="w",
         profiling={"enabled": True, "method": "sqlalchemy", "warehouse_id": "w"},
-    ):
+    ) as instance:
         assert instance.config.uses_table_level_profiler()
         _emit(instance, STAR_SCHEMA)
         assert VIEW not in instance.tables
@@ -525,7 +529,7 @@ def test_view_filter_is_recorded_without_rewriting_the_expression(
     ],
 )
 def test_emission_switch(config: Dict[str, object], enabled: bool) -> None:
-    for instance in _source(**config):
+    with _source(**config) as instance:
         assert (instance._metric_view_semantic_model_mapper is not None) is enabled
 
 
@@ -586,7 +590,7 @@ def test_genie_points_metric_views_at_logical_datasets(
 
 
 def test_notebook_reading_a_metric_view_points_at_logical_datasets() -> None:
-    for instance in _source(emit_semantic_model_entities=True, include_notebooks=True):
+    with _source(emit_semantic_model_entities=True, include_notebooks=True) as instance:
         notebook = Notebook(
             id=7, path="/a/nb", language=None, created_at=None, modified_at=None
         )
@@ -618,9 +622,9 @@ def test_table_reading_a_metric_view_points_at_logical_datasets(
 ) -> None:
     from databricks.sdk.service.catalog import TableType
 
-    for instance in _source(
+    with _source(
         emit_semantic_model_entities=True, include_column_lineage=True
-    ):
+    ) as instance:
         view, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
         downstream, _ = _table("summary", TableType.MANAGED, columns=("a", "b"))
         downstream.upstreams = {
@@ -933,10 +937,9 @@ FAILURE_KINDS = ["yaml", "mapping"]
 
 def _mapped_view_urns(view_table: Table, schema: Schema) -> List[str]:
     """Every entity URN a successful run emits for the view, so checkpoints it."""
-    for instance in _source(emit_semantic_model_entities=True):
+    with _source(emit_semantic_model_entities=True) as instance:
         instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[view_table]))
         return sorted(set(_entity_urns(list(instance.process_tables(schema)))))
-    raise AssertionError("no source")
 
 
 @pytest.mark.parametrize("kind", FAILURE_KINDS)
@@ -1018,7 +1021,7 @@ def test_failed_view_is_not_counted_as_processed(
 def _notebook_upstreams(
     failure: Optional[str], *, first_stateful_run: bool = False
 ) -> List[str]:
-    for instance in _source(emit_semantic_model_entities=True, include_notebooks=True):
+    with _source(emit_semantic_model_entities=True, include_notebooks=True) as instance:
         notebook = Notebook(
             id=7, path="/a/nb", language=None, created_at=None, modified_at=None
         )
@@ -1045,7 +1048,6 @@ def _notebook_upstreams(
         lineage = wu.metadata.aspect
         assert isinstance(lineage, UpstreamLineageClass)
         return sorted(u.dataset for u in lineage.upstreams)
-    raise AssertionError("no source")
 
 
 def test_failed_view_keeps_notebook_upstreams_on_logical_datasets() -> None:
@@ -1069,6 +1071,51 @@ def test_failed_view_with_no_known_datasets_drops_lineage_to_it(
     # the view (unreadable YAML), so there is no logical dataset to point at,
     # and the view's own dataset URN is never emitted in this mode.
     assert _notebook_upstreams(failure, first_stateful_run=first_stateful_run) == []
+
+
+@pytest.mark.parametrize("kind", FAILURE_KINDS)
+def test_failed_view_keeps_notebook_lineage_from_table_lineage(kind: str) -> None:
+    # Notebooks that read a metric view are found through its table lineage,
+    # so a skipped view still needs it to point them at what was kept.
+    table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+    kept = [
+        urn
+        for urn in _mapped_view_urns(table, schema)
+        if urn.startswith("urn:li:dataset:")
+    ]
+    assert kept
+    with _source(emit_semantic_model_entities=True, include_notebooks=True) as instance:
+        notebook = Notebook(
+            id=7, path="/a/nb", language=None, created_at=None, modified_at=None
+        )
+        instance.notebooks[str(notebook.id)] = notebook
+
+        def table_lineage(t: Table, **_: object) -> None:
+            t.downstream_notebooks = {
+                notebook.id: NotebookReference(id=notebook.id, last_updated=None)
+            }
+
+        instance.unity_catalog_api_proxy = Mock(
+            tables=Mock(return_value=[table]), table_lineage=table_lineage
+        )
+        current = Mock(state=GenericCheckpointState())
+        last = Mock(state=GenericCheckpointState(urns=kept))
+        with (
+            _failing(kind, table),
+            patch.object(
+                instance.state_provider, "get_current_checkpoint", return_value=current
+            ),
+            patch.object(
+                instance.state_provider, "get_last_checkpoint", return_value=last
+            ),
+        ):
+            list(instance.process_tables(schema))
+        wu = instance._gen_notebook_lineage(instance.notebooks[str(notebook.id)])
+        assert wu is not None
+        assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        lineage = wu.metadata.aspect
+        assert isinstance(lineage, UpstreamLineageClass)
+        assert sorted(u.dataset for u in lineage.upstreams) == sorted(kept)
 
 
 def test_failed_view_reports_nothing_about_its_entries(
@@ -1143,9 +1190,9 @@ def test_failed_view_on_a_first_run_carries_nothing_forward(
 
 def test_view_urn_matcher_respects_platform_instance_and_env() -> None:
     table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
-    for instance in _source(
+    with _source(
         emit_semantic_model_entities=True, platform_instance="inst", env="DEV"
-    ):
+    ) as instance:
         instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
         emitted = set(_entity_urns(list(instance.process_tables(schema))))
         for prefix in ("urn:li:dataset:", "urn:li:metric:", "urn:li:schemaField:"):
@@ -1337,9 +1384,9 @@ measures:
 
 
 def test_semantic_model_setting_without_metric_views_warns() -> None:
-    for instance in _source(
+    with _source(
         emit_semantic_model_entities=True, include_metric_views=False
-    ):
+    ) as instance:
         assert instance._metric_view_semantic_model_mapper is None
         assert instance.report.semantic_model_emission_effective is False
         assert "emit_semantic_model_entities has no effect" in _report_titles(instance)
