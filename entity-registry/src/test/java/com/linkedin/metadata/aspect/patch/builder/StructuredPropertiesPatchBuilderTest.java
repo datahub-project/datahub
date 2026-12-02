@@ -3,6 +3,7 @@ package com.linkedin.metadata.aspect.patch.builder;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -114,5 +115,26 @@ public class StructuredPropertiesPatchBuilderTest {
     JsonNode op = patches.get(0);
     assertEquals(op.get("op").asText(), "add");
     assertTrue(op.get("path").asText().startsWith("/properties/"));
+  }
+
+  @Test
+  public void testSourceScopedRemoveIsSentAsItsOwnMcp() throws Exception {
+    Urn propertyUrn = Urn.createFromString(TEST_PROPERTY_URN);
+    Urn source = Urn.createFromString("urn:li:dataHubAction:test");
+    builder.setStringProperty(propertyUrn, "value").removeProperty(propertyUrn, source);
+
+    assertThrows(IllegalStateException.class, builder::build);
+
+    List<MetadataChangeProposal> mcps = builder.buildAll();
+    assertEquals(mcps.size(), 2);
+    ObjectMapper mapper = new ObjectMapper();
+    JsonNode writes = mapper.readTree(mcps.get(0).getAspect().getValue().copyBytes());
+    JsonNode removes = mapper.readTree(mcps.get(1).getAspect().getValue().copyBytes());
+    assertEquals(writes.get("arrayPrimaryKeys").get("properties").size(), 1);
+    assertEquals(writes.get("patch").get(0).get("path").asText(), "/properties/" + propertyUrn);
+    assertEquals(removes.get("arrayPrimaryKeys").get("properties").size(), 2);
+    assertEquals(
+        removes.get("patch").get(0).get("path").asText(),
+        "/properties/" + propertyUrn + "/" + source);
   }
 }

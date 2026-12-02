@@ -15,6 +15,18 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
+
+**Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, and the Java `StructuredPropertiesPatchBuilder`.
+
+**Before:** these patches were keyed on the property and its attribution source. A patch for a property that already held a value from another source, or one set without attribution, such as in the UI, added a second entry. The server allows one entry per property, so it rejected the whole patch, including the other properties in it.
+
+**Now:** the patch replaces the property's existing value whoever wrote it. `remove_structured_property(key, attribution_source=...)` still removes the value only if that source wrote it, and is sent as a separate request from the builder's other operations. In Java, `build()` throws when a builder mixes `removeProperty(urn, attributionSource)` with other operations; use `buildAll()` there.
+
+**Action:** none for most code. Java callers that mix a source-scoped `removeProperty` with other operations must switch from `build()` to `buildAll()`.
+
+### DataHub's MCP server is on by default (`MCP_SERVER_ENABLED`)
+
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as

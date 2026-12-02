@@ -7,7 +7,13 @@ from datahub.emitter.mcp_builder import (
     StructuredPropertyWriteMode,
     add_structured_properties_to_entity_wu,
 )
+from datahub.emitter.mcp_patch_builder import UNIT_SEPARATOR
+from datahub.metadata.schema_classes import (
+    MetadataAttributionClass,
+    StructuredPropertyValueAssignmentClass,
+)
 from datahub.metadata.urns import StructuredPropertyUrn
+from datahub.specific.dataset import DatasetPatchBuilder
 
 ENTITY_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.table,PROD)"
 PROP_A = StructuredPropertyUrn.from_string(
@@ -125,3 +131,106 @@ def test_patch_value_is_set(value: str) -> None:
     assert add_ops
     op_value = add_ops[0]["value"]
     assert op_value is not None
+
+
+SOURCE = "urn:li:dataHubAction:test"
+
+
+def _assignment(
+    property_urn: str, values: list, source: str = ""
+) -> StructuredPropertyValueAssignmentClass:
+    return StructuredPropertyValueAssignmentClass(
+        propertyUrn=property_urn,
+        values=values,
+        attribution=(
+            MetadataAttributionClass(
+                source=source, time=0, actor="urn:li:corpuser:__datahub_system"
+            )
+            if source
+            else None
+        ),
+    )
+
+
+def _payloads(builder: DatasetPatchBuilder) -> list:
+    return [_parse_mcp_aspect(mcp) for mcp in builder.build()]
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        lambda b: b.set_structured_property(str(PROP_A), "x"),
+        lambda b: b.set_structured_property(
+            str(PROP_A), "x", attribution_source=SOURCE
+        ),
+        lambda b: b.add_structured_property(str(PROP_A), "x"),
+        lambda b: b.set_structured_property_manual(_assignment(str(PROP_A), ["x"])),
+        lambda b: b.set_structured_property_manual(
+            _assignment(str(PROP_A), ["x"], SOURCE)
+        ),
+        lambda b: b.add_structured_property_manual(
+            _assignment(str(PROP_A), ["x"], SOURCE)
+        ),
+    ],
+    ids=[
+        "set",
+        "set-attributed",
+        "add",
+        "set-manual",
+        "set-manual-attributed",
+        "add-manual-attributed",
+    ],
+)
+def test_writes_replace_the_entry_whoever_wrote_it(write: Any) -> None:
+    """The server allows one entry per property, so every write is keyed on the property urn
+    alone: it replaces the existing entry instead of appending a second one, which the
+    server would reject together with the rest of the patch."""
+    (payload,) = _payloads(write(DatasetPatchBuilder(ENTITY_URN)))
+    assert payload["arrayPrimaryKeys"] == {"properties": ["propertyUrn"]}
+    (op,) = payload["patch"]
+    assert op["op"] == "add"
+    assert op["path"] == f"/properties/{PROP_A}"
+    assert op["value"]["values"] == [{"string": "x"}]
+
+
+def test_manual_write_keeps_the_attribution_it_is_given() -> None:
+    (payload,) = _payloads(
+        DatasetPatchBuilder(ENTITY_URN).set_structured_property_manual(
+            _assignment(str(PROP_A), ["x"], SOURCE)
+        )
+    )
+    assert payload["patch"][0]["value"]["attribution"]["source"] == SOURCE
+
+
+def test_mixed_writes_and_removes_go_out_as_one_request_in_call_order() -> None:
+    builder = (
+        DatasetPatchBuilder(ENTITY_URN)
+        .set_structured_property_manual(_assignment(str(PROP_B), ["30d"]))
+        .set_structured_property(str(PROP_A), "x")
+        .remove_structured_property(str(PROP_A))
+    )
+    (payload,) = _payloads(builder)
+    assert [(op["op"], op["path"]) for op in payload["patch"]] == [
+        ("add", f"/properties/{PROP_B}"),
+        ("add", f"/properties/{PROP_A}"),
+        ("remove", f"/properties/{PROP_A}"),
+    ]
+
+
+def test_source_scoped_remove_is_keyed_on_the_source_and_sent_on_its_own() -> None:
+    builder = (
+        DatasetPatchBuilder(ENTITY_URN)
+        .set_structured_property(str(PROP_B), "30d")
+        .remove_structured_property(str(PROP_A), attribution_source=SOURCE)
+    )
+    writes, source_remove = _payloads(builder)
+    assert writes["arrayPrimaryKeys"] == {"properties": ["propertyUrn"]}
+    assert [op["path"] for op in writes["patch"]] == [f"/properties/{PROP_B}"]
+    assert source_remove == {
+        "arrayPrimaryKeys": {
+            "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
+        },
+        "patch": [
+            {"op": "remove", "path": f"/properties/{PROP_A}/{SOURCE}", "value": {}}
+        ],
+    }
