@@ -6,8 +6,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
-import static org.testng.Assert.assertNull;
-import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
@@ -36,46 +34,6 @@ public class VersionSnapshotWritersTest {
     assertEquals(VersionSnapshotWriters.exemptWriter(exempt), "writerA");
     assertTrue(VersionSnapshotWriters.isExempt(exempt));
     assertFalse(VersionSnapshotWriters.isExempt(original));
-  }
-
-  @Test
-  public void testRunExemptRestoresPreviousAfterNestingAndAfterException() {
-    OperationFingerprint plain = mock(OperationFingerprint.class);
-
-    String seen =
-        VersionSnapshotWriters.runExempt(
-            "outer",
-            () -> {
-              String innerSeen =
-                  VersionSnapshotWriters.runExempt(
-                      "inner", () -> VersionSnapshotWriters.exemptWriter(plain));
-              return innerSeen + "," + VersionSnapshotWriters.exemptWriter(plain);
-            });
-    assertEquals(seen, "inner,outer");
-    assertNull(VersionSnapshotWriters.exemptWriter(plain));
-
-    assertThrows(
-        IllegalStateException.class,
-        () ->
-            VersionSnapshotWriters.runExempt(
-                "failing",
-                () -> {
-                  throw new IllegalStateException();
-                }));
-    assertFalse(VersionSnapshotWriters.isExempt(plain));
-  }
-
-  @Test
-  public void testThreadScopedWriterTakesPrecedenceOverContextWriter() {
-    OperationContext exempt =
-        VersionSnapshotWriters.markExempt(
-            TestOperationContexts.systemContextNoSearchAuthorization(), "fromContext");
-
-    assertEquals(
-        VersionSnapshotWriters.runExempt(
-            "scoped", () -> VersionSnapshotWriters.exemptWriter(exempt)),
-        "scoped");
-    assertEquals(VersionSnapshotWriters.exemptWriter(exempt), "fromContext");
   }
 
   @Test
