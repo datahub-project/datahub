@@ -20,8 +20,11 @@ public class SqlAssertionMapper extends AssertionMapper {
         UnknownEnumValues.require(AssertionStdOperator.class, gmsSqlAssertionInfo.getOperator()));
     result.setParameters(mapParameters(gmsSqlAssertionInfo.getParameters()));
     if (gmsSqlAssertionInfo.hasChangeType()) {
+      // Required for a METRIC_CHANGE assertion, so a change type only a newer version defines
+      // leaves
+      // out the SQL assertion (see AssertionMapper) rather than showing it without one.
       result.setChangeType(
-          UnknownEnumValues.mapOrNull(
+          UnknownEnumValues.require(
               AssertionValueChangeType.class, gmsSqlAssertionInfo.getChangeType()));
     }
     return result;

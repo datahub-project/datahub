@@ -20,6 +20,7 @@ import com.linkedin.assertion.AssertionStdParameter;
 import com.linkedin.assertion.AssertionStdParameterType;
 import com.linkedin.assertion.AssertionStdParameters;
 import com.linkedin.assertion.AssertionType;
+import com.linkedin.assertion.AssertionValueChangeType;
 import com.linkedin.assertion.CustomAssertionInfo;
 import com.linkedin.assertion.DatasetAssertionInfo;
 import com.linkedin.assertion.DatasetAssertionScope;
@@ -31,6 +32,8 @@ import com.linkedin.assertion.FreshnessCronSchedule;
 import com.linkedin.assertion.RowCountTotal;
 import com.linkedin.assertion.SchemaAssertionCompatibility;
 import com.linkedin.assertion.SchemaAssertionInfo;
+import com.linkedin.assertion.SqlAssertionInfo;
+import com.linkedin.assertion.SqlAssertionType;
 import com.linkedin.assertion.VolumeAssertionInfo;
 import com.linkedin.assertion.VolumeAssertionType;
 import com.linkedin.common.AuditStamp;
@@ -316,6 +319,28 @@ public class AssertionMapperTest {
       assertNotNull(assertion.getInfo());
       assertNull(assertion.getInfo().getFreshnessAssertion());
       assertNotNull(assertion.getInfo().getSource());
+
+      // A METRIC_CHANGE SQL assertion needs its change type, so one only a newer version defines
+      // leaves out the SQL assertion rather than showing it without one.
+      SqlAssertionInfo newerChange =
+          new SqlAssertionInfo()
+              .setEntity(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:foo,bar,baz)"))
+              .setType(SqlAssertionType.METRIC_CHANGE)
+              .setStatement("SELECT COUNT(*) FROM t")
+              .setChangeType(AssertionValueChangeType.ABSOLUTE)
+              .setOperator(AssertionStdOperator.GREATER_THAN)
+              .setParameters(
+                  new AssertionStdParameters()
+                      .setValue(
+                          new AssertionStdParameter()
+                              .setType(AssertionStdParameterType.NUMBER)
+                              .setValue("5")));
+      newerChange.data().put("changeType", "CHANGE_TYPE_FROM_NEWER_BUILD");
+      AssertionInfo sqlInfo =
+          new AssertionInfo().setType(AssertionType.SQL).setSqlAssertion(newerChange);
+      assertion = AssertionMapper.map(null, createAssertionInfoEntityResponse(sqlInfo));
+      assertNotNull(assertion.getInfo());
+      assertNull(assertion.getInfo().getSqlAssertion());
 
       AssertionAction newerAction =
           new AssertionAction().setType(AssertionActionType.RAISE_INCIDENT);

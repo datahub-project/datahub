@@ -17,11 +17,13 @@ import com.linkedin.datahub.graphql.generated.DataPlatform;
 import com.linkedin.datahub.graphql.generated.IntendedUserType;
 import com.linkedin.datahub.graphql.generated.MLFeatureDataType;
 import com.linkedin.datahub.graphql.generated.Notebook;
+import com.linkedin.datahub.graphql.generated.PageModuleScope;
 import com.linkedin.datahub.graphql.generated.PlatformType;
 import com.linkedin.datahub.graphql.types.common.mappers.OperationMapper;
 import com.linkedin.datahub.graphql.types.dataplatform.mappers.DataPlatformMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.IntendedUseMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.MLFeaturePropertiesMapper;
+import com.linkedin.datahub.graphql.types.module.PageModuleVisibilityMapper;
 import com.linkedin.datahub.graphql.types.notebook.mappers.NotebookMapper;
 import com.linkedin.dataplatform.DataPlatformInfo;
 import com.linkedin.entity.Aspect;
@@ -37,6 +39,7 @@ import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.ml.metadata.IntendedUse;
 import com.linkedin.ml.metadata.IntendedUserTypeArray;
 import com.linkedin.ml.metadata.MLFeatureProperties;
+import com.linkedin.module.DataHubPageModuleVisibility;
 import com.linkedin.notebook.NotebookCell;
 import com.linkedin.notebook.NotebookCellArray;
 import com.linkedin.notebook.NotebookCellType;
@@ -84,6 +87,10 @@ public class NewerVersionEnumValuesMappersTest {
     assertNotNull(platform.getProperties());
     assertEquals(platform.getProperties().getType(), PlatformType.OTHERS);
 
+    // A shared module must not read as PERSONAL: the UI would delete it on removal.
+    assertEquals(
+        PageModuleVisibilityMapper.map(newerModuleVisibility()).getScope(), PageModuleScope.GLOBAL);
+
     Notebook notebook = NotebookMapper.map(null, newerNotebook());
     assertEquals(notebook.getContent().getCells().size(), 1);
     assertEquals(notebook.getContent().getCells().get(0).getTextCell().getCellId(), "known");
@@ -103,6 +110,8 @@ public class NewerVersionEnumValuesMappersTest {
     assertThrows(IllegalArgumentException.class, () -> IntendedUseMapper.map(null, intendedUse));
     EntityResponse platform = newerPlatform();
     assertThrows(IllegalArgumentException.class, () -> DataPlatformMapper.map(null, platform));
+    DataHubPageModuleVisibility visibility = newerModuleVisibility();
+    assertThrows(IllegalArgumentException.class, () -> PageModuleVisibilityMapper.map(visibility));
     EntityResponse notebook = newerNotebook();
     assertThrows(IllegalArgumentException.class, () -> NotebookMapper.map(null, notebook));
   }
@@ -134,6 +143,13 @@ public class NewerVersionEnumValuesMappersTest {
                     List.of(com.linkedin.ml.metadata.IntendedUserType.ENTERPRISE)));
     intendedUse.getPrimaryUsers().data().add(NEWER);
     return intendedUse;
+  }
+
+  private static DataHubPageModuleVisibility newerModuleVisibility() {
+    DataHubPageModuleVisibility visibility =
+        new DataHubPageModuleVisibility().setScope(com.linkedin.module.PageModuleScope.PERSONAL);
+    visibility.data().put("scope", NEWER);
+    return visibility;
   }
 
   private static EntityResponse newerPlatform() {

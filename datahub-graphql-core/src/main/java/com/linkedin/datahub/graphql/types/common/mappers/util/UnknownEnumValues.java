@@ -152,6 +152,10 @@ public final class UnknownEnumValues {
     try {
       return Enum.valueOf(graphqlEnum, value);
     } catch (IllegalArgumentException e) {
+      UNKNOWN_VALUES.invalid(
+          graphqlEnum.getSimpleName(),
+          graphqlEnum.getSimpleName() + " has no such value; shown as null",
+          value);
       return null;
     }
   }
