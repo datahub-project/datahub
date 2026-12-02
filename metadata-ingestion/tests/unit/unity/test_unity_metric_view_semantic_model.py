@@ -1164,6 +1164,117 @@ measures:
     assert any("ParseError" in context for context in warning.context)
 
 
+def test_subquery_source_columns_are_not_unknown_tables(
+    source: UnityCatalogSource,
+) -> None:
+    _emit(
+        source,
+        """
+version: 1.1
+source: SELECT * FROM c.s.orders
+dimensions:
+  - name: order_date
+    expr: order_date
+  - name: city
+    expr: source.address.city
+measures:
+  - name: rows
+    expr: COUNT(order_id)
+""",
+    )
+
+    assert source.report.num_metric_view_unresolved_qualifiers == 0
+    assert "Metric view expression references an unknown table" not in (
+        _report_titles(source)
+    )
+
+
+def test_struct_field_of_a_table_column_reads_that_column(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id
+dimensions:
+  - name: city
+    expr: customer.address.city
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+    )
+
+    lineage = _aspects(workunits, UpstreamLineageClass)[_dataset("customer")]
+    assert isinstance(lineage, UpstreamLineageClass)
+    assert [
+        (fgl.upstreams, fgl.downstreams)
+        for fgl in lineage.fineGrainedLineages or []
+        if fgl.downstreams == [make_schema_field_urn(_dataset("customer"), "city")]
+    ] == [
+        (
+            [make_schema_field_urn(_physical("c.s.customers"), "address")],
+            [make_schema_field_urn(_dataset("customer"), "city")],
+        )
+    ]
+    assert source.report.num_metric_view_unresolved_qualifiers == 0
+
+
+def test_measure_that_does_not_parse_reads_source(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+measures:
+  - name: total
+    expr: SUM(amount)
+  - name: broken
+    expr: MEASURE(total) / (
+""",
+    )
+
+    upstreams = _aspects(workunits, MetricUpstreamsClass)[_metric("broken")]
+    assert isinstance(upstreams, MetricUpstreamsClass)
+    assert [e.destinationUrn for e in upstreams.datasetUpstreams or []] == [
+        _dataset("source")
+    ]
+    assert source.report.num_metric_views_expr_parse_failures == 1
+
+
+def test_unreadable_column_metadata_is_counted(source: UnityCatalogSource) -> None:
+    table, schema = _metric_view(
+        """
+version: 1.1
+source: c.s.orders
+dimensions:
+  - name: region
+    expr: region
+measures:
+  - name: rows
+    expr: COUNT(1)
+""",
+        columns=("region", "rows"),
+    )
+    table.columns[0].type_json = "not json"
+    table.columns[1].type_json = json.dumps(
+        {"name": "rows", "metadata": {"semantic_metadata": "{not json"}}
+    )
+    source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
+
+    list(source.process_tables(schema))
+
+    assert source.report.num_metric_view_columns_metadata_invalid == 2
+    assert "Metric view column metadata could not be read" in _report_titles(source)
+
+
 def test_semantic_model_setting_without_metric_views_warns() -> None:
     for instance in _source(
         emit_semantic_model_entities=True, include_metric_views=False

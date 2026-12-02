@@ -310,3 +310,37 @@ def test_filter_is_read_from_table_property_when_yaml_lacks_it() -> None:
         parse_metric_view_spec(merge.spec, UnityCatalogReport()).filter == "amount > 0"
     )
     assert "filter" not in spec
+
+
+def test_malformed_semantic_metadata_in_valid_type_json_is_counted() -> None:
+    type_json = json.dumps(
+        {"name": "region", "metadata": {"semantic_metadata": "{not json"}}
+    )
+    merge = merge_column_metadata(
+        _region_spec(), _metric_view_table(comment="Sales region", type_json=type_json)
+    )
+    assert merge.invalid_columns == ["region"]
+    (entry,) = parse_metric_view_spec(merge.spec, UnityCatalogReport()).dimensions
+    # The column comment is still read: only the semantic metadata is unusable.
+    assert entry["comment"] == "Sales region"
+    assert "display_name" not in entry
+
+
+def test_measure_window_is_read_from_column_metadata() -> None:
+    window = [
+        {"order": "order_date", "range": "trailing 7 day", "semiadditive": "last"}
+    ]
+    table = _metric_view_table(
+        type_json=json.dumps(
+            {"name": "region", "metadata": {"metric_view.window": window}}
+        )
+    )
+    spec = {
+        "source": "c.s.orders",
+        "dimensions": [{"name": "order_date", "expr": "order_date"}],
+        "measures": [{"name": "region", "expr": "COUNT(1)"}],
+    }
+    merge = merge_column_metadata(spec, table)
+    (measure,) = parse_metric_view_spec(merge.spec, UnityCatalogReport()).measures
+    assert measure["window"] == window
+    assert "window" not in spec["measures"][0]

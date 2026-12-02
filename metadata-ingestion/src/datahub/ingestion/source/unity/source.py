@@ -2391,9 +2391,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                         default_catalog=table.ref.catalog,
                         default_metastore=table.ref.metastore,
                     ),
-                    parse_expression_columns=lambda expr, alias_map, context: (
-                        self._parse_metric_view_expr(expr, alias_map, context=context)
-                    ),
                 )
             )
 
