@@ -20,7 +20,7 @@ _SQLSERVER_RE: Final = re.compile(
     r"(?:;(?P<params>.*))?$"
 )
 _JTDS_RE: Final = re.compile(
-    r"^(?:jdbc:)?jtds:sqlserver://(?P<host>[^:/@\s]+)"
+    r"^(?:jdbc:)?jtds:sqlserver://(?P<host>[^:;?/@\s]+)"
     r"(?::(?P<port>\d+))?"
     r"(?:/(?P<db>[^;?\s]+))?"
     r"(?:[;?].*)?$"
@@ -55,8 +55,11 @@ HANA_PLATFORM: Final[str] = "hana"
 TERADATA_PLATFORM: Final[str] = "teradata"
 POSTGRES_PLATFORM: Final[str] = "postgres"
 REDSHIFT_PLATFORM: Final[str] = "redshift"
-# The Redshift JDBC driver also accepts `jdbc:postgresql://` URLs.
-REDSHIFT_HOST_MARKER: Final[str] = "redshift.amazonaws"
+# The Redshift JDBC driver also accepts `jdbc:postgresql://` URLs, for
+# provisioned clusters and Serverless workgroups.
+REDSHIFT_HOST_MARKERS: Final[FrozenSet[str]] = frozenset(
+    {"redshift.amazonaws", "redshift-serverless.amazonaws"}
+)
 
 # JDBC subprotocols the SQLAlchemy URI mapper does not recognize but that are
 # real DataHub platforms.
@@ -89,6 +92,11 @@ JDBC_SCHEME_PLATFORMS: Final[Dict[str, str]] = {
     "trino": "trino",
     "vertica": "vertica",
 }
+# Platforms whose URL authority is `key=value;` driver properties or a nested
+# endpoint URL (`jdbc:bigquery://https://...;ProjectId=p`), not a host.
+JDBC_PROPERTY_AUTHORITY_PLATFORMS: Final[FrozenSet[str]] = frozenset(
+    {"athena", "bigquery"}
+)
 # Driver-mode tokens between the subprotocol and `//`. They pick a connection
 # strategy, not a host or database.
 JDBC_SCHEME_QUALIFIERS: Final[Dict[str, FrozenSet[str]]] = {
@@ -243,10 +251,17 @@ def _parse_valid_jdbc_url(url: str) -> JdbcUrlInfo:
 
     body = _strip_scheme_qualifier(url[len(JDBC_PREFIX) :])
     parts = urlsplit(body)
-    if not parts.hostname:
+    if JDBC_SCHEME_PLATFORMS.get(parts.scheme) in JDBC_PROPERTY_AUTHORITY_PLATFORMS:
+        return JdbcUrlInfo(platform=JDBC_SCHEME_PLATFORMS[parts.scheme])
+    primary = _primary_host(parts)
+    host = primary.hostname
+    if not host:
         return JdbcUrlInfo()
-    platform = _platform_for_scheme(parts.scheme, parts.hostname)
-    info = JdbcUrlInfo(platform=platform, host=parts.hostname, port=_split_port(parts))
+    platform = _platform_for_scheme(parts.scheme, host)
+    if "=" in host or ";" in host:
+        # A property list parsed as a host; it may carry credentials.
+        return JdbcUrlInfo(platform=platform)
+    info = JdbcUrlInfo(platform=platform, host=host, port=_split_port(primary))
     if platform is None:
         return info
 
@@ -279,9 +294,18 @@ def _strip_scheme_qualifier(body: str) -> str:
     return body
 
 
+def _primary_host(parts: SplitResult) -> SplitResult:
+    # Multi-host URLs (`h1:3306,h2:3306` or `h1,h2:5432`) connect to the first
+    # host first, so it is the one reported, with its own port if it has one.
+    host_list = parts.netloc.rpartition("@")[2]
+    return urlsplit(f"//{host_list.split(',', 1)[0]}")
+
+
 def _platform_for_scheme(scheme: str, host: str) -> Optional[str]:
     platform = JDBC_SCHEME_PLATFORMS.get(scheme)
-    if platform == POSTGRES_PLATFORM and REDSHIFT_HOST_MARKER in host:
+    if platform == POSTGRES_PLATFORM and any(
+        marker in host for marker in REDSHIFT_HOST_MARKERS
+    ):
         return REDSHIFT_PLATFORM
     return platform
 
@@ -323,8 +347,8 @@ def _to_port(port: Optional[str]) -> Optional[int]:
 
 
 def _split_port(parts: SplitResult) -> Optional[int]:
-    # A malformed or multi-host netloc (`h1:3306,h2:3306`) makes `.port` raise;
-    # the database in the path is still worth returning.
+    # A malformed port makes `.port` raise; the database in the path is still
+    # worth returning.
     try:
         return parts.port
     except ValueError:

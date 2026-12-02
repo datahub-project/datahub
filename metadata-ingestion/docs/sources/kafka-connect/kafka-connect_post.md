@@ -13,13 +13,13 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 :::warning Considerations
 
-For connectors not listed in the supported connector table above, use the `generic_connectors` configuration to provide explicit lineage mappings.
+For connectors not listed in the supported connector table above, use the `generic_connectors` configuration to provide explicit lineage mappings. A `generic_connectors` entry also overrides the built-in handling of a supported source or sink connector with the same name.
 Some advanced connector-specific features may not be fully supported
 :::
 
 #### Environment-Specific Behavior
 
-**Environment Detection**: Automatically detects environment based on `connect_uri` patterns containing `confluent.cloud`.
+**Environment Detection**: A deployment is Confluent Cloud when `confluent_cloud_environment_id` and `confluent_cloud_cluster_id` are both set. If they are not set and `connect_uri` points at `api.confluent.cloud` with an `/environments/<env>/clusters/<cluster>` path, DataHub reads the ids from that path. If `connect_uri` names a different environment or cluster than the ids, the recipe fails validation. On Confluent Cloud, each sink connector's DataFlow links to its page in the Confluent Cloud console.
 
 ##### Self-hosted Kafka Connect
 
@@ -187,6 +187,8 @@ transforms.RegexRouter.replacement: "events.$1"
 | **Cloud PostgreSQL CDC**<br/>`PostgresCdcSource`                                 | ✅ Full             | ✅ Full                 | Runtime API / Config-based  | Table → Topic mapping          |
 | **Cloud PostgreSQL CDC V2**<br/>`PostgresCdcSourceV2`                            | ✅ Full             | ✅ Full                 | Runtime API / Config-based  | Table → Topic mapping          |
 | **Cloud MySQL Source**<br/>`MySqlSource`                                         | ✅ Full             | ✅ Full                 | Runtime API / Config-based  | Table → Topic mapping          |
+| **Cloud PostgreSQL Source**<br/>`PostgresSource`                                 | ❌ Not supported    | ✅ Partial              | Config-based                | Table → Topic mapping          |
+| **S3 Source**<br/>`io.confluent.connect.s3.source.S3SourceConnector`, `S3Source` | ✅ Partial          | ✅ Partial              | Runtime API / Config-based  | S3 folder → Topic mapping      |
 | **Cloud MySQL CDC**<br/>`MySqlCdcSource`                                         | ✅ Full             | ✅ Full                 | Runtime API / Config-based  | Table → Topic mapping          |
 | **Debezium MySQL**<br/>`io.debezium.connector.mysql.MySqlConnector`              | ✅ Full             | ✅ Partial              | Runtime API / Config-based  | Database → Topic CDC mapping   |
 | **Debezium PostgreSQL**<br/>`io.debezium.connector.postgresql.PostgresConnector` | ✅ Full             | ✅ Partial              | Runtime API / Config-based  | Database → Topic CDC mapping   |
@@ -198,6 +200,36 @@ transforms.RegexRouter.replacement: "events.$1"
 | **MongoDB Source**<br/>`com.mongodb.kafka.connect.MongoSourceConnector`          | ✅ Full             | 🔧 Config Required      | Runtime API / Manual config | Collection → Topic mapping     |
 | **Generic Connectors**                                                           | 🔧 Config Required  | 🔧 Config Required      | User-defined mapping        | Custom lineage mapping         |
 
+**Cloud PostgreSQL Source** (`PostgresSource`): topics are `<topic.prefix><table>`, then any
+`RegexRouter` / `TopicRegexRouter` transform. Each `table.include.list` entry must be a literal
+`schema.table` (for example `public.orders`) to get lineage. Tables matched by `table.exclude.list`
+are left out, as the connector does. Its entries are Java regular expressions that must match the
+whole `schema.table` name: `orders` does not exclude `public.orders`, but `.*\.orders` does.
+Lineage is skipped, with a warning, for:
+
+- regular-expression entries;
+- entries without a schema;
+- tables with the same name in two schemas, which write the same topic;
+- connectors that use a custom `query`;
+- connectors with topic-routing transforms that cannot be predicted, such as Debezium's
+  `EventRouter`;
+- connectors whose `table.exclude.list` cannot be evaluated (a pattern Java cannot compile,
+  or no Java runtime), since excluded tables cannot be told apart.
+
+**S3 Source**: lineage needs the S3 folder behind each topic.
+
+- `RESTORE_BACKUP` mode (the self-hosted default) reads back what the S3 sink wrote, so each
+  topic the connector reports maps to `<bucket>/<topics.dir>/<topic>`.
+- `GENERIC` mode, and the managed `S3Source`, route objects whose full key matches a
+  `topic.regex.list` regex. Only a regex pinned to a folder, such as `orders:raw/orders/.*`,
+  gives an edge (`<bucket>/raw/orders` to `orders`). Patterns such as `.*\.json` can match
+  objects anywhere in the bucket, so they are skipped with a warning.
+- With a topic-routing transform (`RegexRouter`, `TopicRegexRouter`, `EventRouter`) the topic
+  is renamed after the connector produces it, so no lineage is emitted in either mode.
+
+For both connectors, only connector properties known not to hold credentials are shown on the
+DataHub pipeline.
+
 #### Supported Sink Connectors
 
 | Connector Type                                                                 | Self-hosted Support | Confluent Cloud Support | Topic Discovery Method     | Lineage Extraction        |
@@ -207,6 +239,7 @@ transforms.RegexRouter.replacement: "events.$1"
 | **Snowflake Sink**<br/>`com.snowflake.kafka.connector.SnowflakeSinkConnector`  | ✅ Full             | ✅ Full                 | Runtime API / Config-based | Topic → Table mapping     |
 | **Cloud PostgreSQL Sink**<br/>`PostgresSink`                                   | ✅ Full             | ✅ Full                 | Runtime API / Config-based | Topic → Table mapping     |
 | **Cloud MySQL Sink**<br/>`MySqlSink`                                           | ✅ Full             | ✅ Full                 | Runtime API / Config-based | Topic → Table mapping     |
+| **Cloud S3 Sink**<br/>`S3_SINK`                                                | ✅ Full             | ✅ Full                 | Runtime API / Config-based | Topic → S3 object mapping |
 | **Cloud Snowflake Sink**<br/>`SnowflakeSink`                                   | ✅ Full             | ✅ Full                 | Runtime API / Config-based | Topic → Table mapping     |
 | **Debezium JDBC Sink**<br/>`io.debezium.connector.jdbc.JdbcSinkConnector`      | ✅ Full             | ✅ Partial              | Runtime API / Config-based | Topic → Table mapping     |
 | **ClickHouse Sink**<br/>`com.clickhouse.kafka.connect.ClickHouseSinkConnector` | ✅ Full             | ✅ Full                 | Runtime API / Config-based | Topic → Table mapping     |
@@ -266,6 +299,7 @@ DataHub uses an **advanced transform pipeline strategy** that automatically hand
 - **RegexRouter**: `org.apache.kafka.connect.transforms.RegexRouter`
 - **Cloud RegexRouter**: `io.confluent.connect.cloud.transforms.TopicRegexRouter`
 - **Debezium EventRouter**: `io.debezium.transforms.outbox.EventRouter` (Outbox pattern)
+- **Debezium ByLogicalTableRouter**: `io.debezium.transforms.ByLogicalTableRouter` (merges sharded tables into one logical topic; `topic.regex` must match the whole topic name, and `key.field.*` options don't affect lineage)
 
 ##### Non-Topic Routing Transforms
 

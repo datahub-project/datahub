@@ -7,6 +7,7 @@ import os
 import re
 import socket
 import time
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -66,8 +67,12 @@ from datahub.configuration.env_vars import (
 # EmitMode` imports keep working; the class now lives in its own leaf module so
 # graph.config can reference it for the default_emit_mode field without a cycle.
 from datahub.emitter.emit_mode import EmitMode as EmitMode
-from datahub.emitter.generic_emitter import Emitter
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.generic_emitter import (
+    MCE_DEPRECATION_MESSAGE,
+    Emitter,
+    warn_mce_deprecated,
+)
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
 from datahub.emitter.request_helper import (
     OpenApiRequest,
     has_sync_emit_marker,
@@ -80,6 +85,7 @@ from datahub.emitter.response_helper import (
 )
 from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.emitter.token_provider import TokenProviderAuth
+from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.auth.env import build_auth_config_from_env
 from datahub.ingestion.auth.registry import build_token_provider
@@ -133,6 +139,9 @@ _DEFAULT_CLIENT_MODE: ClientMode = ClientMode.SDK
 _SYSTEM_AUTH_SKIPPED_SERVERS: set[str] = set()
 
 TRACE_PENDING_STATUS = "PENDING"
+# UNKNOWN is reported with success=true when no consumer offset is visible yet.
+# That is not a primary-storage write; wait_for_completion must keep polling.
+_TRACE_PRIMARY_UNRESOLVED_STATUSES = frozenset({TRACE_PENDING_STATUS, "UNKNOWN"})
 TRACE_INITIAL_BACKOFF = 1.0  # Start with 1 second
 TRACE_MAX_BACKOFF = 300.0  # Cap at 5 minutes
 TRACE_BACKOFF_FACTOR = 2.0  # Double the wait time each attempt
@@ -311,7 +320,7 @@ class RequestsSessionConfig(ConfigModel):
 
     tcp_keepalive: bool = _DEFAULT_TCP_KEEPALIVE
 
-    def build_session(self) -> requests.Session:
+    def build_session(self, *, retry: Optional[Retry] = None) -> requests.Session:
         session = requests.Session()
 
         user_agent = self._get_user_agent_string(session)
@@ -376,7 +385,7 @@ class RequestsSessionConfig(ConfigModel):
         adapter = adapter_cls(
             pool_connections=self.pool_connections,
             pool_maxsize=self.pool_maxsize,
-            max_retries=retry_strategy,
+            max_retries=retry if retry is not None else retry_strategy,
         )
         session.mount("http://", adapter)
         session.mount("https://", adapter)
@@ -653,6 +662,13 @@ class DataHubRestEmitter(Closeable, Emitter):
         """
         return self._session
 
+    def create_session(self, *, retry: Optional[Retry] = None) -> requests.Session:
+        """Create an owned transport with this client's settings and live auth hook."""
+        session = self._session_config.build_session(retry=retry)
+        session.headers.update(self.session.headers)
+        session.auth = self.session.auth
+        return session
+
     @property
     def server_config(self) -> RestServiceConfig:
         return self.fetch_server_config()
@@ -823,7 +839,10 @@ class DataHubRestEmitter(Closeable, Emitter):
             ):
                 self.emit_mcp(item, emit_mode=emit_mode)
             else:
-                self.emit_mce(item)
+                warnings.warn(
+                    MCE_DEPRECATION_MESSAGE, DataHubDeprecationWarning, stacklevel=2
+                )
+                self._emit_mce(item, emit_mode)
         except Exception as e:
             if callback:
                 callback(e, str(e))
@@ -832,35 +851,19 @@ class DataHubRestEmitter(Closeable, Emitter):
             if callback:
                 callback(None, "success")  # type: ignore
 
+    @deprecated(MCE_DEPRECATION_MESSAGE, category=DataHubDeprecationWarning)
     def emit_mce(self, mce: MetadataChangeEvent) -> None:
-        url = f"{self._gms_server}/entities?action=ingest"
+        """Emit an MCE as one MCP per aspect, with the default emit mode."""
+        self._emit_mce(mce, self._default_emit_mode)
 
-        raw_mce_obj = mce.proposedSnapshot.to_obj()
-        mce_obj = pre_json_transform(raw_mce_obj)
-        snapshot_fqn = (
-            f"com.linkedin.metadata.snapshot.{mce.proposedSnapshot.RECORD_SCHEMA.name}"
-        )
-        ensure_has_system_metadata(mce)
-        # To make lint happy
-        assert mce.systemMetadata is not None
-        system_metadata_obj = mce.systemMetadata.to_obj()
-        snapshot = {
-            "entity": {"value": {snapshot_fqn: mce_obj}},
-            "systemMetadata": system_metadata_obj,
-        }
-        payload = json.dumps(snapshot)
-        if len(payload) > INGEST_MAX_PAYLOAD_BYTES:
-            logger.warning(
-                f"MCE object has size {len(payload)} that exceeds the max payload size of {INGEST_MAX_PAYLOAD_BYTES}, "
-                "so this metadata will likely fail to be emitted."
-            )
-
-        response = self._emit_generic(url, payload)
-        logger.debug(
-            "Sent MCE successfully urn=%s status=%d",
-            mce.proposedSnapshot.urn,
-            response.status_code,
-        )
+    def _emit_mce(self, mce: MetadataChangeEvent, emit_mode: EmitMode) -> None:
+        """Sends the MCE's aspects in one batch, which GMS stamps as one change unless an oversized MCE is split across requests."""
+        warn_mce_deprecated()
+        mcps = list(mcps_from_mce(mce))
+        if not mcps:
+            logger.warning(f"MCE for {mce.proposedSnapshot.urn} produced zero MCPs")
+            return
+        self.emit_mcps(mcps, emit_mode=emit_mode)
 
     @overload
     @deprecated("Use emit_mode instead of async_flag")
@@ -1238,6 +1241,11 @@ class DataHubRestEmitter(Closeable, Emitter):
                     )
                     info.pop("stackTrace", None)
 
+                # Callers classify failures by status (a failed If-Version-Match precondition
+                # is a 412 the caller can retry, not a rejected write). The restli error body
+                # carries it; the OpenAPI one does not, so fill it in from the response.
+                info.setdefault("status", response.status_code)
+
                 hint = ""
                 if "unrecognized field found but not allowed" in (
                     info.get("message") or ""
@@ -1324,9 +1332,12 @@ class DataHubRestEmitter(Closeable, Emitter):
                                 "writeStatus"
                             ]
 
-                            # Remove resolved statuses
+                            # A primary row is ACTIVE_STATE, NO_OP, or HISTORIC_STATE.
+                            # PENDING is in flight. UNKNOWN means the offset was
+                            # not visible yet, which happens before the SQL write.
                             if (
-                                primary_storage != TRACE_PENDING_STATUS
+                                primary_storage
+                                not in _TRACE_PRIMARY_UNRESOLVED_STATUSES
                                 and search_storage != TRACE_PENDING_STATUS
                             ):
                                 trace.data[urn].remove(aspect_name)
