@@ -47,7 +47,8 @@ names are `gms`, `system-update`, `mae-consumer`, `mce-consumer`, `frontend`, `a
 1. `env/docker/all.env`, `env/docker/<service>.env`, then the same names in
    `env/docker/${DATAHUB_ENV_MODE:-local}/`, then `env/docker/variants/<name>/<service>.env` for the
    variants the service belongs to, in this order: datastore (`postgres`, `cassandra`), graph
-   (`neo4j`), cloud (`localstack`), then `debug`. The service files hold the default stack: MySQL,
+   (`neo4j`), cloud (`localstack`), `debug`, then `onnx` (added by
+   `docker-compose.onnx-override.yml` after the service's own list). The service files hold the default stack: MySQL,
    the Elasticsearch graph, OpenSearch and Kafka.
 2. Extension: `${DATAHUB_ENV_EXTENSION_DIR}/docker/{all,<service>}.env`.
 3. Job: `${DATAHUB_ENV_JOB_DIR}/{all,<service>}.env`, then the same names in its
