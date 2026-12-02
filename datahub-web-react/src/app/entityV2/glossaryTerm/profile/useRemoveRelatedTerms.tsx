@@ -16,7 +16,7 @@ import { DataHubPageModuleType, TermRelationshipType } from '@types';
 
 function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationshipType, displayName: string) {
     const { t } = useTranslation('entity.types');
-    const { urn, entityType } = useEntityData();
+    const { urn, entityType, entityData } = useEntityData();
     const entityRegistry = useEntityRegistry();
     const { reloadByKeyType } = useReloadableContext();
     const refetch = useRefetch();
@@ -65,9 +65,10 @@ function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationsh
             isOpen={showConfirmModal}
             handleClose={() => setShowConfirmModal(false)}
             handleConfirm={handleRemoveRelatedTerms}
-            modalTitle={t('glossaryTerm.removeConfirmTitle', { name: displayName })}
-            modalText={t('glossaryTerm.removeConfirmBody', {
-                entityType: entityRegistry.getEntityName(entityType),
+            modalTitle={t('glossaryTerm.removeRelationshipConfirmTitle')}
+            modalText={t('glossaryTerm.removeRelationshipConfirmBody', {
+                source: entityRegistry.getDisplayName(entityType, entityData),
+                target: displayName,
             })}
         />
     );
