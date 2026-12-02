@@ -13,14 +13,16 @@ datajob_urn = DataJobUrn(
 
 datajob = client.entities.get(datajob_urn)
 
-# add_inlet / remove_outlet change one entry and keep the rest of the list.
-datajob.add_inlet(DatasetUrn(platform="snowflake", name="raw.public.addresses"))
-datajob.remove_outlet(
-    DatasetUrn(platform="snowflake", name="analytics.public.customers_legacy")
-)
+# add_inlet / remove_inlet change one entry and keep the rest of the list:
+# the job created in datajob_create_basic.py now reads raw.orders and no
+# longer reads raw.addresses.
+datajob.add_inlet(DatasetUrn(platform="postgres", name="raw.orders", env="PROD"))
+datajob.remove_inlet(DatasetUrn(platform="postgres", name="raw.addresses", env="PROD"))
 
 # set_inlets / set_outlets replace the whole list instead:
-# datajob.set_inlets([DatasetUrn(platform="snowflake", name="raw.public.customers")])
+# datajob.set_outlets(
+#     [DatasetUrn(platform="snowflake", name="analytics.dim_customers", env="PROD")]
+# )
 
 client.entities.upsert(datajob)
 

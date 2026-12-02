@@ -6,7 +6,7 @@ from unittest import mock
 import pytest
 
 import datahub.metadata.schema_classes as models
-from datahub.errors import ItemNotFoundError
+from datahub.errors import InvalidUpstreamUrnError, ItemNotFoundError
 from datahub.metadata.urns import (
     ChartUrn,
     ContainerUrn,
@@ -17,6 +17,7 @@ from datahub.metadata.urns import (
     TagUrn,
 )
 from datahub.sdk.chart import Chart
+from datahub.sdk.dataset import Dataset
 from datahub.testing.sdk_v2_helpers import assert_entity_golden
 
 GOLDEN_DIR = pathlib.Path(__file__).parent / "chart_golden"
@@ -333,6 +334,29 @@ def test_chart_audit_stamps_with_input_datasets() -> None:
     assert c.last_modified == datetime(2023, 1, 2, 12, 0, 0)
     assert c.last_modified_by == "urn:li:corpuser:modifier@example.com"
     assert len(c.input_datasets) == 1
+
+
+def test_chart_remove_input_dataset_accepts_urn_and_entity() -> None:
+    orders = DatasetUrn(platform="snowflake", name="orders")
+    customers = Dataset(platform="snowflake", name="customers")
+    c = Chart(
+        platform="looker",
+        name="remove_inputs_chart",
+        input_datasets=[
+            orders,
+            customers,
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,items,PROD)",
+        ],
+    )
+
+    c.remove_input_dataset(orders)
+    c.remove_input_dataset(customers)
+
+    assert c.input_datasets == [DatasetUrn(platform="snowflake", name="items")]
+    with pytest.raises(InvalidUpstreamUrnError):
+        c.remove_input_dataset(
+            "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+        )
 
 
 def test_chart_audit_stamps_golden() -> None:

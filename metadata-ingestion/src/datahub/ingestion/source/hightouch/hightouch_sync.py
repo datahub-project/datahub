@@ -256,8 +256,8 @@ class HightouchSyncEmitter:
             cluster=self.config.env,
             template_urn=datajob.urn,
             data_platform_instance=self.config.platform_instance,
-            inlets=list(datajob.inlets),
-            outlets=list(datajob.outlets),
+            inlets=list(datajob.inlets or []),
+            outlets=list(datajob.outlets or []),
             properties=_run_properties(sync, run),
         )
         started = int(run.started_at.timestamp() * 1000)

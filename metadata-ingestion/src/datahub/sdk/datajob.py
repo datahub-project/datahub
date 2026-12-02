@@ -316,13 +316,17 @@ class DataJob(
 
     # TODO: support datajob input/output
     @property
-    def inlets(self) -> List[DatasetUrn]:
-        """Get the inlets of the data job."""
+    def inlets(self) -> Optional[List[DatasetUrn]]:
+        """Get the inlets of the data job.
+
+        ``None`` when the job has no ``dataJobInputOutput`` aspect, and a list,
+        possibly empty, otherwise. Use ``job.inlets or []`` to iterate.
+        """
         # Read without materializing the aspect: an empty dataJobInputOutput
         # would be emitted on upsert and clear the server's lineage.
         props = self._get_datajob_inputoutput_props()
         if props is None:
-            return []
+            return None
         return [DatasetUrn.from_string(inlet) for inlet in props.inputDatasets]
 
     def set_inlets(self, inlets: List[DatasetUrnOrStr]) -> None:
@@ -355,11 +359,15 @@ class DataJob(
         props.inputDatasets = [i for i in props.inputDatasets if i != urn]
 
     @property
-    def outlets(self) -> List[DatasetUrn]:
-        """Get the outlets of the data job."""
+    def outlets(self) -> Optional[List[DatasetUrn]]:
+        """Get the outlets of the data job.
+
+        ``None`` when the job has no ``dataJobInputOutput`` aspect, and a list,
+        possibly empty, otherwise. Use ``job.outlets or []`` to iterate.
+        """
         props = self._get_datajob_inputoutput_props()
         if props is None:
-            return []
+            return None
         return [DatasetUrn.from_string(outlet) for outlet in props.outputDatasets]
 
     def set_outlets(self, outlets: List[DatasetUrnOrStr]) -> None:

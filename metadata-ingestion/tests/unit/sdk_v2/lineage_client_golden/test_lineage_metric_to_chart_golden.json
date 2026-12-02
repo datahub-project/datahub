@@ -2,20 +2,29 @@
 {
     "entityType": "chart",
     "entityUrn": "urn:li:chart:(looker,revenue_chart)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "upstreamMetrics",
     "aspect": {
         "json": {
-            "metrics": [
+            "arrayPrimaryKeys": {
+                "metrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": [
                 {
-                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
-                    "created": {
-                        "time": 1796214529859,
-                        "actor": "urn:li:corpuser:__ingestion"
-                    },
-                    "lastModified": {
-                        "time": 1796214529859,
-                        "actor": "urn:li:corpuser:__ingestion"
+                    "op": "add",
+                    "path": "/metrics/urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
+                    "value": {
+                        "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
+                        "created": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        },
+                        "lastModified": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        }
                     }
                 }
             ]
