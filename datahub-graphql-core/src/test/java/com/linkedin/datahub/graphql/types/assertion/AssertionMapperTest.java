@@ -304,6 +304,19 @@ public class AssertionMapperTest {
       assertNotNull(assertion.getInfo().getVolumeAssertion().getRowCountTotal());
       assertNull(assertion.getInfo().getVolumeAssertion().getFilter());
 
+      // The freshness schedule is required in GraphQL: a schedule type only a newer version
+      // defines leaves out the freshness assertion rather than returning a null schedule.
+      AssertionInfo newerSchedule = createFreshnessAssertionInfoWithNullableFields();
+      newerSchedule
+          .getFreshnessAssertion()
+          .getSchedule()
+          .data()
+          .put("type", "SCHEDULE_TYPE_FROM_NEWER_BUILD");
+      assertion = AssertionMapper.map(null, createAssertionInfoEntityResponse(newerSchedule));
+      assertNotNull(assertion.getInfo());
+      assertNull(assertion.getInfo().getFreshnessAssertion());
+      assertNotNull(assertion.getInfo().getSource());
+
       AssertionAction newerAction =
           new AssertionAction().setType(AssertionActionType.RAISE_INCIDENT);
       newerAction.data().put("type", "ACTION_FROM_NEWER_BUILD");
