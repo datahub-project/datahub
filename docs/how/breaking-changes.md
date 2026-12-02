@@ -32,9 +32,9 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   list. `DataJob` gains `add_inlet`, `add_outlet`, `remove_inlet`, `remove_outlet` and
   `add_fine_grained_lineage`.
 - `Metric(derived_from=...)`, `set_derived_from` and `add_derived_from` now only accept
-  metric URNs, as does the new `remove_derived_from`. Passing any other string, such as a dataset URN, raises an
-  error instead of writing an invalid edge. To record the datasets a metric reads, use
-  `upstream_datasets`.
+  metric URNs, as does the new `remove_derived_from`. Passing any other string, such as a
+  dataset URN, raises an error instead of writing an invalid edge. To record the datasets a
+  metric reads, use `upstream_datasets`.
 - A `Metric` now always writes its column lineage list, which is empty unless you set
   `upstream_fields`. Re-emitting a metric built from scratch therefore clears column lineage
   written by someone else. To keep it, read the metric with `client.entities.get` and update it.
