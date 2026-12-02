@@ -456,25 +456,32 @@ class SqlAggregatorReport(Report):
     num_urns_with_lineage: Optional[int] = None
     num_lineage_skipped_due_to_filters: int = 0
     # How much lineage a downstream has before MAX_UPSTREAM_TABLES_COUNT and
-    # MAX_FINEGRAINEDLINEAGE_COUNT apply, and which downstreams were trimmed with
-    # their original counts. Collected so the caps can be set from data. A
-    # downstream whose lineage walk stopped early only has minimums, pinned near the
-    # caps: the queries left unread are never resolved, which is what bounds its
-    # memory. Those are kept out of the max fields, so the maxima stay exact, and
-    # appear only as "at least" entries in lineage_trimmed_downstreams.
-    max_upstream_tables_before_trim: int = 0
-    max_fine_grained_lineages_before_trim: int = 0
-    lineage_trimmed_downstreams: LossyDict[str, str] = dataclasses.field(
-        default_factory=LossyDict
+    # MAX_FINEGRAINEDLINEAGE_COUNT apply, collected so the caps can be set from data.
+    # The maxima and the two trimmed-downstream dicts cover completed walks only, so
+    # every count in them is exact. A walk stops early only when a downstream is over
+    # both caps, so the heaviest downstreams are never in them: their counts would be
+    # minimums pinned at the caps, because the queries left unread are never resolved,
+    # which is what bounds their memory. Look those up in
+    # lineage_walk_stopped_early_downstreams instead, ranked by query count. The
+    # trimmed counters below count every trim, so they can exceed the dict sizes.
+    max_upstream_tables_before_trim_completed_walks: int = 0
+    max_fine_grained_lineages_before_trim_completed_walks: int = 0
+    # Downstreams over a cap, with the count before the trim, largest first.
+    table_lineage_trimmed_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
+        default_factory=TopKDict
+    )
+    column_lineage_trimmed_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
+        default_factory=TopKDict
     )
     num_table_lineage_trimmed_due_to_large_size: int = 0
     num_column_lineage_trimmed_due_to_large_size: int = 0
     # Downstreams whose lineage walk stopped once both output caps were full, and
     # downstreams whose query set exceeded the opt-in MAX_QUERIES_PER_DOWNSTREAM,
-    # each with the number of queries that write to them.
+    # each with the number of queries that write to them. The early-stop dict lists
+    # the most queries first.
     num_downstreams_with_lineage_walk_stopped_early: int = 0
-    lineage_walk_stopped_early_downstreams: LossyDict[str, int] = dataclasses.field(
-        default_factory=LossyDict
+    lineage_walk_stopped_early_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
+        default_factory=TopKDict
     )
     num_downstreams_with_capped_lineage_queries: int = 0
     capped_lineage_downstreams: LossyDict[str, int] = dataclasses.field(
@@ -1704,37 +1711,26 @@ class SqlParsingAggregator(Closeable):
 
     def _report_lineage_before_trim(
         self,
-        downstream_urn: str,
+        downstream_urn: UrnStr,
         *,
         num_upstream_tables: int,
         num_fine_grained_lineages: int,
-        walk_stopped_early: bool,
-        num_resolved: int,
-        num_queries: int,
     ) -> None:
-        if walk_stopped_early:
-            # The counts can sit at the caps without exceeding them, so the heaviest
-            # downstreams are recorded on the early stop, not on the comparison.
-            self.report.lineage_trimmed_downstreams[downstream_urn] = (
-                f"at least {num_upstream_tables} upstream tables, at least "
-                f"{num_fine_grained_lineages} fine-grained lineages "
-                f"(read {num_resolved} of {num_queries} queries)"
-            )
-            return
-        self.report.max_upstream_tables_before_trim = max(
-            self.report.max_upstream_tables_before_trim, num_upstream_tables
+        self.report.max_upstream_tables_before_trim_completed_walks = max(
+            self.report.max_upstream_tables_before_trim_completed_walks,
+            num_upstream_tables,
         )
-        self.report.max_fine_grained_lineages_before_trim = max(
-            self.report.max_fine_grained_lineages_before_trim,
+        self.report.max_fine_grained_lineages_before_trim_completed_walks = max(
+            self.report.max_fine_grained_lineages_before_trim_completed_walks,
             num_fine_grained_lineages,
         )
-        if (
-            num_upstream_tables > MAX_UPSTREAM_TABLES_COUNT
-            or num_fine_grained_lineages > MAX_FINEGRAINEDLINEAGE_COUNT
-        ):
-            self.report.lineage_trimmed_downstreams[downstream_urn] = (
-                f"{num_upstream_tables} upstream tables, "
-                f"{num_fine_grained_lineages} fine-grained lineages"
+        if num_upstream_tables > MAX_UPSTREAM_TABLES_COUNT:
+            self.report.table_lineage_trimmed_downstreams[downstream_urn] = (
+                num_upstream_tables
+            )
+        if num_fine_grained_lineages > MAX_FINEGRAINEDLINEAGE_COUNT:
+            self.report.column_lineage_trimmed_downstreams[downstream_urn] = (
+                num_fine_grained_lineages
             )
 
     def _gen_lineage_for_downstream(
@@ -1906,14 +1902,12 @@ class SqlParsingAggregator(Closeable):
                     )
                 )
 
-        self._report_lineage_before_trim(
-            downstream_urn,
-            num_upstream_tables=len(upstream_aspect.upstreams),
-            num_fine_grained_lineages=len(upstream_aspect.fineGrainedLineages),
-            walk_stopped_early=walk_stopped_early,
-            num_resolved=num_resolved,
-            num_queries=len(ordered_query_ids),
-        )
+        if not walk_stopped_early:
+            self._report_lineage_before_trim(
+                downstream_urn,
+                num_upstream_tables=len(upstream_aspect.upstreams),
+                num_fine_grained_lineages=len(upstream_aspect.fineGrainedLineages),
+            )
 
         if len(upstream_aspect.upstreams) > MAX_UPSTREAM_TABLES_COUNT:
             logger.warning(

@@ -2933,11 +2933,14 @@ def test_lineage_trim_is_reported_with_original_counts(
     assert report.num_column_lineage_trimmed_due_to_large_size == int(
         max_fine_grained_lineages < 5
     )
-    assert report.max_upstream_tables_before_trim == 5
-    assert report.max_fine_grained_lineages_before_trim == 5
-    trimmed = report.lineage_trimmed_downstreams[downstream]
-    assert "5 upstream tables" in trimmed
-    assert "5 fine-grained lineages" in trimmed
+    assert report.max_upstream_tables_before_trim_completed_walks == 5
+    assert report.max_fine_grained_lineages_before_trim_completed_walks == 5
+    assert report.table_lineage_trimmed_downstreams == (
+        {downstream: 5} if max_upstream_tables < 5 else {}
+    )
+    assert report.column_lineage_trimmed_downstreams == (
+        {downstream: 5} if max_fine_grained_lineages < 5 else {}
+    )
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
@@ -3130,15 +3133,12 @@ def test_lineage_walk_stops_once_output_caps_are_full(
     assert len(lineage.fineGrainedLineages) == 2
     assert aggregator.report.num_downstreams_with_lineage_walk_stopped_early == 1
     assert aggregator.report.lineage_walk_stopped_early_downstreams == {downstream: 6}
-    # Neither count exceeds its cap, yet the downstream is reported as trimmed, with
-    # counts marked as minimums since the last four queries were never read. Those
-    # minimums stay out of the max fields.
-    assert aggregator.report.max_upstream_tables_before_trim == 0
-    assert aggregator.report.max_fine_grained_lineages_before_trim == 0
-    trimmed = aggregator.report.lineage_trimmed_downstreams[downstream]
-    assert "at least 2 upstream tables" in trimmed
-    assert "at least 2 fine-grained lineages" in trimmed
-    assert "read 2 of 6 queries" in trimmed
+    # The last four queries were never read, so the counts are only minimums. They
+    # stay out of the completed-walk maxima and trimmed dicts.
+    assert aggregator.report.max_upstream_tables_before_trim_completed_walks == 0
+    assert aggregator.report.max_fine_grained_lineages_before_trim_completed_walks == 0
+    assert aggregator.report.table_lineage_trimmed_downstreams == {}
+    assert aggregator.report.column_lineage_trimmed_downstreams == {}
 
 
 @pytest.mark.parametrize(
