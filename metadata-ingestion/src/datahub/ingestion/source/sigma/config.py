@@ -502,8 +502,9 @@ class SigmaSourceReport(StaleEntityRemovalSourceReport):
     element_dm_edge: ElementDmEdgeReport = field(default_factory=ElementDmEdgeReport)
 
     # DM customSQL element SQL parsing counters.
-    # Elements skipped before parsing (no definition, missing / unknown
-    # connection, unsupported platform, more than one customSQL source).
+    # Elements skipped: no definition, missing / unknown connection,
+    # unsupported platform, more than one customSQL source, or SQL that
+    # reads no warehouse table.
     dm_customsql_skipped: int = 0
     dm_customsql_parse_failed: int = 0
     dm_customsql_upstream_emitted: int = 0
