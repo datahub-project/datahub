@@ -38,10 +38,13 @@ import javax.annotation.Nullable;
  *       never cached as a snapshot.
  *   <li>Positive cache, forever: snapshots are immutable, so a URN once seen marked stays marked.
  *       Bounded to {@value #MAX_CACHE_ENTRIES} entries (least recently used are evicted). The cache
- *       is per JVM: a hard delete on another pod leaves a stale positive here, so correctness of
- *       writes relies on the write validator, not on this cache. Negative results are NOT cached
- *       across calls (a snapshot may be created right after); within one {@code snapshotsAmong}
- *       call each URN is read once.
+ *       is per JVM and is cleared for a URN only by {@link #forget}, which the hard-delete path
+ *       calls on the pod that deletes. A hard delete on another pod leaves a stale positive here
+ *       until eviction or restart, for reads as well as writes: if a live entity is later created
+ *       at the same URN, this pod still reports it as a snapshot. Correctness of writes relies on
+ *       the write validator, not on this cache. Negative results are NOT cached across calls (a
+ *       snapshot may be created right after); within one {@code snapshotsAmong} call each URN is
+ *       read once.
  *   <li>Misses go to primary storage in one batched read per entity type.
  * </ol>
  *
