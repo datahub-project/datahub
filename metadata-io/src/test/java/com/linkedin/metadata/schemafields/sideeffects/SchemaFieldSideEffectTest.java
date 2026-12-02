@@ -714,12 +714,12 @@ public class SchemaFieldSideEffectTest {
 
   @Test
   public void schemaMetadataReappearingFieldFollowsStoredDatasetStatus() {
-    // With a stored dataset status, every current field mirrors it instead
-    stubLatestAspects(
-        Map.of(STATUS_ASPECT_NAME, new Aspect(new Status().setRemoved(false).data())));
+    // With a stored dataset status, every current field mirrors it instead of the removed=false
+    // default for new fields: a soft-deleted dataset keeps its reappearing field soft-deleted.
+    stubLatestAspects(Map.of(STATUS_ASPECT_NAME, new Aspect(new Status().setRemoved(true).data())));
     assertEquals(
         schemaFieldStatusChanges(schemaWithFieldPaths("a"), schemaWithFieldPaths("A")),
-        Map.of(fieldUrn("a"), true, fieldUrn("A"), false));
+        Map.of(fieldUrn("a"), true, fieldUrn("A"), true));
   }
 
   /** Runs an UPSERT of {@code current} over {@code previous} and returns soft-deleted fields. */
