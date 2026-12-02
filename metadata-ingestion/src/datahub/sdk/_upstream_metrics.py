@@ -8,7 +8,7 @@ from datahub.errors import InvalidUpstreamUrnError
 from datahub.metadata.schema_classes import EdgeClass, UpstreamMetricsClass
 from datahub.metadata.urns import MetricUrn
 from datahub.sdk._semantic_shared import as_input_list
-from datahub.sdk._utils import add_list_unique
+from datahub.sdk._utils import replace_edges
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import Metric
 from datahub.utilities.urns.error import InvalidUrnError
@@ -28,10 +28,6 @@ def _metric_urn_from_input(value: MetricInputType) -> MetricUrn:
         raise InvalidUpstreamUrnError(
             f"upstream_metrics entry is not a metric URN: {value!r}."
         ) from e
-
-
-def _edge_key(edge: EdgeClass) -> str:
-    return edge.destinationUrn
 
 
 class HasUpstreamMetrics(Entity):
@@ -58,19 +54,13 @@ class HasUpstreamMetrics(Entity):
         return self._setdefault_aspect(UpstreamMetricsClass(metrics=[])).metrics
 
     def set_upstream_metrics(self, metrics: UpstreamMetricsInputType) -> None:
-        # Reuse the existing edge for a metric that stays, so a graph-hydrated
-        # entity does not lose the edge's created/properties on re-emit.
+        urns = [str(_metric_urn_from_input(m)) for m in as_input_list(metrics)]
         current = self._get_aspect(UpstreamMetricsClass)
-        existing = {e.destinationUrn: e for e in (current.metrics if current else [])}
-        edges: List[EdgeClass] = []
-        for metric in as_input_list(metrics):
-            urn = str(_metric_urn_from_input(metric))
-            add_list_unique(
-                edges,
-                key=_edge_key,
-                item=existing.get(urn) or EdgeClass(destinationUrn=urn),
+        self._set_aspect(
+            UpstreamMetricsClass(
+                metrics=replace_edges(current.metrics if current else None, urns)
             )
-        self._set_aspect(UpstreamMetricsClass(metrics=edges))
+        )
 
     def add_upstream_metric(self, metric: MetricInputType) -> None:
         urn = str(_metric_urn_from_input(metric))

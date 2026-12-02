@@ -474,3 +474,19 @@ def test_dashboard_set_dashboards_replaces() -> None:
     dashboard.set_dashboards([new, new])
 
     assert dashboard.dashboards == [new]
+
+
+def test_dashboard_upstream_metrics_golden() -> None:
+    d = Dashboard(
+        platform="looker",
+        name="revenue_dashboard",
+        charts=["urn:li:chart:(looker,revenue_chart)"],
+        upstream_metrics=[
+            "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+        ],
+    )
+    d.add_upstream_metric(
+        "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,order_count)"
+    )
+
+    assert_entity_golden(d, _GOLDEN_DIR / "test_dashboard_upstream_metrics_golden.json")

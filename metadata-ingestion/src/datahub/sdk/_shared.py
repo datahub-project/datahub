@@ -44,7 +44,9 @@ from datahub.metadata.urns import (
     DatasetUrn,
     DomainUrn,
     GlossaryTermUrn,
+    MetricUrn,
     OwnershipTypeUrn,
+    SchemaFieldUrn,
     StructuredPropertyUrn,
     TagUrn,
     Urn,
@@ -62,6 +64,8 @@ DatasetUrnOrStr: TypeAlias = Union[str, DatasetUrn]
 DatajobUrnOrStr: TypeAlias = Union[str, DataJobUrn]
 DataflowUrnOrStr: TypeAlias = Union[str, DataFlowUrn]
 DashboardUrnOrStr: TypeAlias = Union[str, DashboardUrn]
+MetricUrnOrStr: TypeAlias = Union[str, MetricUrn]
+SchemaFieldUrnOrStr: TypeAlias = Union[str, SchemaFieldUrn]
 DataPlatformInstanceUrnOrStr: TypeAlias = Union[str, DataPlatformInstanceUrn]
 DataPlatformUrnOrStr: TypeAlias = Union[str, DataPlatformUrn]
 

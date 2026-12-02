@@ -8,8 +8,9 @@ upstreams), aiContext-only-when-non-empty, and ``metricUpstreams`` for
 Metric → SMD table and column lineage.
 """
 
+import pathlib
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -25,13 +26,22 @@ from datahub.metadata.schema_classes import (
     MetricUpstreamsClass,
     StatusClass,
 )
-from datahub.metadata.urns import DataPlatformUrn, MetricUrn, SchemaFieldUrn
+from datahub.metadata.urns import (
+    CorpUserUrn,
+    DataPlatformUrn,
+    MetricUrn,
+    SchemaFieldUrn,
+)
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     AiContextInput,
     DialectExpressionInput,
 )
+from datahub.testing.sdk_v2_helpers import assert_entity_golden
+from datahub.utilities.urns.error import InvalidUrnError
+
+_GOLDEN_DIR = pathlib.Path(__file__).parent / "metric_golden"
 
 
 def _aspects_by_name(entity: Entity) -> dict[str, Any]:
@@ -506,18 +516,39 @@ def test_dataset_and_field_add_remove() -> None:
     assert metric.upstream_fields == [_DISCOUNT]
 
 
-def test_bad_upstream_input_raises_one_error_type() -> None:
-    metric_urn = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,other)"
-    for kwargs in (
-        {"upstream_datasets": [metric_urn]},
+_OTHER_METRIC = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,other)"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"upstream_datasets": [_OTHER_METRIC]},
         {"upstream_fields": ["not-a-urn"]},
-        {"upstream_fields": [f"urn:li:schemaField:({metric_urn},x)"]},
-    ):
-        with pytest.raises(InvalidUpstreamUrnError):
-            _metric(**kwargs)
+        {"upstream_fields": [f"urn:li:schemaField:({_OTHER_METRIC},x)"]},
+        {"derived_from": [_ORDERS]},
+    ],
+    ids=["metric-as-dataset", "bad-field", "field-of-metric", "dataset-as-metric"],
+)
+def test_bad_upstream_input_raises_one_error_type(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(InvalidUpstreamUrnError) as excinfo:
+        _metric(**kwargs)
     # Callers catching either base class keep working.
-    with pytest.raises(SdkUsageError, match="derived_from"):
-        _metric(upstream_datasets=[metric_urn])
+    assert isinstance(excinfo.value, SdkUsageError)
+    assert isinstance(excinfo.value, InvalidUrnError)
+
+
+@pytest.mark.parametrize(
+    "kwargs, hint",
+    [
+        ({"upstream_datasets": [_OTHER_METRIC]}, "derived_from"),
+        ({"derived_from": [_ORDERS]}, "upstream_datasets"),
+    ],
+)
+def test_wrong_entity_type_points_at_the_right_input(
+    kwargs: dict[str, Any], hint: str
+) -> None:
+    with pytest.raises(InvalidUpstreamUrnError, match=hint):
+        _metric(**kwargs)
 
 
 def test_hydrated_metric_keeps_fields_and_edge_metadata_on_dataset_update() -> None:
@@ -543,9 +574,42 @@ def test_remove_derived_from() -> None:
     assert metric.derived_from == []
 
 
+@pytest.mark.parametrize(
+    "aspect_name, remove",
+    [
+        (
+            "metricRelationships",
+            lambda m: m.remove_derived_from(
+                "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,orders)"
+            ),
+        ),
+        ("metricUpstreams", lambda m: m.remove_upstream_dataset(_ORDERS)),
+        ("metricUpstreams", lambda m: m.remove_upstream_field(_AMOUNT)),
+    ],
+    ids=["derived_from", "upstream_dataset", "upstream_field"],
+)
+def test_remove_on_hydrated_metric_without_aspect_emits_nothing(
+    aspect_name: str, remove: Callable[[Metric], None]
+) -> None:
+    # A hydrated metric whose server copy lacks the aspect: materializing an
+    # empty one would clear the server's edges on upsert.
+    metric = _metric()
+    aspects = dict(metric._aspects)
+    aspects.pop(aspect_name)
+    hydrated = Metric._new_from_graph(metric.urn, aspects)
+    remove(hydrated)
+    assert aspect_name not in _aspects_by_name(hydrated)
+
+
+def test_derived_from_accepts_metric_entity() -> None:
+    parent = Metric(
+        platform="snowflake", path="analytics", id="orders", semantic_model=_SM
+    )
+    metric = _metric(derived_from=[parent])
+    assert [d.destinationUrn for d in metric.derived_from] == [str(parent.urn)]
+
+
 def test_derived_from_rejects_non_metric_input() -> None:
-    with pytest.raises(InvalidUpstreamUrnError, match="upstream_datasets"):
-        _metric(derived_from=[_ORDERS])
     metric = _metric()
     for mutate in (metric.add_derived_from, metric.remove_derived_from):
         with pytest.raises(InvalidUpstreamUrnError):
@@ -580,3 +644,39 @@ def test_metric_browse_path_accepts_tuple_and_single_string() -> None:
     assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
         "analytics"
     ]
+
+
+def test_metric_full_golden() -> None:
+    orders = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD)"
+    customers = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.customers_ds,PROD)"
+    metric = Metric(
+        platform="snowflake",
+        path="analytics",
+        id="revenue_per_customer",
+        semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
+        name="Revenue per Customer",
+        description="Order amount divided by distinct customers.",
+        external_url="https://example.com/metrics/revenue_per_customer",
+        created=datetime(2025, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
+        last_modified=datetime(2025, 1, 3, 3, 4, 5, tzinfo=timezone.utc),
+        expression=DialectExpressionInput(
+            expression="SUM(ORDERS.amount) / COUNT(DISTINCT CUSTOMERS.customer_id)",
+            dialect=DialectClass.SNOWFLAKE,
+        ),
+        upstream_datasets=[orders],
+        # The customers field's dataset is not listed above: it is added to
+        # the upstream datasets automatically.
+        upstream_fields=[
+            f"urn:li:schemaField:({orders},amount)",
+            f"urn:li:schemaField:({customers},customer_id)",
+        ],
+        derived_from=[
+            "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+        ],
+        subtype="Derived Metric",
+        browse_path=["analytics", "orders_model"],
+        owners=[CorpUserUrn("jdoe")],
+        tags=["urn:li:tag:finance"],
+    )
+
+    assert_entity_golden(metric, _GOLDEN_DIR / "test_metric_full_golden.json")

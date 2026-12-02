@@ -1,0 +1,17 @@
+[
+{
+    "entityType": "chart",
+    "entityUrn": "urn:li:chart:(looker,revenue_chart)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamMetrics",
+    "aspect": {
+        "json": {
+            "metrics": [
+                {
+                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)"
+                }
+            ]
+        }
+    }
+}
+]

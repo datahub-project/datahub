@@ -3,7 +3,8 @@ from datahub.sdk import DataHubClient
 
 client = DataHubClient.from_env()
 
-# add_lineage fails if the metric, chart or dataset is missing. Run
+# add_lineage fails if the downstream entity (the metric, or the chart for
+# metric -> chart) does not exist; upstreams are not checked. Run
 # metric_create.py and chart_add_upstream_metrics.py first.
 
 orders = DatasetUrn(platform="snowflake", name="analytics.orders_model.orders")

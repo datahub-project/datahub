@@ -318,8 +318,12 @@ class DataJob(
     @property
     def inlets(self) -> List[DatasetUrn]:
         """Get the inlets of the data job."""
-        inlets = self._ensure_datajob_inputoutput_props().inputDatasets
-        return [DatasetUrn.from_string(inlet) for inlet in inlets]
+        # Read without materializing the aspect: an empty dataJobInputOutput
+        # would be emitted on upsert and clear the server's lineage.
+        props = self._get_datajob_inputoutput_props()
+        if props is None:
+            return []
+        return [DatasetUrn.from_string(inlet) for inlet in props.inputDatasets]
 
     def set_inlets(self, inlets: List[DatasetUrnOrStr]) -> None:
         """Set the inlets of the data job, replacing any existing ones."""
@@ -343,14 +347,20 @@ class DataJob(
     def remove_inlet(self, inlet: DatasetUrnOrStr) -> None:
         """Remove an inlet from the data job."""
         urn = str(DatasetUrn.from_string(inlet))
-        props = self._ensure_datajob_inputoutput_props()
+        props = self._get_datajob_inputoutput_props()
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear every server-side inlet and outlet.
+        if props is None:
+            return
         props.inputDatasets = [i for i in props.inputDatasets if i != urn]
 
     @property
     def outlets(self) -> List[DatasetUrn]:
         """Get the outlets of the data job."""
-        outlets = self._ensure_datajob_inputoutput_props().outputDatasets
-        return [DatasetUrn.from_string(outlet) for outlet in outlets]
+        props = self._get_datajob_inputoutput_props()
+        if props is None:
+            return []
+        return [DatasetUrn.from_string(outlet) for outlet in props.outputDatasets]
 
     def set_outlets(self, outlets: List[DatasetUrnOrStr]) -> None:
         """Set the outlets of the data job, replacing any existing ones."""
@@ -371,7 +381,9 @@ class DataJob(
     def remove_outlet(self, outlet: DatasetUrnOrStr) -> None:
         """Remove an outlet from the data job."""
         urn = str(DatasetUrn.from_string(outlet))
-        props = self._ensure_datajob_inputoutput_props()
+        props = self._get_datajob_inputoutput_props()
+        if props is None:
+            return
         props.outputDatasets = [o for o in props.outputDatasets if o != urn]
 
     @property

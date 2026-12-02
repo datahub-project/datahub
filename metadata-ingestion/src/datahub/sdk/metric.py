@@ -21,7 +21,6 @@ from datahub.metadata.schema_classes import (
     AiContextClass,
     DerivedMetricInputClass,
     DialectClass,
-    EdgeClass,
     MetricExpressionClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -64,6 +63,7 @@ from datahub.sdk._shared import (
     TermsInputType,
     parse_dataset_urn_input,
 )
+from datahub.sdk._utils import replace_edges
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -79,7 +79,7 @@ __all__ = [
 ]
 
 SemanticModelInputType: TypeAlias = Union[str, SemanticModelUrn]
-DerivedFromInputType: TypeAlias = Union[str, MetricUrn]
+DerivedFromInputType: TypeAlias = Union[str, MetricUrn, "Metric"]
 UpstreamDatasetInputType: TypeAlias = Union[str, DatasetUrn]
 UpstreamFieldInputType: TypeAlias = Union[str, SchemaFieldUrn]
 # A single field or a list of them; a bare URN string is one field.
@@ -94,6 +94,8 @@ _UPSTREAM_DATASETS_HINT = "For metric-to-dataset lineage, use upstream_datasets.
 
 
 def _parse_derived_from(value: DerivedFromInputType) -> str:
+    if isinstance(value, Metric):
+        return str(value.urn)
     if isinstance(value, MetricUrn):
         return str(value)
     try:
@@ -414,8 +416,12 @@ class Metric(
             rels.derivedFrom.append(DerivedMetricInputClass(destinationUrn=dest))
 
     def remove_derived_from(self, metric: DerivedFromInputType) -> None:
-        rels = self._ensure_metric_relationships()
         dest = _parse_derived_from(metric)
+        rels = self._get_aspect(MetricRelationshipsClass)
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear the server's relationships.
+        if rels is None:
+            return
         rels.derivedFrom = [d for d in rels.derivedFrom if d.destinationUrn != dest]
 
     def _ensure_metric_upstreams(self) -> MetricUpstreamsClass:
@@ -441,23 +447,12 @@ class Metric(
 
     def _write_upstreams(self, resolved: _ResolvedUpstreams) -> None:
         upstreams = self._ensure_metric_upstreams()
-        # Keep the existing edge object for an unchanged URN, so a graph-hydrated
-        # metric does not lose the edge's created/properties on re-emit.
-        existing: Dict[str, EdgeClass] = {
-            edge.destinationUrn: edge
-            for edge in [
-                *(upstreams.datasetUpstreams or []),
-                *(upstreams.fieldUpstreams or []),
-            ]
-        }
-        upstreams.datasetUpstreams = [
-            existing.get(urn) or EdgeClass(destinationUrn=urn)
-            for urn in resolved.datasets
-        ]
-        upstreams.fieldUpstreams = [
-            existing.get(urn) or EdgeClass(destinationUrn=urn)
-            for urn in resolved.fields
-        ]
+        upstreams.datasetUpstreams = replace_edges(
+            upstreams.datasetUpstreams, resolved.datasets
+        )
+        upstreams.fieldUpstreams = replace_edges(
+            upstreams.fieldUpstreams, resolved.fields
+        )
 
     def set_upstream_datasets(
         self,
@@ -504,6 +499,10 @@ class Metric(
     ) -> None:
         """Remove an upstream dataset together with its column edges."""
         dataset = _parse_upstream_dataset(upstream_dataset)
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear the server's upstreams.
+        if self._get_aspect(MetricUpstreamsClass) is None:
+            return
         self._write_upstreams(
             _resolve_upstreams(
                 datasets=[ds for ds in self.upstream_datasets if ds != dataset],
@@ -535,6 +534,8 @@ class Metric(
     def remove_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
         """Remove a column edge. Its parent dataset stays upstream."""
         field = str(_parse_upstream_field(upstream_field))
+        if self._get_aspect(MetricUpstreamsClass) is None:
+            return
         self._write_upstreams(
             _resolve_upstreams(
                 datasets=self.upstream_datasets,
