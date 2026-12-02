@@ -278,7 +278,10 @@ class Domain(ConfigModel):
                 ),
             )
 
-        if self.institutional_memory is not None:
+        if (
+            self.institutional_memory is not None
+            and self.institutional_memory.elements is not None
+        ):
             create_stamp = self._mint_auditstamp("yaml")
             yield MetadataChangeProposalWrapper(
                 entityUrn=self.urn,
