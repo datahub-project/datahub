@@ -10,6 +10,7 @@ surfaces sitting beside them in the same schemas.
 from typing import Any, Dict, Iterator, List, Tuple, Type
 
 import pytest
+import sqlglot
 
 from datahub.ingestion.agent.filter_check import check_filters
 from datahub.ingestion.agent.probe_methods import (
@@ -343,6 +344,42 @@ def test_dialects_the_gate_cannot_resolve(platform: str) -> None:
         check_query_scope("SELECT tabname FROM syscat.tables", platform=platform)
 
 
+@pytest.mark.parametrize("platform", ["hana", "informix", "salesforce"])
+def test_a_platform_parsed_with_another_engines_grammar_is_refused(
+    platform: str,
+) -> None:
+    # sqlglot has no grammar for these, so DataHub parses them as a near-enough
+    # engine for lineage (HANA as Postgres). The gate would then fold names the
+    # way that engine does, not the way the platform does, and would trust an
+    # information_schema the platform may not reserve.
+    with pytest.raises(SqlScopeError, match="cannot resolve a SQL dialect"):
+        check_query_scope("SELECT * FROM information_schema.tables", platform=platform)
+
+
+@pytest.mark.parametrize("platform", ["timescaledb", "mariadb", "tidb", "mssql"])
+def test_a_platform_that_speaks_its_parse_dialect_still_resolves(
+    platform: str,
+) -> None:
+    # These map to another sqlglot name because they speak that language, not
+    # because sqlglot lacks one: TimescaleDB is Postgres, MariaDB and TiDB are
+    # MySQL, and "mssql" is sqlglot's "tsql".
+    check_query_scope("SELECT * FROM information_schema.tables", platform=platform)
+
+
+def test_a_dialect_registered_outside_sqlglot_is_not_trusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Db2Source registers its own dialect under "db2" in sqlglot's process-wide
+    # registry when it is constructed. That must not make the gate start
+    # parsing DB2 queries against a scope written for another catalog.
+    from datahub.ingestion.source.sql.db2 import CustomDb2SqlGlotDialect
+
+    monkeypatch.setitem(sqlglot.Dialect.classes, "db2", CustomDb2SqlGlotDialect)
+
+    with pytest.raises(SqlScopeError, match="cannot resolve a SQL dialect"):
+        check_query_scope("SELECT * FROM information_schema.tables", platform="db2")
+
+
 def test_cockroachdb_is_parsed_as_postgres_because_that_is_what_it_speaks():
     # Not a near-enough guess: CockroachDB implements the Postgres wire protocol and
     # dialect. Before the mapping its sql command failed closed on every query.
@@ -377,6 +414,9 @@ _DEFAULT_SCOPE_REVIEWED = frozenset(
         "db2",
         "doris",
         "druid",
+        # The gate refuses HANA's dialect (sqlglot has none; DataHub parses it
+        # as Postgres), so this scope is never consulted. HANA's catalog is SYS,
+        # and its INFORMATION_SCHEMA is not reserved.
         "hana",
         "hive",
         "hive-metastore",
@@ -763,3 +803,164 @@ def test_without_the_flag_redshift_matches_the_bare_schema_name():
     ).results[0]
     assert result.target == "analytics"
     assert result.included
+
+
+# Where a dialect folds unquoted identifiers to one case, a quoted identifier is
+# case-sensitive: quoted in any other case it names a different object from the
+# catalog one, which a user can create. Matching ignores case, so such a name has
+# to be kept from matching a scope entry at all.
+REFUSED_QUOTED_OTHER_CASE: List[Tuple[str, str, str]] = [
+    ("snowflake", "snowflake", 'SELECT * FROM my_db."information_schema".t'),
+    ("snowflake", "snowflake", 'SELECT * FROM "information_schema".t'),
+    ("snowflake", "snowflake", 'SELECT * FROM snowflake."account_usage".tables'),
+    ("snowflake", "snowflake", 'SELECT * FROM "snowflake".account_usage.tables'),
+    ("postgres", "postgres", 'SELECT * FROM "INFORMATION_SCHEMA".t'),
+    ("postgres", "postgres", 'SELECT relname FROM "PG_CATALOG".pg_class'),
+    # The relation side too, under a schema admitted whole.
+    ("postgres", "postgres", 'SELECT * FROM information_schema."TABLES"'),
+    ("snowflake", "snowflake", 'SELECT * FROM information_schema."tables"'),
+    ("redshift", "redshift", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    # The generic source declares no folding, but the dialect it resolves to
+    # still decides how a quoted name resolves.
+    ("sqlalchemy", "postgres", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    (
+        "sqlalchemy",
+        "postgres",
+        'WITH "EVENTS" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "redshift", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    (
+        "sqlalchemy",
+        "redshift",
+        'WITH "EVENTS" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "snowflake", 'SELECT * FROM "information_schema".tables'),
+    (
+        "sqlalchemy",
+        "snowflake",
+        'WITH "events" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "oracle", 'SELECT * FROM "information_schema".tables'),
+    (
+        "sqlalchemy",
+        "oracle",
+        'WITH "events" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("oracle", "oracle", 'SELECT * FROM "all_tables"'),
+    # Python's case mapping is not ASCII-only: the Kelvin sign is its own upper
+    # case, but lower-cases to an ASCII "k", so it must not pass as folded.
+    ("snowflake", "snowflake", 'SELECT * FROM "SNOWFLA\u212aE".account_usage.tables'),
+]
+
+# The same names quoted in the folded case are the catalog's own, and a quoted
+# user database in front of a catalog schema is still that database's catalog.
+PERMITTED_QUOTED_FOLDED_CASE: List[Tuple[str, str, str]] = [
+    ("snowflake", "snowflake", 'SELECT * FROM my_db."INFORMATION_SCHEMA"."TABLES"'),
+    ("snowflake", "snowflake", 'SELECT * FROM "SNOWFLAKE"."ACCOUNT_USAGE"."TABLES"'),
+    ("snowflake", "snowflake", 'SELECT * FROM "my_db".information_schema.tables'),
+    ("postgres", "postgres", 'SELECT relname FROM "pg_catalog"."pg_class"'),
+    ("redshift", "redshift", 'SELECT * FROM "information_schema"."tables"'),
+    ("oracle", "oracle", 'SELECT * FROM "ALL_TABLES"'),
+]
+
+
+@pytest.mark.parametrize("source_type,platform,query", REFUSED_QUOTED_OTHER_CASE)
+def test_a_quoted_name_in_another_case_is_not_the_catalog(
+    source_type: str, platform: str, query: str
+) -> None:
+    with pytest.raises(SqlScopeError):
+        check_query_scope(query, platform=platform, scope=_scope(source_type))
+
+
+@pytest.mark.parametrize("source_type,platform,query", PERMITTED_QUOTED_FOLDED_CASE)
+def test_a_quoted_name_in_the_folded_case_is_the_catalog(
+    source_type: str, platform: str, query: str
+) -> None:
+    check_query_scope(query, platform=platform, scope=_scope(source_type))
+
+
+@pytest.mark.parametrize(
+    "source_type,platform,query",
+    [
+        # A lookalike of an excluded relation: Python lower-cases the dotted
+        # capital I to "i" plus a combining dot, so the exclusion list misses it.
+        ("mysql", "mysql", "SELECT * FROM information_schema.`PROCESSL\u0130ST`"),
+        ("mssql", "mssql", "SELECT name FROM sys.[\u212aEY_CONSTRAINTS]"),
+    ],
+)
+def test_a_non_ascii_name_never_matches_the_catalog(
+    source_type: str, platform: str, query: str
+) -> None:
+    # Every catalog name these dialects expose is ASCII; Python's case mapping
+    # is wider than SQL's, so a non-ASCII name is kept from matching at all.
+    with pytest.raises(SqlScopeError):
+        check_query_scope(query, platform=platform, scope=_scope(source_type))
+
+
+# A CTE name resolves like any identifier: where quoting makes `"T"` and `"t"`
+# different objects, a reference in the other case is the physical table, and
+# the catalog read inside the CTE must not vouch for it.
+_CATALOG_CTE_BODY = "SELECT table_name FROM information_schema.tables"
+
+
+@pytest.mark.parametrize(
+    "source_type,cte,reference",
+    [
+        ("snowflake", '"T"', '"t"'),
+        ("snowflake", '"t"', '"T"'),
+        ("snowflake", '"t"', "t"),
+        ("postgres", '"t"', '"T"'),
+        ("postgres", '"T"', '"t"'),
+        ("postgres", '"T"', "t"),
+        # Postgres folds only ASCII letters in an unquoted name, so a non-ASCII
+        # name in another case is a different object, and is compared as written.
+        ("postgres", "\u00c4", "\u00e4"),
+    ],
+)
+def test_a_cte_name_in_another_quoted_case_is_a_physical_table(
+    source_type: str, cte: str, reference: str
+) -> None:
+    with pytest.raises(SqlScopeError):
+        check_query_scope(
+            f"WITH {cte} AS ({_CATALOG_CTE_BODY}) SELECT * FROM {reference}",
+            platform=source_type,
+            scope=_scope(source_type),
+        )
+
+
+@pytest.mark.parametrize(
+    "source_type,cte,reference",
+    [
+        ("snowflake", '"t"', '"t"'),
+        ("snowflake", '"T"', "t"),
+        ("snowflake", "t", '"T"'),
+        ("snowflake", "t", "T"),
+        ("postgres", '"T"', '"T"'),
+        ("postgres", '"t"', "T"),
+        ("postgres", "T", '"t"'),
+        ("postgres", "t", "T"),
+        ("postgres", "\u00e4", "\u00e4"),
+        ("mysql", "\u00c4", "\u00c4"),
+    ],
+)
+def test_a_cte_name_resolving_to_the_cte_is_the_cte(
+    source_type: str, cte: str, reference: str
+) -> None:
+    check_query_scope(
+        f"WITH {cte} AS ({_CATALOG_CTE_BODY}) SELECT * FROM {reference}",
+        platform=source_type,
+        scope=_scope(source_type),
+    )
+
+
+def test_a_dialect_that_does_not_fold_matches_quoted_names_as_before() -> None:
+    # MySQL and MSSQL resolve these names case-insensitively, quoted or not.
+    check_query_scope(
+        "SELECT table_name FROM `INFORMATION_SCHEMA`.`TABLES`",
+        platform="mysql",
+        scope=_scope("mysql"),
+    )

@@ -5,6 +5,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.gms.factory.search.BaseElasticSearchComponentsFactory;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
+import com.linkedin.metadata.search.elasticsearch.indexbuilder.IncrementalReindexState;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
 import com.linkedin.metadata.shared.ElasticSearchIndexed;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
@@ -24,7 +25,9 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
@@ -100,13 +103,27 @@ public class IndexUtils {
       List<ElasticSearchIndexed> elasticSearchIndexedList,
       Collection<Pair<Urn, StructuredPropertyDefinition>> structuredProperties)
       throws IOException {
+    return getAllReindexConfigs(opContext, elasticSearchIndexedList, () -> structuredProperties);
+  }
+
+  /**
+   * As {@link #getAllReindexConfigs(OperationContext, List, Collection)}, reading the structured
+   * property definitions only when no earlier step has cached the configs. On Cassandra each read
+   * is a filtering scan of the aspect table, and cached configs were already built from them.
+   */
+  public static List<ReindexConfig> getAllReindexConfigs(
+      OperationContext opContext,
+      List<ElasticSearchIndexed> elasticSearchIndexedList,
+      Supplier<? extends Collection<Pair<Urn, StructuredPropertyDefinition>>> structuredProperties)
+      throws IOException {
     // Avoid locking & reprocessing
     List<ReindexConfig> reindexConfigs = new ArrayList<>(_reindexConfigs);
     if (reindexConfigs.isEmpty()) {
+      Collection<Pair<Urn, StructuredPropertyDefinition>> definitions = structuredProperties.get();
       Map<String, ESIndexBuilder> builders = new HashMap<>();
       for (ElasticSearchIndexed elasticSearchIndexed : elasticSearchIndexedList) {
         List<ReindexConfig> serviceConfigs =
-            elasticSearchIndexed.buildReindexConfigs(opContext, structuredProperties);
+            elasticSearchIndexed.buildReindexConfigs(opContext, definitions);
         reindexConfigs.addAll(serviceConfigs);
         for (ReindexConfig config : serviceConfigs) {
           builders.put(config.name(), elasticSearchIndexed.getIndexBuilder(config.name()));
@@ -133,6 +150,52 @@ public class IndexUtils {
               + "'; call getAllReindexConfigs before mutating that index");
     }
     return builder;
+  }
+
+  /** {@code state} with the live hash of {@code config}'s index; see {@link #readLiveHash}. */
+  @Nonnull
+  public static Map<String, String> withLiveHash(
+      @Nonnull OperationContext opContext,
+      @Nonnull Map<String, String> state,
+      @Nonnull ReindexConfig config,
+      @Nonnull ESIndexBuilder indexBuilder) {
+    return readLiveHash(opContext, config, indexBuilder)
+        .map(hash -> IncrementalReindexState.setLiveHash(state, config.name(), hash))
+        .orElse(state);
+  }
+
+  /**
+   * {@link ReindexConfig#currentStateHash()} of {@code config}'s index, read back once its row
+   * completed. A failed read is empty rather than failing a row whose swap already happened; the
+   * next run then treats the row as changed.
+   */
+  @Nonnull
+  @SuppressWarnings("unchecked")
+  public static Optional<String> readLiveHash(
+      @Nonnull OperationContext opContext,
+      @Nonnull ReindexConfig config,
+      @Nonnull ESIndexBuilder indexBuilder) {
+    Object indexSettings =
+        config.targetSettings() == null ? null : config.targetSettings().get("index");
+    try {
+      return Optional.of(
+          indexBuilder
+              .buildReindexState(
+                  opContext,
+                  config.name(),
+                  config.targetMappings(),
+                  indexSettings instanceof Map<?, ?>
+                      ? (Map<String, Object>) indexSettings
+                      : Map.of())
+              .currentStateHash());
+    } catch (IOException | RuntimeException e) {
+      log.warn(
+          "Index {}: could not read the completed index back, so the next run treats it as"
+              + " changed",
+          config.name(),
+          e);
+      return Optional.empty();
+    }
   }
 
   public static boolean validateWriteBlock(

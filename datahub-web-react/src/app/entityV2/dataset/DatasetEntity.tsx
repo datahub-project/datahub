@@ -20,7 +20,7 @@ import { getGovernanceTabName, getQualityTabName } from '@app/entityV2/dataset/c
 import { Preview } from '@app/entityV2/dataset/preview/Preview';
 import { useGetColumnTabCount } from '@app/entityV2/dataset/profile/useGetColumnTabCount';
 import { EntityMenuItems } from '@app/entityV2/shared/EntityDropdown/EntityMenuActions';
-import { SubType, TYPE_ICON_CLASS_NAME } from '@app/entityV2/shared/components/subtypes';
+import { TYPE_ICON_CLASS_NAME } from '@app/entityV2/shared/components/subtypes';
 import { EntitySidebarTabKey, EntityTabPath } from '@app/entityV2/shared/constants';
 import { getDataForEntityType } from '@app/entityV2/shared/containers/profile/entityData';
 import { lazyProfileComponent } from '@app/entityV2/shared/lazyEntityProfile';
@@ -50,6 +50,7 @@ import {
     SummaryTab,
 } from '@app/entityV2/shared/profileChunks';
 import { SUMMARY_TAB_ICON } from '@app/entityV2/shared/summary/HeaderComponents';
+import { isSourceMergedIntoSibling } from '@app/entityV2/shared/transformationPlatforms';
 import { EntityTab, GenericEntityProperties } from '@app/entityV2/shared/types';
 import {
     SidebarTitleActionType,
@@ -58,14 +59,14 @@ import {
     isOutputPort,
 } from '@app/entityV2/shared/utils';
 import { useShowDatasetSummaryPage } from '@app/entityV2/summary/useShowDatasetSummaryPage';
-import { DBT_URN } from '@app/ingest/source/builder/constants';
 import { MatchedFieldList } from '@app/searchV2/matches/MatchedFieldList';
 import { matchedFieldPathsRenderer } from '@app/searchV2/matches/matchedFieldPathsRenderer';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useAppConfig } from '@app/useAppConfig';
+import { FeatureFlags } from '@src/appConfigContext';
 
 import { GetDatasetQuery, useGetDatasetQuery, useUpdateDatasetMutation } from '@graphql/dataset.generated';
-import { Dataset, DatasetProperties, EntityType, FeatureFlagsConfig, SearchResult } from '@types';
+import { Dataset, DatasetProperties, EntityType, SearchResult } from '@types';
 
 const OperationsTab = lazyProfileComponent('OperationsTab', () =>
     import('@app/entityV2/dataset/profile/OperationsTab').then((module) => ({
@@ -402,19 +403,11 @@ export class DatasetEntity implements Entity<Dataset> {
         },
     ];
 
-    #shouldMergeInLineage(dataset?: Dataset | null, flags?: FeatureFlagsConfig): boolean {
-        // Lineage query must include platform and typeNames on dataset and its sibling
-        return (
-            !!flags?.hideDbtSourceInLineage &&
-            dataset?.platform?.urn === DBT_URN &&
-            !!dataset?.subTypes?.typeNames?.includes(SubType.DbtSource)
-        );
+    #shouldMergeInLineage(dataset?: Dataset | null, flags?: FeatureFlags): boolean {
+        return isSourceMergedIntoSibling(dataset, flags);
     }
 
-    getOverridePropertiesFromEntity = (
-        dataset?: Dataset | null,
-        flags?: FeatureFlagsConfig,
-    ): GenericEntityProperties => {
+    getOverridePropertiesFromEntity = (dataset?: Dataset | null, flags?: FeatureFlags): GenericEntityProperties => {
         // if dataset has subTypes filled out, pick the most specific subtype and return it
         const subTypes = dataset?.subTypes;
 
@@ -516,6 +509,7 @@ export class DatasetEntity implements Entity<Dataset> {
                 lastUpdatedMs={getDatasetLastUpdatedMs(
                     (data as any).properties,
                     (data as any).lastOperation?.length && (data as any).lastOperation[0],
+                    data,
                 )}
                 health={data.health}
                 degree={(result as any).degree}
@@ -562,7 +556,7 @@ export class DatasetEntity implements Entity<Dataset> {
         return data.platform.properties?.logoUrl || undefined;
     };
 
-    getGenericEntityProperties = (data: Dataset, flags?: FeatureFlagsConfig) => {
+    getGenericEntityProperties = (data: Dataset, flags?: FeatureFlags) => {
         return getDataForEntityType({
             data,
             entityType: this.type,

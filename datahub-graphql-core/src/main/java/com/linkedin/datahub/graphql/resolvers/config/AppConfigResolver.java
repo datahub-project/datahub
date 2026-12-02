@@ -11,6 +11,7 @@ import com.linkedin.datahub.graphql.generated.ApplicationConfig;
 import com.linkedin.datahub.graphql.generated.EntityProfileConfig;
 import com.linkedin.datahub.graphql.generated.QueriesTabConfig;
 import com.linkedin.metadata.config.*;
+import com.linkedin.metadata.config.search.SemanticProfilesConfiguration;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.config.telemetry.TelemetryConfiguration;
 import com.linkedin.metadata.service.SettingsService;
@@ -25,6 +26,12 @@ import lombok.extern.slf4j.Slf4j;
 /** Resolver responsible for serving app configurations to the React UI. */
 @Slf4j
 public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfig>> {
+
+  /**
+   * This server build always registers the semanticContent patch template, so it is a capability of
+   * the build and not an operator setting.
+   */
+  private static final boolean SEMANTIC_CONTENT_PATCH_SUPPORTED = true;
 
   private final GitVersion _gitVersion;
   private final boolean _isAnalyticsEnabled;
@@ -269,12 +276,14 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setNestedDomainsEnabled(_featureFlags.isNestedDomainsEnabled())
                   .setPlatformBrowseV2(_featureFlags.isPlatformBrowseV2())
                   .setDataContractsEnabled(_featureFlags.isDataContractsEnabled())
+                  .setShowApplicationsFeatureToggle(_featureFlags.isShowApplicationsFeatureToggle())
                   .setEditableDatasetNameEnabled(_featureFlags.isEditableDatasetNameEnabled())
                   .setThemeV2Enabled(_featureFlags.isThemeV2Enabled())
                   .setThemeV2Default(_featureFlags.isThemeV2Default())
                   .setThemeV2Toggleable(_featureFlags.isThemeV2Toggleable())
                   .setThemeDarkModeEnabled(_featureFlags.isThemeDarkModeEnabled())
                   .setShowSeparateSiblings(_featureFlags.isShowSeparateSiblings())
+                  .setMaxSiblingGroupUrns(context.getMaxSiblingGroupUrns())
                   .setShowManageStructuredProperties(
                       _featureFlags.isShowManageStructuredProperties())
                   .setSchemaFieldCLLEnabled(_featureFlags.isSchemaFieldCLLEnabled())
@@ -289,7 +298,8 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                       _featureFlags.isShowSearchBarAutocompleteRedesign())
                   .setShowManageTags(_featureFlags.isShowManageTags())
                   .setShowIntroducePage(_featureFlags.isShowIntroducePage())
-                  .setShowIngestionPageRedesign(_featureFlags.isShowIngestionPageRedesign())
+                  // Deprecated in app.graphql; always true.
+                  .setShowIngestionPageRedesign(true)
                   .setShowLineageExpandMore(_featureFlags.isShowLineageExpandMore())
                   .setShowLineageFilterNodes(_featureFlags.isShowLineageFilterNodes())
                   .setShowStatsTabRedesign(_featureFlags.isShowStatsTabRedesign())
@@ -304,7 +314,8 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setDocumentationFileUploadV1(isDocumentationFileUploadV1Enabled())
                   .setContextDocumentsEnabled(_featureFlags.isContextDocumentsEnabled())
                   .setDocumentExplicitSaveEnabled(_featureFlags.isDocumentExplicitSaveEnabled())
-                  .setIngestionOnboardingRedesignV1(_featureFlags.isIngestionOnboardingRedesignV1())
+                  // Deprecated in app.graphql; always true.
+                  .setIngestionOnboardingRedesignV1(true)
                   .setHideLineageInSearchCards(_featureFlags.isHideLineageInSearchCards())
                   .setDataProductLineageEnabled(_featureFlags.isDataProductLineageEnabled())
                   .setMultipleDataProductsPerAsset(_featureFlags.isMultipleDataProductsPerAsset())
@@ -312,9 +323,12 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setStructuredPropertiesInPoliciesEnabled(
                       _featureFlags.isStructuredPropertiesInPoliciesEnabled())
                   .setShowTestsInHealthIcon(_featureFlags.isShowTestsInHealthIcon())
+                  .setMcpServerEnabled(_featureFlags.isMcpServerEnabled())
                   .setI18nEnabled(_featureFlags.isI18nEnabled())
                   .setBrowserTracingEnabled(_featureFlags.isBrowserTracingEnabled())
                   .setBrowserWebVitalsEnabled(_featureFlags.isBrowserWebVitalsEnabled())
+                  .setShowGithubStarPrompt(_featureFlags.isShowGithubStarPrompt())
+                  .setCreateMcpServersEnabled(_featureFlags.isCreateMcpServersEnabled())
                   .build();
 
           appConfig.setFeatureFlags(featureFlagsConfig);
@@ -330,6 +344,16 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
             semanticSearchConfig.setEnabled(_semanticSearchConfiguration.isEnabled());
             semanticSearchConfig.setEnabledEntities(
                 new java.util.ArrayList<>(_semanticSearchConfiguration.getEnabledEntities()));
+            semanticSearchConfig.setSemanticContentPatchSupported(SEMANTIC_CONTENT_PATCH_SUPPORTED);
+            final SemanticProfilesConfiguration profiles =
+                _semanticSearchConfiguration.getProfiles();
+            semanticSearchConfig.setGenerationEnabled(
+                profiles != null && profiles.isGenerationEnabled());
+            // Startup requires every active entry to name the same service profile.
+            semanticSearchConfig.setServiceProfileKey(
+                profiles == null || profiles.getActive() == null
+                    ? null
+                    : profiles.getActive().values().stream().findFirst().orElse(null));
 
             // Build EmbeddingConfig from server's embedding provider configuration
             if (_semanticSearchConfiguration.getEmbeddingProvider() != null) {
@@ -343,6 +367,8 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
               // Derive and set canonical model embedding key
               final String modelEmbeddingKey = deriveModelEmbeddingKey(providerConfig.getModelId());
               embeddingConfig.setModelEmbeddingKey(modelEmbeddingKey);
+              // Also set here for clients that predate the top-level field and read this one.
+              embeddingConfig.setSemanticContentPatchSupported(SEMANTIC_CONTENT_PATCH_SUPPORTED);
 
               // Populate provider-specific configuration
               if ("aws-bedrock".equalsIgnoreCase(providerConfig.getType())
@@ -558,6 +584,10 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
         .getResourceType()
         .equals(resourceType)) {
       return EntityType.APPLICATION;
+    } else if (com.linkedin.metadata.authorization.PoliciesConfig.ASSERTION_PRIVILEGES
+        .getResourceType()
+        .equals(resourceType)) {
+      return EntityType.ASSERTION;
     } else {
       return null;
     }

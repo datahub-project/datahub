@@ -224,6 +224,7 @@
                 "transforms.Transform0.type": "org.apache.kafka.connect.transforms.ReplaceField$Value",
                 "connection.url": "postgres://postgres-replica.us-west-2.rds.amazonaws.com:5432/reporting_db"
             },
+            "externalUrl": "https://confluent.cloud/environments/env-00000/clusters/lkc-00000/connectors/sinks/sink_postgres_01",
             "name": "sink_postgres_01",
             "description": "Sink connector using `PostgresSink` plugin."
         }
@@ -321,6 +322,7 @@
                 "tasks.max": "5",
                 "topics": "analytics.transactions, analytics.order_events"
             },
+            "externalUrl": "https://confluent.cloud/environments/env-00000/clusters/lkc-00000/connectors/sinks/sink_snowflake_01",
             "name": "sink_snowflake_01",
             "description": "Sink connector using `SnowflakeSink` plugin."
         }
