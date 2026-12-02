@@ -991,3 +991,25 @@ def test_visual_title_literal_forms(value: str, expected: Optional[str]) -> None
         [DefinitionPart("definition/pages/p1/visuals/v1/visual.json", visual)]
     )
     assert parsed.pages["p1"].visuals[0].title == expected
+
+
+def test_report_filter_field_refs_are_unique() -> None:
+    # Two report filters on the same column: a page the definition does not
+    # describe gets that column once, as a matched page would.
+    report_json = json.dumps(
+        {
+            "filterConfig": {
+                "filters": [
+                    _categorical_filter("f_a"),
+                    _categorical_filter("f_b"),
+                ]
+            }
+        }
+    )
+    parsed = parse_report_definition(
+        [DefinitionPart("definition/report.json", report_json)]
+    )
+    assert len(parsed.filters) == 2
+    assert parsed.report_filter_field_refs() == [
+        PageFieldReference("Claims", "Status", "column")
+    ]
