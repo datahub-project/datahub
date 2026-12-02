@@ -49,6 +49,12 @@ class ReadBackend(Protocol):
         left out."""
         ...
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        """Each property's ``definition`` (qualifiedName, displayName, description;
+        ``structured_property_definitions.gql``), keyed by URN. URNs the server does
+        not return are left out."""
+        ...
+
     def related_documents(self, urn: str, start: int, count: int) -> JsonObject:
         """``getRelatedDocuments`` for the variables of ``related_documents.gql``."""
         ...
@@ -292,6 +298,21 @@ class GraphQLReadBackend:
             None if entity and "info" in entity and entity["info"] is None else entity
             for entity in entities
         ]
+
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        entities = graphql_helpers.execute_graphql(
+            self.graph,
+            query=graphql_helpers.load_gql_document(
+                "structured_property_definitions.gql"
+            ),
+            variables={"urns": urns},
+            operation_name="structuredPropertyDefinitions",
+        ).get("entities")
+        return {
+            str(entity["urn"]): cast(JsonObject, entity["definition"])
+            for entity in entities or []
+            if isinstance(entity, dict) and isinstance(entity.get("definition"), dict)
+        }
 
     def related_documents(self, urn: str, start: int, count: int) -> JsonObject:
         return cast(
