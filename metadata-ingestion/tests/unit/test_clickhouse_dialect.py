@@ -251,6 +251,19 @@ def test_to_outside_the_view_header_is_not_a_target(definition: str) -> None:
     assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") is None
 
 
+@pytest.mark.parametrize(
+    "select",
+    [
+        "SELECT FROM WHERE (((",
+        # Deep enough nesting that sqlglot raises RecursionError.
+        "SELECT " + "(" * 2000 + "1" + ")" * 2000,
+    ],
+)
+def test_unparseable_materialized_view_has_no_to_target(select: str) -> None:
+    definition = f"CREATE MATERIALIZED VIEW db.mv TO db.target AS {select}"
+    assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") is None
+
+
 def test_plain_views_register_once() -> None:
     source = _source_with_mock_aggregator()
     source._add_view_to_aggregator(

@@ -101,6 +101,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     SqlParsingAggregator,
 )
 from datahub.sql_parsing.sql_parsing_common import QueryType
+from datahub.sql_parsing.sqlglot_utils import get_dialect, parse_statement
 from datahub.utilities.sentinels import unset
 
 assert clickhouse_driver
@@ -133,17 +134,6 @@ _NON_USER_TABLE_PREFIXES = (
 # db is empty when the source omits <db>, which ClickHouse resolves to default.
 _CLICKHOUSE_DICT_SOURCE_TABLE_RE = re.compile(
     r"^ClickHouse:\s*([^\s.,]*)\.([^\s,]+)",
-    re.IGNORECASE,
-)
-
-# A materialized view's TO target directly follows its name (and REFRESH clause), so a
-# later "TO" (TTL ... TO VOLUME, a string literal in the SELECT) is not the target.
-_IDENTIFIER = r'(?:`[^`]*`|"[^"]*"|[^\s.`"(]+)'
-_QUALIFIED_NAME = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})?"
-_IDENTIFIER_RE = re.compile(_IDENTIFIER)
-_MV_TO_TARGET_RE = re.compile(
-    rf"\s*CREATE\s+MATERIALIZED\s+VIEW\s+{_QUALIFIED_NAME}\s+"
-    rf"(?:REFRESH\b[^(]*?\s)?TO\s+({_QUALIFIED_NAME})",
     re.IGNORECASE,
 )
 
@@ -900,27 +890,21 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
         default_db: Optional[str],
     ) -> Optional[str]:
         """Extract the TO table URN from a ClickHouse materialized view definition."""
-        match = _MV_TO_TARGET_RE.match(view_definition)
-        if not match:
+        try:
+            statement = parse_statement(view_definition, get_dialect("clickhouse"))
+        except (sqlglot.errors.SqlglotError, TypeError, RecursionError):
+            # The aggregator parses this SQL the same way, so it has no lineage to give.
+            return None
+        properties = statement.args.get("properties")
+        to_table = properties.find(sqlglot.exp.ToTableProperty) if properties else None
+        if to_table is None or not isinstance(to_table.this, sqlglot.exp.Table):
             return None
 
-        # ClickHouse writes `db`.`table` when a name needs quoting.
-        target_table = ".".join(
-            part.strip('`"') for part in _IDENTIFIER_RE.findall(match.group(1))
+        target = to_table.this
+        database = target.db or default_db
+        return self._dataset_urn(
+            f"{database}.{target.name}" if database else target.name
         )
-
-        # Build the target table URN
-        if "." in target_table:
-            # Fully qualified: db.table
-            target_dataset_name = target_table
-        else:
-            # Unqualified: use the default database
-            if default_db:
-                target_dataset_name = f"{default_db}.{target_table}"
-            else:
-                target_dataset_name = target_table
-
-        return self._dataset_urn(target_dataset_name)
 
     def _should_extract_query_log(self) -> bool:
         """Check if any query log extraction feature is enabled."""
