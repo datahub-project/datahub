@@ -464,12 +464,7 @@ def _resolve_parent_path(
 
     container_urn: Optional[str]
     browse_path: List[Union[str, models.BrowsePathEntryClass]] = []
-    if isinstance(container, tuple):
-        container = list(container)
-    if container is None:
-        # No parent: a root entity with an empty browse path.
-        container_urn = None
-    elif isinstance(container, Container):
+    if isinstance(container, Container):
         container_urn = container.urn.urn()
 
         parent_browse_path = container._get_aspect(models.BrowsePathsV2Class)
@@ -522,10 +517,8 @@ def _resolve_parent_path(
 
         browse_path = list(reversed(browse_path_reversed))
     else:
-        raise SdkUsageError(
-            f"Unsupported parent type {type(container).__name__}: expected a "
-            "Container, a ContainerKey or a list of urns or ids."
-        )
+        container_urn = None
+        browse_path = []
 
     return container_urn, [
         (
@@ -574,10 +567,20 @@ class HasBrowsePath(Entity):
         ``None`` writes an empty browse path. Any other type raises
         ``SdkUsageError`` rather than silently writing an empty path.
         """
-        # A single urn/string is a one-entry path, not a container; normalize
-        # to a list so it is not rejected as an unsupported parent type.
+        # A single urn/string or a tuple is a one-entry or fixed path, not a
+        # container; normalize to a list so it is not taken as "no parent".
         if isinstance(parent, (str, Urn)):
             parent = [parent]
+        elif isinstance(parent, tuple):
+            parent = list(parent)
+        elif parent is not None:
+            from datahub.sdk.container import Container
+
+            if not isinstance(parent, (Container, ContainerKey, list)):
+                raise SdkUsageError(
+                    f"Unsupported browse_path type {type(parent).__name__}: "
+                    "expected a Container, a ContainerKey, or a list of urns or ids."
+                )
         _, path = _resolve_parent_path(parent)
         self._set_aspect(models.BrowsePathsV2Class(path=path))
 
