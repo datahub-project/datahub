@@ -594,7 +594,7 @@ class TableauConfig(
     )
     ingest_tables_external: bool = Field(
         default=False,
-        description="Emit schema and browse paths for upstream database tables referenced by Tableau, whether or not Tableau marks them as embedded. Leave disabled when the warehouse is ingested by its own connector, otherwise Tableau overwrites that connector's schema and browse paths.",
+        description="Emit the upstream tables Tableau data sources read from as datasets: schema and browse paths where Tableau has them, otherwise just the entity. Enable when no other connector ingests them, such as CSV or Excel files. Leave disabled when the warehouse has its own connector, otherwise Tableau overwrites its schema and browse paths.",
     )
     ingest_virtual_connections: bool = Field(
         default=True,
@@ -3698,8 +3698,6 @@ class TableauSiteSource:
             yield from self.emit_datasource(datasource)
 
     def emit_upstream_tables(self) -> Iterable[MetadataWorkUnit]:
-        # Embedded or not, these are the warehouse's own URNs; writing schema and
-        # browse paths here overwrites what that platform's connector emitted.
         if not self.config.ingest_tables_external:
             return
 
