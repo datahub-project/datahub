@@ -150,8 +150,10 @@ from datahub.ingestion.source.microstrategy.models import (
     PredefinedFolderResolution,
     Project,
     ProjectKey,
+    PromptElement,
     ReportDefinition,
     ReportDerivedMetric,
+    ReportPrompt,
     SqlView,
     Visualization,
     extract_document_derived_metric_definitions,
@@ -204,6 +206,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import MetricUrn
 from datahub.utilities.sentinels import Unset, unset
+from datahub.utilities.str_enum import StrEnum
 from datahub.utilities.urns.urn import guess_entity_type
 from datahub.utilities.urns.urn_iter import list_urns
 
@@ -225,9 +228,27 @@ _ERROR_SUMMARY_MAX_CHARS = 300
 # Modeling document answers that mean the whole project lacks access. 404 is
 # left out: the endpoint can answer it for a single unmodelled document.
 _MODEL_DOCUMENT_PROJECT_WIDE_STATUSES = frozenset({403, 501})
-# Strategy answers a report instance's SQL view with 406 Not Acceptable
-# while the report's prompts are unanswered.
+# Strategy answers a report's SQL view, and a dashboard's visualizations, with
+# 406 Not Acceptable while the instance's prompts are unanswered.
 _PROMPTED_SQL_VIEW_STATUS = 406
+
+
+class _PromptAnswerOutcome(StrEnum):
+    ANSWERED = "answered"
+    # Not attempted, or a required prompt had no answer: the next run ends the
+    # same way, so the dashboard still counts as read.
+    UNANSWERED = "unanswered"
+    # An API failure or unreadable response, which the next run retries.
+    FAILED = "failed"
+
+
+class _VisualizationFetch(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    detail: Optional[Dict[str, object]] = None
+    error: Optional[MicroStrategyAPIError] = None
+    prompt_outcome: Optional[_PromptAnswerOutcome] = None
+
 
 # Model tables answers that a second request will not change.
 _MODEL_TABLES_NON_RETRYABLE_STATUSES = frozenset({403, 501})
@@ -256,7 +277,9 @@ class _ModelDocumentSlot(threading.local):
 class _PrefetchExecutions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    dashboard_execution: Optional[ExecutionOutcome] = None
+    # Every dashboard execution in order: instance creation, then each read
+    # after answering prompts, so each timeout counts towards the limit.
+    dashboard_executions: List[ExecutionOutcome] = Field(default_factory=list)
     consecutive_timeouts: int = 0
 
     def record(
@@ -265,8 +288,8 @@ class _PrefetchExecutions(BaseModel):
         *,
         is_dashboard: bool = False,
     ) -> None:
-        if is_dashboard:
-            self.dashboard_execution = outcome
+        if is_dashboard and outcome is not None:
+            self.dashboard_executions.append(outcome)
         if outcome == ExecutionOutcome.SUCCEEDED:
             self.consecutive_timeouts = 0
         elif outcome == ExecutionOutcome.TIMED_OUT:
@@ -304,7 +327,7 @@ class _PrefetchedDashboard(BaseModel):
     dossier_sql_rows: Optional[List[Dict[str, object]]] = None
     sql_view_attempted: bool = False
     skipped_report_sql_keys: FrozenSet[str] = frozenset()
-    dashboard_execution: Optional[ExecutionOutcome] = None
+    dashboard_executions: List[ExecutionOutcome] = Field(default_factory=list)
     incomplete: bool = False
 
 
@@ -3060,7 +3083,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             dossier_sql_rows=dossier_sql_rows,
             sql_view_attempted=sql_view_attempted,
             skipped_report_sql_keys=skipped_report_sql_keys,
-            dashboard_execution=executions.dashboard_execution,
+            dashboard_executions=executions.dashboard_executions,
             incomplete=read.outcome != MicroStrategyReadOutcome.COMPLETE,
         )
 
@@ -3083,7 +3106,7 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
         )
         model_lineage_index = lineage_context.model_lineage_index
         prefetched = outcome.unwrap()
-        self._record_execution_outcome(project_id, prefetched.dashboard_execution)
+        self._record_execution_outcomes(project_id, prefetched.dashboard_executions)
         if not isinstance(prefetched.model_document, Unset):
             self._model_document_slot.key = object_cache_key(
                 project_id, dashboard_object.id
@@ -4706,32 +4729,40 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
 
         complete = True
         enriched = []
+        # Prompts are answered at most once per dashboard instance.
+        prompt_outcome: Optional[_PromptAnswerOutcome] = None
         for visualization in dashboard.visualizations:
             if not visualization.chapter_key or not visualization.native_key:
                 enriched.append(visualization)
                 continue
-            try:
-                detail = self.client.get_dossier_visualization(
-                    project_id=project_id,
-                    dossier_id=dashboard.id,
-                    instance_id=instance_id,
-                    chapter_key=visualization.chapter_key,
-                    visualization_key=visualization.key,
-                )
-            except MicroStrategyAPIError as error:
-                self.report.warning(
-                    title="Failed to Fetch Visualization Definition",
-                    message=(
-                        "Keeping visualization without runtime lineage enrichment."
-                    ),
-                    context=(
-                        f"project_id={project_id}, dashboard_id={dashboard.id}, "
-                        f"visualization_key={visualization.key}"
-                    ),
-                    exc=error,
-                )
+            fetch = self._fetch_visualization_answering_prompts(
+                project_id,
+                dashboard.id,
+                instance_id,
+                visualization.chapter_key,
+                visualization.key,
+                prompt_outcome,
+            )
+            prompt_outcome = fetch.prompt_outcome
+            detail = fetch.detail
+            if detail is None:
+                assert fetch.error is not None
+                if not self._visualization_prompt_blocked(
+                    project_id, dashboard.id, visualization, fetch.error, prompt_outcome
+                ):
+                    self.report.warning(
+                        title="Failed to Fetch Visualization Definition",
+                        message=(
+                            "Keeping visualization without runtime lineage enrichment."
+                        ),
+                        context=(
+                            f"project_id={project_id}, dashboard_id={dashboard.id}, "
+                            f"visualization_key={visualization.key}"
+                        ),
+                        exc=fetch.error,
+                    )
+                    complete = False
                 enriched.append(_details_unread(visualization))
-                complete = False
                 continue
 
             try:
@@ -4765,6 +4796,271 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
                 complete = False
         dashboard.visualizations = enriched
         return complete
+
+    def _fetch_visualization_answering_prompts(
+        self,
+        project_id: str,
+        dashboard_id: str,
+        instance_id: str,
+        chapter_key: str,
+        visualization_key: str,
+        prompt_outcome: Optional[_PromptAnswerOutcome],
+    ) -> "_VisualizationFetch":
+        """On a prompt refusal, answers the dashboard's prompts unless an
+        earlier visualization already tried, then fetches once more. Reads after
+        answering run the dashboard, so they are bounded like an execution."""
+        answered = prompt_outcome == _PromptAnswerOutcome.ANSWERED
+        try:
+            return _VisualizationFetch(
+                detail=self._fetch_visualization(
+                    project_id,
+                    dashboard_id,
+                    instance_id,
+                    chapter_key,
+                    visualization_key,
+                    executes=answered,
+                ),
+                prompt_outcome=prompt_outcome,
+            )
+        except MicroStrategyAPIError as error:
+            if (
+                error.status_code != _PROMPTED_SQL_VIEW_STATUS
+                or prompt_outcome is not None
+            ):
+                return _VisualizationFetch(error=error, prompt_outcome=prompt_outcome)
+            refusal = error
+        prompt_outcome = self._answer_dashboard_prompts(
+            project_id, dashboard_id, instance_id
+        )
+        if prompt_outcome != _PromptAnswerOutcome.ANSWERED:
+            return _VisualizationFetch(error=refusal, prompt_outcome=prompt_outcome)
+        try:
+            return _VisualizationFetch(
+                detail=self._fetch_visualization(
+                    project_id,
+                    dashboard_id,
+                    instance_id,
+                    chapter_key,
+                    visualization_key,
+                    executes=True,
+                ),
+                prompt_outcome=prompt_outcome,
+            )
+        except MicroStrategyAPIError as retry_error:
+            return _VisualizationFetch(error=retry_error, prompt_outcome=prompt_outcome)
+
+    def _fetch_visualization(
+        self,
+        project_id: str,
+        dashboard_id: str,
+        instance_id: str,
+        chapter_key: str,
+        visualization_key: str,
+        executes: bool = False,
+    ) -> Dict[str, object]:
+        if not executes:
+            return self.client.get_dossier_visualization(
+                project_id=project_id,
+                dossier_id=dashboard_id,
+                instance_id=instance_id,
+                chapter_key=chapter_key,
+                visualization_key=visualization_key,
+            )
+        if self._execution_limit_reached(project_id):
+            raise MicroStrategyAPIError(
+                "Skipped after max_consecutive_execution_timeouts was reached"
+            )
+        try:
+            detail = self.client.get_dossier_visualization(
+                project_id=project_id,
+                dossier_id=dashboard_id,
+                instance_id=instance_id,
+                chapter_key=chapter_key,
+                visualization_key=visualization_key,
+                executes=True,
+            )
+        except MicroStrategyAPIError as error:
+            self._note_dashboard_execution(project_id, error)
+            raise
+        self._note_dashboard_execution(project_id, None)
+        return detail
+
+    def _visualization_prompt_blocked(
+        self,
+        project_id: str,
+        dashboard_id: str,
+        visualization: Visualization,
+        error: MicroStrategyAPIError,
+        prompt_outcome: Optional[_PromptAnswerOutcome],
+    ) -> bool:
+        """True when unanswered prompts, not a failure, kept the details out.
+        Such a read ends the same way on every run, so it still counts as
+        complete and an unchanged dashboard can be skipped."""
+        if (
+            error.status_code != _PROMPTED_SQL_VIEW_STATUS
+            or prompt_outcome == _PromptAnswerOutcome.FAILED
+        ):
+            return False
+        self.report.report_visualization_prompt_blocked()
+        self.report.warning(
+            title="Prompted Dashboard Visualization Not Read",
+            message=(
+                "The visualization needs its dashboard's prompts answered, so it "
+                "is kept without runtime lineage enrichment. Enable "
+                "answer_dashboard_prompts, or set dashboard_prompt_answers for "
+                "required prompts without a default."
+            ),
+            context=(
+                f"project_id={project_id}, dashboard_id={dashboard_id}, "
+                f"visualization_key={visualization.key}"
+            ),
+            log=False,
+        )
+        return True
+
+    def _answer_dashboard_prompts(
+        self,
+        project_id: str,
+        dashboard_id: str,
+        instance_id: str,
+    ) -> _PromptAnswerOutcome:
+        if not self.config.answer_dashboard_prompts:
+            return _PromptAnswerOutcome.UNANSWERED
+        if self._execution_limit_reached(project_id):
+            return _PromptAnswerOutcome.FAILED
+        context = f"project_id={project_id}, dashboard_id={dashboard_id}"
+        try:
+            prompts = self.client.get_document_instance_prompts(
+                project_id, dashboard_id, instance_id
+            )
+            if not prompts:
+                # The 406 says prompts are waiting, so an empty list is a
+                # listing problem, not a dashboard without prompts.
+                self.report.warning(
+                    title="Failed to List Dashboard Prompts",
+                    message=(
+                        "The visualizations asked for prompts but none were "
+                        "listed, so the dashboard is read again next run."
+                    ),
+                    context=context,
+                )
+                return _PromptAnswerOutcome.FAILED
+            answers: List[Dict[str, object]] = []
+            unanswerable: List[str] = []
+            for prompt in prompts:
+                answer = self._dashboard_prompt_answer(
+                    project_id, dashboard_id, instance_id, prompt
+                )
+                if answer is not None:
+                    answers.append(answer)
+                elif prompt.required:
+                    unanswerable.append(prompt.label())
+                elif prompt.is_element_prompt():
+                    answers.append(prompt.elements_answer_payload([]))
+            if unanswerable:
+                self.report.warning(
+                    title="Dashboard Prompts Not Answered",
+                    message=(
+                        "A required prompt has no configured answer, default or "
+                        "listed element, so the dashboard's visualizations are "
+                        "not read."
+                    ),
+                    context=f"{context}, prompts={unanswerable}",
+                )
+                return _PromptAnswerOutcome.UNANSWERED
+            try:
+                self.client.answer_document_prompts(
+                    project_id, dashboard_id, instance_id, answers
+                )
+            except MicroStrategyAPIError as error:
+                # Answering the last prompt runs the dashboard, so a timeout
+                # counts towards max_consecutive_execution_timeouts.
+                self._note_dashboard_execution(project_id, error)
+                raise
+            self._note_dashboard_execution(project_id, None)
+        except (MicroStrategyAPIError, ValidationError) as error:
+            self.report.warning(
+                title="Failed to Answer Dashboard Prompts",
+                message="The dashboard's visualizations are read without details.",
+                context=context,
+                exc=error,
+            )
+            return _PromptAnswerOutcome.FAILED
+        self.report.report_dashboard_prompts_answered()
+        return _PromptAnswerOutcome.ANSWERED
+
+    def _dashboard_prompt_answer(
+        self,
+        project_id: str,
+        dashboard_id: str,
+        instance_id: str,
+        prompt: ReportPrompt,
+    ) -> Optional[Dict[str, object]]:
+        configured = next(
+            (
+                names
+                for name_or_id, names in self.config.dashboard_prompt_answers.items()
+                if prompt.matches(name_or_id)
+            ),
+            None,
+        )
+        if configured and prompt.is_element_prompt() and prompt.key:
+            elements = self._prompt_elements_named(
+                project_id, dashboard_id, instance_id, prompt.key, configured
+            )
+            if elements is not None:
+                return prompt.elements_answer_payload(elements)
+            self.report.warning(
+                title="Configured Dashboard Prompt Answer Not Found",
+                message="Not every configured element name is listed for the prompt.",
+                context=(
+                    f"project_id={project_id}, dashboard_id={dashboard_id}, "
+                    f"prompt={prompt.label()}, answers={configured}"
+                ),
+            )
+            return None
+        if prompt.has_default():
+            return dict(prompt.default_answer_payload())
+        if prompt.required and prompt.is_element_prompt() and prompt.key:
+            first = self.client.get_document_prompt_elements(
+                project_id, dashboard_id, instance_id, prompt.key, offset=0, limit=1
+            )
+            if first:
+                return prompt.elements_answer_payload(first[:1])
+        return None
+
+    def _prompt_elements_named(
+        self,
+        project_id: str,
+        dashboard_id: str,
+        instance_id: str,
+        prompt_key: str,
+        names: List[str],
+    ) -> Optional[List[PromptElement]]:
+        found: Dict[str, PromptElement] = {}
+        seen_ids: Set[str] = set()
+        offset = 0
+        while len(found) < len(set(names)):
+            page = self.client.get_document_prompt_elements(
+                project_id,
+                dashboard_id,
+                instance_id,
+                prompt_key,
+                offset=offset,
+                limit=self.config.page_size,
+            )
+            new_ids = {element.id for element in page} - seen_ids
+            for element in page:
+                if element.name in names and element.name not in found:
+                    found[element.name] = element
+            # A page with nothing new means the server ignored the offset.
+            if len(page) < self.config.page_size or not new_ids:
+                break
+            seen_ids |= new_ids
+            offset += len(page)
+        if len(found) < len(set(names)):
+            return None
+        return [found[name] for name in dict.fromkeys(names)]
 
     def _fetch_dossier_sql_view_rows(
         self,
@@ -5387,6 +5683,12 @@ class MicroStrategySource(StatefulIngestionSourceBase, TestableSource):
             return False
         self.report.report_execution_skipped_after_timeouts()
         return True
+
+    def _record_execution_outcomes(
+        self, project_id: str, outcomes: List[ExecutionOutcome]
+    ) -> None:
+        for outcome in outcomes:
+            self._record_execution_outcome(project_id, outcome)
 
     def _record_execution_outcome(
         self,

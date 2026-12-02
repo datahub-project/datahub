@@ -513,6 +513,10 @@ def search(
     """Search across DataHub entities using structured full-text search.
     Results are ordered by relevance and importance - examine top results first.
 
+    search matches document text but returns only document titles. To read what a
+    document says, use search_documents for matched passages or grep_documents to
+    find text inside documents you already have.
+
     SEARCH SYNTAX:
     - Always start keyword queries with /q.
     - Prefer + for names with punctuation; use quotes sparingly.
