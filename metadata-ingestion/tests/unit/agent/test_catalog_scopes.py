@@ -344,6 +344,28 @@ def test_dialects_the_gate_cannot_resolve(platform: str) -> None:
         check_query_scope("SELECT tabname FROM syscat.tables", platform=platform)
 
 
+@pytest.mark.parametrize("platform", ["hana", "informix", "salesforce"])
+def test_a_platform_parsed_with_another_engines_grammar_is_refused(
+    platform: str,
+) -> None:
+    # sqlglot has no grammar for these, so DataHub parses them as a near-enough
+    # engine for lineage (HANA as Postgres). The gate would then fold names the
+    # way that engine does, not the way the platform does, and would trust an
+    # information_schema the platform may not reserve.
+    with pytest.raises(SqlScopeError, match="cannot resolve a SQL dialect"):
+        check_query_scope("SELECT * FROM information_schema.tables", platform=platform)
+
+
+@pytest.mark.parametrize("platform", ["timescaledb", "mariadb", "tidb", "mssql"])
+def test_a_platform_that_speaks_its_parse_dialect_still_resolves(
+    platform: str,
+) -> None:
+    # These map to another sqlglot name because they speak that language, not
+    # because sqlglot lacks one: TimescaleDB is Postgres, MariaDB and TiDB are
+    # MySQL, and "mssql" is sqlglot's "tsql".
+    check_query_scope("SELECT * FROM information_schema.tables", platform=platform)
+
+
 def test_a_dialect_registered_outside_sqlglot_is_not_trusted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -392,6 +414,9 @@ _DEFAULT_SCOPE_REVIEWED = frozenset(
         "db2",
         "doris",
         "druid",
+        # The gate refuses HANA's dialect (sqlglot has none; DataHub parses it
+        # as Postgres), so this scope is never consulted. HANA's catalog is SYS,
+        # and its INFORMATION_SCHEMA is not reserved.
         "hana",
         "hive",
         "hive-metastore",
@@ -802,6 +827,27 @@ REFUSED_QUOTED_OTHER_CASE: List[Tuple[str, str, str]] = [
         "sqlalchemy",
         "postgres",
         'WITH "EVENTS" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "redshift", 'SELECT * FROM "INFORMATION_SCHEMA".tables'),
+    (
+        "sqlalchemy",
+        "redshift",
+        'WITH "EVENTS" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "snowflake", 'SELECT * FROM "information_schema".tables'),
+    (
+        "sqlalchemy",
+        "snowflake",
+        'WITH "events" AS (SELECT * FROM information_schema.tables) '
+        "SELECT * FROM events",
+    ),
+    ("sqlalchemy", "oracle", 'SELECT * FROM "information_schema".tables'),
+    (
+        "sqlalchemy",
+        "oracle",
+        'WITH "events" AS (SELECT * FROM information_schema.tables) '
         "SELECT * FROM events",
     ),
     ("oracle", "oracle", 'SELECT * FROM "all_tables"'),

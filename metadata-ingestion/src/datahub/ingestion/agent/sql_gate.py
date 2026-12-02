@@ -18,6 +18,7 @@ from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from datahub.ingestion.agent.verdicts import ProbeArgumentError
+from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 from datahub.sql_parsing.sqlglot_utils import get_dialect
 
 # The one schema that is catalog metadata by definition, in every dialect that has
@@ -474,7 +475,9 @@ def _check_server_state(statement: exp.Expr, dialect: sqlglot.Dialect) -> None:
 # How each dialect folds unquoted identifiers, where a quoted one is
 # case-sensitive. The fold belongs to the dialect, not the connector: a scope
 # that declares none (the generic SQLAlchemy source, whatever database it points
-# at) still gets the folding of the dialect its query resolves to.
+# at) still gets the folding of the dialect its query resolves to. Keyed on the
+# parse dialect, which is the platform's own: _resolve_dialect refuses a
+# platform parsed with a borrowed grammar.
 _DIALECT_UNQUOTED_CASE: Dict[str, Literal["upper", "lower"]] = {
     "snowflake": "upper",
     "oracle": "upper",
@@ -493,7 +496,35 @@ def _with_dialect_folding(
     return replace(scope, unquoted_case=fold) if fold else scope
 
 
+# Platforms get_dialect_str maps to another sqlglot name because they speak that
+# language (TimescaleDB is Postgres, TiDB is MySQL, "mssql" is sqlglot's "tsql").
+# Any other remapped platform borrows a near-enough grammar because sqlglot has
+# none of its own (HANA as Postgres): good enough for lineage, but the gate would
+# fold names the way the borrowed engine does and trust an information_schema
+# the platform may not reserve. A new remap is refused until it is listed here.
+_SAME_LANGUAGE_ALIASES: FrozenSet[str] = frozenset(
+    {
+        "athena",
+        "fabric-onelake",
+        "fabricspark",
+        "glue",
+        "mariadb",
+        "mssql",
+        "presto-on-hive",
+        "tidb",
+        "timescaledb",
+    }
+)
+
+
 def _resolve_dialect(platform: str) -> sqlglot.Dialect:
+    parsed_as = get_dialect_str(platform).split(",")[0].strip()
+    if parsed_as != platform.lower() and platform.lower() not in _SAME_LANGUAGE_ALIASES:
+        raise SqlScopeError(
+            f"cannot resolve a SQL dialect for platform '{platform}': sqlglot has "
+            f"no grammar for it, and the '{parsed_as}' grammar DataHub uses in its "
+            f"place is not exact enough to check a query against"
+        )
     try:
         dialect = get_dialect(platform)
     except Exception as exc:
