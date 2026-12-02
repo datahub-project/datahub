@@ -25,6 +25,7 @@ import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.GraphReferenceLimitExceededException;
 import com.linkedin.metadata.entity.HardDeleteService;
+import com.linkedin.metadata.entity.RollbackRunResult;
 import com.linkedin.metadata.search.client.CacheEvictionService;
 import com.linkedin.platformresource.PlatformResourceInfo;
 import com.linkedin.secret.DataHubSecretValue;
@@ -832,7 +833,7 @@ public class DataHubIcebergWarehouseTest {
     when(entityService.ingestProposal(same(operationContext), same(mockAspectsBatch), eq(false)))
         .thenReturn(List.of());
     doThrow(new RuntimeException("assertion delete failed"))
-        .doNothing()
+        .doReturn(new RollbackRunResult(List.of(), 1, List.of()))
         .when(hardDeleteService)
         .deleteEntity(operationContext, datasetUrn);
 
