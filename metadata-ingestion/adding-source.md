@@ -71,12 +71,13 @@ Some sources use the default `SourceReport` class, but others inherit and extend
 
 ### 3. Implement the source itself
 
-The core for the source is the `get_workunits_internal` method, which produces a stream of metadata events (typically MCP objects) wrapped up in a MetadataWorkUnit.
-The [file source](./src/datahub/ingestion/source/file.py) is a good and simple example.
+The core for the source is the `get_workunits_internal` method, which produces a stream of MetadataWorkUnits.
+Build one `MetadataChangeProposalWrapper` per aspect and call `.as_workunit()` on it, or use the
+[SDK entity classes](./src/datahub/sdk/) and their `as_workunits()`.
 
-The MetadataChangeEventClass is defined in the metadata models which are generated
+The aspect classes are defined in the metadata models which are generated
 under `metadata-ingestion/src/datahub/metadata/schema_classes.py`. There are also
-some [convenience methods](./src/datahub/emitter/mce_builder.py) for commonly used operations.
+some [convenience methods](./src/datahub/emitter/mce_builder.py) for building URNs.
 
 ### 4. Set up the dependencies
 
@@ -258,7 +259,7 @@ We are currently transitioning to a more dynamic approach to display available s
 
 #### 10.1 Add to sources.json
 
-Add new source to the list in [sources.json](https://github.com/datahub-project/datahub/blob/master/datahub-web-react/src/app/ingest/source/builder/sources.json) including a default quickstart recipe. This will render your source in the list of options when creating a new recipe in the UI.
+Add new source to the list in [sources.json](https://github.com/datahub-project/datahub/blob/master/datahub-web-react/src/app/ingestV2/source/builder/sources.json) including a default quickstart recipe. This will render your source in the list of options when creating a new recipe in the UI.
 
 #### 10.2 Add logo to the React app
 
@@ -266,4 +267,4 @@ Add your source logo to the React [images folder](https://github.com/datahub-pro
 
 #### 10.3 Update constants.ts
 
-Create new constants in [constants.ts](https://github.com/datahub-project/datahub/blob/master/datahub-web-react/src/app/ingest/source/builder/constants.ts) for the source urn and source name. Update PLATFORM_URN_TO_LOGO to map your source urn to the newly added logo in the images folder.
+Create new constants in [constants.ts](https://github.com/datahub-project/datahub/blob/master/datahub-web-react/src/app/ingestV2/source/builder/constants.ts) for the source urn and source name. Update PLATFORM_URN_TO_LOGO to map your source urn to the newly added logo in the images folder.
