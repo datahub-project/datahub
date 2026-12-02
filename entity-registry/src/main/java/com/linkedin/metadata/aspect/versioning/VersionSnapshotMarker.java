@@ -21,6 +21,13 @@ public final class VersionSnapshotMarker {
   public static final String SYSTEM_METADATA_KEY = "versionSnapshot";
 
   /**
+   * Separator between the live key field and the label in a snapshot URN made by the default naming
+   * policy ({@code sales.orders~2}). Snapshot URN lookups use it as a cheap pre-filter only; the
+   * marker on the key row decides.
+   */
+  public static final String URN_SEPARATOR = "~";
+
+  /**
    * System metadata property on the KEY row of a snapshot (and of a column copy) holding the URN of
    * its HEAD (for a column copy, HEAD's column URN). Written once, by the snapshot create batch.
    */
