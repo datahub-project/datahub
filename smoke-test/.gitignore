@@ -115,6 +115,8 @@ ENV/
 !/env/
 # The AI embedding smoke leg's env layer.
 !/test_resources/semantic/env/
+# The ZDU framework's env layer.
+!/test_resources/zdu/env/
 env.bak/
 venv.bak/
 

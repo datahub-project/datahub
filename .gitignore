@@ -132,12 +132,11 @@ skills-lock.json
 !/env/**/*.env
 !/smoke-test/env/**/*.env
 !/smoke-test/test_resources/semantic/env/**/*.env
+!/smoke-test/test_resources/zdu/env/**/*.env
 !/e2e-test/ui/playwright/env/**/*.env
 !/metadata-integration/java/acryl-spark-lineage/spark-smoke-test/env/**/*.env
 # Compatibility symlinks to env/docker/*.env, kept for one release.
 !/docker/datahub-*/env/docker.env
-# Exception: ZDU test compose override (no secrets — only authz bypass flags)
-!docker/profiles/zdu-test.env
 
 # A bunch of binaries we never ever want to add
 datahub-frontend/bin/main/

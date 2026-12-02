@@ -194,13 +194,14 @@ class TestRestoresWhenMismatched:
         assert result.details["restored"] is True
 
         # recreate_service must be called with the original tag + passthrough
-        # secrets + an empty.env override (so AUTH_POLICIES_ENABLED comes back
-        # to the dev default).
+        # secrets, with the ZDU job layer and ad-hoc file dropped (so
+        # AUTH_POLICIES_ENABLED comes back to the dev default).
         phase._docker.recreate_service.assert_called_once()
         call = phase._docker.recreate_service.call_args
         env = call.kwargs["compose_env"]
         assert env["DATAHUB_VERSION"] == "debug"
         assert env["DATAHUB_GMS_VERSION"] == "debug"
+        assert env["DATAHUB_ENV_JOB_DIR"] == ""
         assert env["DATAHUB_LOCAL_COMMON_ENV"] == "empty.env"
         assert env["DATAHUB_TOKEN_SERVICE_SIGNING_KEY"] == "test-key"
         assert env["DATAHUB_TOKEN_SERVICE_SALT"] == "test-salt"

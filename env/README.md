@@ -22,6 +22,9 @@ e2e-test/ui/playwright/env/  job layer for Playwright (--job playwright)
 metadata-integration/java/acryl-spark-lineage/spark-smoke-test/env/
                              job layer for the spark lineage smoke test (Docker only,
                              selected by Gradle `quickstartSpark`)
+smoke-test/test_resources/zdu/env/
+                             job layer for the ZDU upgrade framework (Docker only,
+                             selected by the framework itself)
 ```
 
 Each layer folder can hold `all.env` (every service) and one file per service: `gms.env`,

@@ -143,9 +143,11 @@ class CleanupPhase(Phase):
         compose_env: dict[str, str] = {
             "DATAHUB_VERSION": original_tag,
             "DATAHUB_GMS_VERSION": original_tag,
-            # Restore the default env-file lookup so AUTH_POLICIES_ENABLED
-            # comes back to its default (true). Don't leave the dev stack
-            # with the test override loaded.
+            # Drop the ZDU job layer and the ad-hoc file so the auth flags
+            # come back to their defaults (true). Don't leave the dev stack
+            # with the test override loaded. Compose treats an empty job dir
+            # as unset.
+            "DATAHUB_ENV_JOB_DIR": "",
             "DATAHUB_LOCAL_COMMON_ENV": "empty.env",
             **passthrough,
         }
