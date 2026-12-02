@@ -215,6 +215,70 @@ def test_declared_choices_are_what_the_code_accepts():
     )
 
 
+def test_get_bool_reproduces_every_accessor():
+    """The spec's own read must match the accessor it will eventually replace.
+
+    This is what makes migrating a variable to `_SPEC.get_bool()` a provable no-op rather than
+    a hopeful one: every value a reader might set produces the same answer from both.
+    """
+    values = [
+        "true",
+        "True",
+        "TRUE",
+        "TrUe",
+        "1",
+        "yes",
+        "on",
+        "false",
+        "False",
+        "0",
+        "no",
+        "off",
+        "",
+        "zzz-unlikely-value",
+    ]
+    differences = []
+    for spec in get_registry(include_undocumented=True):
+        accessor = get_accessor(spec.name)
+        if accessor is None:
+            continue
+        with patch.dict(os.environ, {}, clear=True):
+            if not isinstance(accessor(), bool):
+                continue
+            if accessor() != spec.get_bool():
+                differences.append(
+                    f"{spec.name} unset: {accessor()} vs {spec.get_bool()}"
+                )
+        for value in values:
+            with patch.dict(os.environ, {spec.name: value}, clear=True):
+                try:
+                    expected = accessor()
+                except Exception:
+                    continue
+                if expected != spec.get_bool():
+                    differences.append(
+                        f"{spec.name}={value!r}: accessor {expected}, spec {spec.get_bool()}"
+                    )
+    assert not differences, "spec.get_bool() diverges from the accessor:\n" + "\n".join(
+        differences
+    )
+
+
+def test_get_returns_the_default_when_unset():
+    from datahub.configuration.env_var_registry import EnvVarGroup
+
+    spec = EnvVarSpec(
+        name="DATAHUB_TEST_GET",
+        description="Probe.",
+        group=EnvVarGroup.MISC,
+        default="fallback",
+    )
+    with patch.dict(os.environ, {}, clear=True):
+        assert spec.get() == "fallback"
+    with patch.dict(os.environ, {"DATAHUB_TEST_GET": "set"}, clear=True):
+        assert spec.get() == "set"
+
+
 def test_hidden_specs_are_never_published():
     """`hidden` is the editorial override. Nothing uses it yet, so prove the hatch works."""
     from datahub.configuration.env_var_registry import EnvVarGroup

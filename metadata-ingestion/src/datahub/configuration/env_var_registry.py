@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 from enum import Enum
 from typing import Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
 
@@ -134,6 +135,33 @@ class EnvVarSpec:
     deprecated_in: Optional[str] = None
     replaced_by: Optional[str] = None
     hidden: bool = False
+
+    def get(self) -> Optional[str]:
+        """The raw value, or ``default`` when unset.
+
+        Deliberately dumb: one ``os.getenv`` and nothing else. This runs on every read in the
+        SDK, so authoring checks belong in the tests and the docs generator -- a registry bug
+        on this path once took the whole package down under ``python -OO``.
+        """
+        value = os.getenv(self.name)
+        return self.default if value is None else value  # type: ignore[return-value]
+
+    def get_bool(self) -> bool:
+        """``True`` when the value is one this variable accepts.
+
+        Parsing follows ``choices`` and ``case_insensitive``, which the tests derive from the
+        code, so this preserves each variable's existing behaviour rather than imposing one
+        rule.
+
+        ``other_values_disable`` plays no part here: a switch that defaults on and one that
+        defaults off differ only in what an unset variable means. Once a value is present, both
+        are "did it match". The flag exists so the page can say so.
+        """
+        raw = os.getenv(self.name)
+        if raw is None:
+            return bool(self.default)
+        candidate = raw.lower() if self.case_insensitive else raw
+        return candidate in (self.choices or ())
 
     @property
     def is_documented(self) -> bool:
