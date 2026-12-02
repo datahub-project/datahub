@@ -29,7 +29,6 @@ from datahub.ingestion.source.kafka.kafka_schema_registry_base import (
     DocumentSchemaMeta,
     KafkaSchemaRegistryBase,
     SchemaAndFields,
-    get_schema_prop,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
     KafkaSchema,
@@ -466,18 +465,13 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                 )
                 # Annotations are an extra: failing to read them must not cost the
                 # topic its schema fields.
+                annotation_error: Optional[Exception] = None
                 try:
                     annotations = protobuf_util.get_protobuf_annotations(
                         main_schema, list(imported_schemas)
                     )
                 except Exception as e:
-                    self.report.warning(
-                        title="Failed to read protobuf schema annotations",
-                        message="The topic keeps its schema fields but not the "
-                        "descriptions, tags, owners and terms from its comments and options.",
-                        context=topic,
-                        exc=e,
-                    )
+                    annotation_error = e
                     annotations = protobuf_util.ProtobufAnnotations()
                 if not is_key_schema and annotations.main_message:
                     main = annotations.messages.get(annotations.main_message)
@@ -504,6 +498,15 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
                         message="The protobuf schema failed to compile or contained no fields; "
                         "the topic will have no schema fields.",
                         context=topic,
+                    )
+                elif annotation_error is not None:
+                    # Only when fields survived: otherwise the warning above covers it.
+                    self.report.warning(
+                        title="Failed to read protobuf schema annotations",
+                        message="The topic keeps its schema fields but not the "
+                        "descriptions, tags, owners and terms from its comments and options.",
+                        context=topic,
+                        exc=annotation_error,
                     )
             except Exception as e:
                 self.report.warning(
@@ -555,7 +558,9 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
 
             tags: List[str] = []
             if self.source_config.schema_tags_field:
-                raw_tags = get_schema_prop(props, self.source_config.schema_tags_field)
+                raw_tags = schema_util.get_schema_prop(
+                    props, self.source_config.schema_tags_field
+                )
                 if isinstance(raw_tags, str):
                     raw_tags = [raw_tags]
                 if isinstance(raw_tags, list):

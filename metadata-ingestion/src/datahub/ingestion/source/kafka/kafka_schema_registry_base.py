@@ -39,18 +39,6 @@ class DocumentSchemaMeta:
     name: Optional[str] = None
 
 
-def get_schema_prop(props: Dict[str, Any], key: str) -> Any:
-    """`props[key]`, else the value at the dotted path `key` (`acme.event.tags`)."""
-    if key in props:
-        return props[key]
-    value: Any = props
-    for part in key.split("."):
-        if not isinstance(value, dict) or part not in value:
-            return None
-        value = value[part]
-    return value
-
-
 class KafkaSchemaRegistryBase(ABC):
     @abstractmethod
     def get_schema_metadata(

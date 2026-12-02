@@ -360,6 +360,11 @@ The same mappings work for JSON Schema and Protobuf topics. In JSON Schema, add 
 Example Protobuf schema (with `acme/annotations.proto` registered as a schema reference that declares the `acme.event` and `acme.field` options):
 
 ```protobuf
+syntax = "proto3";
+package acme.events;
+
+import "acme/annotations.proto";
+
 // A customer placed an order.
 message OrderPlaced {
   option (acme.event) = {owner: "orders-team" tags: ["alpha", "beta"]};
@@ -386,7 +391,7 @@ config:
         separator: ","
 ```
 
-By default (`write_semantics: OVERRIDE`) topic-level tags, terms, owners and structured properties from the schema replace the ones already in DataHub. Set `write_semantics: PATCH` to keep edits made in the UI or by other sources; it needs a DataHub connection (a `datahub-rest` sink or `datahub_api`) to read the current values.
+By default (`write_semantics: OVERRIDE`) topic-level tags, terms, owners and structured properties from the schema replace the ones already in DataHub. Set `write_semantics: PATCH` to keep edits made in the UI and tags, terms and structured properties set elsewhere; it needs a DataHub connection (a `datahub-rest` sink or `datahub_api`) to read the current values. Under `PATCH`, existing owners with the `SERVICE` source type are treated as written by this source and replaced, so owners another service-type source added are replaced too; with a `tag_prefix`, existing tags carrying that prefix are replaced.
 
 ##### Simple tags
 

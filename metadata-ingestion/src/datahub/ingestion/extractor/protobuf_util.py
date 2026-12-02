@@ -195,12 +195,10 @@ def get_protobuf_annotations(
     main_schema: ProtobufSchema, imported_schemas: Optional[List[ProtobufSchema]] = None
 ) -> ProtobufAnnotations:
     """Compile the schema with source info into an isolated descriptor pool and read the
-    comments and custom options that the generated-module path used for fields drops."""
-    try:
-        file_set = _compile_with_source_info(main_schema, imported_schemas or [])
-    except Exception as e:
-        logger.debug(f"Could not read annotations of {main_schema.name}: {e}")
-        return ProtobufAnnotations()
+    comments and custom options that the generated-module path used for fields drops.
+
+    Raises if the schema does not compile, so the caller can report it."""
+    file_set = _compile_with_source_info(main_schema, imported_schemas or [])
 
     pool = descriptor_pool.DescriptorPool()
     for file_proto in file_set.file:
@@ -215,17 +213,22 @@ def get_protobuf_annotations(
         annotations.main_message = _qualified(
             main_file.package, main_file.message_type[0].name
         )
-    comments = {
-        tuple(location.path): (
-            location.leading_comments or location.trailing_comments
-        ).strip()
-        for location in main_file.source_code_info.location
-        if location.leading_comments or location.trailing_comments
-    }
-    for index, message in enumerate(main_file.message_type):
-        _collect_message_annotations(
-            pool, annotations, comments, main_file.package, message, (4, index)
-        )
+    # Imported messages contribute fields too (a field typed with a message from a
+    # referenced schema), so read every file but the well-known types.
+    for file_proto in file_set.file:
+        if file_proto.name.startswith("google/protobuf/"):
+            continue
+        comments = {
+            tuple(location.path): (
+                location.leading_comments or location.trailing_comments
+            ).strip()
+            for location in file_proto.source_code_info.location
+            if location.leading_comments or location.trailing_comments
+        }
+        for index, message in enumerate(file_proto.message_type):
+            _collect_message_annotations(
+                pool, annotations, comments, file_proto.package, message, (4, index)
+            )
     return annotations
 
 
@@ -465,12 +468,37 @@ def _qualified(package: str, name: str) -> str:
     return f"{package}.{name}" if package else name
 
 
+def _google_type_fallbacks(schemas: List[ProtobufSchema]) -> List[ProtobufSchema]:
+    """Bundled definitions of the google/type files the schemas use but do not supply."""
+    all_schema_content = "\n".join(schema.content for schema in schemas)
+    supplied = {schema.name for schema in schemas}
+    fallbacks = []
+    for type_name, file_name in (
+        ("google.type.Date", "google/type/date.proto"),
+        ("google.type.Decimal", "google/type/decimal.proto"),
+    ):
+        if type_name in all_schema_content and file_name not in supplied:
+            logger.info(f"Adding fallback definition for {file_name}")
+            fallbacks.append(
+                ProtobufSchema(
+                    name=file_name, content=GOOGLE_TYPE_DEFINITIONS[file_name]
+                )
+            )
+    return fallbacks
+
+
 def _compile_with_source_info(
     main_schema: ProtobufSchema, imported_schemas: List[ProtobufSchema]
 ) -> descriptor_pb2.FileDescriptorSet:
     well_known_types = os.path.join(os.path.dirname(grpc_tools.__file__), "_proto")
     with TemporaryDirectory() as tmpdir:
-        for schema in [main_schema, *imported_schemas]:
+        main_path = _resolve_schema_path(tmpdir, main_schema.name)
+        if main_path is None:
+            raise ValueError(f"invalid protobuf schema name {main_schema.name!r}")
+        schemas = [main_schema, *imported_schemas]
+        # Same google/type fallbacks as the field compile, or schemas that use them
+        # without supplying them would compile for fields but not for annotations.
+        for schema in [*schemas, *_google_type_fallbacks(schemas)]:
             if schema.name.startswith("google/protobuf/"):
                 continue  # shipped with grpc_tools
             full_path = Path(tmpdir, schema.name)
@@ -595,27 +623,7 @@ def _from_protobuf_schema_to_descriptors(
                 )
             return cached_descriptor
 
-        google_types_referenced = []
-
-        if "google.type.Date" in all_schema_content and not any(
-            schema.name == "google/type/date.proto" for schema in imported_schemas
-        ):
-            google_types_referenced.append("google/type/date.proto")
-
-        if "google.type.Decimal" in all_schema_content and not any(
-            schema.name == "google/type/decimal.proto" for schema in imported_schemas
-        ):
-            google_types_referenced.append("google/type/decimal.proto")
-
-        for google_type_file in google_types_referenced:
-            if google_type_file in GOOGLE_TYPE_DEFINITIONS:
-                logger.info(f"Adding fallback definition for {google_type_file}")
-                imported_schemas.append(
-                    ProtobufSchema(
-                        name=google_type_file,
-                        content=GOOGLE_TYPE_DEFINITIONS[google_type_file],
-                    )
-                )
+        imported_schemas.extend(_google_type_fallbacks(imported_schemas))
 
         with TemporaryDirectory() as tmpdir, _add_sys_path(tmpdir):
             if _resolve_schema_path(tmpdir, main_schema.name) is None:

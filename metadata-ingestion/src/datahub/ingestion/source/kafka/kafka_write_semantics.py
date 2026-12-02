@@ -41,9 +41,14 @@ def merge_owners(
                 continue
             if not owner.source or owner.source.type != source_type:
                 owners.append(owner)
-    deduped: Dict[Tuple[str, str, str], OwnerClass] = {}
+    # Provenance is part of the identity (as in dbt): owners kept because another
+    # source added them must not collapse into this source's entry.
+    deduped: Dict[Tuple[str, str, str, str], OwnerClass] = {}
     for owner in owners:
-        deduped.setdefault((owner.owner, str(owner.type), str(owner.typeUrn)), owner)
+        source = str(owner.source.type) if owner.source and owner.source.type else ""
+        deduped.setdefault(
+            (owner.owner, str(owner.type), str(owner.typeUrn), source), owner
+        )
     return OwnershipClass(
         owners=list(deduped.values()), lastModified=new_owners.lastModified
     )

@@ -91,6 +91,7 @@ from datahub.ingestion.api.source import (
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.extractor.schema_util import get_schema_prop
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.confluent.models import (
@@ -110,7 +111,6 @@ from datahub.ingestion.source.kafka.kafka_schema_registry_base import (
     DocumentSchemaMeta,
     KafkaSchemaRegistryBase,
     SchemaAndFields,
-    get_schema_prop,
 )
 from datahub.ingestion.source.kafka.kafka_write_semantics import (
     merge_owners,
