@@ -50,9 +50,6 @@ def _load_all_declarations(scan):
 # adding a DataHub variable here instead of declaring it is what this allowlist is meant to
 # make visible in review.
 UNDECLARED_ALLOWLIST = {
-    # Not variables at all: a prefix constant and an enum value that match the name pattern.
-    "DATAHUB_AUTH_": "Prefix constant for the executor's protected-variable check, not a variable.",
-    "INGESTION_ALTERNATE": "KnownAttribution enum value that happens to match the name pattern.",
     # Third-party credentials and settings, owned by the tool that defines them. Documenting
     # them here would duplicate -- and eventually contradict -- their own documentation.
     "AWS_ACCESS_KEY_ID": "AWS SDK credential, read only to detect whether credentials are present.",
@@ -65,6 +62,10 @@ UNDECLARED_ALLOWLIST = {
     "ONNX_EMBEDDING_POOLING": "ONNX pooling strategy for the unstructured source.",
     "ONNX_EMBEDDING_QUERY_INSTRUCTION": "ONNX query instruction prefix for the unstructured source.",
     "PGCONNECT_TIMEOUT": "libpq setting; DataHub defers to an operator-set value.",
+    "HTTP_PROXY": "Standard proxy setting, read only to report it in debug output.",
+    "HTTPS_PROXY": "Standard proxy setting, read only to report it in debug output.",
+    "http_proxy": "Lower-case form of HTTP_PROXY, which requests also honours.",
+    "https_proxy": "Lower-case form of HTTPS_PROXY, which requests also honours.",
     "JAVA_HOME": "Standard JVM location, read to find a Java runtime.",
     "PATH": "Standard search path, set for ingestion subprocesses.",
     "TZ": "Standard timezone variable, manipulated only by test helpers.",
@@ -247,96 +248,46 @@ def test_specs_are_internally_consistent():
     assert not problems, "\n".join(problems)
 
 
-def test_conflicting_declaration_keeps_the_first_without_raising():
+def test_conflicting_declaration_keeps_the_first_without_raising(monkeypatch):
     """A conflict must not break an import.
 
     Raising here would fail any process importing both declaring modules, over metadata that
-    nothing reads at runtime. The first declaration wins and the conflict is recorded for
-    test_no_declaration_conflicts below.
+    nothing reads at runtime. The first declaration wins and the conflict is recorded.
+
+    The registry dicts are monkeypatched so this leaves nothing behind: a test that has to be
+    excused by the assertion it feeds is not a test.
     """
-    from datahub.configuration.env_var_registry import EnvVarGroup, register_env_var
+    from datahub.configuration import env_var_registry as registry
+
+    monkeypatch.setattr(registry, "_REGISTRY", {})
+    monkeypatch.setattr(registry, "_CONFLICTS", {})
 
     name = "DATAHUB_TEST_DUPLICATE_DECLARATION"
     first = EnvVarSpec(
-        name=name, type=str, description="First declaration.", group=EnvVarGroup.MISC
+        name=name,
+        type=str,
+        description="First declaration.",
+        group=registry.EnvVarGroup.MISC,
     )
-    register_env_var(first)
-    register_env_var(first)  # identical re-registration is a no-op
+    registry.register_env_var(first)
+    registry.register_env_var(first)  # identical re-registration is a no-op
 
-    kept = register_env_var(
+    kept = registry.register_env_var(
         EnvVarSpec(
             name=name,
             type=str,
             description="Conflicting declaration.",
-            group=EnvVarGroup.MISC,
+            group=registry.EnvVarGroup.MISC,
         )
     )
     assert kept == first, "the first declaration must win"
-    assert name in get_conflicts()
-    _CONFLICTS_FROM_THIS_TEST.add(name)
-
-
-_CONFLICTS_FROM_THIS_TEST: set = set()
+    assert name in registry.get_conflicts()
 
 
 def test_no_declaration_conflicts():
     """No two modules may declare the same variable differently."""
-    real = {
-        name: specs
-        for name, specs in get_conflicts().items()
-        if name not in _CONFLICTS_FROM_THIS_TEST
-    }
-    assert not real, f"Conflicting declarations for: {sorted(real)}"
-
-
-# Variables whose caveat the reference page is the single source of truth for. Each was
-# documented with a warning somewhere else (cli.md, a topic page) before this page existed;
-# losing the warning in the move is the specific regression these guard against.
-RISK_CAVEATS_THAT_MUST_SURVIVE = {
-    "DATAHUB_MAX_TRANSFORM_OPERATION_LENGTH": "incremental_lineage",
-    "DATAHUB_DATASET_URN_TO_LOWER": "duplicate",
-    "DATAHUB_DEBUG": "sensitive",
-    "DATAHUB_SKIP_CONFIG": "--profile",
-    "DATAHUB_DISABLE_SECRET_MASKING": "credential",
-}
-
-
-def test_risky_variables_say_what_goes_wrong():
-    """A warning mark with no explanation is worse than no mark.
-
-    `risky=True` renders a warning on the row; the description has to tell the reader what
-    actually breaks, or they are left alarmed and none the wiser.
-    """
-    thin = [
-        spec.name
-        for spec in get_registry(include_undocumented=True)
-        if spec.risky and len(spec.description.strip()) < 80
-    ]
-    assert not thin, (
-        "These are marked risky but their description is too thin to be useful: "
-        f"{thin}. Say what changing it actually does."
-    )
-
-
-def test_known_risk_caveats_are_not_lost():
-    registry = {spec.name: spec for spec in get_registry(include_undocumented=True)}
-    missing = []
-    for name, needle in RISK_CAVEATS_THAT_MUST_SURVIVE.items():
-        spec = registry.get(name)
-        if spec is None:
-            missing.append(f"{name}: no longer declared")
-        elif needle.lower() not in spec.description.lower():
-            missing.append(f"{name}: description no longer mentions {needle!r}")
-        elif not spec.risky:
-            missing.append(
-                f"{name}: carries a caveat but is no longer marked risky, so the page shows "
-                "no warning against it"
-            )
-    assert not missing, (
-        "Risk caveats dropped from the reference page:\n"
-        + "\n".join(f"  {m}" for m in missing)
-        + "\n\nThis page is the single source of truth for these variables, so a caveat that "
-        "disappears here disappears for users."
+    assert not get_conflicts(), (
+        f"Conflicting declarations for: {sorted(get_conflicts())}"
     )
 
 

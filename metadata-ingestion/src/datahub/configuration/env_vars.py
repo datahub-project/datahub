@@ -47,11 +47,10 @@ def get_gms_url() -> Optional[str]:
     type=str,
     group=EnvVarGroup.CONNECTION,
     tier=EnvVarTier.BASIC,
-    deprecated=True,
-    replaced_by="DATAHUB_GMS_URL",
     description=(
         "Host name of the GMS instance, combined with DATAHUB_GMS_PORT and "
-        "DATAHUB_GMS_PROTOCOL."
+        "DATAHUB_GMS_PROTOCOL. Prefer DATAHUB_GMS_URL: setting this without a port makes the "
+        "CLI treat it as a URL, which it warns about."
     ),
 )
 def get_gms_host() -> Optional[str]:
@@ -607,7 +606,11 @@ def get_rest_sink_default_mode() -> Optional[str]:
     default=False,
     choices=["true"],
     recipe_field="sink.config.tcp_keepalive",
-    description="Default value for tcp_keepalive on the REST sink / DataHub client",
+    description=(
+        "Whether TCP keepalive is on by default. Applies to the REST sink, the DataHub graph "
+        "client and the REST emitter, each of which takes it as its default; a recipe or "
+        "constructor argument overrides it."
+    ),
 )
 def get_rest_sink_default_tcp_keepalive() -> bool:
     return os.getenv("DATAHUB_REST_SINK_DEFAULT_TCP_KEEPALIVE", "").lower() == "true"

@@ -8,7 +8,6 @@ would make discovery depend on which optional extras happen to be installed.
 
 import ast
 import pathlib
-import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Set
 
@@ -20,12 +19,6 @@ _READ_HELPERS = {
     "string_to_bool",
     "_get_int_env",
 }
-
-# A DataHub-owned name is a read wherever it appears -- including when it is first bound to a
-# module constant and only later passed to os.environ.get, which plain call-matching misses.
-_OWNED_NAME = re.compile(
-    r"^(DATAHUB|ACRYL|INGESTION|EXECUTOR|UI_INGESTION)_[A-Z0-9_]+$"
-)
 
 _DECLARATORS = {"env_var", "declare_env_var", "EnvVarSpec"}
 
@@ -55,20 +48,35 @@ def _keyword_str(node: ast.Call, name: str) -> str:
     return ""
 
 
-def _module_string_constants(tree: ast.Module) -> Dict[str, str]:
-    """Module-level ``NAME = "LITERAL"`` bindings.
+def _string_bindings(tree: ast.Module) -> Dict[str, List[str]]:
+    """Names bound to string literals anywhere in the file, each to every value it may hold.
 
-    Read sites often pass a constant rather than a literal (``os.environ.get(REGISTRY_URL_ENV)``),
-    which plain literal-matching misses.
+    Read sites often pass a name rather than a literal: a module constant
+    (``os.environ.get(REGISTRY_URL_ENV)``), a local (``var = "X"`` then ``os.getenv(var)``), or a
+    loop variable over a list of names. Matching only literals misses all three.
+
+    Scope is ignored on purpose. This is a conservative over-approximation: a name reused for
+    two different variables yields both, which costs a spurious entry rather than a missed read.
     """
-    constants: Dict[str, str] = {}
-    for node in tree.body:
+    bindings: Dict[str, List[str]] = {}
+
+    def bind(name: str, value: str) -> None:
+        bindings.setdefault(name, []).append(value)
+
+    for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
             if isinstance(node.value.value, str):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
-                        constants[target.id] = node.value.value
-    return constants
+                        bind(target.id, node.value.value)
+        elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            if isinstance(node.iter, (ast.List, ast.Tuple, ast.Set)):
+                for element in node.iter.elts:
+                    if isinstance(element, ast.Constant) and isinstance(
+                        element.value, str
+                    ):
+                        bind(node.target.id, element.value)
+    return bindings
 
 
 def _env_aliases(tree: ast.Module) -> Dict[str, str]:
@@ -82,13 +90,13 @@ def _env_aliases(tree: ast.Module) -> Dict[str, str]:
     return aliases
 
 
-def _name_of(node: ast.expr, constants: Dict[str, str]) -> str:
-    """The variable name an argument denotes, literal or via a module constant."""
+def _names_of(node: ast.expr, bindings: Dict[str, List[str]]) -> List[str]:
+    """Every variable name an argument may denote: a literal, or any value its name is bound to."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.Name) and node.id in constants:
-        return constants[node.id]
-    return ""
+        return [node.value]
+    if isinstance(node, ast.Name):
+        return list(bindings.get(node.id, []))
+    return []
 
 
 def _is_environ(node: ast.expr, aliases: Dict[str, str]) -> bool:
@@ -153,20 +161,20 @@ def scan_tree(root: pathlib.Path, package: str = "datahub") -> ScanResult:
                         result.declaring_modules.add(module)
                     declared_subtrees.update(id(child) for child in ast.walk(node))
 
-        constants = _module_string_constants(tree)
+        bindings = _string_bindings(tree)
         aliases = _env_aliases(tree)
 
         for node in ast.walk(tree):
-            name = ""
+            names: List[str] = []
             is_write = False
             if id(node) in declared_subtrees:
                 continue
             if isinstance(node, ast.Call):
                 if _is_env_read(node, aliases) and node.args:
-                    name = _name_of(node.args[0], constants)
+                    names = _names_of(node.args[0], bindings)
             elif isinstance(node, ast.Subscript):
                 if _is_environ(node.value, aliases):
-                    name = _name_of(node.slice, constants)
+                    names = _names_of(node.slice, bindings)
                     # os.environ["X"] = ... sets a variable for a child process; it is not
                     # the SDK reading its own configuration.
                     is_write = isinstance(node.ctx, (ast.Store, ast.Del))
@@ -175,19 +183,12 @@ def scan_tree(root: pathlib.Path, package: str = "datahub") -> ScanResult:
                 if any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops) and any(
                     _is_environ(cmp, aliases) for cmp in node.comparators
                 ):
-                    name = _name_of(node.left, constants)
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if _OWNED_NAME.match(node.value):
-                    name = node.value
+                    names = _names_of(node.left, bindings)
 
-            if name and is_write:
-                lineno = getattr(node, "lineno", 0)
-                result.writes.setdefault(name, []).append(f"{rel}:{lineno}")
-                continue
-
-            if name:
-                lineno = getattr(node, "lineno", 0)
-                result.reads.setdefault(name, []).append(f"{rel}:{lineno}")
+            lineno = getattr(node, "lineno", 0)
+            for name in names:
+                target = result.writes if is_write else result.reads
+                target.setdefault(name, []).append(f"{rel}:{lineno}")
 
     return result
 
