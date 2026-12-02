@@ -756,7 +756,13 @@ class PowerBiAPI:
                     report.pages = self._get_resolver().get_pages_by_report(
                         workspace=workspace,
                         report_id=report.id,
-                        strict=workspace_apis,
+                        # Strict whenever empty pages would lose charts: an
+                        # HTTP error must not pass as a report without pages.
+                        strict=workspace_apis
+                        or (
+                            self.__config.extract_report_visuals
+                            and report.type is not ReportType.PaginatedReport
+                        ),
                     )
             except Exception:
                 self.log_http_error(
@@ -780,10 +786,12 @@ class PowerBiAPI:
                     )
                     # With no pages, _fill_report_field_usage returns early, so
                     # the visual charts the definition would give are lost too.
-                    self._report_visuals_lost(
-                        f"workspace={workspace.name}, report={report.name} id={report.id}",
-                        VISUALS_LOST_PAGES_NOT_FETCHED,
-                    )
+                    # Paginated reports have no visual charts to lose.
+                    if report.type is not ReportType.PaginatedReport:
+                        self._report_visuals_lost(
+                            f"workspace={workspace.name}, report={report.name} id={report.id}",
+                            VISUALS_LOST_PAGES_NOT_FETCHED,
+                        )
             if self.__config.extract_report_field_usage:
                 self._fill_report_field_usage(workspace, report)
             if report.dataset_id:

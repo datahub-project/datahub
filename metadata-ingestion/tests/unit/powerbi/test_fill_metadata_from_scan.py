@@ -1451,10 +1451,21 @@ def test_get_reports_pages_fetch_failure_warns_and_keeps_report():
     assert any(w.title == "Report Pages Not Fetched" for w in warnings)
 
 
-def test_pages_fetch_failure_fails_the_run_when_visual_charts_are_on():
+@pytest.mark.parametrize(
+    "report_type, expected_failures",
+    [
+        ("PowerBIReport", ["Report Visuals Not Emitted"]),
+        # Paginated reports have no visual charts to lose.
+        ("PaginatedReport", []),
+    ],
+)
+def test_pages_fetch_failure_fails_the_run_when_visual_charts_are_on(
+    report_type: str, expected_failures: List[str]
+) -> None:
     """Without pages no visual chart is built; under admin_scan the page
     failure alone is a warning, so the lost visual charts must be a failure
-    or stale-entity removal would soft-delete them."""
+    or stale-entity removal would soft-delete them. The fetch is strict so an
+    HTTP error raises instead of passing as a report without pages."""
     api = _make_api(
         enrich_from_item_definitions=True,
         extract_report_field_usage=True,
@@ -1465,17 +1476,18 @@ def test_pages_fetch_failure_fails_the_run_when_visual_charts_are_on():
             {
                 Constant.ID: "R-1",
                 Constant.NAME: "rpt",
-                Constant.REPORT_TYPE: "PowerBIReport",
+                Constant.REPORT_TYPE: report_type,
             }
         ],
     )
     resolver = api._get_resolver()
     with mock.patch.object(
         resolver, "get_pages_by_report", side_effect=RuntimeError("boom")
-    ):
+    ) as get_pages:
         api.get_reports(workspace)
 
-    assert [f.title for f in api.reporter.failures] == ["Report Visuals Not Emitted"]
+    assert [f.title for f in api.reporter.failures] == expected_failures
+    assert get_pages.call_args.kwargs["strict"] is (report_type == "PowerBIReport")
 
 
 def test_get_reports_resolves_dataset_via_registry():
