@@ -9,7 +9,7 @@ import time
 import types
 import warnings
 from pathlib import Path
-from typing import Any, Iterable, List, Type, TypeVar
+from typing import Any, Dict, Iterable, List, Type, TypeVar
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
@@ -23,6 +23,7 @@ from datahub.emitter.mce_builder import (
     make_user_urn,
 )
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.sqlmesh import lineage as datahub_sqlmesh_lineage
 from datahub.ingestion.source.sqlmesh.compat import (
@@ -1376,6 +1377,20 @@ def _column_lineage(workunits: list) -> List[Any]:
     ]
 
 
+def _column_lineage_map(workunits: list) -> Dict[str, List[str]]:
+    """Each downstream field's upstream fields, keyed by the URN's last part."""
+    return {
+        fgl.downstreams[0].rsplit(",", 1)[1]: [
+            u.rsplit(",", 1)[1] for u in fgl.upstreams
+        ]
+        for fgl in _column_lineage(workunits)
+    }
+
+
+def _warnings_with_title(source: SqlmeshSource, title: str) -> List[StructuredLogEntry]:
+    return [w for w in source.report.warnings if w.title == title]
+
+
 class TestColumnNameCasing:
     """Schema field paths and column lineage must name a column the same way, or
     column-level lineage has nothing to attach to."""
@@ -1469,12 +1484,7 @@ class TestQuotedColumnsAcrossDialects:
             extra_models={upstream_name: upstream},
         )
 
-        lineage = {
-            fgl.downstreams[0].rsplit(",", 1)[1]: [
-                u.rsplit(",", 1)[1] for u in fgl.upstreams
-            ]
-            for fgl in _column_lineage(workunits)
-        }
+        lineage = _column_lineage_map(workunits)
         assert lineage == {f"{c})": [f"{c})"] for c in columns}
         assert source.report.num_column_lineage_parse_failures == 0
 
@@ -1535,12 +1545,7 @@ class TestColumnLineageFailures:
 
         workunits = _run_project(source, {"marts.product_items": model}, {})
 
-        lineage = {
-            fgl.downstreams[0].rsplit(",", 1)[1]: [
-                u.rsplit(",", 1)[1] for u in fgl.upstreams
-            ]
-            for fgl in _column_lineage(workunits)
-        }
+        lineage = _column_lineage_map(workunits)
         # No edge at all for the failed column, not even a partial one.
         assert lineage == {"event_id)": ["id)"], "product_name)": ["product_name)"]}
         assert source.report.num_column_lineage_parse_failures == 1
@@ -1563,11 +1568,7 @@ class TestColumnLineageFailures:
 
         _run_project(source, {"marts.product_items": model}, {})
 
-        [warning] = [
-            w
-            for w in source.report.warnings
-            if w.title == "Column lineage extraction failed"
-        ]
+        [warning] = _warnings_with_title(source, "Column lineage extraction failed")
         [context] = list(warning.context)
         assert "marts.product_items" in context
         assert "PRODUCT_CATEGORY" in context
@@ -1611,21 +1612,12 @@ class TestColumnLineageFailures:
 
         workunits = _run_project(source, {"marts.product_names": model}, {})
 
-        lineage = {
-            fgl.downstreams[0].rsplit(",", 1)[1]: [
-                u.rsplit(",", 1)[1] for u in fgl.upstreams
-            ]
-            for fgl in _column_lineage(workunits)
-        }
+        lineage = _column_lineage_map(workunits)
         assert lineage == {"product_name)": ["product_name)"]}
         assert list(source.report.column_lineage_failures) == [
             "marts.product_names.BAD"
         ]
-        [warning] = [
-            w
-            for w in source.report.warnings
-            if w.title == "Column lineage extraction failed"
-        ]
+        [warning] = _warnings_with_title(source, "Column lineage extraction failed")
         assert "BAD: Unknown column: NOPE" in list(warning.context)[0]
 
     def test_cached_query_is_evicted_after_the_model(
@@ -1678,11 +1670,7 @@ class TestColumnLineageFailures:
         # Once by the strict call, once by the lenient one; not once per column.
         assert model.render_query_or_raise.call_count == 2
         assert source.report.num_column_lineage_parse_failures == len(columns)
-        [warning] = [
-            w
-            for w in source.report.warnings
-            if w.title == "Column lineage extraction failed"
-        ]
+        [warning] = _warnings_with_title(source, "Column lineage extraction failed")
         [context] = list(warning.context)
         assert ", ".join(columns[:10]) + " +2 more: macro @boom" in context
         assert "COL_10" not in context
@@ -1740,21 +1728,12 @@ class TestColumnLineageFailures:
 
         workunits = _run_project(source, {"marts.flattened": model}, {})
 
-        lineage = {
-            fgl.downstreams[0].rsplit(",", 1)[1]: [
-                u.rsplit(",", 1)[1] for u in fgl.upstreams
-            ]
-            for fgl in _column_lineage(workunits)
-        }
+        lineage = _column_lineage_map(workunits)
         assert lineage == {"product_name)": ["product_name)"]}
         assert list(source.report.column_lineage_failures) == [
             f"marts.flattened.{failed}"
         ]
-        [warning] = [
-            w
-            for w in source.report.warnings
-            if w.title == "Column lineage extraction failed"
-        ]
+        [warning] = _warnings_with_title(source, "Column lineage extraction failed")
         assert f"{failed}: {reason}" in list(warning.context)[0]
 
     def test_pivoted_source_keeps_lineage_on_the_per_column_check(
@@ -1781,12 +1760,7 @@ class TestColumnLineageFailures:
 
         workunits = _run_project(source, {"marts.pivoted": model}, {})
 
-        lineage = {
-            fgl.downstreams[0].rsplit(",", 1)[1]: [
-                u.rsplit(",", 1)[1] for u in fgl.upstreams
-            ]
-            for fgl in _column_lineage(workunits)
-        }
+        lineage = _column_lineage_map(workunits)
         assert lineage == {"category)": ["productcategory)"]}
         assert list(source.report.column_lineage_failures) == ["marts.pivoted.BAD"]
 
@@ -1869,23 +1843,16 @@ class TestColumnLineageFailures:
 
         workunits = _run_project(source, {"marts.active_products": model}, {})
 
-        lineage = {
-            fgl.downstreams[0].rsplit(",", 1)[1]: [
-                u.rsplit(",", 1)[1] for u in fgl.upstreams
-            ]
-            for fgl in _column_lineage(workunits)
-        }
+        lineage = _column_lineage_map(workunits)
         assert lineage == {
             "product_name)": ["product_name)"],
             "product_id)": ["product_id)"],
         }
         assert source.report.num_column_lineage_parse_failures == 0
         assert "Column lineage extraction failed" not in _warning_titles(source)
-        [warning] = [
-            w
-            for w in source.report.warnings
-            if w.title == "Unknown columns outside column lineage"
-        ]
+        [warning] = _warnings_with_title(
+            source, "Unknown columns outside column lineage"
+        )
         [context] = list(warning.context)
         assert context.startswith(
             "marts.active_products: Unknown column: NOPE, STATUS_CD"

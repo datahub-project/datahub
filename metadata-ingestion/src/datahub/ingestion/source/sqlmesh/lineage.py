@@ -488,6 +488,7 @@ class LineageMixin(SqlmeshSourceBase):
                 title="Column lineage not available for Python models",
                 message="SQLMesh traces column lineage through SQL only; these Python models have table lineage but no column lineage.",
                 context=model_name,
+                log=False,
             )
             return []
 
@@ -503,10 +504,18 @@ class LineageMixin(SqlmeshSourceBase):
                     exp.column(col_name, quoted=True)
                 )
             except Exception as e:
-                logger.debug(
-                    "Column lineage failed for %s.%s", model_name, col_name, exc_info=e
-                )
-                failed_columns_by_reason[_failure_reason(e)].append(col_name)
+                reason = _failure_reason(e)
+                if reason not in failed_columns_by_reason:
+                    # The report keeps only the reason's first line; the full
+                    # text (sqlglot's multi-line diagnostics) goes to the debug
+                    # log, once per model and reason rather than per column.
+                    logger.debug(
+                        "Column lineage failed for %s.%s (and any later columns with the same reason)",
+                        model_name,
+                        col_name,
+                        exc_info=e,
+                    )
+                failed_columns_by_reason[reason].append(col_name)
                 continue
 
             if not deps:
