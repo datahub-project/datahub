@@ -17,10 +17,12 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.util.RecordUtils;
@@ -44,8 +46,6 @@ import com.linkedin.ingestion.DataHubIngestionSourceRunSummary;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.entity.EntityService;
-import com.linkedin.metadata.query.filter.Condition;
-import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.metadata.query.filter.SortOrder;
@@ -124,7 +124,7 @@ public class BackfillIngestionSourceRunEventsStepTest {
     run(SUCCESS_RUN, SOURCE_A, 100, "SUCCESS");
     run(FAILED_RUN, SOURCE_A, 200, "TIMEOUT");
     run(LATEST_RUN, SOURCE_A, 300, "RUNNING");
-    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, SUCCESS_RUN, FAILED_RUN));
+    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, SUCCESS_RUN, FAILED_RUN, null));
     stubScroll(page(null, SOURCE_A));
 
     assertEquals(execute(), DataHubUpgradeState.SUCCEEDED);
@@ -144,8 +144,9 @@ public class BackfillIngestionSourceRunEventsStepTest {
   }
 
   @Test
-  public void testOnlySourcesWithoutARecordedRunAreScrolled() {
-    // A source with a summary is kept current by the hook.
+  public void testEverySourceIsScrolled() {
+    // A source the hook already wrote a summary for is still visited: that summary may hold only
+    // the runs seen since deploy.
     stubScroll(page(null));
 
     assertEquals(execute(), DataHubUpgradeState.SUCCEEDED);
@@ -161,17 +162,37 @@ public class BackfillIngestionSourceRunEventsStepTest {
             any(),
             any(),
             anyInt());
-    Criterion criterion = filter.getValue().getOr().get(0).getAnd().get(0);
-    assertEquals(criterion.getField(), "lastRunRequestedAtMillis");
-    assertEquals(criterion.getCondition(), Condition.EXISTS);
-    assertTrue(criterion.isNegated());
+    assertNull(filter.getValue());
+  }
+
+  @Test
+  public void testSummariesAreWrittenBeforeEvents() {
+    source(SOURCE_A);
+    run(LATEST_RUN, SOURCE_A, 300, "SUCCESS");
+    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, LATEST_RUN, null, null));
+    stubScroll(page(null, SOURCE_A));
+
+    assertEquals(execute(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<AspectsBatch> captor = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(entityService, times(2))
+        .ingestProposal(any(OperationContext.class), captor.capture(), eq(false));
+    assertEquals(
+        captor.getAllValues().stream()
+            .map(
+                batch ->
+                    batch.getMCPItems().stream().map(MCPItem::getAspectName).distinct().toList())
+            .toList(),
+        List.of(
+            List.of(INGESTION_SOURCE_RUN_SUMMARY_ASPECT_NAME),
+            List.of(INGESTION_SOURCE_RUN_EVENT_ASPECT_NAME)));
   }
 
   @Test
   public void testLatestRunThatSucceededIsRecordedOnce() {
     source(SOURCE_A);
     run(LATEST_RUN, SOURCE_A, 300, "SUCCESS");
-    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, LATEST_RUN, null));
+    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, LATEST_RUN, null, null));
     stubScroll(page(null, SOURCE_A));
 
     assertEquals(execute(), DataHubUpgradeState.SUCCEEDED);
@@ -184,7 +205,7 @@ public class BackfillIngestionSourceRunEventsStepTest {
   @Test
   public void testDeletedSourceIsSkipped() {
     run(LATEST_RUN, SOURCE_A, 300, "SUCCESS");
-    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, null, null));
+    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, null, null, null));
     stubScroll(page(null, SOURCE_A));
 
     assertEquals(execute(), DataHubUpgradeState.SUCCEEDED);
@@ -199,8 +220,8 @@ public class BackfillIngestionSourceRunEventsStepTest {
     source(SOURCE_B);
     run(LATEST_RUN, SOURCE_A, 300, "SUCCESS");
     run(RUN_B, SOURCE_B, 100, "FAILURE");
-    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, null, null));
-    latestRuns.put(SOURCE_B, new LatestIngestionRuns(RUN_B, null, null));
+    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, null, null, null));
+    latestRuns.put(SOURCE_B, new LatestIngestionRuns(RUN_B, null, null, null));
     stubScroll(page("next", SOURCE_A), page(null, SOURCE_B));
 
     assertEquals(execute(), DataHubUpgradeState.SUCCEEDED);
@@ -243,7 +264,7 @@ public class BackfillIngestionSourceRunEventsStepTest {
     // same-run summary repairs a status the hook failed to record.
     source(SOURCE_A);
     run(LATEST_RUN, SOURCE_A, 300, "SUCCESS");
-    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, LATEST_RUN, null));
+    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, LATEST_RUN, null, null));
     stubScroll(page(null, SOURCE_A));
 
     assertEquals(step(true).executable().apply(context).result(), DataHubUpgradeState.SUCCEEDED);

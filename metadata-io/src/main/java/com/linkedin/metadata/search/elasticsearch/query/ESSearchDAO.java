@@ -2172,9 +2172,12 @@ public class ESSearchDAO {
   }
 
   private static TopHitsAggregationBuilder latestRunAgg(@Nonnull String timeField) {
+    // Equal request times break on the higher urn, as IngestionSourceRunEvents.merge does, so the
+    // index and the summary agree on the latest run.
     return AggregationBuilders.topHits(LATEST_RUN_AGG)
         .size(1)
         .sort(SortBuilders.fieldSort(timeField).order(SortOrder.DESC))
+        .sort(SortBuilders.fieldSort("urn").order(SortOrder.DESC))
         .fetchSource("urn", null);
   }
 
@@ -2193,12 +2196,14 @@ public class ESSearchDAO {
       if (latestRun == null) {
         continue;
       }
+      final TopHits latestSuccess = filteredLatestRun(bucket, SUCCESSFUL_RUNS_AGG);
       result.put(
           UrnUtils.getUrn(bucket.getKeyAsString()),
           new LatestIngestionRuns(
               latestRun,
-              latestRunUrn(filteredLatestRun(bucket, SUCCESSFUL_RUNS_AGG)),
-              latestRunUrn(filteredLatestRun(bucket, FAILED_RUNS_AGG))));
+              latestRunUrn(latestSuccess),
+              latestRunUrn(filteredLatestRun(bucket, FAILED_RUNS_AGG)),
+              latestRunTime(latestSuccess)));
     }
     return result;
   }
@@ -2208,6 +2213,18 @@ public class ESSearchDAO {
     final org.opensearch.search.aggregations.bucket.filter.Filter filtered =
         bucket.getAggregations().get(aggName);
     return filtered != null ? filtered.getAggregations().get(LATEST_RUN_AGG) : null;
+  }
+
+  /** The top hit's request time, which is its first sort value. */
+  @Nullable
+  private static Long latestRunTime(@Nullable TopHits topHits) {
+    if (topHits == null || topHits.getHits().getHits().length == 0) {
+      return null;
+    }
+    final Object[] sortValues = topHits.getHits().getHits()[0].getSortValues();
+    return sortValues.length > 0 && sortValues[0] instanceof Number
+        ? ((Number) sortValues[0]).longValue()
+        : null;
   }
 
   @Nullable

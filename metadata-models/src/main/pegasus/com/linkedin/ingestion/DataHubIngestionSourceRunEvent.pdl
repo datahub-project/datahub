@@ -11,6 +11,12 @@ import com.linkedin.timeseries.TimeseriesAspectBase
  *
  * A rollback changes an old run's status, so it adds events for that run to the history. Events
  * have no retention, as for assertionRunEvent; there are a few per run.
+ *
+ * timestampMillis is derived from the run, not from when the status changed: the result's start
+ * time plus its duration, its start time while running, or the request time before a result
+ * exists. That lets the hook and the backfill write the same document for the same event. A
+ * rollback keeps the run's result times, so the SUCCESS, ROLLING_BACK and ROLLED_BACK events of
+ * one run share a timestamp; tell them apart by status, not by timestamp order.
  */
 @Aspect = {
   "name": "dataHubIngestionSourceRunEvent",

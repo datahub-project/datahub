@@ -74,6 +74,8 @@ public class ESSearchDAOLatestIngestionRunsTest {
     assertTrue(source.contains("\"field\":\"ingestionSource.keyword\""), source);
     assertTrue(source.contains("\"top_hits\""), source);
     assertTrue(source.contains("requestTimeMs"), source);
+    // Equal request times break on the higher urn, as the summary merge does.
+    assertTrue(source.contains("{\"urn\":{\"order\":\"desc\"}}"), source);
     assertTrue(source.contains("{\"executionResultStatus.keyword\":[\"SUCCESS\"]"), source);
     // Every failed status, e.g. TIMEOUT, counts as a failed run, but CANCELLED does not.
     assertTrue(source.contains("\"TIMEOUT\""), source);
@@ -153,6 +155,7 @@ public class ESSearchDAOLatestIngestionRunsTest {
     assertEquals(a.getLatestRun(), UrnUtils.getUrn("urn:li:dataHubExecutionRequest:a3"));
     assertEquals(a.getLatestSuccessfulRun(), UrnUtils.getUrn("urn:li:dataHubExecutionRequest:a1"));
     assertEquals(a.getLatestFailedRun(), UrnUtils.getUrn("urn:li:dataHubExecutionRequest:a3"));
+    assertEquals(a.getLatestSuccessfulRunRequestedAtMillis(), Long.valueOf(REQUEST_TIME));
   }
 
   @Test
@@ -193,6 +196,8 @@ public class ESSearchDAOLatestIngestionRunsTest {
     Mockito.verifyNoInteractions(mockClient);
   }
 
+  private static final long REQUEST_TIME = 1_700_000_000_000L;
+
   private static Terms.Bucket bucket(
       Urn source, @Nullable String latest, @Nullable String successful, @Nullable String failed) {
     Terms.Bucket bucket = Mockito.mock(Terms.Bucket.class);
@@ -226,6 +231,7 @@ public class ESSearchDAOLatestIngestionRunsTest {
     } else {
       SearchHit hit = Mockito.mock(SearchHit.class);
       Mockito.when(hit.getSourceAsMap()).thenReturn(Map.<String, Object>of("urn", urn));
+      Mockito.when(hit.getSortValues()).thenReturn(new Object[] {REQUEST_TIME, urn});
       Mockito.when(hits.getHits()).thenReturn(new SearchHit[] {hit});
     }
     return topHits;

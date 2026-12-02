@@ -17,6 +17,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
 
 import com.linkedin.common.AuditStamp;
@@ -41,6 +42,7 @@ import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.LatestIngestionRuns;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
+import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.r2.RemoteInvocationException;
@@ -162,10 +164,10 @@ public class IngestionSourceRunEventHookTest {
 
   @Test
   public void testRollbackProposesThePreviousSuccess() throws Exception {
-    inputs.put(EARLIER_RUN, input(SOURCE, 60L));
     // The rolled-back run is left out of the lookup, as the index may still show it as SUCCESS.
+    // The replacement's request time comes from the index, so its input need not be readable.
     when(entitySearchService.getLatestIngestionRuns(any(), eq(Set.of(SOURCE)), eq(Set.of(RUN))))
-        .thenReturn(Map.of(SOURCE, new LatestIngestionRuns(EARLIER_RUN, EARLIER_RUN, null)));
+        .thenReturn(Map.of(SOURCE, new LatestIngestionRuns(EARLIER_RUN, EARLIER_RUN, null, 60L)));
 
     hook.invoke(
         opContext,
@@ -180,7 +182,7 @@ public class IngestionSourceRunEventHookTest {
   @Test
   public void testRollbackOfTheOnlySuccessProposesNone() throws Exception {
     when(entitySearchService.getLatestIngestionRuns(any(), eq(Set.of(SOURCE)), eq(Set.of(RUN))))
-        .thenReturn(Map.of(SOURCE, new LatestIngestionRuns(EARLIER_RUN, null, null)));
+        .thenReturn(Map.of(SOURCE, new LatestIngestionRuns(EARLIER_RUN, null, null, null)));
 
     hook.invoke(
         opContext,
@@ -344,5 +346,15 @@ public class IngestionSourceRunEventHookTest {
         .setAspects(
             new EnvelopedAspectMap(
                 Map.of(aspectName, new EnvelopedAspect().setValue(new Aspect(aspect.data())))));
+  }
+
+  @Test
+  public void testResultStatusIsReadWithoutTheReport() {
+    GenericAspect running =
+        GenericRecordUtils.serializeAspect(
+            new ExecutionRequestResult().setStatus("RUNNING").setReport("{\"nested\": [1, 2]}"));
+
+    assertEquals(IngestionSourceRunEventHook.resultStatus(running), "RUNNING");
+    assertNull(IngestionSourceRunEventHook.resultStatus(null));
   }
 }
