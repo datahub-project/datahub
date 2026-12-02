@@ -46,12 +46,15 @@ class Backend:
         fail: bool = False,
         children: Optional[dict[str, list[str]]] = None,
         stale: Iterable[JsonObject] = (),
+        page_cap: Optional[int] = None,
     ) -> None:
         self.inside = set(inside)
         self.fail = fail
         self.children = CHILDREN if children is None else children
         # Hits the index still matches but whose aspect no longer links them.
         self.stale = list(stale)
+        # A page size GMS enforces whatever the request asks for.
+        self.page_cap = page_cap
         self.searches: list[JsonObject] = []
 
     def exists(self, urn: str) -> bool:
@@ -72,8 +75,13 @@ class Backend:
             for child in self.children.get(p, [])
             if not variables.get("viewUrn") or child in self.inside
         ] + [{"entity": entity} for entity in self.stale]
-        count = cast(int, variables["count"])
-        return {"total": len(hits), "searchResults": cast(Any, hits[:count])}
+        count = min(cast(int, variables["count"]), self.page_cap or len(hits))
+        page = hits[:count]
+        return {
+            "total": len(hits),
+            "count": len(page),
+            "searchResults": cast(Any, page),
+        }
 
 
 def _context(backend: Backend, view: Optional[ViewPreference]) -> ToolContext:
@@ -140,6 +148,18 @@ def test_hits_no_longer_linked_are_skipped() -> None:
 
     assert _urns(contract["physicalChildren"]) == [TABLE, OTHER_TABLE]
     assert "physicalChildren" not in copy_
+
+
+def test_a_page_the_server_cut_short_is_searched_again_per_dataset() -> None:
+    many = [
+        f"urn:li:dataset:(urn:li:dataPlatform:hive,t{i:02d},PROD)" for i in range(12)
+    ]
+    # 13 hits fit the 20 asked for, but GMS serves 12 whatever the request says.
+    backend = Backend(children={CONTRACT: many, TABLE: [COPY]}, page_cap=12)
+    contract, table = _read([CONTRACT, TABLE], backend)
+
+    assert contract["physicalChildren"]["total"] == 12
+    assert table["physicalChildren"]["total"] == 1
 
 
 def test_a_malformed_child_urn_is_skipped_not_fatal() -> None:

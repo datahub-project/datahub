@@ -159,8 +159,6 @@ def test_any_entity_type_can_be_checked() -> None:
         (None, False),
         (GmsServerInfo(version="v1.6.0", server_env="core"), False),
         (GmsServerInfo(version="v1.7.0", server_env="core"), True),
-        (GmsServerInfo(version="v1.1.0", server_env="cloud"), False),
-        (GmsServerInfo(version="v2.3.0", server_env="cloud"), True),
     ],
 )
 def test_hidden_lifecycle_stages_are_asked_for_only_where_gms_has_the_flag(

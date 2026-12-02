@@ -22,9 +22,8 @@ DOCUMENT_URN_PREFIX = "urn:li:document:"
 # URNs per membership search. One read rarely holds more; a larger set takes a few.
 _MEMBERSHIP_BATCH = 100
 
-# SearchFlags.includeHiddenLifecycleStages: DataHub Core 1.7.0, DataHub Cloud 2.3.0.
-_HIDDEN_STAGES_MIN_OSS = (1, 7, 0, 0)
-_HIDDEN_STAGES_MIN_CLOUD = (2, 3, 0, 0)
+# SearchFlags.includeHiddenLifecycleStages: DataHub Core 1.7.0.
+_HIDDEN_STAGES_MIN_VERSION = (1, 7, 0, 0)
 
 
 class ViewCheckError(ToolError):
@@ -123,8 +122,7 @@ def _supports_hidden_lifecycle_stages() -> bool:
     info = graphql_helpers.get_mcp_context().tool_context.get(GmsServerInfo)
     if info is None or info.parsed_version is None:
         return False
-    minimum = _HIDDEN_STAGES_MIN_CLOUD if info.is_cloud else _HIDDEN_STAGES_MIN_OSS
-    return info.parsed_version >= minimum
+    return info.parsed_version >= _HIDDEN_STAGES_MIN_VERSION
 
 
 def _result_urns(rows: JsonValue) -> list[str]:

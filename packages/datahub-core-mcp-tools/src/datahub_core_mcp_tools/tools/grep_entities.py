@@ -35,6 +35,7 @@ _ID_KEYS = ("fieldPath", "urn", "propertyUrn", "tag", "name", "key")
 # An entity's structuredProperties aspect holds only property URNs and values; the
 # display name and description live on each property's definition. Without them a
 # search for "Update Frequency" or "schedule" cannot find the property.
+#
 # Definitions read per request, so an entity with many properties takes a few.
 _DEFINITION_BATCH = 50
 
@@ -70,6 +71,9 @@ class _ValueEntry:
     value: str
     start: int
     value_start: int
+    # How much of the value a pattern is run against. Less than the whole value for a
+    # line that repeats text other entries already hold.
+    searched: int
 
 
 @dataclass(frozen=True)
@@ -164,7 +168,9 @@ def _fit_excerpt(
     return best
 
 
-def _index_stream(aspects: Dict[str, Any]) -> _Stream:
+def _index_stream(
+    aspects: Dict[str, Any], searched: Optional[Dict[str, int]] = None
+) -> _Stream:
     entries: list[tuple[str, str]] = []
     for aspect_name in sorted(aspects):
         _flatten_to_stream(aspects[aspect_name], aspect_name, entries)
@@ -175,7 +181,11 @@ def _index_stream(aspects: Dict[str, Any]) -> _Stream:
         line = f"{path}: {value}"
         indexed.append(
             _ValueEntry(
-                path=path, value=value, start=offset, value_start=offset + len(path) + 2
+                path=path,
+                value=value,
+                start=offset,
+                value_start=offset + len(path) + 2,
+                searched=(searched or {}).get(path, len(value)),
             )
         )
         lines.append(line)
@@ -188,22 +198,28 @@ def _build_stream(aspects: Dict[str, Any]) -> str:
     return _index_stream(aspects).text
 
 
-def _name_structured_properties(aspects: Dict[str, Any], backend: ReadBackend) -> None:
+def _name_structured_properties(
+    aspects: Dict[str, Any], backend: ReadBackend
+) -> Dict[str, int]:
     """Add a ``property`` line to each structured property, in place.
 
-    The line holds the display name, the definition's description and the value, so a
-    match on any of them shows all three in one snippet.
+    The line holds the display name, the definition's description and the values, so a
+    snippet around a match on any of them shows all three. Returns, by path, how much
+    of each line to search: the name and description only. The values stay their own
+    entries, so an anchored pattern such as `^weekly$` matches one and a value is
+    never matched twice.
     """
+    searched: Dict[str, int] = {}
     entries = (aspects.get("structuredProperties") or {}).get("properties")
     if not isinstance(entries, list):
-        return
+        return searched
     named = [
         entry
         for entry in entries
         if isinstance(entry, dict) and isinstance(entry.get("propertyUrn"), str)
     ]
     if not named:
-        return
+        return searched
     urns = list(dict.fromkeys(entry["propertyUrn"] for entry in named))
     definitions: Dict[str, Any] = {}
     try:
@@ -216,12 +232,16 @@ def _name_structured_properties(aspects: Dict[str, Any], backend: ReadBackend) -
     except Exception as e:
         # The entity's own aspects are still searchable without the names.
         logger.warning(f"Could not read structured property definitions: {e}")
-        return
+        return searched
     for entry in named:
         definition = definitions.get(entry["propertyUrn"]) or {}
         name = definition.get("displayName") or definition.get("qualifiedName")
         if not isinstance(name, str) or not name:
             continue
+        description = definition.get("description")
+        about = (
+            f" ({description})" if isinstance(description, str) and description else ""
+        )
         # A value is a bare scalar or a one-key union such as {"string": "x"}.
         values = [
             str(v)
@@ -229,13 +249,13 @@ def _name_structured_properties(aspects: Dict[str, Any], backend: ReadBackend) -
             for v in (item.values() if isinstance(item, dict) else [item])
             if isinstance(v, (str, int, float))
         ]
-        description = definition.get("description")
-        about = (
-            f" ({description})" if isinstance(description, str) and description else ""
-        )
-        entry["property"] = f"{name}{about}: {'; '.join(values)}"
-        # The line carries the values, so a bare copy would match a second time.
-        entry.pop("values", None)
+        label = f"{name}{about}"
+        entry["property"] = f"{label}: {'; '.join(values)}"
+        searched[
+            f"structuredProperties.properties[propertyUrn={entry['propertyUrn']}]"
+            ".property"
+        ] = len(label)
+    return searched
 
 
 @read_only
@@ -361,8 +381,7 @@ def grep_entities(
     if reader.get("withheld"):
         return reader
 
-    _name_structured_properties(aspects, backend)
-    indexed = _index_stream(aspects)
+    indexed = _index_stream(aspects, _name_structured_properties(aspects, backend))
     stream = indexed.text
     stream_length = len(stream)
 
@@ -383,7 +402,8 @@ def grep_entities(
     # Decided over the whole stream, ignoring the cursor, so every page of one
     # search reads the same text.
     search_lines = not any(
-        regex.search(entry.value) is not None for entry in indexed.entries
+        regex.search(entry.value[: entry.searched]) is not None
+        for entry in indexed.entries
     )
     if search_lines:
         out["searched"] = "lines"
@@ -408,10 +428,10 @@ def grep_entities(
         previous_excerpt: _Excerpt | None = None
         previous_match_end: int | None = None
         if search_lines:
-            text = stream[entry.start : entry.value_start + len(entry.value)]
+            text = stream[entry.start : entry.value_start + entry.searched]
             base = entry.start
         else:
-            text, base = entry.value, entry.value_start
+            text, base = entry.value[: entry.searched], entry.value_start
         # Search the entire original text, including on continuation. Slicing
         # at the cursor would lose clipped literals and change ^ / word boundaries.
         for match in regex.finditer(text):

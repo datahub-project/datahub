@@ -128,6 +128,18 @@ class TestGrepEntities:
         assert backend.structured_property_definitions.call_count == 3
 
     @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_an_anchored_pattern_still_matches_a_property_value(
+        self, mock_get_backend
+    ):
+        mock_get_backend.return_value = self._backend_with_property(
+            {_PROP_URN: {"displayName": "Data Freshness SLA"}}
+        )
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="^Hourly$"
+        )
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
     async def test_failed_definition_read_still_searches_values(self, mock_get_backend):
         mock_get_backend.return_value = self._backend_with_property(
             ConnectionError("GMS unavailable")

@@ -143,7 +143,16 @@ def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
             Link(urn=urn, name=name, platform=platform)
         )
     total = response.get("total")
-    cut = isinstance(total, int) and total > count
+    # GMS can serve a smaller page than asked for, so compare with what it served.
+    served = response.get("count")
+    served = (
+        served
+        if isinstance(served, int)
+        else len(hits)
+        if isinstance(hits, list)
+        else 0
+    )
+    cut = isinstance(total, int) and total > min(count, served)
     children = {
         parent: PhysicalChildren(
             # A one-URN search counts that URN's children exactly.

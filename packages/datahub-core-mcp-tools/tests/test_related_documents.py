@@ -2,6 +2,8 @@
 
 from typing import Any, Optional
 
+import pytest
+
 from datahub_core_mcp_tools.related_documents import (
     _PUBLISHED_LIFECYCLE_STAGE_URN,
     collect_published_related_documents,
@@ -123,3 +125,25 @@ def test_documents_the_view_excludes_are_skipped_across_pages() -> None:
 
     assert _names(result) == ["keep"]
     assert result is not None and result["total"] == 1
+
+
+def test_a_failed_later_page_keeps_what_was_collected_and_says_so() -> None:
+    first = [_doc("a"), _doc("b")]
+
+    def fetch(start: int, count: int) -> Optional[dict[str, Any]]:
+        if start == 0:
+            return {"start": 0, "count": 2, "total": 6, "documents": first}
+        raise TimeoutError("timed out")
+
+    result = collect_published_related_documents(fetch, limit=10, page_size=2)
+
+    assert _names(result) == ["a", "b"]
+    assert result is not None and result["scanIncomplete"] is True
+
+
+def test_a_failed_first_page_is_an_error() -> None:
+    def fetch(start: int, count: int) -> Optional[dict[str, Any]]:
+        raise TimeoutError("timed out")
+
+    with pytest.raises(TimeoutError):
+        collect_published_related_documents(fetch)

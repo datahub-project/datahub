@@ -6,6 +6,8 @@ their groups. Agent reads show only published documents, whoever is calling.
 
 from typing import Any, Callable, Optional
 
+from loguru import logger
+
 from . import graphql_helpers
 
 _PUBLISHED_LIFECYCLE_STAGE_URN = "urn:li:lifecycleStageType:PUBLISHED"
@@ -78,8 +80,18 @@ def collect_published_related_documents(
     offset = 0
     server_total: Optional[int] = None
     exhausted = False
+    incomplete = False
     while len(published) < limit and scanned < scan_limit and offset < scan_limit:
-        related = fetch_page(offset, page_size)
+        try:
+            related = fetch_page(offset, page_size)
+        except Exception as e:
+            if offset == 0:
+                raise
+            # What earlier pages gave is already verified; keep it and say the scan
+            # stopped early.
+            logger.warning(f"Related documents scan stopped at offset {offset}: {e}")
+            incomplete = True
+            break
         if not isinstance(related, dict):
             if offset == 0:
                 return None
@@ -137,11 +149,12 @@ def collect_published_related_documents(
         total = published_seen
     else:
         total = max(len(published), (server_total or 0) - unavailable)
-    return graphql_helpers.clean_gql_response(
-        {
-            "start": 0,
-            "count": len(published),
-            "total": total,
-            "documents": published,
-        }
-    )
+    result: dict[str, Any] = {
+        "start": 0,
+        "count": len(published),
+        "total": total,
+        "documents": published,
+    }
+    if incomplete:
+        result["scanIncomplete"] = True
+    return graphql_helpers.clean_gql_response(result)
