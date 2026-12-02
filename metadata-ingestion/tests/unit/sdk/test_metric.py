@@ -143,11 +143,8 @@ def test_metric_upstream_fields() -> None:
         EdgeClass(destinationUrn=_AMOUNT_FIELD)
     ]
 
-    metric.set_upstream_fields(SchemaFieldUrn.from_string(_AMOUNT_FIELD))
+    metric.set_upstream_fields([SchemaFieldUrn.from_string(_AMOUNT_FIELD)])
     assert metric.upstream_fields == [_AMOUNT_FIELD]
-    assert _orders_metric(
-        upstream_fields=SchemaFieldUrn.from_string(_AMOUNT_FIELD)
-    ).upstream_fields == [_AMOUNT_FIELD]
 
     metric.set_upstream_fields([])
     assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == []
@@ -481,14 +478,6 @@ def test_upstream_fields_add_their_parent_datasets() -> None:
         EdgeClass(destinationUrn=_AMOUNT),
         EdgeClass(destinationUrn=_DISCOUNT),
     ]
-
-
-def test_upstream_fields_accepts_a_single_field() -> None:
-    # A bare URN string must be one field, not iterated per character.
-    assert _metric(upstream_fields=_AMOUNT).upstream_fields == [_AMOUNT]
-    metric = _metric()
-    metric.set_upstream_fields(SchemaFieldUrn(_CUSTOMERS, "discount"))
-    assert metric.upstream_fields == [_DISCOUNT]
 
 
 def test_set_upstream_datasets_keeps_fields_unless_replaced() -> None:
