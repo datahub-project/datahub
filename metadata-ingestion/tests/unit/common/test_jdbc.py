@@ -198,7 +198,9 @@ def test_validate_jdbc_url(url: str, valid: bool) -> None:
         ),
         (
             "jdbc:mysql://h1.example.com:3306,h2.example.com:3306/shop",
-            JdbcUrlInfo(platform="mysql", host="h1.example.com", database="shop"),
+            JdbcUrlInfo(
+                platform="mysql", host="h1.example.com", port=3306, database="shop"
+            ),
         ),
         (
             "jdbc:acme://acme.example.com:9999/db",
@@ -210,7 +212,9 @@ def test_validate_jdbc_url(url: str, valid: bool) -> None:
         ),
         (
             "jdbc:mysql:loadbalance://h1.example.com:3306,h2.example.com:3306/shop",
-            JdbcUrlInfo(platform="mysql", host="h1.example.com", database="shop"),
+            JdbcUrlInfo(
+                platform="mysql", host="h1.example.com", port=3306, database="shop"
+            ),
         ),
         (
             "jdbc:redshift:iam://rs.example.com:5439/dev",
@@ -236,6 +240,43 @@ def test_validate_jdbc_url(url: str, valid: bool) -> None:
         (
             "JDBC:SQLServer://sql.example.com;databaseName=Sales",
             JdbcUrlInfo(platform="mssql", host="sql.example.com", database="Sales"),
+        ),
+        (
+            "jdbc:mysql://h1.example.com,h2.example.com/shop",
+            JdbcUrlInfo(platform="mysql", host="h1.example.com", database="shop"),
+        ),
+        (
+            "jdbc:postgresql://h1.example.com,h2.example.com:5432/sales",
+            JdbcUrlInfo(platform="postgres", host="h1.example.com", database="sales"),
+        ),
+        (
+            "jdbc:postgresql://wg.123456789012.us-east-1.redshift-serverless.amazonaws.com:5439/dev",
+            JdbcUrlInfo(
+                platform="redshift",
+                host="wg.123456789012.us-east-1.redshift-serverless.amazonaws.com",
+                port=5439,
+                database="dev",
+            ),
+        ),
+        (
+            "jdbc:jtds:sqlserver://sql.example.com;domain=CORP",
+            JdbcUrlInfo(platform="mssql", host="sql.example.com"),
+        ),
+        (
+            "jdbc:awsathena://AwsRegion=us-east-1;S3OutputLocation=s3://bucket/path;UID=key",
+            JdbcUrlInfo(platform="athena"),
+        ),
+        (
+            "jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=my-proj;",
+            JdbcUrlInfo(platform="bigquery"),
+        ),
+        (
+            "jdbc:mysql://user=admin;password=secret@my.example.com/shop",
+            JdbcUrlInfo(platform="mysql", host="my.example.com", database="shop"),
+        ),
+        (
+            "jdbc:postgresql://ssl=true;host=pg/sales",
+            JdbcUrlInfo(platform="postgres"),
         ),
     ],
 )
