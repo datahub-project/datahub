@@ -26,10 +26,17 @@ import lombok.experimental.Accessors;
 @Getter
 @Accessors(chain = true)
 public class CreateIfNotExistsValidator extends AspectPayloadValidator {
+
   public static final String FILTER_EXCEPTION_HEADER = "If-None-Match";
   public static final String FILTER_EXCEPTION_VALUE = "*";
 
   @Nonnull private AspectPluginConfig config;
+
+  // Opts in: the snapshot create batch uses CREATE_ENTITY, which this validator resolves.
+  @Override
+  protected boolean appliesToVersionSnapshots() {
+    return true;
+  }
 
   @Override
   protected Stream<AspectValidationException> validatePreCommitAspects(

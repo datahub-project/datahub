@@ -35,12 +35,19 @@ import lombok.extern.slf4j.Slf4j;
 @Getter
 @Accessors(chain = true)
 public class IgnoreUnknownMutator extends MutationHook {
+
   private static final Set<String> SUPPORTED_MIME_TYPES =
       Set.of("application/json", "application/json-patch+json");
   private static final Set<ChangeType> MUTATION_TYPES =
       Set.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE);
 
   @Nonnull private AspectPluginConfig config;
+
+  // Opts in: unknown aspects and content types must be dropped from snapshot writes too.
+  @Override
+  protected boolean appliesToVersionSnapshots() {
+    return true;
+  }
 
   @Override
   protected Stream<MCPItem> proposalMutation(
