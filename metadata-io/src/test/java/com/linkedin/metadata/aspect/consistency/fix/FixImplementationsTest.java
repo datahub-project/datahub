@@ -367,7 +367,9 @@ public class FixImplementationsTest {
 
     assertTrue(result.isSuccess());
     assertTrue(result.getDetails().contains("Skipped"));
-    verify(mockTimeseriesAspectService).deleteAspectValues(any(), any(), any(), any());
+    // One call per timeseries aspect of the entity; the fork registry has more than OSS.
+    verify(mockTimeseriesAspectService, atLeastOnce())
+        .deleteAspectValues(any(), any(), any(), any());
     verify(mockEntityService, never()).deleteUrn(any(), any(Urn.class));
   }
 
