@@ -686,6 +686,45 @@ This applies only when `include_pipelines` is on (the default).
 
 **Action:** none.
 
+### Hard delete also removes the assertions that check a deleted dataset
+
+Hard-deleting a dataset or data job now also hard-deletes the assertions that check only it, with
+their run history, right after the dataset. This widens what Delete Entity allows: the caller needs
+only Delete Entity on the dataset, not Edit or Delete Entity on its assertions. If one of those
+assertion deletes fails, the delete request fails and the assertions not yet deleted are left. If
+the dataset is re-created with the same URN while its assertions are being deleted, the deletes stop
+and the rest stay with the new dataset.
+
+One delete removes at most `hardDelete.dependents-in-request-limit` assertions (default `100`)
+inside one request. Above that limit, `hardDelete.graph-reference-over-limit` decides: `SKIP`
+(default) deletes the dataset and leaves all of its assertions, `REFUSE` rejects the delete. An
+assertion created a few seconds before the delete may be missed.
+
+The `assertion-entity-not-found` consistency check hard-deletes an assertion whose target entity
+does not exist. When the fix runs from system-update or `POST /openapi/operations/consistency/fix`,
+it checks again first and skips an assertion whose target exists again; a fix sent to `/fix-issues`
+may skip that re-check. In system-update it is on by default (`active`); set
+`SYSTEM_UPDATE_ENTITY_CONSISTENCY_ASSERTION_ENTITY_NOT_FOUND_MODE=dry-run` to only report them or
+`disabled` to turn it off.
+
+Regular system-update runs usually do not find leftovers: once its consistency step has finished a
+run, later runs check only assertions whose key aspect was written after the previous run finished
+and more than `SYSTEM_UPDATE_ENTITY_CONSISTENCY_GRACE_PERIOD_SECONDS` (default 4 hours) ago, and
+deleting a dataset does not rewrite its assertions. Assertions are now also in system-update's full
+scan, which checks every assertion written more than the grace period ago. The full scan runs on the
+first system-update of each calendar month (UTC) and on every run with
+`SYSTEM_UPDATE_ENTITY_CONSISTENCY_REPROCESS=true`, but only while the orphan check is not `disabled`
+(`SYSTEM_UPDATE_ENTITY_CONSISTENCY_ORPHAN_MODE`, default `active`).
+
+To remove leftovers from before this upgrade, set `SYSTEM_UPDATE_ENTITY_CONSISTENCY_REPROCESS=true`
+for one system-update run, then unset it, because every run with it set repeats the full scan of all
+listed entity types. Instead, you can call `POST /openapi/operations/consistency/fix` (needs the
+Manage System Operations privilege) with
+`{"entityType": "assertion", "checkIds": ["assertion-entity-not-found"], "dryRun": false}`, and
+repeat it with the returned `scrollId` until none is returned.
+
+Set `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` to turn the cascade off.
+
 <!--
 
 ## <version number>
