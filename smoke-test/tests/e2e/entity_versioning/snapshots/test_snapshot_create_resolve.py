@@ -108,7 +108,7 @@ def test_column_copies_carry_snapshot_flags(
     column_copy = f"urn:li:schemaField:({snapshot['urn']},id)"
     entity = sh.get_entity(auth_session, "schemaField", column_copy)
     assert entity is not None, column_copy
-    flags = sh.aspect_value(entity, "schemaFieldSnapshotProperties")
+    flags = sh.aspect_value(entity, "snapshotProperties")
     assert flags["isSnapshot"] is True and flags["isLatest"] is False
     assert flags["head"] == f"urn:li:schemaField:({orders},id)"
 
