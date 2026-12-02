@@ -183,7 +183,7 @@ Mutation tools are available on DataHub Cloud v0.3.17+ and on DataHub Core v1.10
 ### Ingestion Tools {#ingestion-tools}
 
 :::info
-On self-hosted DataHub Core, the **Ingestion** tool group is on by default: "all tools" includes it. To turn it off, deselect the **Ingestion** group on the [settings page](#mcp-settings-page), or set `INGESTION_TOOLS_ENABLED=false` on `datahub-ai-service` to remove it whatever the settings say. `TOOLS_IS_MUTATION_ENABLED=false` removes its write tools (creating, updating, running and rolling back sources) and keeps the read-only ones.
+On self-hosted DataHub Core, the **Ingestion** tool group is on by default. Deselect it on the [settings page](#mcp-settings-page), or set `INGESTION_TOOLS_ENABLED=false` on `datahub-ai-service`. `TOOLS_IS_MUTATION_ENABLED=false` keeps only its read-only tools.
 :::
 
 **Ingestion** — Write and check ingestion recipes, as the `datahub recipe` CLI does, and create, run and debug the ingestion sources DataHub runs on its executor, and roll back a run. Recipe credentials must be secret references such as `${SNOWFLAKE_PASSWORD}` to [DataHub secrets](../../ui-ingestion.md); the tools refuse a recipe with a literal password, token or key, and mask literal ones already stored in a source.
@@ -574,81 +574,27 @@ Combine a service account with a default view to create a tightly-scoped MCP con
 
 _Built into DataHub Core v1.10.0+_
 
-DataHub Core serves MCP itself. The `datahub-ai-service` container runs the MCP tools, and the DataHub frontend serves them at `/mcp`, on the same host and port as the UI. There is nothing to install for each user: point an MCP client at
+DataHub Core serves MCP itself, at `/mcp` on the same address as the UI: `http://localhost:9002/mcp` on a quickstart, or `https://datahub.example.com/mcp` behind your ingress. The tools run in the `datahub-ai-service` container, and the frontend proxies `/mcp` to it. Nothing is installed for each user.
 
-```
-<your-datahub-url>/mcp
-```
-
-where `<your-datahub-url>` is the address you open DataHub at, for example `http://localhost:9002/mcp` on a quickstart or `https://datahub.example.com/mcp` behind your ingress.
-
-`datahub-ai-service` works with GMS v1.7.0 and later. It reads the version of the GMS it is connected to and hides the tools that version is too old for, so an older GMS serves fewer tools instead of failing calls.
-
-Still running the standalone `mcp-server-datahub`? See [Migrating from `mcp-server-datahub`](#migrating-from-mcp-server-datahub).
+`datahub-ai-service` works with GMS v1.7.0 and later, and hides the tools an older GMS can't run. Still running the standalone `mcp-server-datahub`? See [Migrating from `mcp-server-datahub`](#migrating-from-mcp-server-datahub).
 
 ### Turn It On {#turn-it-on}
 
-The MCP server is off until you turn it on with `MCP_SERVER_ENABLED=true` on GMS (`datahub-gms`). While it is off, `/mcp` returns 404 and the UI hides the MCP settings page and the Connect AI Tools home page module. The `datahub-ai-service` container still runs, serving `/health` and `/metrics` but no MCP. After changing the flag, restart GMS; the service notices within a minute.
+The MCP server is off by default. While it is off, `/mcp` returns 404 and the UI hides the MCP settings page and the Connect AI Tools home page module.
 
-- **Quickstart:** `MCP_SERVER_ENABLED=true datahub docker quickstart`
-- **Helm:** add `MCP_SERVER_ENABLED: "true"` to the GMS environment (`datahub-gms.extraEnvs`).
-- **Other deployments:** set the environment variable on the GMS container.
+- **Quickstart:** `MCP_SERVER_ENABLED=true datahub docker quickstart`. Quickstart runs with [Metadata Service Authentication](../../authentication/introducing-metadata-service-authentication.md) off, so clients need no token, for example `claude mcp add --transport http datahub http://localhost:9002/mcp`.
+- **Helm:** with DataHub v1.10.0 images, set `global.datahub.ai.enabled: true` (deploys `datahub-ai-service`) and `global.datahub.ai.mcpServer.enabled: true`. The chart turns authentication on, so each client sends its own [personal access token](../../authentication/personal-access-tokens.md). A tool call can stream for minutes, so raise load balancer and ingress idle timeouts for `/mcp`; the [chart's README](https://github.com/acryldata/datahub-helm) covers ingress-nginx, AWS ALB, GKE and Gateway API.
+- **Other deployments:** set `MCP_SERVER_ENABLED=true` on GMS, and run `acryldata/datahub-ai-service` (same version tag as your other images) with `DATAHUB_GMS_URL` pointing at GMS and `DATAHUB_AI_TRUSTED_PROXIES` at the frontend. Set `DATAHUB_AI_SERVICE_URL` on the frontend to the service, for example `http://datahub-ai-service:9005`.
 
-A GMS older than v1.10.0 doesn't have the flag, so `datahub-ai-service` serves MCP whenever it is connected to one.
-
-### Quickstart
-
-`datahub docker quickstart` starts `datahub-ai-service` with the rest of DataHub. The service's own port (9005) is bound to the host's loopback interface only. Clients use the frontend's route:
-
-```
-http://localhost:9002/mcp
-```
-
-Quickstart runs with [Metadata Service Authentication](../../authentication/introducing-metadata-service-authentication.md) off, so no token is needed. For example, with Claude Code:
-
-```bash
-claude mcp add --transport http datahub http://localhost:9002/mcp
-```
-
-See [Connect a Client](#connect-a-client) for other clients.
+After changing `MCP_SERVER_ENABLED`, restart GMS; the service notices within a minute.
 
 :::caution
-While GMS authentication is off, every MCP call runs as DataHub's system user, and the write tools are on. Anyone who can reach port 9002 can read and change your metadata through `/mcp`. Keep an auth-off quickstart on your own machine, and turn on authentication before you expose it. See [Move To Production](../../quickstart.md#mcp-server).
+While GMS authentication is off, every MCP call runs as DataHub's system user, with the write tools on. Anyone who can reach port 9002 can read and change your metadata. Turn on authentication before you expose it; see [Move To Production](../../quickstart.md#mcp-server).
 :::
-
-### Kubernetes (Helm)
-
-The [DataHub Helm chart](https://github.com/acryldata/datahub-helm) deploys `datahub-ai-service` as a subchart. It is on by default (`global.datahub.ai.enabled`), and the chart points the frontend at it. Clients connect to your DataHub URL:
-
-```
-https://<your-datahub-host>/mcp
-```
-
-The chart turns on Metadata Service Authentication by default, so each client sends its own [personal access token](../../authentication/personal-access-tokens.md) on every request:
-
-```
-Authorization: Bearer <your-access-token>
-```
-
-A tool call can stream its response for several minutes. Load balancers and ingress controllers often close a response that stays open, or quiet, for 60 seconds, so raise their timeouts for `/mcp`. The [chart's documentation](https://github.com/acryldata/datahub-helm) describes the settings for ingress controllers, AWS ALB, GKE and Gateway API `HTTPRoute`. To turn MCP off, set `global.datahub.ai.enabled: false`.
-
-<details>
-  <summary>Other deployments</summary>
-
-Run the `acryldata/datahub-ai-service` image next to GMS, using the same version tag as your other DataHub images:
-
-1. On the service, set `DATAHUB_GMS_URL` to GMS (for example `http://datahub-gms:8080`) and `DATAHUB_AI_TRUSTED_PROXIES` to the frontend's host name or address, so the service believes the host the frontend forwards.
-2. On the frontend, set `DATAHUB_AI_SERVICE_URL` to the service (for example `http://datahub-ai-service:9005`). While it is unset, `/mcp` returns 404.
-
-The service answers `GET /health` without authentication, for load balancer and Kubernetes probes.
-
-</details>
 
 ### Connect a Client {#connect-a-client}
 
-Users with the **Manage Platform Settings** privilege find ready-to-copy setup for each client under **Settings > Platform > AI > MCP Server**, in **Connect a client**, filled in with your URL and authentication. The same setups are below.
-
-Replace `<your-datahub-url>` with the address you open DataHub at. When GMS authentication is on, replace `<your-access-token>` with a [personal access token](../../authentication/personal-access-tokens.md). When it is off, leave the `Authorization` header out.
+The settings page (**Settings > Platform > AI > MCP Server**, **Connect a client**) shows these setups filled in with your URL. Below, replace `<your-datahub-url>` with the address you open DataHub at and `<your-access-token>` with a [personal access token](../../authentication/personal-access-tokens.md). Without GMS authentication, leave the token out.
 
 <details>
   <summary>Claude Code</summary>
@@ -665,14 +611,14 @@ Run `claude mcp list` to check the connection. See also the [Claude integration 
 <details>
   <summary>Claude and Claude Desktop (custom connector)</summary>
 
-The simplest option for claude.ai and Claude Desktop, with nothing to install, when DataHub has a public HTTPS URL (see the note below). In Claude, open **Customize > Connectors**, select **Add**, then **Add custom connector**:
+For claude.ai and Claude Desktop, when DataHub has a public HTTPS URL (see the note below). In Claude, open **Customize > Connectors**, select **Add**, then **Add custom connector**:
 
 1. Enter a name, such as `DataHub`, and the remote MCP server URL, `<your-datahub-url>/mcp`. Click **Continue**.
 2. For **Authentication**, choose **No sign-in**.
 3. When GMS authentication is on, open **Request headers**, choose `authorization`, and enter `Bearer <your-access-token>`. Claude sends the value exactly as entered, so keep the `Bearer ` prefix.
 4. Click **Add**.
 
-On Team and Enterprise plans, an Owner adds the connector for everyone under **Organization settings > Connectors**, and its request header is shared: every member calls DataHub as the token's user. Use a token whose permissions suit everyone, such as a [service account's](#service-accounts-for-agentic-workflows), or have each person connect with their own token through Claude Code. Request headers are in beta and not every Claude organization has them yet; if the dialog doesn't show **Request headers**, use Claude Code. See Anthropic's [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
+On Team and Enterprise plans, a connector an Owner adds is shared, header included, so every member calls DataHub as that token's user; use a [service account's](#service-accounts-for-agentic-workflows) token, or have each person use Claude Code. Request headers are in beta; if the dialog has no **Request headers**, use Claude Code. See Anthropic's [Add a connector that isn't in the directory](https://claude.com/docs/connectors/custom/add-unlisted).
 
 </details>
 
@@ -698,7 +644,7 @@ url = "<your-datahub-url>/mcp"
 bearer_token_env_var = "DATAHUB_TOKEN"
 ```
 
-Codex reads the access token from the `DATAHUB_TOKEN` environment variable, so set it to your token before you start Codex. Without GMS authentication, leave out `bearer_token_env_var`. To add the server in the Codex app instead, choose **Streamable HTTP**, enter the URL, and enter `DATAHUB_TOKEN` as the **Bearer token env var**. Codex connects from your machine, so it works with a private DataHub URL.
+Set the `DATAHUB_TOKEN` environment variable to your token before you start Codex, or leave out `bearer_token_env_var` without GMS authentication. In the Codex app, add a **Streamable HTTP** server with the URL and `DATAHUB_TOKEN` as the **Bearer token env var**.
 
 </details>
 
@@ -720,7 +666,7 @@ Add to `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project):
 }
 ```
 
-The MCP settings page should show a green dot and list the DataHub tools. See also the [Cursor integration guide](../../dev-guides/agent-context/cursor.md).
+See also the [Cursor integration guide](../../dev-guides/agent-context/cursor.md).
 
 </details>
 
@@ -764,16 +710,12 @@ See also the [Gemini CLI integration guide](../../dev-guides/agent-context/gemin
 
 Any client that supports the [Streamable HTTP transport](https://modelcontextprotocol.io/docs/concepts/transports):
 
-- URL: `<your-datahub-url>/mcp`
-- Transport: Streamable HTTP
-- Header: `Authorization: Bearer <your-access-token>` (when GMS authentication is on)
-
-Set the client's authentication mode to a header or bearer token, not OAuth. For a client that only starts local (stdio) servers, use the [stdio server](#run-locally-over-stdio).
+the URL `<your-datahub-url>/mcp` and, with GMS authentication on, the header `Authorization: Bearer <your-access-token>` (a header or bearer token, not OAuth). For a client that only starts local servers, use the [stdio server](#run-locally-over-stdio).
 
 </details>
 
 :::note claude.ai and the Claude API need a public HTTPS URL
-Custom connectors in claude.ai and Claude Desktop, and the Claude API's MCP connector, call your server from Anthropic's cloud, not from your computer. They can reach only a public HTTPS URL: never `localhost`, a VPN, or a private network. For a private DataHub, use a client that connects from your machine: Claude Code, Codex, Cursor or VS Code. If you do publish `/mcp`, turn on GMS authentication first, so every request needs an access token.
+Custom connectors in claude.ai and Claude Desktop, and the Claude API's MCP connector, call your server from Anthropic's cloud, so they can't reach `localhost`, a VPN or a private network. For a private DataHub, use a client that runs on your machine: Claude Code, Codex, Cursor or VS Code. Turn on GMS authentication before you publish `/mcp`.
 :::
 
 ### Authentication {#self-hosted-authentication}
@@ -786,43 +728,27 @@ Custom connectors in claude.ai and Claude Desktop, and the Claude API's MCP conn
 | Off                                                  | Nothing                                                                            | DataHub's system user, with all privileges |
 | Unknown, because GMS can't be reached                | `/mcp` answers 503 until GMS answers; an unchecked token is never treated as valid | -                                          |
 
-- **Each client uses its own token.** Unlike the standalone `mcp-server-datahub`, the service never holds a credential of its own: it refuses to start when `DATAHUB_GMS_TOKEN` is set, and each HTTP client sends its own personal access token. For an unattended agent, use a [service account's](#service-accounts-for-agentic-workflows) token. The [stdio server](#run-locally-over-stdio) still accepts `DATAHUB_GMS_TOKEN`, because it serves one user.
-- **Tokens go in the header.** A request with a `token` query parameter gets a 400: a token in a URL ends up in proxy and access logs.
+- **Each client uses its own token.** The service holds no credential of its own and refuses to start when `DATAHUB_GMS_TOKEN` is set. For an unattended agent, use a [service account's](#service-accounts-for-agentic-workflows) token.
+- **Tokens go in the header.** A `token` query parameter gets a 400, since URLs end up in logs.
 - **Revocation takes up to 5 minutes.** A verified token is trusted for `DATAHUB_MCP_TOKEN_CACHE_TTL_SECONDS` (300 by default) before GMS checks it again.
-- **Require authentication.** Set `DATAHUB_AI_AUTH_MODE=required` on the service to make `/mcp` unavailable (503) whenever GMS authentication is off or can't be determined, instead of serving it token-free.
-- **Host checks while authentication is off.** `/mcp` then answers only requests addressed to an allowed host (`DATAHUB_AI_ALLOWED_HOSTS`, `localhost`, `127.0.0.1` and `[::1]` by default) and, when they carry an `Origin`, from an allowed origin (`DATAHUB_AI_ALLOWED_ORIGINS`); anything else gets a 403. This stops a web page from reaching `/mcp` through DNS rebinding. It is not authentication: any program that can reach the port can send those headers.
+- **Require authentication.** `DATAHUB_AI_AUTH_MODE=required` makes `/mcp` answer 503 instead of serving it token-free.
+- **Host checks while authentication is off.** `/mcp` answers only requests addressed to an allowed host (`DATAHUB_AI_ALLOWED_HOSTS`, localhost by default) and from an allowed origin (`DATAHUB_AI_ALLOWED_ORIGINS`), and others get a 403. This blocks DNS rebinding from a web page; it is not authentication.
 
 ### Manage MCP from the Settings Page {#mcp-settings-page}
 
 Users with the **Manage Platform Settings** privilege manage MCP under **Settings > Platform > AI > MCP Server**:
 
-- **Enable MCP Server** turns the server at `/mcp` on or off for all users. While it is off, `/mcp` returns 404.
-- **Edit** the server to choose its tools, by tool or by group (**Read metadata**, **Write metadata**, **Ingestion**; with none selected, every tool is served, the [ingestion tools](#ingestion-tools) too), and its instructions: base instructions (**None**, **Small** or **Large**) followed by your own custom instructions.
-- **Connect a client** shows the setup for each MCP client, with your URL and authentication.
+- **Enable MCP Server** turns `/mcp` on or off for all users.
+- **Edit** chooses the tools, one by one or by group (**Read metadata**, **Write metadata**, **Ingestion**; none selected means all), and the instructions: base instructions (**None**, **Small** or **Large**) plus your own.
+- **Connect a client** shows each client's setup with your URL.
 
-How the service applies these settings:
-
-- Changes apply to new MCP requests within 60 seconds. Clients cache the tool list and instructions, so a client may need a refresh or reconnect to show them.
-- The tool selection filters both the tool list and direct calls: a tool that isn't selected can't be called by name either.
-- If the service can't read the settings, `/mcp` fails closed with a 503 rather than serving tools the settings might have turned off.
-- `TOOLS_IS_MUTATION_ENABLED=false` on the service always wins: the settings page can't turn write tools back on.
-- The **Ingestion** group is served like the others: by default, or when a selection names the group or one of its tools. `INGESTION_TOOLS_ENABLED=false` on the service removes it whatever the settings say.
-- The tool picker offers the tools the service serves and the connected GMS can run, from `/ai/catalog/tools` on the frontend (signed-in users only).
-- `GET /health` on the service reports the settings state (`enabled`, `disabled`, `unavailable`, or `unknown` before the first request), never the settings themselves.
-- Against a GMS that has no MCP settings API (one older than the service), the defaults apply: MCP on, every tool, default instructions.
+Changes reach new requests within 60 seconds, though clients cache the tool list until they reconnect. A tool that isn't selected can't be called by name either. Environment switches on the service, such as `TOOLS_IS_MUTATION_ENABLED=false`, always win over the page. If the service can't read the settings, `/mcp` answers 503 rather than serve tools the settings might have turned off.
 
 ### Write Tools {#self-hosted-write-tools}
 
-Write tools (the [mutation tools](#mutation-tools) above) are **on by default**. Each one runs with the caller's own privileges, so it can change only what that user could change in the UI; while GMS authentication is off, that is the system user, who can change anything. To turn them off:
+Write tools (the [mutation tools](#mutation-tools) above) are **on by default**. Each runs with the caller's own privileges, so it can change only what that user could change in the UI; with GMS authentication off, that is the system user, who can change anything. To turn them off, deselect the **Write metadata** tools (and the **Ingestion** group's write tools) on the settings page, or set `TOOLS_IS_MUTATION_ENABLED=false` on `datahub-ai-service`.
 
-- On the settings page, edit the server and deselect its **Write metadata** tools and the **Ingestion** group's write tools (which create, update, run and roll back ingestion sources), or
-- Set `TOOLS_IS_MUTATION_ENABLED=false` on `datahub-ai-service`. This removes every write tool, whatever the settings page says.
-
-Writes behave predictably when retried:
-
-- `create_tag` and `create_domain` are idempotent by name. Calling them for a name that already exists returns the existing entity with `created: false` instead of making a second one, so an agent can create-then-apply without checking first.
-- `create_tag` sets a color with a second write. If the tag is created but its color can't be set, the call still succeeds and reports the problem in `color_error`.
-- A write is never retried automatically after an ambiguous response (for example a timeout after GMS received the request). The tool returns an error that says how to check whether the write was applied. The service retries a GMS request only when GMS never ran it: a refused connection or a 429.
+`create_tag` and `create_domain` return the existing entity (`created: false`) for a name that exists. A write is never retried after an ambiguous response, such as a timeout after GMS received it; the error says how to check whether it was applied.
 
 ### Tool Switches
 
@@ -841,19 +767,17 @@ These environment variables on `datahub-ai-service` (or the stdio server) choose
 | `ENTITY_VERSIONING_ENABLED`      | GMS      | Overrides GMS's entity versioning flag for the glossary term version tools (see below)  |
 | `SEMANTIC_SEARCH_ENABLED`        | `false`  | `true` adds semantic search to `search_documents`; GMS must have semantic search set up |
 
-The glossary term version tools (`get_glossary_term_versions`, `compare_glossary_term_versions` and `create_glossary_term_version`) follow GMS's own entity versioning flag (`ENTITY_VERSIONING_ENABLED` on GMS, read from its `/config`): they are listed and callable only while it is on. Set `ENTITY_VERSIONING_ENABLED` on `datahub-ai-service` to override what GMS reports; `false` also removes the tools. A GMS too old to report the flag counts as off.
+The glossary term version tools are served only while GMS has entity versioning on (`ENTITY_VERSIONING_ENABLED` on GMS); the same variable on `datahub-ai-service` overrides what GMS reports.
 
 ### Streaming and JSON Responses
 
-By default (`DATAHUB_AI_MCP_RESPONSE_MODE=sse`) each response streams as server-sent events, so progress reaches the client during a slow call and a keep-alive is sent every 15 seconds. Set `json` to return one plain JSON body instead, only behind a proxy that can't stream responses; give that proxy an idle timeout longer than the slowest tool call (a tool call may keep calling GMS for `DATAHUB_AI_TOOL_TIME_LIMIT_SECONDS`, 300 by default).
-
-The frontend waits up to `DATAHUB_AI_PROXY_TIMEOUT_SECONDS` (600) for the service's response headers, closes a stream that sends nothing for `DATAHUB_AI_PROXY_STREAM_IDLE_TIMEOUT_SECONDS` (600), and serves at most `DATAHUB_AI_PROXY_MAX_IN_FLIGHT` (128) MCP calls at once, separately from the UI's requests. Over that limit, `/mcp` answers 503.
+Responses stream as server-sent events, with a keep-alive every 15 seconds. Behind a proxy that can't stream, set `DATAHUB_AI_MCP_RESPONSE_MODE=json` and give the proxy an idle timeout longer than the slowest tool call (`DATAHUB_AI_TOOL_TIME_LIMIT_SECONDS`, 300 by default). The frontend's own limits are `DATAHUB_AI_PROXY_TIMEOUT_SECONDS`, `DATAHUB_AI_PROXY_STREAM_IDLE_TIMEOUT_SECONDS` (both 600) and `DATAHUB_AI_PROXY_MAX_IN_FLIGHT` (128 concurrent calls, then 503).
 
 ### Telemetry, Usage Events and Metrics
 
-- **Anonymous telemetry.** Like the DataHub CLI, the service sends anonymous usage telemetry to DataHub's product analytics (Mixpanel): one event when it starts and one per tool call, with the tool's name, the MCP client's name and version, timings, the result's size, the error's class when a call fails, and the GMS version. Events never include tool arguments, results, error messages, or who called. Turn them off with `DATAHUB_TELEMETRY_ENABLED=false`. See [DataHub Telemetry](../../deploy/telemetry.md).
-- **Usage events in DataHub.** Each tool call is recorded in DataHub's own usage analytics, attributed to the caller: the tool, its group (`read` or `write`), the MCP client, the duration, the result size and the error's class, never its arguments or results. Turn this off with `DATAHUB_AI_USAGE_EVENTS_ENABLED=false`.
-- **Prometheus metrics.** The service serves metrics at `/metrics` on its own port (9005), without authentication, like `/health`. The frontend doesn't proxy it, so `/metrics` is reachable only where port 9005 is. Turn it off with `DATAHUB_AI_METRICS_ENABLED=false`.
+- **Anonymous telemetry.** Like the DataHub CLI, the service sends anonymous events (start-up, and per tool call: the tool, the client, timings, sizes, error class, GMS version), never arguments, results, or who called. Turn off with `DATAHUB_TELEMETRY_ENABLED=false`. See [DataHub Telemetry](../../deploy/telemetry.md).
+- **Usage events in DataHub.** Each tool call is recorded in your DataHub's usage analytics, attributed to the caller, without arguments or results. Turn off with `DATAHUB_AI_USAGE_EVENTS_ENABLED=false`.
+- **Prometheus metrics.** `/metrics` on the service's port 9005, unauthenticated like `/health` and not proxied by the frontend. Turn off with `DATAHUB_AI_METRICS_ENABLED=false`.
 
 <details>
   <summary>datahub-ai-service configuration reference</summary>
@@ -896,147 +820,24 @@ The frontend waits up to `DATAHUB_AI_PROXY_TIMEOUT_SECONDS` (600) for the servic
 }
 ```
 
-Without `DATAHUB_GMS_URL` it uses the `~/.datahubenv` that `datahub init` writes. Leave out `DATAHUB_GMS_TOKEN` when GMS authentication is off. The [tool switches](#tool-switches) apply, tools the connected DataHub is too old for are hidden, and it sends the same anonymous telemetry (`DATAHUB_TELEMETRY_ENABLED=false` turns it off). It has no settings page and records no usage events. Instead, `DATAHUB_MCP_TOOL_GROUPS` (comma-separated group ids) chooses its tool groups: unset, it serves every group (`read_metadata`, `write_metadata` and `ingestion`); for example `read_metadata,write_metadata` leaves out the [ingestion tools](#ingestion-tools).
+Without `DATAHUB_GMS_URL` it uses the `~/.datahubenv` that `datahub init` writes; leave out `DATAHUB_GMS_TOKEN` when GMS authentication is off. The [tool switches](#tool-switches) and telemetry apply. There is no settings page: `DATAHUB_MCP_TOOL_GROUPS` picks the groups (`read_metadata`, `write_metadata`, `ingestion`; all by default).
 
 ### Migrating from `mcp-server-datahub` {#migrating-from-mcp-server-datahub}
 
-The standalone [`mcp-server-datahub`](https://github.com/acryldata/mcp-server-datahub) is deprecated. Its tools now ship with DataHub. Pick one:
+The standalone [`mcp-server-datahub`](https://github.com/acryldata/mcp-server-datahub) is deprecated; its tools now ship with DataHub. Either:
 
-- **Keep a local (stdio) server.** Change one command: `uvx mcp-server-datahub@latest` becomes `uvx --from datahub-core-mcp-tools datahub-mcp-stdio`. The environment (`DATAHUB_GMS_URL`, `DATAHUB_GMS_TOKEN`) or `~/.datahubenv` authenticates it as before.
-- **Move to the HTTP endpoint.** Remove the local server and point the client at `<your-datahub-url>/mcp`, as in [Connect a Client](#connect-a-client). Nothing runs on your machine, and admins control the tools from the settings page.
+- **Point the client at `<your-datahub-url>/mcp`**, as in [Connect a Client](#connect-a-client), and remove the local server. A shared `mcp-server-datahub-http` deployment is replaced the same way: clients change only their URL.
+- **Keep a local server:** in the client's config, replace `mcp-server-datahub@latest` with `--from datahub-core-mcp-tools datahub-mcp-stdio`. The same `DATAHUB_GMS_URL`, `DATAHUB_GMS_TOKEN` or `~/.datahubenv` apply. For example, with Claude Code:
 
-Write tools are on by default in both, where `mcp-server-datahub` had them off: set `TOOLS_IS_MUTATION_ENABLED=false` to keep the old behavior. Some tools also changed their inputs or outputs; see [Breaking Changes](../../how/breaking-changes.md).
+  ```bash
+  claude mcp remove datahub
+  claude mcp add datahub \
+    -e DATAHUB_GMS_URL="<your-gms-url>" \
+    -e DATAHUB_GMS_TOKEN="<your-access-token>" \
+    -- uvx --from datahub-core-mcp-tools datahub-mcp-stdio
+  ```
 
-<details>
-  <summary>Claude Desktop</summary>
-
-Before:
-
-```json
-{
-  "mcpServers": {
-    "datahub": {
-      "command": "<full-path-to-uvx>",
-      "args": ["mcp-server-datahub@latest"],
-      "env": {
-        "DATAHUB_GMS_URL": "<your-gms-url>",
-        "DATAHUB_GMS_TOKEN": "<your-access-token>"
-      }
-    }
-  }
-}
-```
-
-After, over stdio:
-
-```json
-{
-  "mcpServers": {
-    "datahub": {
-      "command": "<full-path-to-uvx>",
-      "args": ["--from", "datahub-core-mcp-tools", "datahub-mcp-stdio"],
-      "env": {
-        "DATAHUB_GMS_URL": "<your-gms-url>",
-        "DATAHUB_GMS_TOKEN": "<your-access-token>"
-      }
-    }
-  }
-}
-```
-
-Or over HTTP, with the Claude custom connector under [Connect a Client](#connect-a-client) when DataHub has a public HTTPS URL, or with Claude Code.
-
-</details>
-
-<details>
-  <summary>Claude Code</summary>
-
-Before:
-
-```bash
-claude mcp add datahub \
-  -e DATAHUB_GMS_URL="<your-gms-url>" \
-  -e DATAHUB_GMS_TOKEN="<your-access-token>" \
-  -- uvx mcp-server-datahub@latest
-```
-
-After, over stdio:
-
-```bash
-claude mcp remove datahub
-claude mcp add datahub \
-  -e DATAHUB_GMS_URL="<your-gms-url>" \
-  -e DATAHUB_GMS_TOKEN="<your-access-token>" \
-  -- uvx --from datahub-core-mcp-tools datahub-mcp-stdio
-```
-
-Or over HTTP:
-
-```bash
-claude mcp remove datahub
-claude mcp add --transport http datahub <your-datahub-url>/mcp \
-  --header "Authorization: Bearer <your-access-token>"
-```
-
-</details>
-
-<details>
-  <summary>Cursor</summary>
-
-Before, in `~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "datahub": {
-      "command": "uvx",
-      "args": ["mcp-server-datahub@latest"],
-      "env": {
-        "DATAHUB_GMS_URL": "<your-gms-url>",
-        "DATAHUB_GMS_TOKEN": "<your-access-token>"
-      }
-    }
-  }
-}
-```
-
-After, over stdio:
-
-```json
-{
-  "mcpServers": {
-    "datahub": {
-      "command": "uvx",
-      "args": ["--from", "datahub-core-mcp-tools", "datahub-mcp-stdio"],
-      "env": {
-        "DATAHUB_GMS_URL": "<your-gms-url>",
-        "DATAHUB_GMS_TOKEN": "<your-access-token>"
-      }
-    }
-  }
-}
-```
-
-Or over HTTP:
-
-```json
-{
-  "mcpServers": {
-    "datahub": {
-      "url": "<your-datahub-url>/mcp",
-      "headers": {
-        "Authorization": "Bearer <your-access-token>"
-      }
-    }
-  }
-}
-```
-
-</details>
-
-#### From a Shared HTTP Deployment {#shared-http-deployment}
-
-A shared `mcp-server-datahub-http` deployment (`http://<host>:8000/mcp`) is replaced by DataHub's own `/mcp` route. It authenticates the same way, with each user's own token, so clients change only their URL from `http://<host>:8000/mcp` to `<your-datahub-url>/mcp`. Remove the old deployment once clients have moved.
+Write tools are now on by default (`TOOLS_IS_MUTATION_ENABLED=false` keeps the old behavior), and some tools changed their inputs or outputs; see [Breaking Changes](../../how/breaking-changes.md).
 
 ### Troubleshooting
 
@@ -1048,5 +849,5 @@ A shared `mcp-server-datahub-http` deployment (`http://<host>:8000/mcp`) is repl
 | 403 `forbidden_host`                     | GMS authentication is off and DataHub was reached at a host name other than `localhost`. Use `localhost`, or add the host to `DATAHUB_AI_ALLOWED_HOSTS` (and its origin to `DATAHUB_AI_ALLOWED_ORIGINS` for browser-based clients) on a network you trust. |
 | 400 on every request                     | The token is in the URL (`?token=`). Send it in the `Authorization` header.                                                                                                                                                                                |
 | A tool is missing                        | It was deselected on the settings page, turned off by a [tool switch](#tool-switches), or needs a newer GMS. After a settings change, refresh or reconnect the client.                                                                                     |
-| Responses cut off after 60 seconds or so | A load balancer or ingress timeout. Raise it for `/mcp` (see [Kubernetes](#kubernetes-helm)).                                                                                                                                                              |
+| Responses cut off after 60 seconds or so | A load balancer or ingress timeout. Raise it for `/mcp` (see [Turn It On](#turn-it-on)).                                                                                                                                                                   |
 | `spawn uvx ENOENT` (stdio server)        | The client can't find `uvx`. Replace `uvx` in the command with the full path from `which uvx`.                                                                                                                                                             |

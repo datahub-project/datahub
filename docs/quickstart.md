@@ -334,23 +334,19 @@ This makes it useful for development but is not recommended in a production envi
 
 ### MCP Server
 
-When you turn on DataHub's [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-server-usage) (`MCP_SERVER_ENABLED=true`), quickstart serves it at
-`http://localhost:9002/mcp`, with its write tools on by default. Because quickstart runs with
-[Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) off, `/mcp`
-needs no token and every call runs as DataHub's system user. Anyone who can reach port 9002 can read and change all
-of your metadata through it.
+With DataHub's [MCP server](./features/feature-guides/mcp.md#self-hosted-mcp-server-usage) turned on
+(`MCP_SERVER_ENABLED=true`), quickstart serves it at `http://localhost:9002/mcp`. Quickstart runs with
+[Metadata Service Authentication](./authentication/introducing-metadata-service-authentication.md) off, so `/mcp`
+needs no token, every call runs as DataHub's system user, and the write tools are on: anyone who can reach port 9002
+can read and change all of your metadata.
 
-- Use an auth-off quickstart on your own machine only.
-- Turn on Metadata Service Authentication before you expose port 9002 to anyone else, including through a tunnel or
-  port forward. The quickstart compose file sets `METADATA_SERVICE_AUTH_ENABLED: 'false'` on `datahub-gms`, so change
-  it to `'true'` in a copy of that file and start quickstart with it
-  (`datahub docker quickstart --quickstart-compose-file <your-file>`). Each MCP client then needs its own
-  [personal access token](./authentication/personal-access-tokens.md) and acts with that user's privileges.
-- To refuse token-free MCP entirely, set `DATAHUB_AI_AUTH_MODE=required` on `datahub-ai-service`.
-- An agent with write tools can be steered by text it reads. Descriptions, documents and query text in your catalog
-  can carry instructions (prompt injection), so give agents the least privilege they need, and turn the write tools
-  off (on the [MCP settings page](./features/feature-guides/mcp.md#mcp-settings-page), or with
-  `TOOLS_IS_MUTATION_ENABLED=false`) where they don't need them.
+- Before you expose port 9002, even through a tunnel or port forward, set `METADATA_SERVICE_AUTH_ENABLED: 'true'` on
+  `datahub-gms` in a copy of the quickstart compose file and start with
+  `datahub docker quickstart --quickstart-compose-file <your-file>`. Each MCP client then sends its own
+  [personal access token](./authentication/personal-access-tokens.md).
+- Text in your catalog can carry instructions to an agent (prompt injection). Give agents the least privilege they
+  need, and turn the write tools off where they don't need them, on the
+  [MCP settings page](./features/feature-guides/mcp.md#mcp-settings-page) or with `TOOLS_IS_MUTATION_ENABLED=false`.
 
 ### Performance & Management
 
