@@ -379,6 +379,7 @@ MSTR_NAME_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 MSTR_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 # SQL identifier (column/table token) extractor for expression parsing.
 MSTR_SQL_IDENTIFIER_RE = re.compile(r"[A-Za-z_][\w$#]*")
+MSTR_SQL_QUOTED_TEXT_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
 # Metric formulas reference sibling catalog objects as `{Object Name}` tokens
 # in the Modeling API's expression text, e.g. `({Net Amt} - {Net Amt LY}) /
 # Abs({Net Amt LY})`, and as `[Object Name]` in Strategy Web's editor syntax,
@@ -596,6 +597,9 @@ MSTR_USAGE_USER_FORM_NAMES = ("Login", "Name")
 # in the usage-cube quick search and to decide whether a dataset object can be
 # opened in Library (reports can, cubes cannot).
 MSTR_CUBE_SUBTYPES = frozenset({"776", "779"})
+# An intelligent cube is built on the project schema; 779 is a super cube of
+# imported data.
+MSTR_INTELLIGENT_CUBE_SUBTYPE = "776"
 MSTR_USAGE_CUBE_SUBTYPES = MSTR_CUBE_SUBTYPES
 # Grid report subtype (EnumDSSXMLObjectSubTypes DssXmlSubTypeReportGrid). A
 # Report Services document's datasets are grid reports, and only a report has

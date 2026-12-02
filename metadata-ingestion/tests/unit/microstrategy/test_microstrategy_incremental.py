@@ -270,12 +270,16 @@ class _MicroStrategy:
         self.failing_visualizations: Set[str] = set()
         self.malformed_visualizations: Set[str] = set()
         self.failing_report_api: Set[str] = set()
+        self.report_api_status: Optional[int] = None
         self.failing_dependencies = False
         self.failing_model_tables = False
         self.report_source_id: Optional[str] = None
         self.failing_sql_views = False
         # Fields only the search result carries, e.g. a date the object endpoint disagrees with.
         self.search_report_fields: Dict[str, object] = {}
+        self.searched_report_ids: List[str] = ["report-1"]
+        self.failing_cube_definition = False
+        self.cube_definition_reads: List[str] = []
         self.failing_connection = False
         self.failing_metric_models: Dict[str, int] = {}
         self.definition_reads: List[str] = []
@@ -317,6 +321,8 @@ class _MicroStrategy:
             fixed("get_predefined_folders", []),
             fixed("get_dossier_datasets_sql", []),
             fixed("get_model_document", {}),
+            fixed("get_cube_sql_view", ""),
+            faked("get_cube_definition"),
             fixed("delete_dossier_instance", True),
             fixed("delete_report_instance", True),
             fixed("create_report_instance", "ri-1"),
@@ -367,8 +373,14 @@ class _MicroStrategy:
     def search_reports(
         self, _client: MicroStrategyClient, project_id: str
     ) -> List[MicroStrategyObject]:
-        report = {**self.objects["report-1"], **self.search_report_fields}
-        return [MicroStrategyObject.model_validate(report)]
+        return [
+            MicroStrategyObject.model_validate(
+                {**self.objects[report_id], **self.search_report_fields}
+                if report_id == "report-1"
+                else self.objects[report_id]
+            )
+            for report_id in self.searched_report_ids
+        ]
 
     def get_object_info(
         self,
@@ -452,6 +464,18 @@ class _MicroStrategy:
             return COMPOUND_GRID
         return {"key": visualization_key}
 
+    def get_cube_definition(
+        self, _client: MicroStrategyClient, project_id: str, cube_id: str
+    ) -> Dict[str, object]:
+        self.cube_definition_reads.append(cube_id)
+        if self.failing_cube_definition:
+            raise MicroStrategyAPIError("cube definition timed out")
+        return {
+            "id": cube_id,
+            "name": "Store Cube",
+            "availableObjects": {"metrics": [{"id": "metric-1", "name": "Revenue"}]},
+        }
+
     def get_report_definition(
         self, _client: MicroStrategyClient, project_id: str, report_id: str
     ) -> Dict[str, object]:
@@ -459,13 +483,15 @@ class _MicroStrategy:
         if report_id in self.failing_report_definitions:
             raise RuntimeError("unexpected report definition")
         if report_id in self.failing_report_api:
-            raise MicroStrategyAPIError("report definition unavailable")
+            raise MicroStrategyAPIError(
+                "report definition unavailable", status_code=self.report_api_status
+            )
         definition: Dict[str, object] = {
             "id": report_id,
             "name": "Orders Report",
             "availableObjects": {"metrics": [{"id": "metric-1", "name": "Revenue"}]},
         }
-        if self.report_source_id:
+        if self.report_source_id and report_id != self.report_source_id:
             definition["sourceId"] = self.report_source_id
         return definition
 
@@ -1862,6 +1888,97 @@ def test_source_cube_of_a_report_reads_the_report_again(
     assert server.report_definition_reads == ["report-1"]
 
 
+STORE_CUBE_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:microstrategy,prod.project-1.ds-3,PROD)"
+)
+
+
+def _store_cube_server() -> _MicroStrategy:
+    # A cube no dossier embeds: only the view report built on it registers it.
+    server = _MicroStrategy()
+    server.objects["ds-3"] = {
+        "id": "ds-3",
+        "name": "Store Cube",
+        "subtype": "776",
+        "type": "3",
+        "version": "DS-3-V1",
+        "ancestors": [{"id": "folder-2", "name": "Data"}],
+    }
+    server.report_source_id = "ds-3"
+    return server
+
+
+def test_changed_cube_only_a_view_report_reads_is_read_again_not_removed(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    datahub = _DataHub(mock_datahub_graph)
+    first = _run(mock_datahub_graph, server, "run-1", dataset_identity="per_report")
+    datahub.write(first.workunits)
+    assert STORE_CUBE_URN in _stale_urns(first.source)
+    server.report_definition_reads.clear()
+    server.bump("ds-3")
+
+    second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+
+    assert server.report_definition_reads == ["report-1"]
+    assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
+    assert STORE_CUBE_URN in _stale_urns(second.source)
+
+
+def test_cube_no_report_reads_any_more_is_not_kept(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    datahub = _DataHub(mock_datahub_graph)
+    datahub.write(
+        _run(
+            mock_datahub_graph, server, "run-1", dataset_identity="per_report"
+        ).workunits
+    )
+    server.report_source_id = None
+    server.bump("report-1")
+
+    server.report_definition_reads.clear()
+    second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+
+    assert server.report_definition_reads == ["report-1"]
+    assert STORE_CUBE_URN not in _stale_urns(second.source)
+
+
+@pytest.mark.parametrize(
+    "failure, status",
+    [
+        ("failing_report_definitions", None),
+        ("failing_report_api", None),
+        # A refused read repeats every run, but the cube's reader is still unknown.
+        ("failing_report_api", 403),
+        ("failing_report_api", 500),
+    ],
+)
+def test_cube_whose_only_reader_failed_is_kept(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    failure: str,
+    status: Optional[int],
+) -> None:
+    server = _store_cube_server()
+    server.report_api_status = status
+    datahub = _DataHub(mock_datahub_graph)
+    datahub.write(
+        _run(
+            mock_datahub_graph, server, "run-1", dataset_identity="per_report"
+        ).workunits
+    )
+    server.bump("ds-3")
+    # An unexpected error and a timeout on the definition read both fail it.
+    getattr(server, failure).add("report-1")
+
+    second = _run(mock_datahub_graph, server, "run-2", dataset_identity="per_report")
+
+    assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
+    assert STORE_CUBE_URN in _stale_urns(second.source)
+
+
 def test_change_check_failures_read_the_objects(
     mock_datahub_graph: MagicMock,  # noqa: F811
 ) -> None:
@@ -2129,6 +2246,90 @@ def test_report_dataset_plan_drops_a_report_that_left_the_report_pass() -> None:
 
     assert plan.emits("REPORT-2")
     assert plan.kept_reports() == {}
+
+
+def test_kept_cube_keeps_the_readers_this_run_saw() -> None:
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={
+            "CUBE-1": ReportDatasetCheckpoint(
+                reader_report_ids=["REPORT-OLD", "REPORT-SKIPPED"]
+            ),
+            "REPORT-OLD": ReportDatasetCheckpoint(from_report_pass=True),
+            "REPORT-SKIPPED": ReportDatasetCheckpoint(from_report_pass=True),
+        },
+        candidates=[],
+        unchanged=set(),
+    )
+    # REPORT-OLD was re-read and no longer reads the cube; REPORT-NEW does.
+    plan.dirty.add("REPORT-OLD")
+    plan.note_registered_readers("CUBE-1", {"REPORT-NEW"})
+
+    assert plan.kept_reports()["CUBE-1"].reader_report_ids == [
+        "REPORT-NEW",
+        "REPORT-SKIPPED",
+    ]
+
+
+def test_kept_cube_keeps_a_reader_whose_read_failed() -> None:
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={
+            "CUBE-1": ReportDatasetCheckpoint(reader_report_ids=["REPORT-FAILED"]),
+            "REPORT-FAILED": ReportDatasetCheckpoint(from_report_pass=True),
+        },
+        candidates=[],
+        unchanged=set(),
+    )
+    # Re-read this run, but its read failed, so it never registered the cube.
+    plan.dirty.add("REPORT-FAILED")
+    plan.note_failed_readers({"REPORT-FAILED"})
+
+    assert plan.kept_reports()["CUBE-1"].reader_report_ids == ["REPORT-FAILED"]
+
+
+def test_cube_whose_reader_failed_is_not_treated_as_unread() -> None:
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={
+            "CUBE-1": ReportDatasetCheckpoint(reader_report_ids=["REPORT-1"]),
+            "REPORT-1": ReportDatasetCheckpoint(from_report_pass=True),
+        },
+        candidates=[],
+        unchanged=set(),
+    )
+    plan.dirty.add("REPORT-1")
+    plan.note_failed_readers({"REPORT-1"})
+
+    plan.mark_cubes_without_readers(registered=set())
+
+    assert "CUBE-1" not in plan.dirty
+
+
+def test_cube_leaving_the_report_pass_is_kept_while_an_unchanged_reader_uses_it() -> (
+    None
+):
+    plan = ReportDatasetPlan(
+        previous_dashboards={},
+        previous_reports={
+            "CUBE-1": ReportDatasetCheckpoint(
+                from_report_pass=True, reader_report_ids=["REPORT-1"]
+            ),
+            "REPORT-1": ReportDatasetCheckpoint(from_report_pass=True),
+            "REPORT-2": ReportDatasetCheckpoint(from_report_pass=True),
+        },
+        candidates=[],
+        unchanged=set(),
+    )
+    # Neither the cube nor REPORT-2 is in this run's search; REPORT-1 is,
+    # unchanged, and still reads the cube.
+    plan.reports_in_pass.add("REPORT-1")
+
+    plan.mark_reports_left_report_pass()
+
+    assert not plan.emits("CUBE-1")
+    assert "CUBE-1" in plan.kept_reports()
+    assert plan.emits("REPORT-2")
 
 
 def test_stamp_check_reads_every_batch_and_skips_shared_references() -> None:
@@ -2505,6 +2706,76 @@ def test_size_probe_counts_escaped_non_ascii(
     stateful.max_checkpoint_state_size = 400_000
 
     assert handler.is_too_large()
+
+
+@pytest.mark.parametrize("reader_change", ["source_cleared", "reader_dropped"])
+def test_cube_the_report_pass_lists_is_kept_when_its_reader_leaves(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+    reader_change: str,
+) -> None:
+    server = _store_cube_server()
+    server.searched_report_ids = ["report-1", "ds-3"]
+    datahub = _DataHub(mock_datahub_graph)
+    options: Dict[str, object] = {
+        "dataset_identity": "per_report",
+        "extract_independent_reports": True,
+    }
+    datahub.write(_run(mock_datahub_graph, server, "run-1", **options).workunits)
+    if reader_change == "source_cleared":
+        server.report_source_id = None
+        server.bump("report-1")
+    else:
+        server.searched_report_ids = ["ds-3"]
+
+    second = _run(mock_datahub_graph, server, "run-2", **options)
+
+    assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
+    assert STORE_CUBE_URN in _stale_urns(second.source)
+
+
+def test_cube_dropped_from_the_search_is_kept_while_an_unchanged_report_reads_it(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    server.searched_report_ids = ["report-1", "ds-3"]
+    datahub = _DataHub(mock_datahub_graph)
+    options: Dict[str, object] = {
+        "dataset_identity": "per_report",
+        "extract_independent_reports": True,
+    }
+    datahub.write(_run(mock_datahub_graph, server, "run-1", **options).workunits)
+    server.searched_report_ids = ["report-1"]
+
+    second = _run(mock_datahub_graph, server, "run-2", **options)
+
+    assert STORE_CUBE_URN not in _soft_deleted_urns(second.workunits)
+    assert STORE_CUBE_URN in _stale_urns(second.source)
+
+
+def test_cube_whose_definition_read_timed_out_is_read_again(
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    server = _store_cube_server()
+    datahub = _DataHub(mock_datahub_graph)
+    datahub.write(
+        _run(
+            mock_datahub_graph, server, "run-1", dataset_identity="per_report"
+        ).workunits
+    )
+    server.bump("ds-3")
+    server.failing_cube_definition = True
+    datahub.write(
+        _run(
+            mock_datahub_graph, server, "run-2", dataset_identity="per_report"
+        ).workunits
+    )
+    server.failing_cube_definition = False
+    server.cube_definition_reads.clear()
+
+    _run(mock_datahub_graph, server, "run-3", dataset_identity="per_report")
+
+    # Nothing changed since, so only a read left incomplete is read again.
+    assert server.cube_definition_reads == ["ds-3"]
 
 
 @pytest.mark.parametrize("identity", ["per_dashboard", "per_report"])

@@ -1609,6 +1609,12 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
   @Nonnull
   @Override
+  public String comparisonId() {
+    return "elasticsearch-injected-analyzer-type";
+  }
+
+  @Nonnull
+  @Override
   public Set<String> indexSettingNamesForComparison(
       @Nonnull Map<String, Object> targetSettings, @Nonnull Settings storedSettings) {
     return IndexSettingsComparison.storedNamesForComparison(targetSettings, storedSettings);
