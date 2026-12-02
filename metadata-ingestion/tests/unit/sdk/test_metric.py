@@ -9,7 +9,7 @@ Metric → SMD table and column lineage.
 """
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -541,6 +541,33 @@ def test_remove_derived_from() -> None:
     metric = _metric(derived_from=[parent])
     metric.remove_derived_from(parent)
     assert metric.derived_from == []
+
+
+@pytest.mark.parametrize(
+    "aspect_name, remove",
+    [
+        (
+            "metricRelationships",
+            lambda m: m.remove_derived_from(
+                "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,orders)"
+            ),
+        ),
+        ("metricUpstreams", lambda m: m.remove_upstream_dataset(_ORDERS)),
+        ("metricUpstreams", lambda m: m.remove_upstream_field(_AMOUNT)),
+    ],
+    ids=["derived_from", "upstream_dataset", "upstream_field"],
+)
+def test_remove_on_hydrated_metric_without_aspect_emits_nothing(
+    aspect_name: str, remove: Callable[[Metric], None]
+) -> None:
+    # A hydrated metric whose server copy lacks the aspect: materializing an
+    # empty one would clear the server's edges on upsert.
+    metric = _metric()
+    aspects = dict(metric._aspects)
+    aspects.pop(aspect_name)
+    hydrated = Metric._new_from_graph(metric.urn, aspects)
+    remove(hydrated)
+    assert aspect_name not in _aspects_by_name(hydrated)
 
 
 def test_derived_from_rejects_non_metric_input() -> None:

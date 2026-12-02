@@ -343,7 +343,11 @@ class DataJob(
     def remove_inlet(self, inlet: DatasetUrnOrStr) -> None:
         """Remove an inlet from the data job."""
         urn = str(DatasetUrn.from_string(inlet))
-        props = self._ensure_datajob_inputoutput_props()
+        props = self._get_datajob_inputoutput_props()
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear every server-side inlet and outlet.
+        if props is None:
+            return
         props.inputDatasets = [i for i in props.inputDatasets if i != urn]
 
     @property
@@ -371,7 +375,9 @@ class DataJob(
     def remove_outlet(self, outlet: DatasetUrnOrStr) -> None:
         """Remove an outlet from the data job."""
         urn = str(DatasetUrn.from_string(outlet))
-        props = self._ensure_datajob_inputoutput_props()
+        props = self._get_datajob_inputoutput_props()
+        if props is None:
+            return
         props.outputDatasets = [o for o in props.outputDatasets if o != urn]
 
     @property

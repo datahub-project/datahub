@@ -414,8 +414,12 @@ class Metric(
             rels.derivedFrom.append(DerivedMetricInputClass(destinationUrn=dest))
 
     def remove_derived_from(self, metric: DerivedFromInputType) -> None:
-        rels = self._ensure_metric_relationships()
         dest = _parse_derived_from(metric)
+        rels = self._get_aspect(MetricRelationshipsClass)
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear the server's relationships.
+        if rels is None:
+            return
         rels.derivedFrom = [d for d in rels.derivedFrom if d.destinationUrn != dest]
 
     def _ensure_metric_upstreams(self) -> MetricUpstreamsClass:
@@ -504,6 +508,10 @@ class Metric(
     ) -> None:
         """Remove an upstream dataset together with its column edges."""
         dataset = _parse_upstream_dataset(upstream_dataset)
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear the server's upstreams.
+        if self._get_aspect(MetricUpstreamsClass) is None:
+            return
         self._write_upstreams(
             _resolve_upstreams(
                 datasets=[ds for ds in self.upstream_datasets if ds != dataset],
@@ -535,6 +543,8 @@ class Metric(
     def remove_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
         """Remove a column edge. Its parent dataset stays upstream."""
         field = str(_parse_upstream_field(upstream_field))
+        if self._get_aspect(MetricUpstreamsClass) is None:
+            return
         self._write_upstreams(
             _resolve_upstreams(
                 datasets=self.upstream_datasets,
