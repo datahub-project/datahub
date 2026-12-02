@@ -72,6 +72,9 @@ pyarrow>=23.0.1
 # 1.45.2). Transitive via google-cloud-logging / mlflow-skinny; the sdk and
 # semantic-conventions packages version-lock to the api, so they move together.
 opentelemetry-api>=1.45.2
+# fastmcp: GHSA-7xgj-8392-5q4r, GHSA-vqqp-x5qm-5qp4; fixed in 4.1.2. The floor is 4.2.5
+# because the MCP server code relies on 4.2.5 serving subscriptions/listen.
+fastmcp>=4.2.5,<5.0.0
 # Docker minimum; CVE-2026-112940 fixed in 4.2.1 (reachable once unstructured 0.27+
 # lifted its <4 cap). airflow-plugin accepts older filelock from Airflow 2.7.3+
 # constraints for compatibility.

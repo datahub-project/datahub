@@ -40,6 +40,14 @@ class GmsServerInfo:
     mcp_server_enabled: Optional[bool] = None
     """``mcpServer.enabled`` (MCP_SERVER_ENABLED); None on a GMS that doesn't report it."""
 
+    server_type: Optional[str] = None
+    """``datahub.serverType`` (DATAHUB_SERVER_TYPE): "quickstart" on a quickstart,
+    "dev" on a development build, "prod" by default (as in the Helm chart)."""
+
+    entity_versioning_enabled: Optional[bool] = None
+    """``entityVersioning.enabled`` (ENTITY_VERSIONING_ENABLED); None on a GMS that
+    doesn't report it."""
+
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> "GmsServerInfo":
         versions = config.get("versions") or {}
@@ -48,12 +56,19 @@ class GmsServerInfo:
         authentication = config.get("authentication") or {}
         enabled = authentication.get("enabled")
         mcp_server_enabled = (config.get("mcpServer") or {}).get("enabled")
+        entity_versioning_enabled = (config.get("entityVersioning") or {}).get(
+            "enabled"
+        )
         return cls(
             version=datahub_version.get("version") or None,
             server_env=datahub.get("serverEnv") or None,
+            server_type=datahub.get("serverType") or None,
             auth_enabled=enabled if isinstance(enabled, bool) else None,
             mcp_server_enabled=mcp_server_enabled
             if isinstance(mcp_server_enabled, bool)
+            else None,
+            entity_versioning_enabled=entity_versioning_enabled
+            if isinstance(entity_versioning_enabled, bool)
             else None,
         )
 
@@ -73,10 +88,20 @@ class GmsServerInfo:
         return None if parsed == _UNKNOWN_VERSION else parsed
 
 
-def fetch_gms_config(gms_url: str) -> Mapping[str, Any]:
-    response = requests.get(
-        f"{gms_url.rstrip('/')}/config", timeout=CONFIG_REQUEST_TIMEOUT_SECONDS
-    )
+def fetch_gms_config(
+    gms_url: str, session: Optional[requests.Session] = None
+) -> Mapping[str, Any]:
+    """GMS's /config, with ``session``'s TLS settings when given."""
+    with requests.Session() as http:
+        if session is not None:
+            # TLS settings only: the client's Authorization header must not
+            # reach /config, which needs no credential.
+            http.verify = session.verify
+            http.cert = session.cert
+            http.proxies = session.proxies
+        response = http.get(
+            f"{gms_url.rstrip('/')}/config", timeout=CONFIG_REQUEST_TIMEOUT_SECONDS
+        )
     response.raise_for_status()
     config = response.json()
     if not isinstance(config, dict):

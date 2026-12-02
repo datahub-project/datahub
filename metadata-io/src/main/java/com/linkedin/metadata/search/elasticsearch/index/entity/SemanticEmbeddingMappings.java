@@ -3,11 +3,13 @@ package com.linkedin.metadata.search.elasticsearch.index.entity;
 import com.google.common.collect.ImmutableMap;
 import com.linkedin.metadata.config.search.ModelEmbeddingConfig;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.search.elasticsearch.client.shim.builder.es8.Es8SemanticIndexMapper;
 import com.linkedin.metadata.search.elasticsearch.client.shim.builder.opensearch2.OpenSearch2SemanticIndexMapper;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim.SearchEngineType;
 import com.linkedin.metadata.utils.elasticsearch.shim.SemanticIndexSpec;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -97,6 +99,18 @@ public final class SemanticEmbeddingMappings {
   }
 
   /**
+   * True when any of {@code entitySpecs}, the entity types stored in one V3 index, is enabled for
+   * semantic search. Unlike {@link #isSemanticEnabledV3Index} this does not read the index name, so
+   * it holds when a search group puts several entity types in one index.
+   */
+  public static boolean holdsSemanticEnabledEntity(
+      @Nullable SemanticSearchConfiguration semanticConfig,
+      @Nonnull Collection<EntitySpec> entitySpecs) {
+    return entitySpecs.stream()
+        .anyMatch(spec -> isEnabledForEntity(semanticConfig, spec.getName()));
+  }
+
+  /**
    * OpenSearch (including OS 3) uses index-level {@code knn: true}. Elasticsearch 8/9 reject that
    * setting because {@code dense_vector} handles kNN at the field level.
    */
@@ -178,6 +192,8 @@ public final class SemanticEmbeddingMappings {
       modelEntryProps.put("refreshMarker", ImmutableMap.of("type", "object", "enabled", false));
       Map<String, Object> augmentedModelEntry = new HashMap<>(modelEntry);
       augmentedModelEntry.put("properties", modelEntryProps);
+      // Writers retain model metadata in _source; only declared search fields should be indexed.
+      augmentedModelEntry.put("dynamic", false);
 
       modelProperties.put(modelKey, augmentedModelEntry);
     }
