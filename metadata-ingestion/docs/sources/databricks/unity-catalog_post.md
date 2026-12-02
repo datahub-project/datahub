@@ -46,7 +46,7 @@ Use the **Important Capabilities** table above as the source of truth for suppor
 
 #### Metric Views
 
-[Unity Catalog Metric Views](https://docs.databricks.com/aws/en/metric-views/) are first-class semantic layer assets that expose dimensions and measures via a YAML specification. DataHub always labels them with the `Metric View` subtype. Reading their YAML, described below, is opt-in with `include_metric_views: true`.
+[Unity Catalog Metric Views](https://docs.databricks.com/aws/en/metric-views/) are first-class semantic layer assets that expose dimensions and measures via a YAML specification. DataHub labels them with the `Metric View` subtype whenever the installed `databricks-sdk` can identify them (see below). Reading their YAML, described below, is opt-in with `include_metric_views: true`.
 
 ```yaml
 source:
