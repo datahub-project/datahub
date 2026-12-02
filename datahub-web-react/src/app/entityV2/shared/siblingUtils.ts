@@ -551,41 +551,35 @@ function customMerge(isPrimary, key) {
     };
 }
 
-// customMerge picks these from one sibling as a whole. Filling nulls inside them would
-// mix the two siblings' payloads, e.g. one sibling's lastModified time with the other's actor.
-const NULL_FILL_SKIP_DESCENT = new Set([
-    'platform',
-    'siblings',
-    'siblingsSearch',
-    'urn',
-    'lastModified',
-    'upstream',
-    'downstream',
-    'testResults',
-]);
+// The only nested records whose null fields are filled from the other sibling. Anything
+// else, such as a container, domain, deprecation or lastModified stamp, belongs to one
+// sibling as a whole: filling nulls inside it would stitch the two siblings together.
+const NULL_FILL_NESTED_KEYS = ['properties', 'editableProperties'];
 
 function isPlainRecord(value: unknown): value is Record<string, any> {
     return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-// Returns a copy rather than filling in place: customMerge can hand back a sibling's own
-// object, which Apollo shares with its cache and freezes in dev.
-function fillNullsFromSecondary(merged: any, secondary: any, seen = new Set<any>()): any {
-    if (!isPlainRecord(merged) || !isPlainRecord(secondary) || seen.has(secondary)) {
-        return merged;
-    }
-    seen.add(secondary);
-
+function fillTopLevelNulls(merged: Record<string, any>, secondary: Record<string, any>): Record<string, any> {
     const filled = { ...merged };
     Object.keys(secondary).forEach((key) => {
-        const secondaryValue = secondary[key];
-        if (secondaryValue == null) {
-            return;
+        if (filled[key] == null && secondary[key] != null) {
+            filled[key] = secondary[key];
         }
-        if (filled[key] == null) {
-            filled[key] = secondaryValue;
-        } else if (!NULL_FILL_SKIP_DESCENT.has(key)) {
-            filled[key] = fillNullsFromSecondary(filled[key], secondaryValue, seen);
+    });
+    return filled;
+}
+
+// Returns a copy rather than filling in place: customMerge can hand back a sibling's own
+// object, which Apollo shares with its cache and freezes in dev.
+function fillNullsFromSecondary(merged: any, secondary: any): any {
+    if (!isPlainRecord(merged) || !isPlainRecord(secondary)) {
+        return merged;
+    }
+    const filled = fillTopLevelNulls(merged, secondary);
+    NULL_FILL_NESTED_KEYS.forEach((key) => {
+        if (isPlainRecord(filled[key]) && isPlainRecord(secondary[key])) {
+            filled[key] = fillTopLevelNulls(filled[key], secondary[key]);
         }
     });
     return filled;

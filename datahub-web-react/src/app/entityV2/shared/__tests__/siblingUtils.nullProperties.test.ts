@@ -15,6 +15,12 @@ function withNonConfigurableNulls(record: Record<string, unknown>, keys: string[
     return copy;
 }
 
+// Apollo freezes query results in dev, so clean() cannot delete their nulls.
+function deepFreeze<T extends object>(value: T): T {
+    Object.values(value).forEach((child) => child && typeof child === 'object' && deepFreeze(child));
+    return Object.freeze(value);
+}
+
 function combineViewing(pageEntity: object, siblingEntity: object, pageIsPrimary: boolean) {
     const combined = combineEntityDataWithSiblings({
         dataset: {
@@ -115,10 +121,6 @@ describe('sibling null property merge', () => {
     });
 
     it('fills nulls without writing into frozen cache objects', () => {
-        const deepFreeze = <T extends object>(value: T): T => {
-            Object.values(value).forEach((child) => child && typeof child === 'object' && deepFreeze(child));
-            return Object.freeze(value);
-        };
         const primary = deepFreeze({
             properties: {
                 name: 'events',
@@ -170,5 +172,42 @@ describe('sibling null property merge', () => {
         expect(result.properties.description).toBe('loaded from the warehouse');
         expect(result.properties.qualifiedName).toBe('proj.analytics.events');
         expect(result.properties.lastModified.time).toBe(1793591700000);
+    });
+
+    it('does not fill nulls inside linked entities or stamps owned by one sibling', () => {
+        const primary = deepFreeze({
+            container: {
+                urn: 'urn:li:container:dbt-project',
+                properties: { name: 'dbt project', description: null },
+            },
+            domain: {
+                domain: {
+                    urn: 'urn:li:domain:marketing',
+                    properties: { name: 'Marketing', description: null },
+                },
+            },
+            deprecation: { deprecated: true, note: null, actor: 'urn:li:corpuser:dbt' },
+        });
+        const sibling = {
+            container: {
+                urn: 'urn:li:container:bq-dataset',
+                properties: { name: 'analytics', description: 'BigQuery dataset' },
+            },
+            domain: {
+                domain: {
+                    urn: 'urn:li:domain:finance',
+                    properties: { name: 'Finance', description: 'Finance domain' },
+                },
+            },
+            deprecation: { deprecated: true, note: 'use events_v2', actor: 'urn:li:corpuser:bq' },
+        };
+
+        const result = combineViewing(primary, sibling, true);
+
+        expect(result.container.urn).toBe('urn:li:container:dbt-project');
+        expect(result.container.properties.description).toBeNull();
+        expect(result.domain.domain.urn).toBe('urn:li:domain:marketing');
+        expect(result.domain.domain.properties.description).toBeNull();
+        expect(result.deprecation).toEqual({ deprecated: true, note: null, actor: 'urn:li:corpuser:dbt' });
     });
 });
