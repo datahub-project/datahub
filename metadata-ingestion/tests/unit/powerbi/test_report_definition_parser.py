@@ -1013,3 +1013,67 @@ def test_report_filter_field_refs_are_unique() -> None:
     assert parsed.report_filter_field_refs() == [
         PageFieldReference("Claims", "Status", "column")
     ]
+
+
+_STATUS_IN = {
+    "In": {
+        "Expressions": [_column("Claims", "Status")],
+        "Values": [[_literal("'Open'")]],
+    }
+}
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        {"In": {"Values": "not a list"}},
+        {"In": {"Values": ["not a row"]}},
+        {"In": {"Values": [[_column("Claims", "Status")]]}},
+        {"Or": {"Left": {"Exists": {}}, "Right": {}}},
+        {"Contains": {"Right": {}}},
+        {"TopN": {"Count": "5"}},
+        {"TopN": {"Count": 5, "OrderBy": [1]}},
+        {**_STATUS_IN, "Not": {}},
+        {"In": []},
+    ],
+)
+def test_condition_shapes_the_renderer_cannot_read_fall_back_to_raw_json(
+    condition: Dict[str, Any],
+) -> None:
+    where = [{"Condition": condition}]
+    entry = {
+        "name": "f",
+        "field": _column("Claims", "Status"),
+        "type": "Advanced",
+        "filter": {"Where": where},
+    }
+    failed: List[str] = []
+    [parsed] = parse_filters([entry], "page", "p", failed)
+    assert not failed
+    assert parsed.condition == json.dumps(where, separators=(",", ":"))
+
+
+def test_and_conditions_render_both_sides() -> None:
+    entry = {
+        "name": "f",
+        "field": _column("Claims", "Status"),
+        "type": "Advanced",
+        "filter": {
+            "Where": [{"Condition": {"And": {"Left": _STATUS_IN, "Right": _STATUS_IN}}}]
+        },
+    }
+    [parsed] = parse_filters([entry], "page", "p", [])
+    assert parsed.condition == '(In ["Open"]) And (In ["Open"])'
+
+
+def test_filter_blocks_of_the_wrong_shape_are_failed_filters() -> None:
+    failed: List[str] = []
+    assert parse_filters({"not": "a list"}, "page", "p", failed) == []
+    assert failed == ["p"]
+
+    report_json = json.dumps({"filterConfig": ["not", "an", "object"]})
+    parsed = parse_report_definition(
+        [DefinitionPart("definition/report.json", report_json)]
+    )
+    assert parsed.filters == []
+    assert parsed.failed_filters == ["definition/report.json"]
