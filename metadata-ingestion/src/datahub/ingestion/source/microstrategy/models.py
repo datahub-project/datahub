@@ -63,6 +63,7 @@ from datahub.ingestion.source.microstrategy.constants import (
     MSTR_OBJECT_ID_PARENT_KEYS,
     MSTR_OBJECT_SUBTYPE_DOCUMENT,
     MSTR_OBJECT_TYPES,
+    MSTR_PROMPT_TYPE_ELEMENTS,
     MSTR_SCHEMA_PARAM_RE,
     MSTR_SYNTHESIZED_KEY_MARKER,
     MSTR_VIEW_MEDIA_DOSSIER_FLAGS,
@@ -385,8 +386,15 @@ class ModelTablesResponse(MicroStrategyBaseModel):
     total: Optional[int] = None
 
 
+class PromptElement(MicroStrategyBaseModel):
+    """An attribute element an element prompt can be answered with."""
+
+    id: str
+    name: Optional[str] = None
+
+
 class ReportPrompt(MicroStrategyBaseModel):
-    """A prompt of a report instance."""
+    """A prompt of a report or dashboard instance."""
 
     id: Optional[str] = None
     key: Optional[str] = None
@@ -401,12 +409,37 @@ class ReportPrompt(MicroStrategyBaseModel):
     def label(self) -> str:
         return self.name or self.key or self.id or "unnamed"
 
+    def is_element_prompt(self) -> bool:
+        return self.type == MSTR_PROMPT_TYPE_ELEMENTS
+
+    def matches(self, name_or_id: str) -> bool:
+        return name_or_id == self.name or (
+            self.id is not None and name_or_id.upper() == self.id.upper()
+        )
+
     def default_answer_payload(self) -> Dict[str, Union[str, bool]]:
         payload: Dict[str, Union[str, bool]] = {"useDefault": True}
-        for name, value in (("key", self.key), ("id", self.id), ("type", self.type)):
-            if value is not None:
-                payload[name] = value
+        payload.update(self._identity())
         return payload
+
+    def elements_answer_payload(
+        self, elements: List[PromptElement]
+    ) -> Dict[str, object]:
+        # An empty list leaves an optional prompt unanswered.
+        return {
+            **self._identity(),
+            "answers": [
+                {"id": element.id, "name": element.name or element.id}
+                for element in elements
+            ],
+        }
+
+    def _identity(self) -> Dict[str, str]:
+        return {
+            name: value
+            for name, value in (("key", self.key), ("id", self.id), ("type", self.type))
+            if value is not None
+        }
 
 
 class SqlView(MicroStrategyBaseModel):

@@ -164,6 +164,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     prompted_reports_answered: int = 0
     prompted_reports_without_defaults: int = 0
     prompted_reports_still_prompted: int = 0
+    # Dashboards whose prompts were answered so their visualizations could be
+    # read, and visualizations left unread because prompts stayed unanswered.
+    dashboard_prompts_answered: int = 0
+    visualizations_prompt_blocked: int = 0
     # Report Services document datasets read through report instances
     # (extract_document_dataset_sql_lineage): datasets given a SQL view, those
     # whose view parsed into at least one warehouse upstream, datasets served
@@ -652,6 +656,14 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_prompted_report_without_defaults(self) -> None:
         with self._lock:
             self.prompted_reports_without_defaults += 1
+
+    def report_dashboard_prompts_answered(self) -> None:
+        with self._lock:
+            self.dashboard_prompts_answered += 1
+
+    def report_visualization_prompt_blocked(self) -> None:
+        with self._lock:
+            self.visualizations_prompt_blocked += 1
 
     def report_document_dataset_sql_view_scanned(self) -> None:
         with self._lock:
