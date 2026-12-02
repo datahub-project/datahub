@@ -605,26 +605,9 @@ def test_genie_points_metric_views_at_logical_datasets(
 
 
 def test_notebook_reading_a_metric_view_points_at_logical_datasets() -> None:
-    with _source(emit_semantic_model_entities=True, include_notebooks=True) as instance:
-        notebook = Notebook(
-            id=7, path="/a/nb", language=None, created_at=None, modified_at=None
-        )
-        instance.notebooks[str(notebook.id)] = notebook
-        table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
-        table.downstream_notebooks = {
-            notebook.id: NotebookReference(id=notebook.id, last_updated=None)
-        }
-        instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
-        list(instance.process_tables(schema))
-
-        wu = instance._gen_notebook_lineage(instance.notebooks[str(notebook.id)])
-        assert wu is not None
-        assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
-        lineage = wu.metadata.aspect
-        assert isinstance(lineage, UpstreamLineageClass)
-        assert sorted(u.dataset for u in lineage.upstreams) == sorted(
-            [_dataset("source"), _dataset("customer"), _dataset("nation")]
-        )
+    assert _notebook_upstreams(None) == sorted(
+        [_dataset("source"), _dataset("customer"), _dataset("nation")]
+    )
 
 
 def _report_titles(source: UnityCatalogSource) -> List[str]:
@@ -1126,9 +1109,6 @@ def _notebook_upstreams(
 
 def test_failed_view_keeps_notebook_upstreams_on_logical_datasets() -> None:
     succeeded = _notebook_upstreams(None)
-    assert succeeded == sorted(
-        [_dataset("source"), _dataset("customer"), _dataset("nation")]
-    )
     # Without stale removal the previous run's datasets are kept, and the YAML
     # still says which they are.
     assert _notebook_upstreams("mapping") == succeeded
