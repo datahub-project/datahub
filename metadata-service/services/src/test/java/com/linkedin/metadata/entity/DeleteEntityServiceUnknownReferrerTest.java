@@ -5,7 +5,12 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.urn.Urn;
@@ -27,7 +32,10 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
+import org.slf4j.LoggerFactory;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -47,6 +55,7 @@ public class DeleteEntityServiceUnknownReferrerTest {
       TestOperationContexts.systemContextNoSearchAuthorization();
 
   private EntityService<?> entityService;
+  private GraphService graphService;
   private SimpleMeterRegistry meterRegistry;
   private DeleteEntityService deleteEntityService;
 
@@ -55,36 +64,9 @@ public class DeleteEntityServiceUnknownReferrerTest {
     UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
     entityService = mock(EntityService.class);
     meterRegistry = new SimpleMeterRegistry();
-    GraphService graphService = mock(GraphService.class);
+    graphService = mock(GraphService.class);
     EntitySearchService searchService = mock(EntitySearchService.class);
-    when(graphService.scrollRelatedEntities(
-            any(OperationContext.class),
-            nullable(Set.class),
-            eq(newFilter("urn", TAG.toString())),
-            nullable(Set.class),
-            eq(EMPTY_FILTER),
-            eq(ImmutableSet.of()),
-            eq(newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING)),
-            eq(Edge.EDGE_SORT_CRITERION),
-            nullable(String.class),
-            eq("5m"),
-            anyInt(),
-            nullable(Long.class),
-            nullable(Long.class)))
-        .thenReturn(
-            RelatedEntitiesScrollResult.builder()
-                .numResults(1)
-                .pageSize(1)
-                .scrollId(null)
-                .entities(
-                    ImmutableList.of(
-                        new RelatedEntities(
-                            "TaggedWith",
-                            UNKNOWN_TYPE_REFERRER.toString(),
-                            TAG.toString(),
-                            RelationshipDirection.INCOMING,
-                            null)))
-                .build());
+    givenGraphReferrers(incoming("TaggedWith", UNKNOWN_TYPE_REFERRER));
     ScrollResult empty = new ScrollResult();
     empty.setEntities(new SearchEntityArray());
     empty.setNumEntities(0);
@@ -139,6 +121,39 @@ public class DeleteEntityServiceUnknownReferrerTest {
   }
 
   @Test
+  public void testCleanupWarnsOnceCountingEachReferrerOnceByEntityType() {
+    // Two referrers of types only a newer version knows; the first has two relationships to the
+    // tag, so the graph returns it twice. Each referrer is counted once, by its entity type.
+    final Urn otherTypeReferrer = UrnUtils.getUrn("urn:li:otherNewerType:xyz");
+    givenGraphReferrers(
+        incoming("TaggedWith", UNKNOWN_TYPE_REFERRER),
+        incoming("OwnedBy", UNKNOWN_TYPE_REFERRER),
+        incoming("TaggedWith", otherTypeReferrer));
+    final Logger logger = (Logger) LoggerFactory.getLogger(DeleteEntityService.class);
+    final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+    logs.start();
+    logger.addAppender(logs);
+    try {
+      deleteEntityService.deleteReferencesTo(opContext, TAG, false);
+    } finally {
+      logger.detachAppender(logs);
+    }
+
+    assertEquals(unknownReferrersLeft(), 2.0);
+    assertEquals(errors(), 0.0);
+    final List<String> warnings =
+        logs.list.stream()
+            .filter(event -> event.getLevel() == Level.WARN)
+            .map(ILoggingEvent::getFormattedMessage)
+            .collect(Collectors.toList());
+    assertEquals(warnings.size(), 1, warnings.toString());
+    final String warning = warnings.get(0);
+    assertTrue(warning.contains(TAG.toString()), warning);
+    assertTrue(warning.contains("{entityFromNewerBuild=1, otherNewerType=1}"), warning);
+    assertTrue(warning.contains("datahub delete references"), warning);
+  }
+
+  @Test
   public void testStrictHandlingFailsAsBeforeAndCountsNothing() {
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
 
@@ -150,6 +165,40 @@ public class DeleteEntityServiceUnknownReferrerTest {
             .find("datahub.cascade.outcomes")
             .tag("outcome", DeleteEntityService.UNKNOWN_REFERRER_LEFT_OUTCOME)
             .counter());
+  }
+
+  /** Each entry is one relationship (graph edge) from a referrer to {@link #TAG}. */
+  private void givenGraphReferrers(RelatedEntities... edges) {
+    when(graphService.scrollRelatedEntities(
+            any(OperationContext.class),
+            nullable(Set.class),
+            eq(newFilter("urn", TAG.toString())),
+            nullable(Set.class),
+            eq(EMPTY_FILTER),
+            eq(ImmutableSet.of()),
+            eq(newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING)),
+            eq(Edge.EDGE_SORT_CRITERION),
+            nullable(String.class),
+            eq("5m"),
+            anyInt(),
+            nullable(Long.class),
+            nullable(Long.class)))
+        .thenReturn(
+            RelatedEntitiesScrollResult.builder()
+                .numResults(edges.length)
+                .pageSize(edges.length)
+                .scrollId(null)
+                .entities(ImmutableList.copyOf(edges))
+                .build());
+  }
+
+  private static RelatedEntities incoming(String relationshipType, Urn referrer) {
+    return new RelatedEntities(
+        relationshipType,
+        referrer.toString(),
+        TAG.toString(),
+        RelationshipDirection.INCOMING,
+        null);
   }
 
   private double unknownReferrersLeft() {

@@ -55,6 +55,7 @@ import io.datahubproject.metadata.context.ReadPreference;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -180,7 +181,7 @@ public class DeleteEntityService {
       RelatedEntitiesScrollResult scrollResult =
           scrollGraphReferrers(opContext, urn, ImmutableSet.of(), null, BATCH_SIZE);
       int totalProcessed = 0;
-      final Map<String, Integer> unknownReferrersLeft = new TreeMap<>();
+      final UnknownReferrers unknownReferrersLeft = new UnknownReferrers();
       while (true) {
         if (!scrollResult.getEntities().isEmpty()) {
           log.info(
@@ -503,7 +504,7 @@ public class DeleteEntityService {
       result.setTotal(scrollResult.getNumResults() + totalSearchAssetCount + totalFileCount);
 
       int totalProcessed = 0;
-      final Map<String, Integer> unknownReferrersLeft = new TreeMap<>();
+      final UnknownReferrers unknownReferrersLeft = new UnknownReferrers();
       do {
         if (!scrollResult.getEntities().isEmpty()) {
           log.info(
@@ -541,7 +542,7 @@ public class DeleteEntityService {
    * referrers' own urns stay out of the logs.
    */
   private static void warnIfUnknownReferrersLeft(
-      @Nonnull final Urn urn, @Nonnull final Map<String, Integer> unknownReferrersLeft) {
+      @Nonnull final Urn urn, @Nonnull final UnknownReferrers unknownReferrersLeft) {
     if (!unknownReferrersLeft.isEmpty()) {
       log.warn(
           "Reference cleanup of {} left the references held by entities of types this version"
@@ -549,7 +550,34 @@ public class DeleteEntityService {
               + " forward, restore the indices of those entity types, then remove the"
               + " references to this urn (datahub delete references --urn ...).",
           urn,
-          unknownReferrersLeft);
+          unknownReferrersLeft.countsByEntityType());
+    }
+  }
+
+  /**
+   * The referrers a cleanup leaves because this version doesn't know their entity type, counted by
+   * type. The graph returns one entry per relationship, so a referrer with several relationships to
+   * the deleted urn is met several times; it is counted once.
+   */
+  private static final class UnknownReferrers {
+    private final Set<Urn> seen = new HashSet<>();
+    private final Map<String, Integer> countsByEntityType = new TreeMap<>();
+
+    /** Records the referrer; true the first time this cleanup meets it. */
+    boolean add(@Nonnull final Urn referrer) {
+      if (!seen.add(referrer)) {
+        return false;
+      }
+      countsByEntityType.merge(referrer.getEntityType(), 1, Integer::sum);
+      return true;
+    }
+
+    boolean isEmpty() {
+      return seen.isEmpty();
+    }
+
+    Map<String, Integer> countsByEntityType() {
+      return countsByEntityType;
     }
   }
 
@@ -640,7 +668,7 @@ public class DeleteEntityService {
       Urn relatedUrn,
       String relationshipType,
       @Nullable CascadeOperationContext cascade,
-      @Nullable Map<String, Integer> unknownReferrersLeft) {
+      @Nullable UnknownReferrers unknownReferrersLeft) {
     final String relatedEntityName = relatedUrn.getEntityType();
     final Optional<EntitySpec> maybeRelatedEntitySpec =
         handling().entitySpecForData(opContext.getEntityRegistry(), relatedEntityName);
@@ -649,12 +677,12 @@ public class DeleteEntityService {
     // it instead of failing the whole reference cleanup. Otherwise the lookup fails as before.
     if (maybeRelatedEntitySpec.isEmpty()) {
       if (handling().toleratesUnknownEntityAspect()) {
-        // Its reference stays: counted once here, by entity type, for the cleanup's warning and in
-        // the cascade's unknown_referrer_left outcome. The dry-run preview passes neither.
-        if (unknownReferrersLeft != null) {
-          unknownReferrersLeft.merge(relatedEntityName, 1, Integer::sum);
-        }
-        if (cascade != null) {
+        // Its reference stays. The referrer is counted the first time the cleanup meets it, for the
+        // cleanup's warning and in the cascade's unknown_referrer_left outcome; the dry-run preview
+        // passes neither.
+        final boolean firstMet =
+            unknownReferrersLeft == null || unknownReferrersLeft.add(relatedUrn);
+        if (firstMet && cascade != null) {
           cascade.recordOutcome(UNKNOWN_REFERRER_LEFT_OUTCOME);
         }
       } else {
@@ -762,15 +790,15 @@ public class DeleteEntityService {
    *
    * @param urn The urn to be found.
    * @param relatedEntity The entity to be modified.
-   * @param unknownReferrersLeft tally, by entity type, of referrers left because this version
-   *     doesn't know their type
+   * @param unknownReferrersLeft the referrers this cleanup leaves because this version doesn't know
+   *     their entity type
    */
   private void deleteReference(
       @Nonnull OperationContext opContext,
       final Urn urn,
       final RelatedEntity relatedEntity,
       final CascadeOperationContext cascade,
-      @Nonnull final Map<String, Integer> unknownReferrersLeft) {
+      @Nonnull final UnknownReferrers unknownReferrersLeft) {
     final Urn relatedUrn = UrnUtils.getUrn(relatedEntity.getUrn());
     final String relationshipType = relatedEntity.getRelationshipType();
     final List<EnrichedAspect> aspects =
