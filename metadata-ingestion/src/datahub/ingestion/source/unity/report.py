@@ -129,7 +129,6 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     semantic_models_emitted: int = 0
     semantic_model_datasets_emitted: int = 0
     metrics_emitted: int = 0
-    num_metric_views_semantic_model_fallback: int = 0
     num_metric_views_semantic_model_failed: int = 0
     num_metric_view_dimensions_on_source_multi_alias: int = 0
     num_metric_view_relationships_skipped: int = 0

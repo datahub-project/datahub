@@ -821,7 +821,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             logical_urns = self._metric_view_semantic_model_mapper.logical_dataset_urns(
                 upstream_ref
             )
-            if logical_urns:
+            # Empty for a metric view that was not mapped and has no logical
+            # dataset left: its own dataset URN is not emitted either.
+            if logical_urns is not None:
                 return logical_urns
         return [self.gen_dataset_urn(upstream_ref)]
 
@@ -848,24 +850,32 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             lambda previous: guess_entity_type(previous) == AiAgentUrn.ENTITY_TYPE
         )
 
-    def _carry_forward_checkpoint_urns(self, keep: Callable[[str], bool]) -> None:
+    def _carry_forward_checkpoint_urns(
+        self, keep: Callable[[str], bool]
+    ) -> Optional[List[str]]:
+        """Copy the previous run's URNs that ``keep`` selects into this run's state.
+
+        Returns the URNs carried forward, or None when stale removal is off and
+        there is no state to read.
+        """
         job_id = StaleEntityRemovalHandler.compute_job_id(self.platform)
         # The current checkpoint is None without reading state when stale
         # removal is off, so check it before loading the last checkpoint.
         current_checkpoint = self.state_provider.get_current_checkpoint(job_id)
         if current_checkpoint is None:
-            return
+            return None
         current_state = current_checkpoint.state
         if not isinstance(current_state, GenericCheckpointState):
-            return
+            return None
         last_checkpoint = self.state_provider.get_last_checkpoint(
             job_id, GenericCheckpointState
         )
         if last_checkpoint is None:
-            return
-        for urn in last_checkpoint.state.urns:
-            if keep(urn):
-                current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
+            return []
+        kept = [urn for urn in last_checkpoint.state.urns if keep(urn)]
+        for urn in kept:
+            current_state.add_checkpoint_urn(type=guess_entity_type(urn), urn=urn)
+        return kept
 
     def process_metastores(self) -> Iterable[MetadataWorkUnit]:
         metastore: Optional[Metastore] = None
@@ -973,16 +983,19 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             metric_view_spec: Optional[MetricViewSpec] = None
             if table.is_metric_view and self.config.include_metric_views:
                 metric_view_spec = self._load_metric_view_spec(table)
-                if (
-                    metric_view_spec is not None
-                    and self._metric_view_semantic_model_mapper is not None
-                ):
+                if self._metric_view_semantic_model_mapper is not None:
                     # Not added to table_refs or the profiler's tables: usage and
                     # profiling would write aspects to the metric view's dataset
-                    # URN, which this mode does not emit.
-                    mapped = yield from self._process_metric_view_as_semantic_model(
-                        table, schema, metric_view_spec
-                    )
+                    # URN, which this mode does not emit. A view whose YAML cannot
+                    # be read is skipped like one that fails to map: emitting it
+                    # as a dataset would flip its type between runs.
+                    mapped = False
+                    if metric_view_spec is None:
+                        self._skip_unmapped_metric_view(table, error=None)
+                    else:
+                        mapped = yield from self._process_metric_view_as_semantic_model(
+                            table, schema, metric_view_spec
+                        )
                     # Kept for a view that failed to map too: its logical
                     # datasets are registered before mapping and kept from the
                     # previous run, so the notebook edge does not change.
@@ -995,14 +1008,6 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                         )
                         self.report.metric_views.processed(table.id)
                     continue
-                if self._metric_view_semantic_model_mapper is not None:
-                    self.report.num_metric_views_semantic_model_fallback += 1
-                    self.report.warning(
-                        title="Metric view emitted as a dataset",
-                        message="The metric view's YAML could not be read, so it was "
-                        "emitted as a `Metric View` dataset instead of a semantic model.",
-                        context=table.ref.qualified_table_name,
-                    )
 
             # After the semantic-model branch: the profiler writes to the dataset
             # URN, which that mode does not emit for a metric view.
@@ -2429,20 +2434,36 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 )
             )
         except Exception as e:
-            self.report.num_metric_views_semantic_model_failed += 1
-            self.report.warning(
-                title="Metric view could not be mapped to a semantic model",
-                message="The metric view was skipped. Entities a previous run "
-                "ingested for it are kept rather than removed as stale. It is not "
-                "emitted as a `Metric View` dataset, so its type does not change "
-                "between runs.",
-                context=table.ref.qualified_table_name,
-                exc=e,
-            )
-            self._carry_forward_checkpoint_urns(mapper.view_urn_matcher(table.ref))
+            self._skip_unmapped_metric_view(table, error=e)
             return False
         yield from workunits
         return True
+
+    def _skip_unmapped_metric_view(
+        self, table: Table, error: Optional[Exception]
+    ) -> None:
+        """Skip a metric view that cannot be emitted as a semantic model.
+
+        ``error`` is the mapping failure, or None when the view's YAML could not
+        be read (already reported on load).
+        """
+        mapper = self._metric_view_semantic_model_mapper
+        assert mapper is not None
+        self.report.num_metric_views_semantic_model_failed += 1
+        self.report.warning(
+            title="Metric view could not be mapped to a semantic model",
+            message="The metric view was skipped: it is emitted neither as a "
+            "semantic model nor as a `Metric View` dataset, so its type does not "
+            "change between runs. With stateful ingestion, the semantic model, "
+            "metrics and logical datasets a previous run ingested for it are kept "
+            "rather than removed as stale; a `Metric View` dataset from a run that "
+            "emitted metric views as datasets is removed.",
+            context=table.ref.qualified_table_name
+            + ("" if error is not None else ": its YAML could not be read"),
+            exc=error,
+        )
+        kept = self._carry_forward_checkpoint_urns(mapper.view_urn_matcher(table.ref))
+        mapper.settle_unmapped_view(table.ref, kept)
 
     def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
         entries: List[BrowsePathEntryClass] = []
@@ -2466,8 +2487,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
                 message="Metric view has no YAML body: view_definition is empty. "
-                "Falling back to the REST table-lineage API; column-level lineage "
-                "and Dimension/Measure tags will be absent for this view.",
+                "Nothing is read from its YAML; see the metric view sections of "
+                "the source docs for what that means in each mode.",
                 context=table.ref.qualified_table_name,
             )
             return None
@@ -2477,8 +2498,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             self.report.num_metric_views_yaml_parse_failures += 1
             self.report.warning(
                 message="Metric view YAML failed to parse. "
-                "Falling back to the REST table-lineage API; column-level lineage "
-                "and Dimension/Measure tags will be absent for this view.",
+                "Nothing is read from its YAML; see the metric view sections of "
+                "the source docs for what that means in each mode.",
                 context=table.ref.qualified_table_name,
                 exc=e,
             )
@@ -2487,8 +2508,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
                 message="Metric view YAML is not a mapping. "
-                "Falling back to the REST table-lineage API; column-level lineage "
-                "and Dimension/Measure tags will be absent for this view.",
+                "Nothing is read from its YAML; see the metric view sections of "
+                "the source docs for what that means in each mode.",
                 context=f"{table.ref.qualified_table_name}: top-level type is "
                 f"{type(spec).__name__!r}, expected dict",
             )

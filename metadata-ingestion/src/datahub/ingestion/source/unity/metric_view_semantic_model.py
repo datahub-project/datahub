@@ -229,6 +229,32 @@ class UnityMetricViewSemanticModelMapper:
             field_urns={},
         )
 
+    def settle_unmapped_view(
+        self, view_ref: TableReference, kept_urns: Optional[List[str]]
+    ) -> None:
+        """Point lineage to a view that was not mapped at what still exists.
+
+        ``kept_urns`` are the URNs carried forward from the previous run, or
+        None when stale removal is off and they cannot be known. Then the
+        datasets registered from the view's YAML are kept, if it could be read.
+        Lineage to the view is dropped when no logical dataset is known to
+        exist: its own dataset URN is never emitted in this mode.
+        """
+        view_urn = self._dataset_urn(view_ref)
+        if kept_urns is None:
+            self._redirects.setdefault(
+                view_urn, _ViewRedirect(dataset_urns=[], field_urns={})
+            )
+            return
+        self._redirects[view_urn] = _ViewRedirect(
+            dataset_urns=sorted(
+                urn
+                for urn in kept_urns
+                if guess_entity_type(urn) == DatasetUrn.ENTITY_TYPE
+            ),
+            field_urns={},
+        )
+
     def logical_dataset_urns(self, view_ref: TableReference) -> Optional[List[str]]:
         redirect = self._redirects.get(self._dataset_urn(view_ref))
         return redirect.dataset_urns if redirect else None

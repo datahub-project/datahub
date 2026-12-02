@@ -1,9 +1,10 @@
+import contextlib
 import json
 import uuid
 from collections import namedtuple
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List
+from typing import Any, ContextManager, Dict, Iterable, List, Optional, Set
 from unittest import mock
 from unittest.mock import patch
 
@@ -842,7 +843,9 @@ def test_ml_model_with_signature_and_run_details(pytestconfig, tmp_path, request
             )
 
 
-def register_metric_view_mock_data(workspace_client):
+def register_metric_view_mock_data(
+    workspace_client: mock.MagicMock, view_definition: Optional[str] = None
+) -> None:
     """Distinct metastore/catalog so this mock can be used without colliding with register_mock_data."""
     metric_view_metastore_id = "11111111-1111-1111-1111-111111111111"
     workspace_client.metastores.summary.return_value = (
@@ -1047,7 +1050,7 @@ def register_metric_view_mock_data(workspace_client):
         "owner": "abc@acryl.io",
         "metastore_id": metric_view_metastore_id,
         "full_name": "metric_catalog.analytics.revenue_metrics",
-        "view_definition": metric_view_yaml,
+        "view_definition": view_definition or metric_view_yaml,
         "properties": {
             "metric_view.from.name": "metric_catalog.analytics.orders",
             "metric_view.from.type": "ASSET",
@@ -2010,16 +2013,21 @@ def _run_metric_view_pipeline(
     tmp_path: Path,
     requests_mock: Any,
     run_name: str,
+    view_definition: Optional[str] = None,
+    failure: Optional[ContextManager[object]] = None,
     **config: Any,
 ) -> List[Dict[str, Any]]:
     register_mock_api(request_mock=requests_mock)
     output_path = tmp_path / f"{run_name}.json"
-    with patch(
-        "datahub.ingestion.source.unity.connection.WorkspaceClient"
-    ) as mock_client:
+    with (
+        patch(
+            "datahub.ingestion.source.unity.connection.WorkspaceClient"
+        ) as mock_client,
+        failure or contextlib.nullcontext(),
+    ):
         workspace_client: mock.MagicMock = mock.MagicMock()
         mock_client.return_value = workspace_client
-        register_metric_view_mock_data(workspace_client)
+        register_metric_view_mock_data(workspace_client, view_definition)
         pipeline = Pipeline.create(
             {
                 "run_id": f"unity-catalog-metric-view-{run_name}",
@@ -2117,3 +2125,189 @@ def test_flag_flip_soft_deletes_legacy_tags(
         **stateful,
     )
     assert not _soft_deleted(again)
+
+
+_METRIC_VIEW = "metric_catalog.analytics.revenue_metrics"
+_METRIC_VIEW_DATASET = (
+    f"urn:li:dataset:(urn:li:dataPlatform:databricks,{_METRIC_VIEW},PROD)"
+)
+_LEGACY_TAGS = {
+    "urn:li:tag:Dimension",
+    "urn:li:tag:Measure",
+    "urn:li:tag:Window Measure",
+}
+_UNREADABLE_YAML = 'version: 1.1\nsource: "unterminated\n'
+
+
+def _stateful(tmp_path: Path) -> Dict[str, Any]:
+    return {
+        "stateful_ingestion": {
+            "enabled": True,
+            "remove_stale_metadata": True,
+            "fail_safe_threshold": 100,
+            "state_provider": {
+                "type": "file",
+                "config": {"filename": str(tmp_path / "checkpoint.json")},
+            },
+        }
+    }
+
+
+def _checkpointed_urns(tmp_path: Path) -> Set[str]:
+    """URNs in the last committed checkpoint, as the stale-removal handler wrote it."""
+    from datahub.emitter.mcp import MetadataChangeProposalWrapper
+    from datahub.ingestion.source.file import read_metadata_file
+    from datahub.ingestion.source.state.checkpoint import Checkpoint
+    from datahub.ingestion.source.state.entity_removal_state import (
+        GenericCheckpointState,
+    )
+    from datahub.metadata.schema_classes import DatahubIngestionCheckpointClass
+    from datahub.utilities.urns.urn import guess_entity_type
+
+    (aspect,) = [
+        obj.aspect
+        for obj in read_metadata_file(tmp_path / "checkpoint.json")
+        if isinstance(obj, MetadataChangeProposalWrapper)
+        and isinstance(obj.aspect, DatahubIngestionCheckpointClass)
+    ]
+    checkpoint = Checkpoint.create_from_checkpoint_aspect(
+        job_name="checkpoint",
+        checkpoint_aspect=aspect,
+        state_class=GenericCheckpointState,
+    )
+    assert checkpoint is not None
+    assert all(guess_entity_type(urn) for urn in checkpoint.state.urns)
+    return set(checkpoint.state.urns)
+
+
+def _semantic_entity_urns(mcps: List[Dict[str, Any]]) -> Set[str]:
+    """The view's semantic model, metrics, logical datasets and their fields."""
+    return {
+        m["entityUrn"]
+        for m in mcps
+        if m["entityUrn"].startswith(("urn:li:semanticModel:", "urn:li:metric:"))
+        or f"{_METRIC_VIEW}." in m["entityUrn"]
+    }
+
+
+def _fail_mapping() -> ContextManager[object]:
+    from datahub.sdk.semantic_model import SemanticModel
+
+    original = SemanticModel.as_workunits
+
+    def as_workunits(self: SemanticModel, *args: Any, **kwargs: Any) -> Any:
+        if str(self.urn).endswith(",revenue_metrics)"):
+            raise RuntimeError("semantic model rejected")
+        return original(self, *args, **kwargs)
+
+    return patch.object(SemanticModel, "as_workunits", as_workunits)
+
+
+def _failure_run_args(kind: str) -> Dict[str, Any]:
+    if kind == "yaml":
+        return {"view_definition": _UNREADABLE_YAML}
+    return {"failure": _fail_mapping()}
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+@pytest.mark.parametrize("kind", ["yaml", "mapping"])
+def test_failed_view_keeps_its_semantic_entities_across_runs(
+    pytestconfig: pytest.Config, tmp_path: Path, requests_mock: Any, kind: str
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    semantic = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "semantic",
+        emit_semantic_model_entities=True,
+        **_stateful(tmp_path),
+    )
+    semantic_urns = _semantic_entity_urns(semantic)
+    assert any(urn.startswith("urn:li:schemaField:") for urn in semantic_urns)
+
+    failed = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "failed",
+        emit_semantic_model_entities=True,
+        **_failure_run_args(kind),
+        **_stateful(tmp_path),
+    )
+
+    assert not _soft_deleted(failed)
+    # Neither the semantic model nor a `Metric View` dataset is emitted.
+    assert not _semantic_entity_urns(failed)
+    assert _METRIC_VIEW_DATASET not in {m["entityUrn"] for m in failed}
+    assert semantic_urns <= _checkpointed_urns(tmp_path)
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_switching_back_to_datasets_soft_deletes_semantic_entities(
+    pytestconfig: pytest.Config, tmp_path: Path, requests_mock: Any
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    semantic = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "semantic",
+        emit_semantic_model_entities=True,
+        **_stateful(tmp_path),
+    )
+    legacy = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "legacy",
+        emit_semantic_model_entities=False,
+        **_stateful(tmp_path),
+    )
+
+    assert _soft_deleted(legacy) == _semantic_entity_urns(semantic)
+    assert {"semanticModel", "metric", "dataset", "schemaField"} == {
+        urn.split(":")[2] for urn in _soft_deleted(legacy)
+    }
+    assert _METRIC_VIEW_DATASET in {m["entityUrn"] for m in legacy}
+
+
+@time_machine.travel(
+    datetime.fromisoformat(FROZEN_TIME).replace(tzinfo=timezone.utc), tick=False
+)
+def test_view_failing_on_the_first_semantic_run_removes_its_dataset(
+    pytestconfig: pytest.Config, tmp_path: Path, requests_mock: Any
+) -> None:
+    from databricks.sdk.service.catalog import TableType
+
+    if not hasattr(TableType, "METRIC_VIEW"):
+        pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
+
+    _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "legacy",
+        emit_semantic_model_entities=False,
+        **_stateful(tmp_path),
+    )
+    failed = _run_metric_view_pipeline(
+        tmp_path,
+        requests_mock,
+        "failed",
+        emit_semantic_model_entities=True,
+        view_definition=_UNREADABLE_YAML,
+        **_stateful(tmp_path),
+    )
+
+    # Only semantic-model entities of a failed view are kept; the dataset from
+    # the earlier dataset-mode run is removed with the legacy tags.
+    assert _soft_deleted(failed) == {_METRIC_VIEW_DATASET} | _LEGACY_TAGS
+    assert not [urn for urn in _checkpointed_urns(tmp_path) if _METRIC_VIEW in urn]

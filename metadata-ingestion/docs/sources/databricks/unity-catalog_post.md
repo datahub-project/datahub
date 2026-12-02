@@ -123,8 +123,7 @@ In this mode:
 - Previously ingested `Metric View` datasets are removed by stateful ingestion. Edits made to them in DataHub are not moved to the new entities. The `Dimension`, `Measure` and `Window Measure` tags this source added to metric view fields are soft-deleted (hidden) along with the old datasets. Other assets that were tagged with them still reference them.
 - Usage statistics and profiling are not collected for metric views.
 - Lineage that points at a metric view, from Unity Catalog table lineage, Genie agents and notebooks, points at its logical datasets instead. Column-level lineage from a dimension moves to the dimension's field; column-level lineage from a measure is dropped, since a measure is a Metric rather than a dataset field.
-- A metric view whose YAML cannot be read is still emitted as a `Metric View` dataset, and the report says so.
-- A metric view that cannot be mapped to a Semantic Model is skipped and reported, and the other tables in its schema are still ingested. Entities an earlier run ingested for it are kept rather than removed by stateful ingestion. It is not emitted as a `Metric View` dataset instead, so its entity type does not change between runs.
+- A metric view whose YAML cannot be read, or that cannot be mapped to a Semantic Model, is skipped and reported, and the other tables in its schema are still ingested. It is not emitted as a `Metric View` dataset instead, so its entity type does not change between runs. With stateful ingestion, the Semantic Model, Metrics and logical datasets an earlier run ingested for it are kept rather than removed; a `Metric View` dataset from a run that ingested metric views as datasets is removed.
 
 #### Usage statistics
 

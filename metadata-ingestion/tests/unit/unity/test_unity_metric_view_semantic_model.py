@@ -1,3 +1,4 @@
+import contextlib
 import json
 from typing import ContextManager, Dict, Iterable, List, Optional, Tuple
 from unittest.mock import Mock, patch
@@ -12,9 +13,6 @@ from datahub.ingestion.source.state.entity_removal_state import GenericCheckpoin
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
 from datahub.ingestion.source.unity.genie import GenieSpaceExtractor
 from datahub.ingestion.source.unity.genie_client import GenieSpace, GenieSpaceClient
-from datahub.ingestion.source.unity.metric_view_semantic_model import (
-    UnityMetricViewSemanticModelMapper,
-)
 from datahub.ingestion.source.unity.proxy_types import (
     Catalog,
     Column,
@@ -43,6 +41,7 @@ from datahub.metadata.schema_classes import (
     ViewPropertiesClass,
 )
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
+from datahub.sdk.semantic_model import SemanticModel
 
 VIEW = "c.s.revenue"
 
@@ -512,17 +511,6 @@ def test_view_filter_is_recorded_without_rewriting_the_expression(
     assert dialect.expression == "SUM(amount) /* filter: status = 'F' */"
 
 
-def test_unreadable_yaml_falls_back_to_dataset(source: UnityCatalogSource) -> None:
-    workunits = _emit(source, 'version: 1.1\nsource: "unterminated\n')
-    assert not _aspects(workunits, SemanticModelInfoClass)
-    assert any(
-        isinstance(aspect, SubTypesClass) and "Metric View" in aspect.typeNames
-        for aspect in _aspects(workunits, SubTypesClass).values()
-    )
-    assert source.report.num_metric_views_semantic_model_fallback == 1
-    assert source.report.num_metric_views_yaml_parse_failures == 1
-
-
 @pytest.mark.parametrize(
     "config, enabled",
     [
@@ -917,20 +905,30 @@ class _MappingFailure(Exception):
     pass
 
 
-def _fail_mapping_for(view: str) -> ContextManager[object]:
-    """Patch the mapper so that mapping `view` raises part-way through."""
-    original = UnityMetricViewSemanticModelMapper._metrics
+UNREADABLE_YAML = 'version: 1.1\nsource: "unterminated\n'
 
-    def fail_for_view(
-        self: UnityMetricViewSemanticModelMapper, *args: object, **kwargs: object
-    ) -> object:
-        table = kwargs["table"]
-        assert isinstance(table, Table)
-        if table.ref.table == view:
-            raise _MappingFailure("mapping failed")
+
+def _fail_serializing(view: str) -> ContextManager[object]:
+    """Make the SDK reject `view`'s semantic model when it is serialized."""
+    original = SemanticModel.as_workunits
+
+    def as_workunits(self: SemanticModel, *args: object, **kwargs: object) -> object:
+        if str(self.urn).endswith(f",{view})"):
+            raise _MappingFailure("semantic model rejected")
         return original(self, *args, **kwargs)  # type: ignore[arg-type]
 
-    return patch.object(UnityMetricViewSemanticModelMapper, "_metrics", fail_for_view)
+    return patch.object(SemanticModel, "as_workunits", as_workunits)
+
+
+def _failing(kind: str, table: Table) -> ContextManager[object]:
+    """Make `table` fail: its YAML cannot be read, or its model cannot be built."""
+    if kind == "yaml":
+        table.view_definition = UNREADABLE_YAML
+        return contextlib.nullcontext()
+    return _fail_serializing(table.ref.table)
+
+
+FAILURE_KINDS = ["yaml", "mapping"]
 
 
 def _mapped_view_urns(view_table: Table, schema: Schema) -> List[str]:
@@ -941,7 +939,10 @@ def _mapped_view_urns(view_table: Table, schema: Schema) -> List[str]:
     raise AssertionError("no source")
 
 
-def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None:
+@pytest.mark.parametrize("kind", FAILURE_KINDS)
+def test_failed_view_is_skipped_and_carried_forward(
+    source: UnityCatalogSource, kind: str
+) -> None:
     from databricks.sdk.service.catalog import TableType
 
     failing, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
@@ -963,7 +964,7 @@ def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None
     last = Mock(state=GenericCheckpointState(urns=failing_urns + unrelated_urns))
 
     with (
-        _fail_mapping_for("revenue"),
+        _failing(kind, failing),
         patch.object(
             source.state_provider, "get_current_checkpoint", return_value=current
         ),
@@ -972,6 +973,7 @@ def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None
         workunits = list(source.process_tables(schema))
 
     urns = _entity_urns(workunits)
+    # Nothing for the failed view: no semantic model, and no `Metric View` dataset.
     assert not [urn for urn in urns if "c.s.revenue," in urn or "c.s.revenue." in urn]
     assert (
         "urn:li:semanticModel:(urn:li:dataPlatform:databricks,c.s,revenue_extra)"
@@ -984,11 +986,17 @@ def test_mapper_failure_skips_only_that_view(source: UnityCatalogSource) -> None
         if w.title == "Metric view could not be mapped to a semantic model"
     ]
     assert len(failures) == 1
-    assert any(_MappingFailure.__name__ in context for context in failures[0].context)
+    if kind == "mapping":
+        assert any(
+            _MappingFailure.__name__ in context for context in failures[0].context
+        )
     assert sorted(current.state.urns) == failing_urns
 
 
-def test_failed_view_is_not_counted_as_processed(source: UnityCatalogSource) -> None:
+@pytest.mark.parametrize("kind", FAILURE_KINDS)
+def test_failed_view_is_not_counted_as_processed(
+    source: UnityCatalogSource, kind: str
+) -> None:
     from databricks.sdk.service.catalog import TableType
 
     failing, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
@@ -997,7 +1005,7 @@ def test_failed_view_is_not_counted_as_processed(source: UnityCatalogSource) -> 
     )
     source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[failing, healthy]))
 
-    with _fail_mapping_for("revenue"):
+    with _failing(kind, failing):
         list(source.process_tables(schema))
 
     for entity_report in (source.report.tables, source.report.metric_views):
@@ -1007,48 +1015,102 @@ def test_failed_view_is_not_counted_as_processed(source: UnityCatalogSource) -> 
         assert healthy.id in entity_report.processed_entities
 
 
-def test_failed_view_keeps_notebook_upstreams_on_logical_datasets() -> None:
-    def notebook_upstreams(fail: bool) -> List[str]:
-        for instance in _source(
-            emit_semantic_model_entities=True, include_notebooks=True
+def _notebook_upstreams(
+    failure: Optional[str], *, first_stateful_run: bool = False
+) -> List[str]:
+    for instance in _source(emit_semantic_model_entities=True, include_notebooks=True):
+        notebook = Notebook(
+            id=7, path="/a/nb", language=None, created_at=None, modified_at=None
+        )
+        instance.notebooks[str(notebook.id)] = notebook
+        table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+        table.downstream_notebooks = {
+            notebook.id: NotebookReference(id=notebook.id, last_updated=None)
+        }
+        instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
+        current = Mock(state=GenericCheckpointState()) if first_stateful_run else None
+        with (
+            _failing(failure, table) if failure else contextlib.nullcontext(),
+            patch.object(
+                instance.state_provider, "get_current_checkpoint", return_value=current
+            ),
+            patch.object(
+                instance.state_provider, "get_last_checkpoint", return_value=None
+            ),
         ):
-            notebook = Notebook(
-                id=7, path="/a/nb", language=None, created_at=None, modified_at=None
-            )
-            instance.notebooks[str(notebook.id)] = notebook
-            table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
-            table.downstream_notebooks = {
-                notebook.id: NotebookReference(id=notebook.id, last_updated=None)
-            }
-            instance.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
-            if fail:
-                with _fail_mapping_for("revenue"):
-                    list(instance.process_tables(schema))
-            else:
-                list(instance.process_tables(schema))
-            wu = instance._gen_notebook_lineage(instance.notebooks[str(notebook.id)])
-            assert wu is not None
-            assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
-            lineage = wu.metadata.aspect
-            assert isinstance(lineage, UpstreamLineageClass)
-            return sorted(u.dataset for u in lineage.upstreams)
-        raise AssertionError("no source")
+            list(instance.process_tables(schema))
+        wu = instance._gen_notebook_lineage(instance.notebooks[str(notebook.id)])
+        assert wu is not None
+        assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        lineage = wu.metadata.aspect
+        assert isinstance(lineage, UpstreamLineageClass)
+        return sorted(u.dataset for u in lineage.upstreams)
+    raise AssertionError("no source")
 
-    succeeded = notebook_upstreams(fail=False)
+
+def test_failed_view_keeps_notebook_upstreams_on_logical_datasets() -> None:
+    succeeded = _notebook_upstreams(None)
     assert succeeded == sorted(
         [_dataset("source"), _dataset("customer"), _dataset("nation")]
     )
-    assert notebook_upstreams(fail=True) == succeeded
+    # Without stale removal the previous run's datasets are kept, and the YAML
+    # still says which they are.
+    assert _notebook_upstreams("mapping") == succeeded
+
+
+@pytest.mark.parametrize(
+    "failure, first_stateful_run",
+    [("mapping", True), ("yaml", True), ("yaml", False)],
+)
+def test_failed_view_with_no_known_datasets_drops_lineage_to_it(
+    failure: str, first_stateful_run: bool
+) -> None:
+    # Nothing was carried forward (first stateful run) or nothing is known about
+    # the view (unreadable YAML), so there is no logical dataset to point at,
+    # and the view's own dataset URN is never emitted in this mode.
+    assert _notebook_upstreams(failure, first_stateful_run=first_stateful_run) == []
+
+
+def test_failed_view_reports_nothing_about_its_entries(
+    source: UnityCatalogSource,
+) -> None:
+    # A join entry that is not a mapping, and a dimension reading two tables:
+    # both are reported only for a view whose model is built.
+    table, schema = _metric_view(
+        STAR_SCHEMA.replace("joins:\n", "joins:\n  - just a string\n", 1),
+        columns=("order_date", "region"),
+    )
+    source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
+
+    with _fail_serializing("revenue"):
+        list(source.process_tables(schema))
+
+    assert source.report.num_metric_views_semantic_model_failed == 1
+    assert source.report.num_metric_view_joins_skipped == 0
+    assert source.report.num_metric_view_dimensions_on_source_multi_alias == 0
+    assert "Metric view YAML entries skipped" not in _report_titles(source)
+
+
+def test_unreadable_yaml_is_skipped_not_emitted_as_a_dataset(
+    source: UnityCatalogSource,
+) -> None:
+    workunits = _emit(source, UNREADABLE_YAML)
+
+    assert not workunits
+    assert source.report.num_metric_views_yaml_parse_failures == 1
+    assert source.report.num_metric_views_semantic_model_failed == 1
+    assert "Metric view could not be mapped to a semantic model" in _report_titles(
+        source
+    )
 
 
 def test_failed_view_without_stale_removal_does_not_read_checkpoints(
     source: UnityCatalogSource,
 ) -> None:
-    table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+    table, schema = _metric_view(UNREADABLE_YAML)
     source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
 
     with (
-        _fail_mapping_for("revenue"),
         patch.object(
             source.state_provider, "get_current_checkpoint", return_value=None
         ),
@@ -1063,12 +1125,11 @@ def test_failed_view_without_stale_removal_does_not_read_checkpoints(
 def test_failed_view_on_a_first_run_carries_nothing_forward(
     source: UnityCatalogSource,
 ) -> None:
-    table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
+    table, schema = _metric_view(UNREADABLE_YAML)
     source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
     current = Mock(state=GenericCheckpointState())
 
     with (
-        _fail_mapping_for("revenue"),
         patch.object(
             source.state_provider, "get_current_checkpoint", return_value=current
         ),
