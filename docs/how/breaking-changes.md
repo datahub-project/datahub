@@ -24,22 +24,14 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   that a chart, dashboard or dataset reads a metric, use the new `upstream_metrics` argument.
 - The `set_*` methods that take a list now replace the existing list instead of adding to it,
   as `Chart.set_input_datasets` already did. This covers `Dashboard.set_input_datasets`,
-  `Dashboard.set_charts`, `Dashboard.set_dashboards`, `DataJob.set_inlets`,
-  `DataJob.set_outlets` and `DataJob.set_fine_grained_lineages`. If your script calls one of
-  them more than once, or calls it on an entity read from DataHub to add to what is there,
-  it now keeps only the last list. To add one item, use `add_input_dataset`, `add_chart`,
-  `add_dashboard`, `add_inlet`, `add_outlet` or `add_fine_grained_lineage`, or pass the full
-  list. `DataJob` gains `add_inlet`, `add_outlet`, `remove_inlet`, `remove_outlet` and
-  `add_fine_grained_lineage`.
+  `Dashboard.set_charts` and `Dashboard.set_dashboards`. If your script calls one of them more
+  than once, or calls it on an entity read from DataHub to add to what is there, it now keeps
+  only the last list. To add one item, use `add_input_dataset`, `add_chart` or
+  `add_dashboard`, or pass the full list.
 - `Metric(derived_from=...)`, `set_derived_from` and `add_derived_from` now only accept
   metric URNs or `Metric` entities, as does the new `remove_derived_from`. Passing any other
   string, such as a dataset URN, raises an error instead of writing an invalid edge. To
   record the datasets a metric reads, use `upstream_datasets`.
-- `DataJob.inlets` and `DataJob.outlets` now return `None` when the data job has no inputs
-  and outputs set, instead of an empty list. This tells a job with nothing set apart from
-  one whose list was cleared. If your script loops over them, use `job.inlets or []` and
-  `job.outlets or []`.
-
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 
 **Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.
