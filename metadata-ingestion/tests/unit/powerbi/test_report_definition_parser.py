@@ -825,3 +825,25 @@ def test_empty_json_text_is_a_failed_part() -> None:
     )
     parsed = parse_report_definition([DefinitionPart("report.json", report_json)])
     assert parsed.failed_parts == ["report.json#s/0"]
+
+
+def test_report_filter_field_refs_are_unique() -> None:
+    # Two report filters on the same column: a page the definition does not
+    # describe gets that column once, as a matched page would.
+    report_json = json.dumps(
+        {
+            "filterConfig": {
+                "filters": [
+                    _categorical_filter("f_a"),
+                    _categorical_filter("f_b"),
+                ]
+            }
+        }
+    )
+    parsed = parse_report_definition(
+        [DefinitionPart("definition/report.json", report_json)]
+    )
+    assert len(parsed.filters) == 2
+    assert parsed.report_filter_field_refs() == [
+        PageFieldReference("Claims", "Status", "column")
+    ]

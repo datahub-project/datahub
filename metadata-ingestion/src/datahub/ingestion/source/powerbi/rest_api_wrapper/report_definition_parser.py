@@ -178,6 +178,11 @@ class ParsedReportDefinition:
         read (they apply to every page), each once."""
         return _ordered_unique([*page.field_refs, *filter_fields(self.filters)])
 
+    def report_filter_field_refs(self) -> List[PageFieldReference]:
+        """The fields the report-level filters read, each once: all a page
+        the definition does not describe can be given."""
+        return _ordered_unique(filter_fields(self.filters))
+
 
 def _dict_at(node: JsonNode, *keys: str) -> Dict[str, JsonNode]:
     """The object reached by following `keys`, or ``{}`` when any step is
