@@ -234,6 +234,22 @@ def _name_structured_properties(
         # names that were read are still used.
         logger.warning(f"Could not read structured property definitions: {e}")
     for entry in named:
+        # A value is a bare scalar or a one-key union such as {"string": "x"}.
+        values = [
+            v
+            for item in entry.get("values") or []
+            for v in (item.values() if isinstance(item, dict) else [item])
+            if isinstance(v, (str, int, float))
+        ]
+        # The flattener keeps strings only, so numbers get an entry of their own,
+        # whether or not the property's definition could be read.
+        numbers = [
+            str(v)
+            for v in values
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        if numbers:
+            entry["numericValues"] = numbers
         definition = definitions.get(entry["propertyUrn"]) or {}
         name = definition.get("displayName") or definition.get("qualifiedName")
         if not isinstance(name, str) or not name:
@@ -242,24 +258,8 @@ def _name_structured_properties(
         about = (
             f" ({description})" if isinstance(description, str) and description else ""
         )
-        # A value is a bare scalar or a one-key union such as {"string": "x"}.
-        values = [
-            str(v)
-            for item in entry.get("values") or []
-            for v in (item.values() if isinstance(item, dict) else [item])
-            if isinstance(v, (str, int, float))
-        ]
-        # The flattener keeps strings only, so numbers get an entry of their own.
-        numbers = [
-            str(v)
-            for item in entry.get("values") or []
-            for v in (item.values() if isinstance(item, dict) else [item])
-            if isinstance(v, (int, float)) and not isinstance(v, bool)
-        ]
-        if numbers:
-            entry["numericValues"] = numbers
         label = f"{name}{about}"
-        entry["property"] = f"{label}: {'; '.join(values)}"
+        entry["property"] = f"{label}: {'; '.join(str(v) for v in values)}"
         searched[
             f"structuredProperties.properties[propertyUrn={entry['propertyUrn']}]"
             ".property"
