@@ -101,9 +101,6 @@ class CountingBackend:
     def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
         return []
 
-    def dataset_assertions(self, variables: dict) -> dict | None:
-        return None
-
     def lifecycle_stages(self, entity_type: str) -> list | None:
         return None
 
