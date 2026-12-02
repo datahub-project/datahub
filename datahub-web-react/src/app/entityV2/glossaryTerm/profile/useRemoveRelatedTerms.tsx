@@ -45,7 +45,7 @@ function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationsh
                     refetch();
                     // The Related Terms tab and its count read getRelatedTerms, which this mutation does not update.
                     refreshRelatedTerms(client);
-                    toast.success(t('glossaryTerm.removedSuccess'), { duration: 2 });
+                    toast.success(t('glossaryTerm.relationshipRemovedSuccess'), { duration: 2 });
                     // Reload modules
                     // RelatedTerms - update related terms module on term summary tab
                     reloadByKeyType([
