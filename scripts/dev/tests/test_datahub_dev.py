@@ -613,9 +613,9 @@ def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch):
     _register_docker_instance({"job": "smoke-test"})
     env = datahub_dev._dev_env()
     assert env["DATAHUB_ENV_JOB_DIR"] == str(datahub_dev.REPO_ROOT / "smoke-test/env")
-    assert "smoke-test/env/gms.env" in datahub_dev._docker_layer_order(
-        datahub_dev._get_instance()
-    )
+    layers = datahub_dev._docker_layer_order(datahub_dev._get_instance())
+    assert layers[:2] == ["env/common/gms.env", "env/docker/gms.env"]
+    assert "smoke-test/env/gms.env" in layers
 
 
 def test_docker_start_records_job_and_mode(monkeypatch):

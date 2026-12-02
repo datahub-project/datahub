@@ -1859,7 +1859,11 @@ def cmd_env_list(args: argparse.Namespace) -> int:
 def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
     """Existing env files compose reads for GMS, lowest precedence first, repo-relative."""
     mode, job_dir = _docker_env_layers(instance)
-    folders = [REPO_ROOT / "env/docker", REPO_ROOT / "env/docker" / mode]
+    folders = [
+        REPO_ROOT / "env/common",
+        REPO_ROOT / "env/docker",
+        REPO_ROOT / "env/docker" / mode,
+    ]
     if job_dir is not None:
         folders += [job_dir, job_dir / mode, job_dir / "docker"]
     files = [f / f"{name}.env" for f in folders for name in ("all", "gms")]
