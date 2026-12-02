@@ -15,10 +15,12 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.versionset.VersionSetProperties;
 import java.util.Collection;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -59,6 +61,7 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
     ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    final boolean snapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
     for (BatchItem mcpItem : mcpItems) {
       VersionSetProperties versionSetProperties = mcpItem.getAspect(VersionSetProperties.class);
       Optional<Aspect> aspect =
@@ -67,9 +70,22 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
                   .getAspectRetriever()
                   .getLatestAspectObject(
                       operationFingerprint, mcpItem.getUrn(), VERSION_SET_PROPERTIES_ASPECT_NAME));
+      final VersionSetProperties previous =
+          aspect
+              .map(a -> RecordUtils.toRecordTemplate(VersionSetProperties.class, a.data()))
+              .orElse(null);
+      if (!snapshotWriter) {
+        serverFieldChange(previous, versionSetProperties)
+            .ifPresent(
+                field ->
+                    exceptions.addException(
+                        mcpItem,
+                        field
+                            + " is managed by the snapshot service and cannot be set or changed;"
+                            + " send the stored value or leave the set unchanged."));
+      }
       if (aspect.isPresent()) {
-        VersionSetProperties previousVersionSetProperties =
-            RecordUtils.toRecordTemplate(VersionSetProperties.class, aspect.get().data());
+        VersionSetProperties previousVersionSetProperties = previous;
         if (!previousVersionSetProperties
             .getVersioningScheme()
             .equals(versionSetProperties.getVersioningScheme())) {
@@ -83,5 +99,31 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * The first server-managed field (head, urnKeyField, lastServerLabel) whose proposed value
+   * differs from the stored one, absent counting as a value. Server writes go through side effects,
+   * which skip proposal validation, or through an exempt snapshot writer.
+   */
+  @Nonnull
+  private static Optional<String> serverFieldChange(
+      @Nullable VersionSetProperties stored, @Nonnull VersionSetProperties proposed) {
+    if (!Objects.equals(
+        stored != null && stored.hasHead() ? stored.getHead() : null,
+        proposed.hasHead() ? proposed.getHead() : null)) {
+      return Optional.of("head");
+    }
+    if (!Objects.equals(
+        stored != null && stored.hasUrnKeyField() ? stored.getUrnKeyField() : null,
+        proposed.hasUrnKeyField() ? proposed.getUrnKeyField() : null)) {
+      return Optional.of("urnKeyField");
+    }
+    if (!Objects.equals(
+        stored != null && stored.hasLastServerLabel() ? stored.getLastServerLabel() : null,
+        proposed.hasLastServerLabel() ? proposed.getLastServerLabel() : null)) {
+      return Optional.of("lastServerLabel");
+    }
+    return Optional.empty();
   }
 }

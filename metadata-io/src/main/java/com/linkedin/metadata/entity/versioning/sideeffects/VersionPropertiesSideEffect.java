@@ -243,7 +243,8 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
     // precondition (retryable) instead of overwriting the winner's set.
     final Map<String, String> createOnly =
         VersioningSideEffectSupport.isSnapshot(versionProperties)
-            ? Map.of(HTTP_HEADER_IF_VERSION_MATCH, "-1")
+            ? Map.of(
+                HTTP_HEADER_IF_VERSION_MATCH, ConditionalWriteValidator.UNVERSIONED_ASPECT_VERSION)
             : Map.of();
     ChangeMCP createVersionSetProperties =
         ChangeItemImpl.builder()
