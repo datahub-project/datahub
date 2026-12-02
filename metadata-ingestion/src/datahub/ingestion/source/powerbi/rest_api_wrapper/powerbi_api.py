@@ -116,6 +116,7 @@ VISUALS_LOST_PAGE_UNMATCHED = "page not in definition"
 VISUALS_LOST_PART_UNREADABLE = "visual definition unreadable"
 VISUALS_LOST_PART_NOT_DECODED = "definition part not decoded"
 VISUALS_LOST_NO_FABRIC_TOKEN = "no Fabric token"
+VISUALS_LOST_PAGES_NOT_FETCHED = "report pages not fetched"
 
 
 # TMDL partition modes are camelCase; the scan API's `storageMode` uses the
@@ -776,6 +777,12 @@ class PowerBiAPI:
                         title="Report Pages Not Fetched",
                         message="Report pages could not be fetched; the report will appear in DataHub without chart children.",
                         context=f"workspace={workspace.name}, report_name={report.name}, report_id={report.id}",
+                    )
+                    # With no pages, _fill_report_field_usage returns early, so
+                    # the visual charts the definition would give are lost too.
+                    self._report_visuals_lost(
+                        f"workspace={workspace.name}, report={report.name} id={report.id}",
+                        VISUALS_LOST_PAGES_NOT_FETCHED,
                     )
             if self.__config.extract_report_field_usage:
                 self._fill_report_field_usage(workspace, report)

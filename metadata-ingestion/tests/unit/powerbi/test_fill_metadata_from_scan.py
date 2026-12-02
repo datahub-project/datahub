@@ -1451,6 +1451,33 @@ def test_get_reports_pages_fetch_failure_warns_and_keeps_report():
     assert any(w.title == "Report Pages Not Fetched" for w in warnings)
 
 
+def test_pages_fetch_failure_fails_the_run_when_visual_charts_are_on():
+    """Without pages no visual chart is built; under admin_scan the page
+    failure alone is a warning, so the lost visual charts must be a failure
+    or stale-entity removal would soft-delete them."""
+    api = _make_api(
+        enrich_from_item_definitions=True,
+        extract_report_field_usage=True,
+        extract_report_visuals=True,
+    )
+    workspace = _make_workspace_with_scan_reports(
+        raw_reports=[
+            {
+                Constant.ID: "R-1",
+                Constant.NAME: "rpt",
+                Constant.REPORT_TYPE: "PowerBIReport",
+            }
+        ],
+    )
+    resolver = api._get_resolver()
+    with mock.patch.object(
+        resolver, "get_pages_by_report", side_effect=RuntimeError("boom")
+    ):
+        api.get_reports(workspace)
+
+    assert [f.title for f in api.reporter.failures] == ["Report Visuals Not Emitted"]
+
+
 def test_get_reports_resolves_dataset_via_registry():
     """dataset_id present in registry: report.dataset is wired, no 'Missing Lineage' info."""
     api = _make_api()
