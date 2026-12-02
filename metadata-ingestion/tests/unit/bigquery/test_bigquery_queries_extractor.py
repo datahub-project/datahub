@@ -21,6 +21,7 @@ Security Tests:
     - Full integration security validation (test_security_sql_injection_in_full_flow)
 """
 
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1939,7 +1940,9 @@ class TestTableClassification:
         assert not extractor.is_allowed_table("not-a-table-name")
 
 
-def test_unparseable_query_log_rows_are_reported_and_skipped() -> None:
+def test_unparseable_query_log_rows_are_reported_and_skipped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     """One malformed JOBS row must not lose the rest of the region's query log."""
     report = BigQueryV2Report()
     connection = MagicMock()
@@ -1959,20 +1962,35 @@ def test_unparseable_query_log_rows_are_reported_and_skipped() -> None:
     connection.query.return_value = [good, bad, good]
     extractor.start_time, extractor.end_time = extractor._get_time_window()
 
-    entries = list(
-        extractor.fetch_region_query_log(
-            BigqueryProject(id="my-project", name="my-project"), "region-us"
+    with caplog.at_level(logging.DEBUG):
+        entries = list(
+            extractor.fetch_region_query_log(
+                BigqueryProject(id="my-project", name="my-project"), "region-us"
+            )
         )
-    )
 
     assert [entry.source_query_id for entry in entries] == ["job-1", "job-1"]
+    assert not report.failures
     warnings = [
         w for w in report.warnings if w.message == "Error parsing query log row"
     ]
     assert len(warnings) == 1
-    context = " ".join(warnings[0].context)
-    assert "job-bad" in context
-    assert "my-project" in context
+    # The report names the exception type only; its text goes to DEBUG.
+    assert " ".join(warnings[0].context) == (
+        "job job-bad in project my-project: AttributeError"
+    )
+    debug = [
+        r.exc_info
+        for r in caplog.records
+        if r.levelno == logging.DEBUG
+        and r.exc_info
+        and r.getMessage() == "Error parsing query log row"
+    ]
+    assert debug and debug[0]
+    exc_text = str(debug[0][1])
+    above_debug = [r for r in caplog.records if r.levelno > logging.DEBUG]
+    assert not any(r.exc_info for r in above_debug)
+    assert not any(exc_text in r.getMessage() for r in above_debug)
     dumped = str(report.as_obj())
     assert "jane.doe@example.com" not in dumped
     assert "secret_literal" not in dumped

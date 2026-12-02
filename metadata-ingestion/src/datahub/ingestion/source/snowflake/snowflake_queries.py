@@ -528,9 +528,11 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     users[row["NAME"]] = row["EMAIL"]
                     self.report.num_users += 1
                 except Exception as e:
+                    # The exception text can quote row values, so only DEBUG gets it.
+                    logger.debug("Error parsing user row", exc_info=True)
                     self.structured_reporter.warning(
                         "Error parsing user row",
-                        exc=e,
+                        context=type(e).__name__,
                     )
         return users
 
@@ -559,10 +561,13 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                         )
                     )
                 except Exception as e:
+                    logger.debug("Error parsing copy history row", exc_info=True)
                     self.structured_reporter.warning(
                         "Error parsing copy history row",
-                        context=f"downstream table {row.get('DOWNSTREAM_TABLE_NAME')}",
-                        exc=e,
+                        context=(
+                            f"downstream table {row.get('DOWNSTREAM_TABLE_NAME')}: "
+                            f"{type(e).__name__}"
+                        ),
                     )
                 else:
                     if result:
@@ -617,10 +622,10 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 try:
                     yield from self._parse_audit_log_row(row, users)
                 except Exception as e:
+                    logger.debug("Error parsing query log row", exc_info=True)
                     self.structured_reporter.warning(
                         "Error parsing query log row",
-                        context=f"query {row.get('QUERY_ID')}",
-                        exc=e,
+                        context=f"query {row.get('QUERY_ID')}: {type(e).__name__}",
                     )
 
     @classmethod

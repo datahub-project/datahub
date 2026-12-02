@@ -491,10 +491,11 @@ class BigQueryUsageExtractor:
                     )
 
             except Exception as e:
+                # The exception text can quote event values, so only DEBUG gets it.
+                logger.debug("Unable to store usage event", exc_info=True)
                 self.report.warning(
                     message="Unable to store usage event",
-                    context=_describe_audit_event(audit_event),
-                    exc=e,
+                    context=f"{_describe_audit_event(audit_event)}: {type(e).__name__}",
                 )
 
         logger.info(f"Total number of events aggregated = {num_aggregated}.")
@@ -516,10 +517,10 @@ class BigQueryUsageExtractor:
                         yield operational_wu
                         self.report.num_operational_stats_workunits_emitted += 1
                 except Exception as e:
+                    logger.debug("Unable to generate operation workunit", exc_info=True)
                     self.report.warning(
                         message="Unable to generate operation workunit",
-                        context=_describe_audit_event(audit_event),
-                        exc=e,
+                        context=f"{_describe_audit_event(audit_event)}: {type(e).__name__}",
                     )
 
     def _generate_usage_workunits(
@@ -920,10 +921,10 @@ class BigQueryUsageExtractor:
                     self.report.num_usage_parsed_log_entries[project_id] += 1
                     yield event
             except Exception as e:
+                logger.debug("Unable to parse usage log entry", exc_info=True)
                 self.report.warning(
                     message="Unable to parse usage log entry",
-                    context=f"log entry for project {project_id}",
-                    exc=e,
+                    context=f"log entry for project {project_id}: {type(e).__name__}",
                 )
 
     def _generate_filter(self, corrected_start_time, corrected_end_time):

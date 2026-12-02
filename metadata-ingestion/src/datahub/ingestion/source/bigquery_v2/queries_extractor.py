@@ -570,10 +570,14 @@ class BigQueryQueriesExtractor(Closeable):
             try:
                 entry = self._parse_audit_log_row(row)
             except Exception as e:
+                # The exception text can quote row values, so only DEBUG gets it.
+                logger.debug("Error parsing query log row", exc_info=True)
                 self.structured_report.warning(
                     "Error parsing query log row",
-                    context=f"job {row.get('job_id')} in project {row.get('project_id')}",
-                    exc=e,
+                    context=(
+                        f"job {row.get('job_id')} in project {row.get('project_id')}: "
+                        f"{type(e).__name__}"
+                    ),
                 )
             else:
                 yield entry
