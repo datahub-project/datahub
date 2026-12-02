@@ -64,6 +64,14 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   an empty list: on a `Metric` created without `upstream_datasets`, or read from DataHub with
   none stored. If your script loops over it, use `metric.upstream_datasets or []`.
 
+### ClickHouse: column lineage from every materialized view writing to the same table ([#21804](https://github.com/datahub-project/datahub/pull/21804))
+
+**Affected config:** ClickHouse recipes with `include_view_lineage` on (default) that have materialized views with a `TO` table.
+
+**Now:** a table that several materialized views write `TO` gets column lineage from all of them, not only the last one. Each materialized view's query on the table has its own Query entity, so the Query on a `TO` table gets a new URN once, even when only one view writes to it.
+
+**Action:** none required. The Query from earlier runs stays on the table's Queries tab; delete it with `datahub delete --urn "<query urn>"` if you want it gone.
+
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 
 **Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.
