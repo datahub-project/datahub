@@ -1,0 +1,227 @@
+package com.linkedin.metadata.entity.versioning.snapshot;
+
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.datahub.graphql.featureflags.FeatureFlags;
+import com.linkedin.entity.Aspect;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.versioning.BatchResolveItem;
+import com.linkedin.metadata.entity.versioning.BatchResolveResult;
+import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
+import com.linkedin.metadata.entity.versioning.EntityVersioningService;
+import com.linkedin.metadata.entity.versioning.ResolvedVersion;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
+import io.datahubproject.metadata.context.OperationContext;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+
+/**
+ * The parts of the version snapshot APIs that GraphQL and REST share: the feature gate, the version
+ * set a create must also be authorized on, and resolve, batch resolve and list with the {@link
+ * VersionSnapshotVisibility} rules already applied. Each API keeps only argument binding, its own
+ * API authorization and response mapping.
+ */
+public final class VersionSnapshotApiSupport {
+
+  /** Page size of listCurrentVersions when the caller does not give one. */
+  public static final int DEFAULT_LIST_COUNT = 100;
+
+  public static final String INVALID_URN_ERROR = "INVALID_URN";
+
+  private VersionSnapshotApiSupport() {}
+
+  /** One requested (urn, version) pair as the caller sent it; version defaults to latest. */
+  public record RequestedVersion(@Nullable String urn, @Nullable String version) {}
+
+  /**
+   * The outcome of one requested pair, in request order: either {@code resolved} (with a null
+   * entity when there is nothing the caller may see) or an error code and message.
+   */
+  public record BatchItemResult(
+      @Nullable String urn,
+      @Nonnull String requestedVersion,
+      @Nullable ResolvedVersion resolved,
+      @Nullable String errorCode,
+      @Nullable String errorMessage) {}
+
+  public static void requireEnabled(@Nonnull final FeatureFlags featureFlags) {
+    if (!featureFlags.isEntityVersioning()) {
+      throw new VersionSnapshotException(
+          VersionSnapshotException.Code.FEATURE_DISABLED,
+          "Entity versioning is disabled; set ENTITY_VERSIONING_ENABLED=true to use version snapshots.");
+    }
+    if (!featureFlags.isEntitySnapshotting()) {
+      throw new VersionSnapshotException(
+          VersionSnapshotException.Code.FEATURE_DISABLED,
+          "Version snapshots are disabled; set ENTITY_SNAPSHOTTING_ENABLED=true to use them.");
+    }
+  }
+
+  /**
+   * The version set {@code liveUrn} already belongs to, which a create must also be authorized to
+   * UPDATE (a set is authorized as its HEAD); null before the first snapshot, when the set is new.
+   *
+   * <p>Check then use: HEAD's set can change between this read and the create. Repointing a set's
+   * head needs UPDATE on the set itself, so the window needs that same right.
+   */
+  @Nullable
+  public static Urn versionSetToAuthorize(
+      @Nonnull OperationContext opContext, @Nonnull final Urn liveUrn) {
+    final Aspect aspect =
+        opContext
+            .getAspectRetriever()
+            .getLatestAspectObject(opContext, liveUrn, VERSION_PROPERTIES_ASPECT_NAME);
+    return aspect == null ? null : new VersionProperties(aspect.data()).getVersionSet();
+  }
+
+  /**
+   * Resolves one pair. The live URN is checked first, so a caller who may not view it learns
+   * nothing from the service; a target the caller may not view comes back as absent.
+   */
+  @Nonnull
+  public static ResolvedVersion resolve(
+      @Nonnull OperationContext opContext,
+      @Nonnull final EntityVersioningService service,
+      @Nonnull final Urn liveUrn,
+      @Nonnull final String version) {
+    if (!VersionSnapshotVisibility.canView(opContext, liveUrn)) {
+      return VersionSnapshotVisibility.absent(liveUrn);
+    }
+    final ResolvedVersion resolved = service.resolveVersion(opContext, liveUrn, version);
+    final Urn target = resolved.entityUrn();
+    return target == null
+            || target.equals(liveUrn)
+            || VersionSnapshotVisibility.canView(opContext, target)
+        ? resolved
+        : VersionSnapshotVisibility.absent(liveUrn);
+  }
+
+  /** The URNs of a batch that parse, for API-level authorization before resolving. */
+  @Nonnull
+  public static Set<Urn> parseableUrns(@Nonnull final List<RequestedVersion> items) {
+    return items.stream()
+        .filter(Objects::nonNull)
+        .map(item -> parseOrNull(item.urn()))
+        .filter(Objects::nonNull)
+        .collect(Collectors.toCollection(LinkedHashSet::new));
+  }
+
+  /**
+   * Resolves many pairs, one result per item in request order. A malformed URN fails only its item
+   * with {@link #INVALID_URN_ERROR}; an item whose live URN or target the caller may not view looks
+   * the same as one that does not exist.
+   *
+   * @throws IllegalArgumentException for a null item or more than {@link
+   *     EntityVersioningService#MAX_BATCH_RESOLVE_ITEMS} items
+   */
+  @Nonnull
+  public static List<BatchItemResult> batchResolve(
+      @Nonnull OperationContext opContext,
+      @Nonnull final EntityVersioningService service,
+      @Nonnull final List<RequestedVersion> items) {
+    if (items.size() > EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS) {
+      throw new IllegalArgumentException(
+          "At most " + EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS + " items per call");
+    }
+    if (items.stream().anyMatch(Objects::isNull)) {
+      throw new IllegalArgumentException("Batch resolve items must not be null");
+    }
+    final List<BatchItemResult> out = new ArrayList<>(Collections.nCopies(items.size(), null));
+    final List<BatchResolveItem> toResolve = new ArrayList<>();
+    final List<Integer> positions = new ArrayList<>();
+    for (int i = 0; i < items.size(); i++) {
+      final RequestedVersion item = items.get(i);
+      final String version =
+          item.version() != null ? item.version() : VersionSnapshotMarker.LATEST_LABEL;
+      final Urn liveUrn = parseOrNull(item.urn());
+      if (liveUrn == null) {
+        out.set(
+            i, new BatchItemResult(item.urn(), version, null, INVALID_URN_ERROR, "Invalid urn"));
+      } else if (VersionSnapshotVisibility.canView(opContext, liveUrn)) {
+        toResolve.add(new BatchResolveItem(liveUrn, version));
+        positions.add(i);
+      } else {
+        // Not shown to the service at all: it would answer NOT_LIVE for a snapshot URN.
+        out.set(i, resolved(liveUrn, version, VersionSnapshotVisibility.absent(liveUrn)));
+      }
+    }
+    final List<BatchResolveResult> results =
+        toResolve.isEmpty() ? List.of() : service.batchResolveVersions(opContext, toResolve);
+    for (int k = 0; k < results.size(); k++) {
+      final BatchResolveResult r = results.get(k);
+      final Urn liveUrn = r.item().liveUrn();
+      out.set(
+          positions.get(k),
+          r.resolved() != null
+              ? resolved(
+                  liveUrn,
+                  r.item().version(),
+                  VersionSnapshotVisibility.visibleOrAbsent(opContext, r.resolved()))
+              : new BatchItemResult(
+                  liveUrn.toString(),
+                  r.item().version(),
+                  null,
+                  r.errorCode() != null ? r.errorCode().name() : null,
+                  r.errorMessage()));
+    }
+    return out;
+  }
+
+  /**
+   * A page of live entities of a type with their latest version, leaving out the ones whose live
+   * URN or latest version the caller may not view. {@code count} defaults to {@link
+   * #DEFAULT_LIST_COUNT} and is clamped to 1..{@link
+   * EntityVersioningService#MAX_LIST_CURRENT_VERSIONS_COUNT}.
+   */
+  @Nonnull
+  public static CurrentVersionsPage listCurrentVersions(
+      @Nonnull OperationContext opContext,
+      @Nonnull final EntityVersioningService service,
+      @Nonnull final String entityType,
+      @Nullable final Integer count,
+      @Nullable final String scrollId) {
+    final int capped =
+        Math.max(
+            1,
+            Math.min(
+                count != null ? count : DEFAULT_LIST_COUNT,
+                EntityVersioningService.MAX_LIST_CURRENT_VERSIONS_COUNT));
+    final CurrentVersionsPage page =
+        service.listCurrentVersions(opContext, entityType, capped, scrollId);
+    return new CurrentVersionsPage(
+        page.results().stream()
+            .filter(r -> VersionSnapshotVisibility.canSee(opContext, r.liveUrn(), r.entityUrn()))
+            .collect(Collectors.toList()),
+        page.nextScrollId());
+  }
+
+  @Nonnull
+  private static BatchItemResult resolved(
+      @Nonnull final Urn liveUrn,
+      @Nonnull final String version,
+      @Nonnull final ResolvedVersion resolved) {
+    return new BatchItemResult(liveUrn.toString(), version, resolved, null, null);
+  }
+
+  @Nullable
+  private static Urn parseOrNull(@Nullable final String urn) {
+    if (urn == null) {
+      return null;
+    }
+    try {
+      return UrnUtils.getUrn(urn);
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+}

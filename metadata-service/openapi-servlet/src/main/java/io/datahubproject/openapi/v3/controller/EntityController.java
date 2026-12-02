@@ -2,7 +2,6 @@ package io.datahubproject.openapi.v3.controller;
 
 import static com.linkedin.metadata.Constants.DATASET_USAGE_STATISTICS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.QUERY_ENTITY_NAME;
-import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_ENTITY_NAME;
 import static com.linkedin.metadata.aspect.patch.GenericJsonPatch.PATCH_FIELD;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
@@ -12,6 +11,7 @@ import static com.linkedin.metadata.authorization.ApiOperation.UPDATE;
 import com.datahub.authentication.Actor;
 import com.datahub.authentication.Authentication;
 import com.datahub.authentication.AuthenticationContext;
+import com.datahub.authorization.AuthUtil;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -19,7 +19,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.AuditStamp;
-import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.ByteString;
@@ -45,16 +44,13 @@ import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
-import com.linkedin.metadata.entity.versioning.BatchResolveItem;
-import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.VersionPropertiesInput;
-import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotVisibility;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSupport;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.query.SliceOptions;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -479,9 +475,6 @@ public class EntityController
       @Nullable String expectedLatest,
       @Nullable Long ifUnmodifiedSince) {}
 
-  /** One item of batch resolve. version defaults to latest. */
-  public record BatchResolveRequestItem(@Nullable String urn, @Nullable String version) {}
-
   /** What createVersionSnapshot did with one URN reference in a copied aspect. */
   public record PinnedReferenceResponse(String aspect, String from, String to, String status) {}
 
@@ -508,44 +501,6 @@ public class EntityController
   public record ListCurrentVersionsResponse(
       List<ResolvedVersionResponse> results, @Nullable String nextScrollId) {}
 
-  /** The version snapshot endpoints need entity versioning and, while in progress, snapshotting. */
-  private void requireEntitySnapshotting() {
-    if (!configurationProvider.getFeatureFlags().isEntityVersioning()) {
-      throw new VersionSnapshotException(
-          VersionSnapshotException.Code.FEATURE_DISABLED,
-          "Entity versioning is disabled; set ENTITY_VERSIONING_ENABLED=true to use version snapshots.");
-    }
-    if (!configurationProvider.getFeatureFlags().isEntitySnapshotting()) {
-      throw new VersionSnapshotException(
-          VersionSnapshotException.Code.FEATURE_DISABLED,
-          "Version snapshots are disabled; set ENTITY_SNAPSHOTTING_ENABLED=true to use them.");
-    }
-  }
-
-  private OperationContext versioningContext(
-      HttpServletRequest request,
-      String action,
-      Set<String> entityTypes,
-      UsageOperation usageOperation) {
-    Authentication authentication = AuthenticationContext.getAuthentication();
-    return OperationContext.asSession(
-        systemOperationContext,
-        RequestContext.builder()
-            .buildOpenapi(authentication.getActor().toUrnStr(), request, action, entityTypes)
-            .withUsageOperation(usageOperation),
-        authorizationChain,
-        authentication,
-        true);
-  }
-
-  private static Urn parseVersioningUrn(String urn) {
-    try {
-      return UrnUtils.getUrn(urn);
-    } catch (RuntimeException e) {
-      throw new IllegalArgumentException("Invalid urn: " + urn, e);
-    }
-  }
-
   private static ResolvedVersionResponse toResponse(ResolvedVersion resolved) {
     return new ResolvedVersionResponse(
         resolved.liveUrn().toString(),
@@ -568,16 +523,24 @@ public class EntityController
   public ResponseEntity<CreateVersionSnapshotResponse> createVersionSnapshot(
       HttpServletRequest request,
       @PathVariable("entityUrn") String entityUrnString,
-      @RequestBody(required = false) @Nullable CreateVersionSnapshotRequest body) {
-    requireEntitySnapshotting();
+      @RequestBody(required = false) @Nullable CreateVersionSnapshotRequest body)
+      throws InvalidUrnException {
+    VersionSnapshotApiSupport.requireEnabled(configurationProvider.getFeatureFlags());
     Authentication authentication = AuthenticationContext.getAuthentication();
-    Urn entityUrn = parseVersioningUrn(entityUrnString);
+    Urn entityUrn = validatedUrn(entityUrnString);
     OperationContext opContext =
-        versioningContext(
-            request,
-            "createVersionSnapshot",
-            ImmutableSet.of(entityUrn.getEntityType()),
-            UsageOperation.METADATA_WRITE);
+        OperationContext.asSession(
+            systemOperationContext,
+            RequestContext.builder()
+                .buildOpenapi(
+                    authentication.getActor().toUrnStr(),
+                    request,
+                    "createVersionSnapshot",
+                    ImmutableSet.of(entityUrn.getEntityType()))
+                .withUsageOperation(UsageOperation.METADATA_WRITE),
+            authorizationChain,
+            authentication,
+            true);
     if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
         opContext, UPDATE, ImmutableSet.of(entityUrn))) {
       throw new UnauthorizedException(
@@ -585,20 +548,14 @@ public class EntityController
               "%s is unauthorized to %s entity %s",
               authentication.getActor().toUrnStr(), UPDATE, entityUrnString));
     }
-    // An existing version set is authorized as its HEAD; the set of a first snapshot is new.
-    // Check then use: HEAD's set can change between this read and the create. Repointing a set's
-    // head needs UPDATE on the set itself, so the window needs that same right.
-    VersionProperties existing =
-        (VersionProperties)
-            entityService.getLatestAspect(opContext, entityUrn, VERSION_PROPERTIES_ASPECT_NAME);
-    if (existing != null
-        && existing.getVersionSet() != null
+    Urn versionSet = VersionSnapshotApiSupport.versionSetToAuthorize(opContext, entityUrn);
+    if (versionSet != null
         && !EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
-            opContext, UPDATE, ImmutableSet.of(existing.getVersionSet()))) {
+            opContext, UPDATE, ImmutableSet.of(versionSet))) {
       throw new UnauthorizedException(
           String.format(
               "%s is unauthorized to %s version set %s",
-              authentication.getActor().toUrnStr(), UPDATE, existing.getVersionSet()));
+              authentication.getActor().toUrnStr(), UPDATE, versionSet));
     }
     VersionSnapshotResult result =
         entityVersioningService.createVersionSnapshot(
@@ -636,11 +593,13 @@ public class EntityController
   @Operation(
       summary = "Read an entity at a version (HEAD, latest or a snapshot label)",
       description =
-          "The resolved label is in the X-DataHub-Version header. Unlike GraphQL resolveVersion,"
-              + " which returns null, nothing to return is a 404: a missing entity, an unknown"
-              + " label, and an entity or version the caller may not view all look the same.")
+          "Needs read rights on the live entity (403 otherwise, before any lookup). The resolved"
+              + " label is in the X-DataHub-Version header. Unlike GraphQL resolveVersion, which"
+              + " returns null, nothing to return is a 404: a missing entity, an unknown label, and"
+              + " a version the caller may not read or view all look the same.")
   @ApiResponse(responseCode = "200", description = "The entity at that version")
-  @ApiResponse(responseCode = "404", description = "No such entity or version, or not viewable")
+  @ApiResponse(responseCode = "403", description = "Missing read rights on the live entity")
+  @ApiResponse(responseCode = "404", description = "No such entity or version, or not readable")
   public ResponseEntity<GenericEntityV3> resolveVersion(
       HttpServletRequest request,
       @PathVariable("entityUrn") String entityUrnString,
@@ -648,36 +607,49 @@ public class EntityController
           String version,
       @RequestParam(value = "systemMetadata", required = false, defaultValue = "false")
           Boolean withSystemMetadata)
-      throws URISyntaxException {
-    requireEntitySnapshotting();
-    Urn entityUrn = parseVersioningUrn(entityUrnString);
+      throws URISyntaxException, InvalidUrnException {
+    VersionSnapshotApiSupport.requireEnabled(configurationProvider.getFeatureFlags());
+    Authentication authentication = AuthenticationContext.getAuthentication();
+    Urn entityUrn = validatedUrn(entityUrnString);
     OperationContext opContext =
-        versioningContext(
-            request,
-            "resolveVersion",
-            ImmutableSet.of(entityUrn.getEntityType()),
-            UsageOperation.METADATA_READ);
-    if (!VersionSnapshotVisibility.canView(opContext, entityUrn)) {
-      return ResponseEntity.notFound().build();
+        OperationContext.asSession(
+            systemOperationContext,
+            RequestContext.builder()
+                .buildOpenapi(
+                    authentication.getActor().toUrnStr(),
+                    request,
+                    "resolveVersion",
+                    ImmutableSet.of(entityUrn.getEntityType()))
+                .withUsageOperation(UsageOperation.METADATA_READ),
+            authorizationChain,
+            authentication,
+            true);
+    if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+        opContext, READ, ImmutableSet.of(entityUrn))) {
+      throw new UnauthorizedException(
+          authentication.getActor().toUrnStr() + " is unauthorized to " + READ + " entities.");
     }
     ResolvedVersion resolved =
-        VersionSnapshotVisibility.visibleOrAbsent(
-            opContext, entityVersioningService.resolveVersion(opContext, entityUrn, version));
-    if (resolved.entityUrn() == null) {
+        VersionSnapshotApiSupport.resolve(opContext, entityVersioningService, entityUrn, version);
+    Urn target = resolved.entityUrn();
+    // A version the caller may not read is reported as missing, so its existence does not leak.
+    if (target == null
+        || (!target.equals(entityUrn)
+            && !EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                opContext, READ, ImmutableSet.of(target)))) {
       return ResponseEntity.notFound().build();
     }
-    // getEntity authorizes the caller to read the resolved entity.
-    ResponseEntity<GenericEntityV3> entity =
-        getEntity(
-            request,
-            resolved.entityUrn().getEntityType(),
-            resolved.entityUrn().toString(),
-            Set.of(),
-            Set.of(),
-            withSystemMetadata);
-    return ResponseEntity.status(entity.getStatusCode())
-        .header("X-DataHub-Version", resolved.label() != null ? resolved.label() : "")
-        .body(entity.getBody());
+    return buildEntityList(opContext, List.of(target), Set.of(), withSystemMetadata, true).stream()
+        .findFirst()
+        .map(
+            entity -> {
+              ResponseEntity.BodyBuilder ok = ResponseEntity.ok();
+              if (resolved.label() != null) {
+                ok.header("X-DataHub-Version", resolved.label());
+              }
+              return ok.body(entity);
+            })
+        .orElse(ResponseEntity.notFound().build());
   }
 
   @Tag(name = "EntityVersioning")
@@ -688,71 +660,47 @@ public class EntityController
   @Operation(
       summary = "Resolve many (urn, version) pairs",
       description =
-          "One result per item in request order; a bad item fails only itself. An item the caller"
-              + " may not view looks the same as one that does not exist: resolved with no"
-              + " version and no entity.")
+          "Needs read rights on every live entity named (403 otherwise). One result per item in"
+              + " request order; a bad item fails only itself. An item the caller may not view"
+              + " looks the same as one that does not exist: resolved with no version and no"
+              + " entity.")
   @ApiResponse(responseCode = "200", description = "One result per requested item")
-  @ApiResponse(responseCode = "400", description = "More items than the per-call maximum")
+  @ApiResponse(responseCode = "400", description = "A null item or more items than the maximum")
+  @ApiResponse(responseCode = "403", description = "Missing read rights on a live entity")
   public ResponseEntity<List<BatchResolveItemResponse>> batchResolveVersions(
-      HttpServletRequest request, @RequestBody @Nonnull List<BatchResolveRequestItem> items) {
-    requireEntitySnapshotting();
-    if (items.size() > EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS) {
-      throw new IllegalArgumentException(
-          "At most " + EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS + " items per call");
-    }
+      HttpServletRequest request,
+      @RequestBody @Nonnull List<VersionSnapshotApiSupport.RequestedVersion> items) {
+    VersionSnapshotApiSupport.requireEnabled(configurationProvider.getFeatureFlags());
+    Authentication authentication = AuthenticationContext.getAuthentication();
+    Set<Urn> liveUrns = VersionSnapshotApiSupport.parseableUrns(items);
     OperationContext opContext =
-        versioningContext(
-            request, "batchResolveVersions", ImmutableSet.of(), UsageOperation.METADATA_READ);
-    List<BatchResolveItemResponse> out = new ArrayList<>(Collections.nCopies(items.size(), null));
-    List<BatchResolveItem> toResolve = new ArrayList<>();
-    List<Integer> positions = new ArrayList<>();
-    for (int i = 0; i < items.size(); i++) {
-      BatchResolveRequestItem item = items.get(i);
-      String version = item.version() != null ? item.version() : VersionSnapshotMarker.LATEST_LABEL;
-      Urn liveUrn;
-      try {
-        liveUrn = UrnUtils.getUrn(item.urn());
-      } catch (RuntimeException e) {
-        out.set(
-            i,
-            new BatchResolveItemResponse(item.urn(), version, null, "INVALID_URN", "Invalid urn"));
-        continue;
-      }
-      if (VersionSnapshotVisibility.canView(opContext, liveUrn)) {
-        toResolve.add(new BatchResolveItem(liveUrn, version));
-        positions.add(i);
-      } else {
-        // Not shown to the service at all: it would answer NOT_LIVE for a snapshot URN.
-        out.set(
-            i,
-            new BatchResolveItemResponse(
-                liveUrn.toString(),
-                version,
-                toResponse(VersionSnapshotVisibility.absent(liveUrn)),
-                null,
-                null));
-      }
+        OperationContext.asSession(
+            systemOperationContext,
+            RequestContext.builder()
+                .buildOpenapi(
+                    authentication.getActor().toUrnStr(),
+                    request,
+                    "batchResolveVersions",
+                    liveUrns.stream().map(Urn::getEntityType).collect(Collectors.toSet()))
+                .withUsageOperation(UsageOperation.METADATA_READ),
+            authorizationChain,
+            authentication,
+            true);
+    if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, READ, liveUrns)) {
+      throw new UnauthorizedException(
+          authentication.getActor().toUrnStr() + " is unauthorized to " + READ + " entities.");
     }
-    List<BatchResolveResult> results =
-        toResolve.isEmpty()
-            ? List.of()
-            : entityVersioningService.batchResolveVersions(opContext, toResolve);
-    for (int k = 0; k < results.size(); k++) {
-      BatchResolveResult r = results.get(k);
-      String urn = r.item().liveUrn().toString();
-      out.set(
-          positions.get(k),
-          r.resolved() != null
-              ? new BatchResolveItemResponse(
-                  urn,
-                  r.item().version(),
-                  toResponse(VersionSnapshotVisibility.visibleOrAbsent(opContext, r.resolved())),
-                  null,
-                  null)
-              : new BatchResolveItemResponse(
-                  urn, r.item().version(), null, r.errorCode().name(), r.errorMessage()));
-    }
-    return ResponseEntity.ok(out);
+    return ResponseEntity.ok(
+        VersionSnapshotApiSupport.batchResolve(opContext, entityVersioningService, items).stream()
+            .map(
+                r ->
+                    new BatchResolveItemResponse(
+                        r.urn(),
+                        r.requestedVersion(),
+                        r.resolved() != null ? toResponse(r.resolved()) : null,
+                        r.errorCode(),
+                        r.errorMessage()))
+            .collect(Collectors.toList()));
   }
 
   @Tag(name = "EntityVersioning")
@@ -761,31 +709,41 @@ public class EntityController
       produces = MediaType.APPLICATION_JSON_VALUE)
   @Operation(
       summary = "Page through live entities of a type that have snapshots, with their latest",
-      description = "Entities, or latest versions, the caller may not view are left out.")
+      description =
+          "Needs read rights on the entity type (403 otherwise). Entities, or latest versions,"
+              + " the caller may not view are left out.")
   @ApiResponse(responseCode = "200", description = "A page of results; count is capped at 1000")
+  @ApiResponse(responseCode = "403", description = "Missing read rights on the entity type")
   public ResponseEntity<ListCurrentVersionsResponse> listCurrentVersions(
       HttpServletRequest request,
       @PathVariable("entityType") String entityType,
-      @RequestParam(value = "count", defaultValue = "100") Integer count,
-      @RequestParam(value = "scrollId", required = false) String scrollId) {
-    requireEntitySnapshotting();
+      @RequestParam(value = "count", required = false) @Nullable Integer count,
+      @RequestParam(value = "scrollId", required = false) @Nullable String scrollId) {
+    VersionSnapshotApiSupport.requireEnabled(configurationProvider.getFeatureFlags());
+    Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
-        versioningContext(
-            request,
-            "listCurrentVersions",
-            ImmutableSet.of(entityType),
-            UsageOperation.METADATA_READ);
-    int capped =
-        Math.max(1, Math.min(count, EntityVersioningService.MAX_LIST_CURRENT_VERSIONS_COUNT));
+        OperationContext.asSession(
+            systemOperationContext,
+            RequestContext.builder()
+                .buildOpenapi(
+                    authentication.getActor().toUrnStr(),
+                    request,
+                    "listCurrentVersions",
+                    ImmutableSet.of(entityType))
+                .withUsageOperation(UsageOperation.METADATA_READ),
+            authorizationChain,
+            authentication,
+            true);
+    if (!AuthUtil.isAPIAuthorizedEntityType(opContext, READ, entityType)) {
+      throw new UnauthorizedException(
+          authentication.getActor().toUrnStr() + " is unauthorized to " + READ + " " + entityType);
+    }
     CurrentVersionsPage page =
-        entityVersioningService.listCurrentVersions(opContext, entityType, capped, scrollId);
+        VersionSnapshotApiSupport.listCurrentVersions(
+            opContext, entityVersioningService, entityType, count, scrollId);
     return ResponseEntity.ok(
         new ListCurrentVersionsResponse(
-            page.results().stream()
-                .filter(
-                    r -> VersionSnapshotVisibility.canSee(opContext, r.liveUrn(), r.entityUrn()))
-                .map(EntityController::toResponse)
-                .collect(Collectors.toList()),
+            page.results().stream().map(EntityController::toResponse).collect(Collectors.toList()),
             page.nextScrollId()));
   }
 

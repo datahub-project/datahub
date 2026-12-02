@@ -83,7 +83,11 @@ import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.BatchResolveItem;
+import com.linkedin.metadata.entity.versioning.BatchResolveResult;
+import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
+import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
@@ -1678,7 +1682,6 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
       {VersionSnapshotException.Code.STALE_LATEST, 409},
       {VersionSnapshotException.Code.HEAD_MODIFIED, 409},
       {VersionSnapshotException.Code.SNAPSHOT_TOO_LARGE, 413},
-      {VersionSnapshotException.Code.CREATE_LIMIT_REACHED, 503},
       {VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY, 500},
       {VersionSnapshotException.Code.RESERVED_LABEL, 400},
       {VersionSnapshotException.Code.FEATURE_DISABLED, 501},
@@ -1713,34 +1716,174 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
     }
   }
 
-  @Test
-  public void testCreateVersionSnapshotLimitReachedAsksClientToRetry() throws Exception {
-    final EntityVersioningService service = mock(EntityVersioningService.class);
-    when(service.createVersionSnapshot(any(), any(), any()))
-        .thenThrow(
-            new VersionSnapshotException(
-                VersionSnapshotException.Code.CREATE_LIMIT_REACHED, "busy"));
+  private static final Urn SNAPSHOT_LIVE_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap,PROD)");
+  private static final Urn SNAPSHOT_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap~1,PROD)");
+
+  private interface MockMvcBlock {
+    void run() throws Exception;
+  }
+
+  /**
+   * Runs {@code block} with {@code service} as the controller's versioning service, snapshots on
+   * and REST API authorization on, so {@link #stubAuthorizer} decides every check.
+   */
+  private void withSnapshotService(EntityVersioningService service, MockMvcBlock block)
+      throws Exception {
     final FeatureFlags flags = snapshottingFlags(true);
     when(configurationProvider.getFeatureFlags()).thenReturn(flags);
-
     final Object controller = AopTestUtils.getUltimateTargetObject(entityController);
     final Object previous = ReflectionTestUtils.getField(controller, "entityVersioningService");
     ReflectionTestUtils.setField(controller, "entityVersioningService", service);
+    // The authorization utilities read AuthUtil's static field directly, not its getter.
+    final boolean previousAuthorization = AuthUtil.isRestApiAuthorizationEnabled();
+    ReflectionTestUtils.setField(AuthUtil.class, "isRestApiAuthorizationEnabled", true);
     try {
-      mockMvc
-          .perform(
-              MockMvcRequestBuilders.post(
-                      "/openapi/v3/entity/versioning/snapshot/"
-                          + "urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap,PROD)")
-                  .content("{}")
-                  .contentType(MediaType.APPLICATION_JSON)
-                  .accept(MediaType.APPLICATION_JSON))
-          .andExpect(status().isServiceUnavailable())
-          .andExpect(MockMvcResultMatchers.header().exists("Retry-After"))
-          .andExpect(MockMvcResultMatchers.jsonPath("$.retryable").value(true));
+      block.run();
     } finally {
+      ReflectionTestUtils.setField(
+          AuthUtil.class, "isRestApiAuthorizationEnabled", previousAuthorization);
       ReflectionTestUtils.setField(controller, "entityVersioningService", previous);
     }
+  }
+
+  private static boolean names(AuthorizationRequest request, Urn urn) {
+    return request.getResourceSpec().isPresent()
+        && urn.toString().equals(request.getResourceSpec().get().getEntity());
+  }
+
+  @Test
+  public void testBatchResolveVersionsNeedsReadOnTheLiveEntities() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.batchResolveVersions(any(), any()))
+        .thenAnswer(
+            inv -> {
+              final List<BatchResolveItem> items = inv.getArgument(1);
+              return items.stream()
+                  .map(
+                      i ->
+                          BatchResolveResult.ok(
+                              i, new ResolvedVersion(i.liveUrn(), i.version(), SNAPSHOT_URN)))
+                  .toList();
+            });
+    final String body = String.format("[{\"urn\": \"%s\", \"version\": \"1\"}]", SNAPSHOT_LIVE_URN);
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> !names(request, SNAPSHOT_LIVE_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.post("/openapi/v3/entity/versioning/resolve")
+                      .content(body)
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isForbidden());
+          verify(service, never()).batchResolveVersions(any(), any());
+
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.post("/openapi/v3/entity/versioning/resolve")
+                      .content(body)
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(
+                  MockMvcResultMatchers.jsonPath("$[0].resolved.entityUrn")
+                      .value(SNAPSHOT_URN.toString()));
+        });
+  }
+
+  @Test
+  public void testBatchResolveVersionsRejectsANullItem() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.post("/openapi/v3/entity/versioning/resolve")
+                      .content("[null]")
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isBadRequest());
+          verify(service, never()).batchResolveVersions(any(), any());
+        });
+  }
+
+  @Test
+  public void testListCurrentVersionsNeedsReadOnTheEntityType() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.listCurrentVersions(any(), eq("dataset"), anyInt(), any()))
+        .thenReturn(
+            new CurrentVersionsPage(
+                List.of(new ResolvedVersion(SNAPSHOT_LIVE_URN, "1", SNAPSHOT_URN)), null));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> false);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/dataset")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isForbidden());
+          verify(service, never()).listCurrentVersions(any(), any(), anyInt(), any());
+
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/dataset")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(
+                  MockMvcResultMatchers.jsonPath("$.results[0].urn")
+                      .value(SNAPSHOT_LIVE_URN.toString()));
+        });
+  }
+
+  @Test
+  public void testResolveVersionChecksReadOnTheLiveEntityBeforeResolving() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> !names(request, SNAPSHOT_LIVE_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get(
+                          "/openapi/v3/entity/versioning/resolve/" + SNAPSHOT_LIVE_URN)
+                      .param("version", "1")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isForbidden());
+          verify(service, never()).resolveVersion(any(), any(), any());
+        });
+  }
+
+  @Test
+  public void testResolveVersionToAnUnreadableVersionLooksMissing() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.resolveVersion(any(), eq(SNAPSHOT_LIVE_URN), eq("1")))
+        .thenReturn(new ResolvedVersion(SNAPSHOT_LIVE_URN, "1", SNAPSHOT_URN));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> !names(request, SNAPSHOT_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get(
+                          "/openapi/v3/entity/versioning/resolve/" + SNAPSHOT_LIVE_URN)
+                      .param("version", "1")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isNotFound())
+              .andExpect(MockMvcResultMatchers.header().doesNotExist("X-DataHub-Version"));
+        });
   }
 
   @Test

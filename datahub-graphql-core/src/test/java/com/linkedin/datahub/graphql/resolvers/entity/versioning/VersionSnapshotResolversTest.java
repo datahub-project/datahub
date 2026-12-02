@@ -7,8 +7,10 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -37,11 +39,8 @@ import com.linkedin.datahub.graphql.generated.BatchResolveVersionResult;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.ListCurrentVersionsResult;
 import com.linkedin.entity.Aspect;
-import com.linkedin.entity.EntityResponse;
-import com.linkedin.entity.EnvelopedAspect;
-import com.linkedin.entity.EnvelopedAspectMap;
-import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.entity.versioning.BatchResolveItem;
 import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
@@ -69,7 +68,6 @@ public class VersionSnapshotResolversTest {
   private static final Urn SET_URN = UrnUtils.getUrn("urn:li:versionSet:(abc,dataset)");
 
   private EntityVersioningService service;
-  private EntityClient entityClient;
   private FeatureFlags flags;
 
   private boolean previousRestApiAuthorization;
@@ -85,7 +83,6 @@ public class VersionSnapshotResolversTest {
     previousRestApiAuthorization = AuthUtil.isRestApiAuthorizationEnabled();
     setRestApiAuthorizationEnabled(true);
     service = mock(EntityVersioningService.class);
-    entityClient = mock(EntityClient.class);
     flags = mock(FeatureFlags.class);
     when(flags.isEntityVersioning()).thenReturn(true);
     when(flags.isEntitySnapshotting()).thenReturn(true);
@@ -156,23 +153,22 @@ public class VersionSnapshotResolversTest {
     return new VersionSnapshotResult(SNAPSHOT_URN, "1", SET_URN, false, List.of());
   }
 
-  private void whenLiveBelongsToSet(final Urn set) throws Exception {
-    final VersionProperties props = new VersionProperties().setVersionSet(set);
-    final EntityResponse response = new EntityResponse();
-    response.setAspects(
-        new EnvelopedAspectMap(
-            Map.of(
-                Constants.VERSION_PROPERTIES_ASPECT_NAME,
-                new EnvelopedAspect().setValue(new Aspect(props.data())))));
-    when(entityClient.getV2(any(), eq(LIVE_URN.getEntityType()), eq(LIVE_URN), any()))
-        .thenReturn(response);
+  /** {@code context} with an aspect retriever in which the live entity belongs to {@code set}. */
+  private static QueryContext withLiveInSet(final QueryContext context, final Urn set) {
+    final AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getLatestAspectObject(
+            any(), eq(LIVE_URN), eq(Constants.VERSION_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(new VersionProperties().setVersionSet(set).data()));
+    final OperationContext opContext = spy(context.getOperationContext());
+    doReturn(retriever).when(opContext).getAspectRetriever();
+    when(context.getOperationContext()).thenReturn(opContext);
+    return context;
   }
 
   @Test
   public void testCreateAllowed() throws Exception {
     when(service.createVersionSnapshot(any(), eq(LIVE_URN), any())).thenReturn(createResult());
-    final var resolver =
-        new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags, entityClient);
+    final var resolver = new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags);
 
     final var result = resolver.get(env(getMockAllowContext(), createInput(LIVE_URN))).get();
 
@@ -182,8 +178,7 @@ public class VersionSnapshotResolversTest {
 
   @Test
   public void testCreateDeniedWithoutEditOnLiveEntity() throws Exception {
-    final var resolver =
-        new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags, entityClient);
+    final var resolver = new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags);
 
     assertThrows(
         AuthorizationException.class,
@@ -193,11 +188,11 @@ public class VersionSnapshotResolversTest {
 
   @Test
   public void testCreateDeniedWithoutEditOnExistingVersionSet() throws Exception {
-    whenLiveBelongsToSet(SET_URN);
-    final var resolver =
-        new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags, entityClient);
+    final var resolver = new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags);
 
-    final var future = resolver.get(env(contextDenying(Set.of(SET_URN)), createInput(LIVE_URN)));
+    final var future =
+        resolver.get(
+            env(withLiveInSet(contextDenying(Set.of(SET_URN)), SET_URN), createInput(LIVE_URN)));
 
     final Exception e = org.testng.Assert.expectThrows(Exception.class, future::get);
     assertTrue(rootCause(e) instanceof AuthorizationException);
@@ -206,8 +201,7 @@ public class VersionSnapshotResolversTest {
 
   @Test
   public void testFeatureFlags() {
-    final var resolver =
-        new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags, entityClient);
+    final var resolver = new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags);
     when(flags.isEntitySnapshotting()).thenReturn(false);
     assertThrows(
         VersionSnapshotException.class,
@@ -374,9 +368,11 @@ public class VersionSnapshotResolversTest {
             EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS + 1,
             Map.of("urn", LIVE_URN.toString()));
 
-    assertThrows(
-        DataHubGraphQLException.class,
-        () -> resolver.get(env(getMockAllowContext(), Map.of("items", items))));
+    final var future = resolver.get(env(getMockAllowContext(), Map.of("items", items)));
+
+    final Exception e = org.testng.Assert.expectThrows(Exception.class, future::get);
+    assertTrue(e.getCause() instanceof IllegalArgumentException);
+    verify(service, never()).batchResolveVersions(any(), anyList());
   }
 
   @Test
