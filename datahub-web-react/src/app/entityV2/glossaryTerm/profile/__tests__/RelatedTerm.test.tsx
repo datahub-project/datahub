@@ -1,7 +1,7 @@
 import { MockedProvider } from '@apollo/client/testing';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import RelatedTerm from '@app/entityV2/glossaryTerm/profile/RelatedTerm';
 import { EntityMenuItems } from '@app/entityV2/shared/EntityDropdown/EntityMenuActions';
@@ -12,8 +12,14 @@ import { TermRelationshipType } from '@types';
 const PAGE_TERM_URN = 'urn:li:glossaryTerm:page_term';
 const CARD_TERM_URN = 'urn:li:glossaryTerm:card_term';
 
-const { removeRelatedTerms } = vi.hoisted(() => ({
+const { removeRelatedTerms, toast } = vi.hoisted(() => ({
     removeRelatedTerms: vi.fn(() => Promise.resolve({})),
+    toast: { loading: vi.fn(), success: vi.fn(), error: vi.fn(), destroy: vi.fn() },
+}));
+
+vi.mock('@components', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    toast,
 }));
 
 vi.mock('@graphql/glossaryTerm.generated', async (importOriginal) => ({
@@ -68,7 +74,21 @@ function renderCard() {
     );
 }
 
+function confirmRemoval() {
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Relationship' }));
+    fireEvent.click(screen.getByTestId('modal-confirm-button'));
+}
+
 describe('RelatedTerm', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        vi.clearAllMocks();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
     it('confirms removing the relationship between both terms, then removes only the relationship', async () => {
         renderCard();
 
@@ -77,6 +97,7 @@ describe('RelatedTerm', () => {
         const dialog = await screen.findByRole('dialog');
         expect(dialog).toHaveTextContent('Page Term');
         expect(dialog).toHaveTextContent('Card Term');
+        expect(dialog).toHaveTextContent('Both glossary terms are kept');
 
         fireEvent.click(screen.getByTestId('modal-confirm-button'));
         await waitFor(() =>
@@ -90,6 +111,23 @@ describe('RelatedTerm', () => {
                 },
             }),
         );
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2000);
+        });
+        expect(toast.success).toHaveBeenCalledWith('Relationship removed!', expect.anything());
+    });
+
+    it('reports a failed removal without claiming the relationship was removed', async () => {
+        removeRelatedTerms.mockImplementationOnce(() => Promise.reject(new Error('denied')));
+        renderCard();
+
+        confirmRemoval();
+
+        await waitFor(() => expect(toast.error).toHaveBeenCalled());
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(2000);
+        });
+        expect(toast.success).not.toHaveBeenCalled();
     });
 
     it('does not offer Delete in the card menu', () => {

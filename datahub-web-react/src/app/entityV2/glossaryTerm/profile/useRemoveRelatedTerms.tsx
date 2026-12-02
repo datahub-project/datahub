@@ -35,11 +35,7 @@ function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationsh
                 },
             },
         })
-            .catch((e) => {
-                toast.destroy();
-                toast.error(t('glossaryTerm.removeError', { error: e.message || '' }), { duration: 3 });
-            })
-            .finally(() => {
+            .then(() => {
                 toast.loading(t('glossaryTerm.removing'), { duration: 2 });
                 setTimeout(() => {
                     refetch();
@@ -52,6 +48,10 @@ function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationsh
                         getReloadableKeyType(ReloadableKeyTypeNamespace.MODULE, DataHubPageModuleType.RelatedTerms),
                     ]);
                 }, 2000);
+            })
+            .catch((e) => {
+                toast.destroy();
+                toast.error(t('glossaryTerm.removeError', { error: e.message || '' }), { duration: 3 });
             });
         setShowConfirmModal(false);
     }
