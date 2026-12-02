@@ -326,19 +326,18 @@ class LineageClient:
             ("metric", "dataset"): self._add_metric_consumer,
         }
 
-        try:
-            lineage_handler = lineage_handlers[key]
-            lineage_handler(
-                upstream=upstream,
-                downstream=downstream,
-                upstream_type=upstream_entity_type,
-                column_lineage=column_lineage,
-                transformation_text=transformation_text,
-            )
-        except KeyError:
+        lineage_handler = lineage_handlers.get(key)
+        if lineage_handler is None:
             raise SdkUsageError(
                 f"Unsupported entity type combination: {upstream_entity_type} -> {downstream_entity_type}"
-            ) from None
+            )
+        lineage_handler(
+            upstream=upstream,
+            downstream=downstream,
+            upstream_type=upstream_entity_type,
+            column_lineage=column_lineage,
+            transformation_text=transformation_text,
+        )
 
     def _add_dataset_lineage(
         self,

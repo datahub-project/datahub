@@ -931,6 +931,15 @@ def test_add_lineage_unsupported_metric_combination_fails(
     mock_graph.emit_mcp.assert_not_called()
 
 
+def test_add_lineage_handler_error_is_not_reported_as_unsupported(
+    client: DataHubClient, mock_graph: Mock
+) -> None:
+    # A KeyError inside a handler must surface, not turn into "unsupported".
+    mock_graph.exists.side_effect = KeyError("boom")
+    with pytest.raises(KeyError):
+        client.lineage.add_lineage(upstream=_ORDERS, downstream=_METRIC)
+
+
 @pytest.mark.parametrize(
     "upstream, downstream",
     [(_ORDERS, _METRIC), (_AMOUNT, _METRIC), (_METRIC, _ORDERS)],
