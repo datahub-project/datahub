@@ -1447,6 +1447,18 @@ measures:
     assert "Metric view column metadata could not be read" in _report_titles(source)
 
 
+def test_view_urn_matcher_covers_dotted_join_names(source: UnityCatalogSource) -> None:
+    mapper = source._metric_view_semantic_model_mapper
+    assert mapper is not None
+    matches = mapper.view_urn_matcher(_ref("revenue"))
+
+    dotted = _dataset("orders.v2")
+    assert matches(dotted)
+    assert matches(make_schema_field_urn(dotted, "id"))
+    assert not matches(_physical("c.s.revenue_old.source"))
+    assert not matches(_physical(VIEW))
+
+
 def test_semantic_model_setting_without_metric_views_warns() -> None:
     with _source(
         emit_semantic_model_entities=True, include_metric_views=False

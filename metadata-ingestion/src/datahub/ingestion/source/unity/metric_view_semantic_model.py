@@ -477,14 +477,17 @@ class UnityMetricViewSemanticModelMapper:
         # Built the same way as the logical datasets, so platform_instance and
         # env are part of the comparison.
         probe = DatasetUrn.from_string(self._logical_dataset_urn(view_ref, "_"))
-        dataset_prefix = probe.name.rsplit(".", 1)[0]
+        # `<view>.` with the instance; matched as a prefix, since a join name
+        # can itself contain dots.
+        dataset_prefix = probe.name[: -len("_")]
 
         def is_logical_dataset(urn: str) -> bool:
             dataset = DatasetUrn.from_string(urn)
             return (
                 dataset.platform == probe.platform
                 and dataset.env == probe.env
-                and dataset.name.rsplit(".", 1)[0] == dataset_prefix
+                and dataset.name.startswith(dataset_prefix)
+                and len(dataset.name) > len(dataset_prefix)
             )
 
         def matches(urn: str) -> bool:
