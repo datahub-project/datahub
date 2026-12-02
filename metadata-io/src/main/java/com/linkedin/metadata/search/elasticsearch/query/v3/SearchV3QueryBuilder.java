@@ -2,6 +2,8 @@ package com.linkedin.metadata.search.elasticsearch.query.v3;
 
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_MAPPING_FIELD;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.linkedin.metadata.config.search.ExactMatchConfiguration;
 import com.linkedin.metadata.config.search.PartialConfiguration;
 import com.linkedin.metadata.config.search.SearchConfiguration;
@@ -58,6 +60,7 @@ import com.linkedin.search.template.StructuredPropertyOperator;
 import com.linkedin.search.template.StructuredPropertyQuery;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -70,6 +73,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import lombok.extern.slf4j.Slf4j;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.MatchNoneQueryBuilder;
 import org.opensearch.index.query.Operator;
@@ -81,7 +85,11 @@ import org.opensearch.search.rescore.QueryRescorerBuilder;
 import org.opensearch.search.sort.SortBuilder;
 
 /** Builds the Elasticsearch request for a resolved Search V3 template. */
+@Slf4j
 public class SearchV3QueryBuilder {
+  // Bounded, and each entry expires, so a template's warning repeats at most hourly.
+  private static final Cache<String, Boolean> UNMATCHABLE_MINIMUM_WARNED =
+      Caffeine.newBuilder().maximumSize(1_000).expireAfterWrite(Duration.ofHours(1)).build();
   private final SearchTemplateLoader loader;
   private final SearchConfiguration searchConfiguration;
   private final V3SearchQueryBuilder keywordQueryBuilder;
@@ -184,7 +192,19 @@ public class SearchV3QueryBuilder {
     String body = rewrite(template.getQuery(), opContext, template);
     String renderedQuery = body == null ? null : SearchTemplateMustache.render(body, context);
     Set<String> removed = removedFields(base, queried);
+    String renderedClauses =
+        template.getClauses() == null
+            ? null
+            : SearchTemplateFieldPruner.pruneRenderedClauses(
+                SearchTemplateMustache.render(
+                    rewrite(template.getClauses(), opContext, template), context),
+                removed);
+    SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
+    boolean mergesClauses = renderedClauses != null && !renderedClauses.isBlank();
+    boolean clausesMinimum = mergesClauses && SearchTemplateJson.setsMinimum(renderedClauses);
     QueryBuilder built;
+    boolean emptiedShouldBody = false;
+    String parsedBody = null;
     if (renderedQuery == null || renderedQuery.isBlank()) {
       built = QueryBuilders.matchAllQuery();
     } else {
@@ -192,26 +212,54 @@ public class SearchV3QueryBuilder {
       // everything instead would return the whole index for any text.
       String prunedQuery = SearchTemplateFieldPruner.pruneRendered(renderedQuery, removed);
       SearchTemplateJson.rejectForbidden(prunedQuery, "query");
-      built =
-          prunedQuery == null
-              ? new MatchNoneQueryBuilder()
-              : SearchTemplateJson.parseQuery(prunedQuery);
-    }
-    built =
-        propertyClauses(
-            built, queried, properties, query, template.getStructuredPropertyQuery(), bridge);
-    if (template.getClauses() != null) {
-      String renderedClauses =
-          SearchTemplateFieldPruner.pruneRenderedClauses(
-              SearchTemplateMustache.render(
-                  rewrite(template.getClauses(), opContext, template), context),
-              removed);
-      SearchTemplateJson.rejectForbidden(renderedClauses, "clauses");
-      if (renderedClauses != null && !renderedClauses.isBlank()) {
-        built = SearchTemplateJson.mergeClauses(built, renderedClauses);
+      if (prunedQuery != null) {
+        built = SearchTemplateJson.parseQuery(prunedQuery);
+        parsedBody = prunedQuery;
+      } else {
+        built = new MatchNoneQueryBuilder();
+        emptiedShouldBody =
+            clausesMinimum
+                && SearchTemplateJson.shouldClausesOnly(renderedQuery)
+                && SearchTemplateJson.holdsMatchableShould(renderedClauses);
       }
     }
+    QueryBuilder composed =
+        propertyClauses(
+            built, queried, properties, query, template.getStructuredPropertyQuery(), bridge);
+    boolean wrapped = composed != built;
+    if (emptiedShouldBody && !wrapped) {
+      // A body of should clauses that pruning emptied adds no clause, so the clauses' own should
+      // clauses must meet the minimum, which keeps the requirement of the query the template wrote.
+      // When none of those can match, no clause of the query reads the text, so it still searches
+      // nothing. Beside structured-property clauses the body stays one should that never matches:
+      // an empty bool there would match every document.
+      composed = QueryBuilders.boolQuery();
+    } else if (clausesMinimum && !wrapped && parsedBody != null) {
+      // The clauses merge into the body itself, so their minimum counts its should clauses as the
+      // template wrote them. Beside structured-property clauses the body stays one should, parsed
+      // as every search parses it, so its own minimum counts what it always counted.
+      composed = SearchTemplateJson.parseQueryAsWritten(parsedBody);
+    }
+    built = composed;
+    if (mergesClauses) {
+      built = SearchTemplateJson.mergeClauses(built, renderedClauses);
+    }
     built = SearchTemplateFieldPruner.prune(built, removed);
+    // Pruning leaves fewer should clauses, but the minimum keeps requiring as many as it required
+    // of the query the template wrote. Beside structured-property clauses the body stays one
+    // should, so the count does not change, and the wrapper keeps requiring one of them.
+    if (clausesMinimum) {
+      built =
+          wrapped
+              ? SearchTemplateJson.keepTheWrapperRequirement(built)
+              : SearchTemplateJson.keepTheWrittenRequirement(
+                  built, SearchTemplateJson.writtenShouldCount(renderedQuery, renderedClauses));
+    }
+    // Only a minimum the clauses set is counted: one the body sets was never a clauses rule.
+    if (clausesMinimum && SearchTemplateJson.minimumUnmatchable(built)) {
+      unmatchableMinimum(
+          opContext, template.getUrn(), built, SearchTemplateJson.minimumOf(renderedClauses));
+    }
     String functionScore =
         template.getFunctionScore() == null
             ? null
@@ -1062,6 +1110,29 @@ public class SearchV3QueryBuilder {
       return resolved.getPath() + V3SearchFields.STEMMED_SUFFIX;
     }
     return resolved.getPath();
+  }
+
+  /**
+   * The write checks reject a clauses minimum with no should clause to count, but a template stored
+   * before they did, or a should list this query's shape leaves empty, can still compose one. It
+   * matches no document, so it is counted, and logged at most once an hour per template.
+   */
+  private static void unmatchableMinimum(
+      @Nonnull OperationContext opContext,
+      @Nonnull String urn,
+      @Nonnull QueryBuilder built,
+      @Nullable String written) {
+    SearchTemplateMetrics.unmatchableMinimum(opContext, urn);
+    if (UNMATCHABLE_MINIMUM_WARNED.asMap().putIfAbsent(urn, Boolean.TRUE) == null) {
+      BoolQueryBuilder bool = (BoolQueryBuilder) built;
+      log.warn(
+          "Search template {} sets clauses minimum_should_match {}, which requires {} should"
+              + " clauses, and the search composes {} after pruning, so it matches no document",
+          urn,
+          written,
+          bool.minimumShouldMatch(),
+          bool.should().size());
+    }
   }
 
   /**

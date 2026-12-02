@@ -1,6 +1,7 @@
 import logging
 import re
 from typing import (
+    Any,
     Dict,
     List,
     Optional,
@@ -21,6 +22,7 @@ from datahub.ingestion.source.sqlmesh.constants import (
     DEFAULT_MODEL_SUBTYPE,
     ENV_SUFFIX_TARGET_CATALOG,
     ENV_SUFFIX_TARGET_TABLE,
+    MODEL_KIND_EXTERNAL,
     PROD_ENVIRONMENT,
     SNOWFLAKE_PLATFORM,
     SQLMESH_PLATFORM,
@@ -31,6 +33,7 @@ from datahub.ingestion.source.sqlmesh.models import (
     _EffectiveProjectConfig,
 )
 from datahub.ingestion.source.sqlmesh.sqlmesh_config import (
+    KNOWN_TARGET_PLATFORMS,
     MODEL_KIND_TO_SUBTYPE,
     SqlmeshSourceConfig,
     SqlmeshSourceReport,
@@ -102,6 +105,7 @@ class SqlmeshSourceBase:
                 platform,
                 connection_type,
             )
+            self._warn_if_unknown_platform(platform, context=str(connection_type))
             return platform
         except Exception as e:
             # Falling back to "unknown" yields structurally-valid-but-wrong
@@ -109,7 +113,7 @@ class SqlmeshSourceBase:
             # the report — not just a logger.warning that never reaches the summary.
             self.report.warning(
                 title="Could not auto-detect target_platform",
-                message="Falling back to 'unknown'; warehouse sibling URNs will be wrong. Set target_platform explicitly in your recipe config.",
+                message="Links between SQLMesh models and their warehouse tables (siblings and lineage) are skipped, and so are links to tables the project reads but doesn't declare. Set target_platform explicitly in your recipe config.",
                 exc=e,
             )
             return UNKNOWN_PLATFORM
@@ -186,10 +190,12 @@ class SqlmeshSourceBase:
             except Exception as e:
                 self.report.warning(
                     title="Could not auto-detect target_platform for a gateway",
-                    message="Reading the gateway's engine-adapter dialect failed; set target_platform for this gateway under gateway_overrides or its warehouse sibling URNs will be wrong.",
+                    message="Reading the gateway's engine-adapter dialect failed, so links to warehouse tables are skipped for models on this gateway. Set target_platform for it under gateway_overrides.",
                     context=gw_key,
                     exc=e,
                 )
+            if auto_platform and not (override and override.target_platform):
+                self._warn_if_unknown_platform(auto_platform, context=gw_key)
             target_platform = (
                 (override.target_platform if override else None)
                 or auto_platform
@@ -201,7 +207,7 @@ class SqlmeshSourceBase:
                 # sibling stitching for every model on this gateway. Surface it.
                 self.report.warning(
                     title="Unresolved target_platform for a gateway",
-                    message="Falling back to 'unknown'; warehouse sibling URNs for models on this gateway will be wrong. Set target_platform for it under gateway_overrides.",
+                    message="Links between SQLMesh models on this gateway and their warehouse tables (siblings and lineage) are skipped, and so are links to tables the project reads but doesn't declare. Set target_platform for it under gateway_overrides.",
                     context=gw_key,
                 )
 
@@ -324,6 +330,30 @@ class SqlmeshSourceBase:
                 )
         return result
 
+    def _normalize_column_name(
+        self, column: str, effective: _EffectiveProjectConfig
+    ) -> str:
+        """Column-name counterpart of ``_normalize_name``: lowercase when
+        ``convert_column_urns_to_lowercase`` says so, else when the project lowercases
+        URNs. Schema field paths and column lineage both go through here, so they
+        always name a column the same way."""
+        lowercase = (
+            self.config.convert_column_urns_to_lowercase
+            if self.config.convert_column_urns_to_lowercase is not None
+            else effective.convert_urns_to_lowercase
+        )
+        return column.lower() if lowercase else column
+
+    def _warehouse_edge_columns(
+        self, model: "SqlmeshModel", effective: _EffectiveProjectConfig
+    ) -> List[str]:
+        """Column names for the model <-> warehouse table mapping edge, cased like
+        the schema field paths and column lineage. Empty when column lineage is off."""
+        if not self.config.include_column_lineage:
+            return []
+        columns: Dict[str, Any] = getattr(model, "columns_to_types", None) or {}
+        return [self._normalize_column_name(str(c), effective) for c in columns]
+
     def _normalize_name(self, name: str, effective: _EffectiveProjectConfig) -> str:
         parts = []
         for part in name.split("."):
@@ -409,9 +439,13 @@ class SqlmeshSourceBase:
 
         return ".".join(parts)
 
-    def _make_warehouse_urn(self, fqn: str, effective: _EffectiveProjectConfig) -> str:
-        # Apply the environment suffix for non-prod before any other transforms.
-        name = self._apply_env_suffix(fqn, effective)
+    def _make_warehouse_urn(
+        self, fqn: str, effective: _EffectiveProjectConfig, *, managed: bool
+    ) -> str:
+        # Only tables SQLMesh builds get a per-environment view, so the environment
+        # suffix applies to managed models alone. External models and undeclared
+        # tables are read where they are, e.g. raw.customers in every environment.
+        name = self._apply_env_suffix(fqn, effective) if managed else fqn
 
         if not self.config.include_database_name:
             # Drop the catalog prefix for platforms like Athena that omit it.
@@ -425,6 +459,26 @@ class SqlmeshSourceBase:
             platform_instance=effective.target_platform_instance,
             env=self.config.env,
         )
+
+    @staticmethod
+    def _has_resolved_platform(effective: _EffectiveProjectConfig) -> bool:
+        # With no resolvable platform, a warehouse URN names a dataset no warehouse
+        # connector will ever emit, so links to it would only add phantom nodes.
+        return bool(effective.target_platform) and (
+            effective.target_platform != UNKNOWN_PLATFORM
+        )
+
+    def _warn_if_unknown_platform(self, platform: str, context: str) -> None:
+        # An engine with no entry in SQLMESH_TO_DATAHUB_PLATFORM is used as the
+        # platform name unchanged. That name may still be right, so the links are
+        # kept. But if no DataHub source uses it, the warehouse tables the links
+        # point at will never be ingested, so warn and suggest target_platform.
+        if platform not in KNOWN_TARGET_PLATFORMS:
+            self.report.warning(
+                title="Auto-detected target_platform has no known DataHub source",
+                message="SQLMesh models may not link to their warehouse tables, because DataHub doesn't know this warehouse type. Set target_platform (or target_platform under gateway_overrides) to the platform your warehouse source uses.",
+                context=f"{platform} (from {context})",
+            )
 
     def _get_kind_name(self, model: "SqlmeshModel") -> Optional[str]:
         kind = getattr(model, "kind", None)
@@ -461,6 +515,11 @@ class SqlmeshSourceBase:
             return False
         kind_name = self._get_kind_name(model)
         return bool(kind_name) and kind_name not in self.config.model_kind_filter
+
+    def _is_external(self, model: "SqlmeshModel") -> bool:
+        # An EXTERNAL model stands for a warehouse table SQLMesh reads but
+        # doesn't build (dbt's "source").
+        return self._get_kind_name(model) == MODEL_KIND_EXTERNAL
 
     def _is_embedded(self, model: "SqlmeshModel") -> bool:
         kind = getattr(model, "kind", None)
