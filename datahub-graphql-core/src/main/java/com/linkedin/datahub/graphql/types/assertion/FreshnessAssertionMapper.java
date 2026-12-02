@@ -22,11 +22,10 @@ public class FreshnessAssertionMapper extends AssertionMapper {
         UnknownEnumValues.require(
             FreshnessAssertionType.class, gmsFreshnessAssertionInfo.getType()));
     if (gmsFreshnessAssertionInfo.hasSchedule()) {
+      // The schedule is required in GraphQL, so a schedule type only a newer version defines leaves
+      // out the whole freshness assertion (see AssertionMapper), not just the schedule.
       freshnessAssertionInfo.setSchedule(
-          UnknownEnumValues.leaveOutIfUnrepresentable(
-              UNREPRESENTABLE,
-              "freshness schedule",
-              () -> mapFreshnessAssertionSchedule(gmsFreshnessAssertionInfo.getSchedule())));
+          mapFreshnessAssertionSchedule(gmsFreshnessAssertionInfo.getSchedule()));
     }
     if (gmsFreshnessAssertionInfo.hasFilter()) {
       freshnessAssertionInfo.setFilter(
