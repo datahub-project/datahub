@@ -26,13 +26,20 @@ INITIALIZE = {
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 
 
+def _no_ping(name: str, properties: dict[str, Any]) -> None:
+    pass
+
+
 def _app(gms: FakeGms, **config: Any) -> Any:
     observers = config.pop("observers", ())
+    telemetry_ping = config.pop("telemetry_ping", _no_ping)
     return create_app(
         AiServiceConfig(gms_url="http://gms.invalid:8080", **config),
         client_factory=FakeClientFactory(gms),
         server_info=lambda: gms.server_info(),
         observers=observers,
+        telemetry_ping=telemetry_ping,
+        usage_event_post=lambda event, token: None,
     )
 
 
@@ -148,7 +155,47 @@ async def test_legacy_and_modern_clients(gms: FakeGms, protocol: str) -> None:
         tools = await client.list_tools()
         result = await client.call_tool("get_me")
 
-    assert [tool.name for tool in tools] == ["get_me"]
+    assert [tool.name for tool in tools] == [
+        "get_me",
+        "search",
+        "get_lineage",
+        "get_dataset_queries",
+        "get_dataset_usage_history",
+        "get_aspect_history",
+        "get_entities",
+        "list_schema_fields",
+        "get_lineage_paths_between",
+        "search_documents",
+        "grep_documents",
+        "grep_entities",
+        "create_tag",
+        "add_tags",
+        "remove_tags",
+        "add_terms",
+        "remove_terms",
+        "create_glossary_term",
+        "add_related_terms",
+        "create_domain",
+        "set_domains",
+        "remove_domains",
+        "add_owners",
+        "remove_owners",
+        "update_description",
+        "add_structured_properties",
+        "remove_structured_properties",
+        "save_document",
+        "update_document",
+        "list_connector_types",
+        "get_recipe_schema",
+        "validate_recipe",
+        "list_ingestion_sources",
+        "create_ingestion_source",
+        "update_ingestion_source",
+        "run_ingestion",
+        "list_ingestion_runs",
+        "list_ingestion_run_entities",
+        "rollback_ingestion_run",
+    ]
     assert result.data["data"]["corpUser"]["urn"] == "urn:li:corpuser:bob"
 
 
@@ -288,6 +335,7 @@ async def test_auth_off_needs_no_token_and_runs_as_the_system_user(
         "enabled": True,
         "authMode": "auto",
         "gmsAuth": "off",
+        "settings": "enabled",
         "available": True,
     }
 

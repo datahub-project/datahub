@@ -1,7 +1,8 @@
 """The scope gate for `probe run sql`: one SELECT that reads only catalog relations.
 
 Fail-closed at every step. Refused: an unresolvable dialect or unparseable query;
-a write anywhere in the tree; a vendor function; a model call, decryption, a file
+a write anywhere in the tree; a vendor function, unless the connector lists it as
+a catalog table function and it is called in that shape; a model call, decryption, a file
 or secret read, or a sequence increment; server or session state; a withheld
 column name, an alias column list or a NATURAL JOIN; a reference outside
 the connector's CatalogScope; and a query that reads no relation at all.
@@ -10,14 +11,15 @@ The gate bounds which relations a query may name, and the credential's grants
 bound what those relations show. A query that escapes the gate is a security bug.
 """
 
-from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Dict, FrozenSet, List, Literal, Optional, Set, Tuple
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.tokens import TokenType
 
 from datahub.ingestion.agent.verdicts import ProbeArgumentError
+from datahub.sql_parsing.sql_parsing_common import get_dialect_str
 from datahub.sql_parsing.sqlglot_utils import get_dialect
 
 # The one schema that is catalog metadata by definition, in every dialect that has
@@ -30,6 +32,11 @@ INFORMATION_SCHEMA = "information_schema"
 # information_schema whole cannot forget them; where they do not exist,
 # withholding them changes nothing.
 SESSION_TEXT_RELATIONS: FrozenSet[str] = frozenset({"processlist", "innodb_trx"})
+
+# Prefixed to a name that must match no scope entry (a quoted name outside the
+# dialect's folded case, a quoted part of a table function's name, or a
+# non-ASCII one): entries never hold a quote.
+_OTHER_CASE_MARK = '"'
 
 
 @dataclass(frozen=True)
@@ -73,6 +80,22 @@ class CatalogScope:
     # a reference is refused rather than misread.
     split_dotted_identifiers: bool = False
 
+    # The case the dialect folds unquoted identifiers to, where a quoted one is
+    # case-sensitive (Snowflake and Oracle fold to upper, Postgres and Redshift
+    # to lower). Quoted in any other case, a name is a different object from the
+    # catalog one of that name, so it matches no entry; matching is otherwise
+    # case-insensitive. None leaves it to the query's dialect
+    # (_DIALECT_UNQUOTED_CASE): case-insensitive, quoted or not, unless that
+    # dialect folds.
+    unquoted_case: Optional[Literal["upper", "lower"]] = None
+
+    # Vendor table functions whose rows are catalog metadata, as
+    # "schema.function". Admitted only when called as TABLE(...) in FROM,
+    # qualified with unquoted identifiers that match an entry, and given string
+    # literals alone (_admitted_table_function). Name each one: a schema's other
+    # table functions can read query text (Snowflake's QUERY_HISTORY()).
+    table_functions: FrozenSet[str] = field(default_factory=frozenset)
+
     def permits_path(self, parts: List[str]) -> bool:
         """Whether a reference, given as its dotted path parts, is in scope.
 
@@ -83,23 +106,31 @@ class CatalogScope:
         table named like a dictionary view under any schema.
         """
         schema, relation = parts[-2], parts[-1]
+        if not (schema.isascii() and relation.isascii()):
+            # Every catalog name is ASCII, and Python's case mapping is wider
+            # than SQL's: a lookalike could lower-case onto an entry, or past an
+            # exclusion.
+            return False
         if schema.lower() in {s.lower() for s in self.schemas}:
+            # A relation quoted in another case (_as_matched) is not the catalog's.
+            if relation.startswith(_OTHER_CASE_MARK):
+                return False
             return relation.lower() not in {r.lower() for r in self.excluded_relations}
-        lowered = [part.lower() for part in parts]
-        for entry in self.relations:
-            entry_parts = entry.lower().split(".")
-            if len(entry_parts) < 2 or len(entry_parts) > len(lowered):
-                # Bare, or longer than the reference: cannot be shown to match.
-                continue
-            if lowered[-len(entry_parts) :] == entry_parts:
-                return True
-        return False
+        return _matches_an_entry(self.relations, parts)
+
+    def permits_table_function(self, parts: List[str]) -> bool:
+        """Whether a function call, given as its qualifier parts and name, is a
+        listed table function. Matched like `relations`, so a bare entry or an
+        unqualified call never matches."""
+        return _matches_an_entry(self.table_functions, parts)
 
     def permits(self, schema: str, relation: str) -> bool:
         return self.permits_path([schema, relation])
 
     def permits_unqualified(self, relation: str) -> bool:
-        return relation.lower() in {r.lower() for r in self.relations if "." not in r}
+        return relation.isascii() and relation.lower() in {
+            r.lower() for r in self.relations if "." not in r
+        }
 
     def describe(self) -> str:
         """What to tell a caller whose reference was refused."""
@@ -107,6 +138,24 @@ class CatalogScope:
         if self.relations:
             parts.append(f"{len(self.relations)} individually listed relations")
         return " and ".join(parts) or "nothing"
+
+
+def _matches_an_entry(entries: FrozenSet[str], parts: List[str]) -> bool:
+    """Whether a dotted entry of two or more parts matches the path's suffix."""
+    # Every catalog name is ASCII, and Python's case mapping is wider than SQL's
+    # (the Kelvin sign lower-cases to an ASCII "k"), so a non-ASCII part matches
+    # no entry. It can still be the database in front of a matched suffix.
+    lowered = [
+        part.lower() if part.isascii() else _OTHER_CASE_MARK + part for part in parts
+    ]
+    for entry in entries:
+        entry_parts = entry.lower().split(".")
+        if len(entry_parts) < 2 or len(entry_parts) > len(lowered):
+            # Bare, or longer than the reference: cannot be shown to match.
+            continue
+        if lowered[-len(entry_parts) :] == entry_parts:
+            return True
+    return False
 
 
 _DEFAULT_SCOPE = CatalogScope()
@@ -164,8 +213,8 @@ def check_query_scope(
     `scope` is the connector's declared catalog; absent one, `information_schema`
     only. Every doubt is a refusal, never a warning or a guess.
     """
-    permitted = scope or _DEFAULT_SCOPE
     dialect = _resolve_dialect(platform)
+    permitted = _with_dialect_folding(scope or _DEFAULT_SCOPE, dialect)
     _refuse_comments(sql, dialect)
     statement = _parse_single_statement(sql, dialect, platform)
 
@@ -211,7 +260,8 @@ def check_query_scope(
         )
 
     # Before the table walk: `SELECT pg_read_file('/etc/passwd')` names no table.
-    _check_functions(statement, dialect)
+    _check_functions(statement, dialect, permitted)
+    _check_table_calls(statement, permitted)
     _check_server_state(statement, dialect)
     # The first of two layers over redact.WITHHELD_COLUMN_NAMES, deliberately
     # one constant: the gate refuses a query naming a withheld column (the
@@ -224,6 +274,13 @@ def check_query_scope(
         # `or` would short-circuit and stop checking the rest.
         if _check_table(table, scope=permitted):
             saw_relation = True
+    # A listed table function is a catalog read too; _check_functions has
+    # already refused every other vendor function.
+    if any(
+        _admitted_table_function(func, permitted)
+        for func in statement.find_all(exp.Anonymous)
+    ):
+        saw_relation = True
 
     # A query reading no physical relation computes from server state
     # (`SELECT VERSION()`), including builtins sqlglot models as their own
@@ -348,7 +405,102 @@ def _function_label(func: exp.Func, dialect: sqlglot.Dialect) -> str:
     return node.sql(dialect=dialect).split("(", 1)[0].strip()
 
 
-def _check_functions(statement: exp.Expr, dialect: sqlglot.Dialect) -> None:
+def _qualifier_identifiers(node: exp.Expr) -> Optional[List[exp.Identifier]]:
+    """The identifiers of a dotted qualifier (`my_db.information_schema`), or
+    None when any part is something other than an identifier."""
+    if isinstance(node, exp.Identifier):
+        return [node]
+    if isinstance(node, exp.Dot) and isinstance(node.expression, exp.Identifier):
+        head = _qualifier_identifiers(node.this)
+        return None if head is None else head + [node.expression]
+    return None
+
+
+def _admitted_table_function(func: exp.Anonymous, scope: CatalogScope) -> bool:
+    """Whether `func` is a table function the scope lists, called in the one
+    shape that runs it: TABLE(<schema>.<function>(<string literals>)) in FROM.
+
+    Each condition closes a way the same name could run something else.
+    Unqualified, the name resolves through the session's search path, where a
+    user function can come first; a quoted schema or function name is
+    case-sensitive on Snowflake and can name a schema other than the system one;
+    a column or subquery argument feeds it another relation's values. A quoted
+    database in front of the schema is still that database's catalog, and a
+    database whose name has lower-case letters can only be written quoted.
+    """
+    if not scope.table_functions:
+        return False
+    qualified = func.parent
+    if not (isinstance(qualified, exp.Dot) and qualified.expression is func):
+        return False
+    table_call = qualified.parent
+    if not isinstance(table_call, exp.TableFromRows):
+        return False
+    container = table_call.parent
+    # `JOIN LATERAL TABLE(...)` wraps the call in one Lateral; the arguments
+    # are still checked below, so a correlated column is refused either way.
+    if isinstance(container, exp.Lateral) and container.this is table_call:
+        container = container.parent
+    if not isinstance(container, (exp.From, exp.Join)):
+        return False
+    qualifier = _qualifier_identifiers(qualified.this)
+    if qualifier is None:
+        return False
+    if not all(
+        isinstance(argument, exp.Literal) and argument.is_string
+        for argument in func.expressions
+    ):
+        return False
+    name = (
+        func.this
+        if isinstance(func.this, exp.Identifier)
+        else exp.to_identifier(func.name)
+    )
+    # A quoted part matches no entry, so only a part ahead of the matched
+    # suffix (the database) may be quoted.
+    return scope.permits_table_function(
+        [
+            _OTHER_CASE_MARK + identifier.name if identifier.quoted else identifier.name
+            for identifier in qualifier + [name]
+        ]
+    )
+
+
+def _check_table_calls(statement: exp.Expr, scope: CatalogScope) -> None:
+    """Refuse every TABLE(...) but a listed table function, and every name
+    resolved at run time.
+
+    sqlglot parses TABLE('<name>') and TABLE(IDENTIFIER('<name>')) into a
+    TableFromRows holding a string, not an exp.Table, so the table walk never
+    sees what they read; IDENTIFIER('<name>') is a DynamicIdentifier wherever it
+    stands. Beside a real catalog table such a query would also pass the
+    must-read-a-relation rule. Only the one call shape _admitted_table_function
+    clears may stand inside TABLE(...).
+    """
+    for dynamic in statement.find_all(exp.DynamicIdentifier):
+        raise SqlScopeError(
+            f"'{dynamic.sql()}' names its object at run time, so the probe cannot "
+            f"check what it reads; name catalog tables directly"
+        )
+    for table_call in statement.find_all(exp.TableFromRows):
+        call = table_call.this
+        if (
+            isinstance(call, exp.Dot)
+            and isinstance(call.expression, exp.Anonymous)
+            and _admitted_table_function(call.expression, scope)
+        ):
+            continue
+        raise SqlScopeError(
+            "TABLE(...) here reads an object the probe cannot check; only a "
+            "catalog table function this source lists may be called in "
+            "TABLE(...), e.g. TABLE(<database>.information_schema.<function>("
+            "'<object>', '<domain>'))"
+        )
+
+
+def _check_functions(
+    statement: exp.Expr, dialect: sqlglot.Dialect, scope: CatalogScope
+) -> None:
     for func in statement.find_all(exp.Func):
         if _is_refused_function(func):
             raise SqlScopeError(
@@ -366,6 +518,22 @@ def _check_functions(statement: exp.Expr, dialect: sqlglot.Dialect) -> None:
     for func in statement.find_all(exp.Anonymous):
         if func.name.lower() in _ALLOWED_VENDOR_FUNCTIONS:
             continue
+        if _admitted_table_function(func, scope):
+            continue
+        listed = sorted(
+            entry
+            for entry in scope.table_functions
+            if entry.lower().rsplit(".", 1)[-1] == func.name.lower()
+        )
+        if listed:
+            # Database-qualified: the probe session may have no current
+            # database, where the schema alone does not resolve.
+            raise SqlScopeError(
+                f"'{func.name}' is read only as TABLE(<database>.{listed[0]}(...)) "
+                f"in FROM, qualified with that schema unquoted and given string "
+                f"literals alone, e.g. SELECT * FROM "
+                f"TABLE(<database>.{listed[0]}('<object>', '<domain>'))"
+            )
         raise SqlScopeError(
             f"'{func.name}' is a vendor-specific function whose output the probe "
             f"cannot verify as catalog metadata; only standard SQL over catalog "
@@ -444,9 +612,61 @@ def _check_server_state(statement: exp.Expr, dialect: sqlglot.Dialect) -> None:
             )
 
 
+# How each dialect folds unquoted identifiers, where a quoted one is
+# case-sensitive. The fold belongs to the dialect, not the connector: a scope
+# that declares none (the generic SQLAlchemy source, whatever database it points
+# at) still gets the folding of the dialect its query resolves to. Keyed on the
+# parse dialect, which is the platform's own: _resolve_dialect refuses a
+# platform parsed with a borrowed grammar.
+_DIALECT_UNQUOTED_CASE: Dict[str, Literal["upper", "lower"]] = {
+    "snowflake": "upper",
+    "oracle": "upper",
+    "postgres": "lower",
+    "redshift": "lower",
+}
+
+
+def _with_dialect_folding(
+    scope: CatalogScope, dialect: sqlglot.Dialect
+) -> CatalogScope:
+    """`scope`, with the dialect's folding when the scope declares none."""
+    if scope.unquoted_case is not None:
+        return scope
+    fold = _DIALECT_UNQUOTED_CASE.get(type(dialect).__name__.lower())
+    return replace(scope, unquoted_case=fold) if fold else scope
+
+
+# Platforms get_dialect_str maps to another sqlglot name because they speak that
+# language (TimescaleDB is Postgres, TiDB is MySQL, "mssql" is sqlglot's "tsql").
+# Any other remapped platform borrows a near-enough grammar because sqlglot has
+# none of its own (HANA as Postgres): good enough for lineage, but the gate would
+# fold names the way the borrowed engine does and trust an information_schema
+# the platform may not reserve. A new remap is refused until it is listed here.
+_SAME_LANGUAGE_ALIASES: FrozenSet[str] = frozenset(
+    {
+        "athena",
+        "fabric-onelake",
+        "fabricspark",
+        "glue",
+        "mariadb",
+        "mssql",
+        "presto-on-hive",
+        "tidb",
+        "timescaledb",
+    }
+)
+
+
 def _resolve_dialect(platform: str) -> sqlglot.Dialect:
+    parsed_as = get_dialect_str(platform).split(",")[0].strip()
+    if parsed_as != platform.lower() and platform.lower() not in _SAME_LANGUAGE_ALIASES:
+        raise SqlScopeError(
+            f"cannot resolve a SQL dialect for platform '{platform}': sqlglot has "
+            f"no grammar for it, and the '{parsed_as}' grammar DataHub uses in its "
+            f"place is not exact enough to check a query against"
+        )
     try:
-        return get_dialect(platform)
+        dialect = get_dialect(platform)
     except Exception as exc:
         # Falling back to a default dialect would parse the query against the
         # wrong grammar and clear references it had misread.
@@ -454,6 +674,15 @@ def _resolve_dialect(platform: str) -> sqlglot.Dialect:
             f"cannot resolve a SQL dialect for platform '{platform}', so the "
             f"query cannot be checked"
         ) from exc
+    # sqlglot's dialect registry is process-wide, and a source may register its
+    # own grammar there (Db2Source does, under "db2"). Only sqlglot's own
+    # dialects are trusted to parse a query the scope is then checked against.
+    if not type(dialect).__module__.startswith("sqlglot."):
+        raise SqlScopeError(
+            f"cannot resolve a SQL dialect for platform '{platform}', so the "
+            f"query cannot be checked"
+        )
+    return dialect
 
 
 def _refuse_comments(sql: str, dialect: sqlglot.Dialect) -> None:
@@ -518,8 +747,27 @@ def _slot_pieces(slot: object, scope: CatalogScope) -> List[str]:
     return [piece for piece in text.split(".") if piece]
 
 
-def _visible_cte_names(table: exp.Table) -> Set[str]:
-    """CTE names in scope for this table: only those an enclosing WITH declares.
+def _cte_key(name: str, quoted: bool, scope: CatalogScope) -> str:
+    """The name a CTE declaration and a reference to it are compared by.
+
+    Folded the way the dialect folds an unquoted name (CatalogScope.unquoted_case),
+    so `"T"` and `"t"` stay distinct where quoting makes them distinct objects.
+    """
+    case_sensitive = quoted and scope.unquoted_case is not None
+    if name.isascii():
+        folded = name.upper() if scope.unquoted_case == "upper" else name.lower()
+        if not case_sensitive or name == folded:
+            return folded
+    if case_sensitive:
+        # Never equal to an unquoted key: an unquoted name cannot hold a quote.
+        return _OTHER_CASE_MARK + name
+    # Non-ASCII and unquoted: Python's case mapping is wider than SQL's, so
+    # folding it could equate names the engine keeps apart.
+    return name
+
+
+def _visible_cte_names(table: exp.Table, scope: CatalogScope) -> Set[str]:
+    """CTE keys (_cte_key) in scope for this table: only those an enclosing WITH declares.
 
     An inner WITH does not reach an outer FROM, where SQL resolves the name to
     the real table (`SELECT * FROM t WHERE 1 IN (WITH t AS (...) SELECT ...)`).
@@ -544,9 +792,29 @@ def _visible_cte_names(table: exp.Table) -> Set[str]:
                 cut = ctes.index(inside)
                 visible = ctes[: cut + 1] if value.args.get("recursive") else ctes[:cut]
             for cte in visible:
-                names.add(cte.alias_or_name.lower())
+                alias = cte.args.get("alias")
+                identifier = alias.this if isinstance(alias, exp.TableAlias) else None
+                if isinstance(identifier, exp.Identifier):
+                    names.add(_cte_key(identifier.name, identifier.quoted, scope))
         node = node.parent
     return names
+
+
+def _as_matched(slot: object, piece: str, scope: CatalogScope) -> str:
+    """The piece as scope matching sees it (CatalogScope.unquoted_case)."""
+    if (
+        scope.unquoted_case is None
+        or not isinstance(slot, exp.Identifier)
+        or not slot.quoted
+    ):
+        return piece
+    folded = piece.upper() if scope.unquoted_case == "upper" else piece.lower()
+    # ASCII only: Python's case mapping is wider than SQL's. The Kelvin sign is
+    # its own upper case yet lower-cases to an ASCII "k", so a quoted name using
+    # it would pass as folded and then match an entry spelled with "k".
+    if piece.isascii() and piece == folded:
+        return piece
+    return _OTHER_CASE_MARK + piece
 
 
 def _check_table(table: exp.Table, scope: CatalogScope) -> bool:
@@ -562,8 +830,8 @@ def _check_table(table: exp.Table, scope: CatalogScope) -> bool:
 
     # Flattened: dialects disagree about which slot holds what
     # (CatalogScope.split_dotted_identifiers).
-    parts = [
-        piece
+    pieces = [
+        (slot, piece)
         for slot in (
             table.args.get("catalog"),
             table.args.get("db"),
@@ -571,15 +839,20 @@ def _check_table(table: exp.Table, scope: CatalogScope) -> bool:
         )
         for piece in _slot_pieces(slot, scope)
     ]
+    parts = [piece for _, piece in pieces]
+    # What scope matching compares; `parts` stays as written for messages.
+    matched = [_as_matched(slot, piece, scope) for slot, piece in pieces]
 
     if len(parts) < 2:
         name = parts[0] if parts else table.name
+        slot = pieces[0][0] if pieces else table.this
+        quoted = isinstance(slot, exp.Identifier) and slot.quoted
         # A CTE alias: permitted, but not a relation read.
-        if name.lower() in _visible_cte_names(table):
+        if _cte_key(name, quoted, scope) in _visible_cte_names(table, scope):
             return False
         # Some dialects expose their catalog unqualified (Oracle's public
         # synonyms such as `dba_tables`).
-        if scope.permits_unqualified(name):
+        if scope.permits_unqualified(matched[0] if matched else name):
             return True
         raise SqlScopeError(
             f"'{name}' is not schema-qualified, so it cannot be shown to be "
@@ -589,7 +862,7 @@ def _check_table(table: exp.Table, scope: CatalogScope) -> bool:
 
     rendered = ".".join(parts)
 
-    if not scope.permits_path(parts):
+    if not scope.permits_path(matched):
         raise SqlScopeError(
             f"'{rendered}' is outside the catalog metadata this probe may read; "
             f"this source permits {scope.describe()}"

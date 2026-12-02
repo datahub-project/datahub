@@ -1609,6 +1609,12 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
   @Nonnull
   @Override
+  public String comparisonId() {
+    return "elasticsearch-injected-analyzer-type";
+  }
+
+  @Nonnull
+  @Override
   public Set<String> indexSettingNamesForComparison(
       @Nonnull Map<String, Object> targetSettings, @Nonnull Settings storedSettings) {
     return IndexSettingsComparison.storedNamesForComparison(targetSettings, storedSettings);
@@ -1757,7 +1763,8 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                   script.getParams().entrySet().stream()
                       .collect(
                           Collectors.toMap(
-                              Map.Entry::getKey, entry -> JsonData.of(entry.getValue()))))
+                              Map.Entry::getKey,
+                              entry -> JsonData.of(entry.getValue(), jacksonJsonpMapper))))
               .source(script.getIdOrCode())
               .build();
     }
@@ -1807,6 +1814,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .conflicts(Conflicts.Proceed)
             .slices(slices)
             .timeout(time)
+            .script(convertScript(reindexRequest.getScript()))
             .waitForCompletion(false)
             .build();
     ReindexResponse esReindexResponse = withTransportOptions(options).reindex(esReindexRequest);
@@ -1862,7 +1870,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
           return builder.build();
         };
 
-    initBulkProcessors(threadCount, processorFactory);
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} async bulk processors for parallel execution", threadCount);
   }
