@@ -861,7 +861,8 @@ public class DeleteEntityServiceTest {
 
   @Test
   public void testReferrerOfUnknownEntityTypeLeftIsCounted() {
-    // Its reference stays, so it is counted as the cascade's unknown_referrer_left outcome.
+    // Its reference stays, so it is counted once, as the cascade's unknown_referrer_left outcome,
+    // and not again as an error.
     SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     DeleteEntityService deleteEntityService =
         serviceWithAnUnknownTypeReferrer(
@@ -877,6 +878,7 @@ public class DeleteEntityServiceTest {
             .counter();
     assertNotNull(left);
     assertEquals(left.count(), 1.0);
+    assertOnlyTheKnownReferrerCountsAnError(meterRegistry);
   }
 
   @Test
@@ -897,6 +899,17 @@ public class DeleteEntityServiceTest {
             .counter();
     assertNotNull(left);
     assertEquals(left.count(), 1.0);
+    assertOnlyTheKnownReferrerCountsAnError(meterRegistry);
+  }
+
+  private static void assertOnlyTheKnownReferrerCountsAnError(SimpleMeterRegistry meterRegistry) {
+    // The one error is the known referrer's, which has no stored aspect in this mock. The cascade
+    // tags its errors with the last error type only, so the count is what shows a second error.
+    assertEquals(
+        meterRegistry.find("datahub.cascade.errors").counters().stream()
+            .mapToDouble(Counter::count)
+            .sum(),
+        1.0);
   }
 
   @Test
