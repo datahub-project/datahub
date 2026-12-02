@@ -462,11 +462,12 @@ class SqlAggregatorReport(Report):
     # both caps, so the heaviest downstreams are never in them: their counts would be
     # minimums pinned at the caps, because the queries left unread are never resolved,
     # which is what bounds their memory. Look those up in
-    # lineage_walk_stopped_early_downstreams instead, ranked by query count. The
+    # lineage_walk_stopped_early_downstreams instead, with their query counts. The
     # trimmed counters below count every trim, so they can exceed the dict sizes.
     max_upstream_tables_before_trim_completed_walks: int = 0
     max_fine_grained_lineages_before_trim_completed_walks: int = 0
-    # Downstreams over a cap, with the count before the trim, largest first.
+    # Downstreams over a cap, with the count before the trim. The report shows the
+    # ten largest.
     table_lineage_trimmed_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
         default_factory=TopKDict
     )
@@ -477,8 +478,8 @@ class SqlAggregatorReport(Report):
     num_column_lineage_trimmed_due_to_large_size: int = 0
     # Downstreams whose lineage walk stopped once both output caps were full, and
     # downstreams whose query set exceeded the opt-in MAX_QUERIES_PER_DOWNSTREAM,
-    # each with the number of queries that write to them. The early-stop dict lists
-    # the most queries first.
+    # each with the number of queries that write to them. The report shows the ten
+    # early-stopped downstreams with the most queries.
     num_downstreams_with_lineage_walk_stopped_early: int = 0
     lineage_walk_stopped_early_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
         default_factory=TopKDict
