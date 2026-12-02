@@ -230,9 +230,9 @@ def _name_structured_properties(
                 )
             )
     except Exception as e:
-        # The entity's own aspects are still searchable without the names.
+        # The entity's own aspects are still searchable without the names, and the
+        # names that were read are still used.
         logger.warning(f"Could not read structured property definitions: {e}")
-        return searched
     for entry in named:
         definition = definitions.get(entry["propertyUrn"]) or {}
         name = definition.get("displayName") or definition.get("qualifiedName")

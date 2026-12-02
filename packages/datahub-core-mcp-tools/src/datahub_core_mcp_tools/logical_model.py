@@ -14,6 +14,7 @@ from pydantic import JsonValue
 
 from .read_backend import JsonObject, get_read_backend
 from .view_preference import resolve_view_urn
+from .view_scope import ViewCheckError
 
 LOGICAL_PARENT_KEY = "logicalParent"
 PHYSICAL_CHILDREN_KEY = "physicalChildren"
@@ -54,7 +55,7 @@ class PhysicalChildrenLookup:
         dataset itself still stands; this says its tables could not be listed, so a
         model with none is not mistaken for one with no tables."""
         if self.error is not None and urn.startswith(DATASET_URN_PREFIX):
-            return f"Physical children could not be looked up: {self.error}"
+            return "Physical children could not be looked up."
         return None
 
 
@@ -81,9 +82,15 @@ def shape_logical_parent(entity: JsonObject) -> None:
 def lookup_physical_children(
     graph: DataHubGraph, urns: List[str]
 ) -> PhysicalChildrenLookup:
-    """``find_physical_children``, with a failure kept for the datasets it concerns."""
+    """``find_physical_children``, with a failure kept for the datasets it concerns.
+
+    A View that cannot be resolved is not kept: it fails the call, as every other
+    View check does.
+    """
     try:
         return PhysicalChildrenLookup(find_physical_children(graph, urns))
+    except ViewCheckError:
+        raise
     except Exception as e:
         logger.warning(f"Physical children search failed: {e}")
         return PhysicalChildrenLookup({}, error=e)
@@ -98,7 +105,10 @@ def find_physical_children(
     """
     if not urns:
         return {}
-    view_urn = resolve_view_urn(graph)
+    try:
+        view_urn = resolve_view_urn(graph)
+    except Exception as e:
+        raise ViewCheckError(f"Could not resolve the View to check against: {e}") from e
     found = _search_children(urns, view_urn)
     if not found.cut or len(urns) == 1:
         return found.children
@@ -109,54 +119,75 @@ def find_physical_children(
     return children
 
 
+# Pages read for one URN when hits had to be dropped, so a dropped hit does not take
+# a child's place. More than this is a model with a great many tables.
+_MAX_CHILD_PAGES = 4
+
+
 def _search_children(urns: List[str], view_urn: Optional[str]) -> ChildSearch:
     count = MAX_PHYSICAL_CHILDREN * len(urns)
-    variables: JsonObject = {
-        "query": "*",
-        "types": ["DATASET"],
-        "orFilters": [{"and": [{"field": LOGICAL_PARENT_KEY, "values": list(urns)}]}],
-        "start": 0,
-        "count": count,
-        "viewUrn": view_urn,
-        "sortInput": {"sortCriteria": [{"field": "urn", "sortOrder": "ASCENDING"}]},
-        "searchFlags": {"skipAggregates": True},
-    }
-    response = get_read_backend().search_entities(variables)
-    hits = response.get("searchResults")
     grouped: Dict[str, List[Link]] = {}
-    for hit in hits if isinstance(hits, list) else []:
-        child = _dict(_dict(hit).get("entity"))
-        parent = _str(_dict(child.get(LOGICAL_PARENT_KEY)).get("urn"))
-        # The index can lag the aspect: a table just unlinked still matches.
-        if parent not in urns or not _str(child.get("urn")):
-            continue
-        urn = _str(child["urn"])
-        try:
-            platform = DatasetUrn.from_string(urn).get_data_platform_urn().platform_name
-        except Exception as e:
-            logger.warning(f"Skipping a physical child with an unparseable URN: {e}")
-            continue
-        name = _str(_dict(child.get("properties")).get("name")) or _str(
-            child.get("name")
-        )
-        grouped.setdefault(parent, []).append(
-            Link(urn=urn, name=name, platform=platform)
-        )
-    total = response.get("total")
-    # GMS can serve a smaller page than asked for, so compare with what it served.
-    served = response.get("count")
-    served = (
-        served
-        if isinstance(served, int)
-        else len(hits)
-        if isinstance(hits, list)
-        else 0
-    )
-    cut = isinstance(total, int) and total > min(count, served)
+    dropped = 0
+    start = 0
+    total: object = None
+    for _ in range(_MAX_CHILD_PAGES):
+        variables: JsonObject = {
+            "query": "*",
+            "types": ["DATASET"],
+            "orFilters": [
+                {"and": [{"field": LOGICAL_PARENT_KEY, "values": list(urns)}]}
+            ],
+            "start": start,
+            "count": count,
+            "viewUrn": view_urn,
+            "sortInput": {"sortCriteria": [{"field": "urn", "sortOrder": "ASCENDING"}]},
+            "searchFlags": {"skipAggregates": True},
+        }
+        response = get_read_backend().search_entities(variables)
+        hits = response.get("searchResults")
+        hits = hits if isinstance(hits, list) else []
+        total = response.get("total")
+        dropped_here = 0
+        for hit in hits:
+            child = _dict(_dict(hit).get("entity"))
+            parent = _str(_dict(child.get(LOGICAL_PARENT_KEY)).get("urn"))
+            # The index can lag the aspect: a table just unlinked still matches.
+            if parent not in urns or not _str(child.get("urn")):
+                dropped_here += 1
+                continue
+            urn = _str(child["urn"])
+            try:
+                platform = (
+                    DatasetUrn.from_string(urn).get_data_platform_urn().platform_name
+                )
+            except Exception as e:
+                logger.warning(
+                    f"Skipping a physical child with an unparseable URN: {e}"
+                )
+                dropped_here += 1
+                continue
+            name = _str(_dict(child.get("properties")).get("name")) or _str(
+                child.get("name")
+            )
+            grouped.setdefault(parent, []).append(
+                Link(urn=urn, name=name, platform=platform)
+            )
+        dropped += dropped_here
+        # GMS can serve a smaller page than asked for, so step by what it served.
+        served = response.get("count")
+        start += served if isinstance(served, int) else len(hits)
+        more = isinstance(total, int) and total > start and bool(hits)
+        enough = all(len(links) >= MAX_PHYSICAL_CHILDREN for links in grouped.values())
+        if not more or len(urns) != 1 or not dropped_here or enough:
+            break
+    cut = isinstance(total, int) and total > start
     children = {
         parent: PhysicalChildren(
-            # A one-URN search counts that URN's children exactly.
-            total=total if len(urns) == 1 and isinstance(total, int) else len(links),
+            # A one-URN search counts that URN's children exactly, less the hits that
+            # are not children.
+            total=total - dropped
+            if len(urns) == 1 and isinstance(total, int)
+            else len(links),
             entities=links[:MAX_PHYSICAL_CHILDREN],
         )
         for parent, links in grouped.items()

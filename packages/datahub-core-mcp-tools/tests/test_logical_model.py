@@ -2,7 +2,10 @@
 
 import copy
 from typing import Any, Iterable, Optional, cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+import pytest
+from fastmcp.exceptions import ToolError
 
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
 from datahub_core_mcp_tools.read_backend import (
@@ -56,6 +59,7 @@ class Backend:
         # A page size GMS enforces whatever the request asks for.
         self.page_cap = page_cap
         self.searches: list[JsonObject] = []
+        self.starts: list[int] = []
 
     def exists(self, urn: str) -> bool:
         return urn in ENTITIES
@@ -76,7 +80,9 @@ class Backend:
             if not variables.get("viewUrn") or child in self.inside
         ] + [{"entity": entity} for entity in self.stale]
         count = min(cast(int, variables["count"]), self.page_cap or len(hits))
-        page = hits[:count]
+        self.starts.append(cast(int, variables.get("start") or 0))
+        start = cast(int, variables.get("start") or 0)
+        page = hits[start : start + count]
         return {
             "total": len(hits),
             "count": len(page),
@@ -168,6 +174,32 @@ def test_a_malformed_child_urn_is_skipped_not_fatal() -> None:
 
     assert "error" not in contract
     assert _urns(contract["physicalChildren"]) == [TABLE]
+    # The dropped hit is not counted as a child.
+    assert contract["physicalChildren"]["total"] == 1
+
+
+def test_a_dropped_hit_is_replaced_from_the_next_page() -> None:
+    valid = [
+        f"urn:li:dataset:(urn:li:dataPlatform:hive,t{i:02d},PROD)" for i in range(11)
+    ]
+    backend = Backend(children={CONTRACT: ["urn:li:dataset:(oops", *valid]})
+    [contract] = _read([CONTRACT], backend)
+
+    assert len(contract["physicalChildren"]["entities"]) == 10
+    assert contract["physicalChildren"]["total"] == 11
+    assert backend.starts == [0, 10]
+
+
+def test_a_view_that_cannot_be_resolved_fails_the_call() -> None:
+    with (
+        patch(
+            "datahub_core_mcp_tools.logical_model.resolve_view_urn",
+            side_effect=RuntimeError("view lookup failed"),
+        ),
+        with_datahub_client(MagicMock(), tool_context=_context(Backend(), None)),
+        pytest.raises(ToolError),
+    ):
+        get_entities(CONTRACT)
 
 
 def test_crowded_page_searches_each_urn_for_exact_totals() -> None:
@@ -190,7 +222,9 @@ def test_a_failed_child_search_keeps_the_dataset_details_and_says_so() -> None:
 
     for dataset in (contract, copy_):
         assert dataset["name"] == "orders"
-        assert "search timed out" in dataset["physicalChildrenUnavailable"]
+        assert "physicalChildrenUnavailable" in dataset
+        # The cause goes to the log, not to the caller.
+        assert "search timed out" not in dataset["physicalChildrenUnavailable"]
         assert "physicalChildren" not in dataset
         assert "error" not in dataset
     assert "physicalChildrenUnavailable" not in chart

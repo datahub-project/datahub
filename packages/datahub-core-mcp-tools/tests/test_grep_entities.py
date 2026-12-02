@@ -128,6 +128,32 @@ class TestGrepEntities:
         assert backend.structured_property_definitions.call_count == 3
 
     @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
+    async def test_names_read_before_a_failed_batch_are_still_used(
+        self, mock_get_backend
+    ):
+        urns = [f"urn:li:structuredProperty:p{i}" for i in range(60)]
+        backend = MagicMock()
+        backend.exists.return_value = True
+        backend.aspects.return_value = {
+            "structuredProperties": {
+                "properties": [
+                    {"propertyUrn": urn, "values": [{"string": "x"}]} for urn in urns
+                ]
+            }
+        }
+        backend.structured_property_definitions.side_effect = [
+            {urns[0]: {"displayName": "First Property"}},
+            TimeoutError("second batch timed out"),
+        ]
+        mock_get_backend.return_value = backend
+
+        result = await async_background(grep_entities)(
+            urn=DATASET_URN, pattern="First Property"
+        )
+
+        assert result["matchCount"] == 1
+
+    @patch("datahub_core_mcp_tools.tools.grep_entities.get_read_backend")
     async def test_an_anchored_pattern_still_matches_a_property_value(
         self, mock_get_backend
     ):

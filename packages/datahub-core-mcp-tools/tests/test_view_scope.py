@@ -270,6 +270,8 @@ def test_get_entities_drops_unpublished_related_documents() -> None:
     assert [doc["urn"] for doc in table["relatedDocuments"]["documents"]] == [IN_VIEW]
     assert table["relatedDocuments"]["total"] == 1
     assert "status" not in table["relatedDocuments"]["documents"][0].get("info", {})
+    # The page's published document, then the excerpt source not yet checked.
+    assert len(backend.searches) == 2
     for search in backend.searches:
         filters = cast(list[Any], search["orFilters"])
         assert DRAFT not in filters[0]["and"][0]["values"]
