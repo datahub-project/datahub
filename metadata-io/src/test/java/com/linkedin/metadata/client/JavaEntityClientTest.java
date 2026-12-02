@@ -607,7 +607,7 @@ public class JavaEntityClientTest {
   private static MetadataChangeProposal invalidOriginDatasetStatus() {
     return new MetadataChangeProposal()
         .setEntityUrn(
-            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,NOT_A_FABRIC_TYPE)"))
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"))
         .setAspectName("status")
         .setEntityType("dataset")
         .setChangeType(ChangeType.UPSERT)

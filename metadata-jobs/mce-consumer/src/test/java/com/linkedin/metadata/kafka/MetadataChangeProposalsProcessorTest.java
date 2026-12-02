@@ -217,7 +217,7 @@ public class MetadataChangeProposalsProcessorTest {
     // Create a MCP that will fail with a specific validation exception
     MetadataChangeProposal mcp = new MetadataChangeProposal();
     // Invalid URN to trigger validation
-    Urn entityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test,INVALID)");
+    Urn entityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test,invalid)");
     mcp.setEntityUrn(entityUrn);
     mcp.setEntityType("dataset");
     mcp.setAspectName("status");

@@ -783,7 +783,7 @@ public class AspectsBatchImplTest {
     MetadataChangeProposal malformedUrn =
         datasetStatus("malformed")
             .setEntityUrn(
-                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,NOT_A_FABRIC_TYPE)"));
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
 
     AspectsBatchImpl batch =
         AspectsBatchImpl.builder()
@@ -805,7 +805,7 @@ public class AspectsBatchImplTest {
     MetadataChangeProposal malformedUrn =
         datasetStatus("malformed")
             .setEntityUrn(
-                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,NOT_A_FABRIC_TYPE)"));
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
 
     AspectsBatchImpl batch =
         AspectsBatchImpl.builder()

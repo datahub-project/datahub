@@ -132,7 +132,7 @@ public class MappingUtilTest {
                 TestOperationContexts.systemContextNoSearchAuthorization(),
                 List.of(
                     datasetStatus(
-                        "urn:li:dataset:(urn:li:dataPlatform:hive,table,NOT_A_FABRIC_TYPE)")),
+                        "urn:li:dataset:(urn:li:dataPlatform:hive,table,not_a_fabric_type)")),
                 ACTOR,
                 entityService,
                 false));
@@ -149,7 +149,7 @@ public class MappingUtilTest {
     MappingUtil.ingestBatchProposal(
         TestOperationContexts.systemContextNoSearchAuthorization(),
         List.of(
-            datasetStatus("urn:li:dataset:(urn:li:dataPlatform:hive,table,NOT_A_FABRIC_TYPE)"),
+            datasetStatus("urn:li:dataset:(urn:li:dataPlatform:hive,table,not_a_fabric_type)"),
             datasetStatus("urn:li:dataset:(urn:li:dataPlatform:hive,table,PROD)")),
         ACTOR,
         entityService,
