@@ -28,6 +28,8 @@ cd "$REPO_ROOT"
 COMPOSE_ENV_VARS=$(
     {
         grep -rhoE '\$\{[A-Za-z_][A-Za-z0-9_]*' docker/profiles/docker-compose*.yml | cut -c3-
+        # Env files compose reads can name host variables too (KEY=${KEY:-default}).
+        grep -rhoE --include='*.env' '\$\{[A-Za-z_][A-Za-z0-9_]*' env/ | cut -c3- || true
         grep -rhoE '^[[:space:]]+[A-Z][A-Z0-9_]*:[[:space:]]*$' docker/profiles/docker-compose*.yml | sed -E 's/^[[:space:]]+//; s/:[[:space:]]*$//'
     } | sort -u | grep -vx 'HOME'
 )
