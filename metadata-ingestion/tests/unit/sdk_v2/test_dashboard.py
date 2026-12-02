@@ -7,6 +7,7 @@ import pytest
 
 from datahub.emitter import mce_builder
 from datahub.errors import ItemNotFoundError
+from datahub.metadata.schema_classes import AuditStampClass
 from datahub.metadata.urns import (
     ChartUrn,
     CorpUserUrn,
@@ -15,6 +16,7 @@ from datahub.metadata.urns import (
     DomainUrn,
     GlossaryTermUrn,
     TagUrn,
+    Urn,
 )
 from datahub.sdk.dashboard import Dashboard
 from datahub.testing.sdk_v2_helpers import assert_entity_golden
@@ -441,21 +443,59 @@ def test_dashboard_audit_stamps_golden() -> None:
     )
 
 
-def test_dashboard_set_charts_replaces() -> None:
-    old = ChartUrn("looker", "old_chart")
-    new = ChartUrn("looker", "new_chart")
-    kept = ChartUrn("looker", "kept_chart")
-    dashboard = Dashboard(platform="looker", name="d", charts=[old, kept])
-    seeded = dashboard._ensure_dashboard_props().chartEdges
+_DS_OLD = DatasetUrn("snowflake", "db.sch.old")
+_DS_KEPT = DatasetUrn("snowflake", "db.sch.kept")
+_DS_NEW = DatasetUrn("snowflake", "db.sch.new")
+
+
+@pytest.mark.parametrize(
+    "kwarg, edges_field, old, kept, new",
+    [
+        pytest.param(
+            "input_datasets",
+            "datasetEdges",
+            _DS_OLD,
+            _DS_KEPT,
+            _DS_NEW,
+            id="set_input_datasets",
+        ),
+        pytest.param(
+            "charts",
+            "chartEdges",
+            ChartUrn("looker", "old_chart"),
+            ChartUrn("looker", "kept_chart"),
+            ChartUrn("looker", "new_chart"),
+            id="set_charts",
+        ),
+        pytest.param(
+            "dashboards",
+            "dashboards",
+            DashboardUrn("looker", "old"),
+            DashboardUrn("looker", "kept"),
+            DashboardUrn("looker", "new"),
+            id="set_dashboards",
+        ),
+    ],
+)
+def test_dashboard_list_setter_replaces_and_keeps_edge_metadata(
+    kwarg: str, edges_field: str, old: Urn, kept: Urn, new: Urn
+) -> None:
+    dashboard = Dashboard(platform="looker", name="d")
+    setter = getattr(dashboard, f"set_{kwarg}")
+    setter([old, kept])
+    seeded = getattr(dashboard._ensure_dashboard_props(), edges_field)
     assert seeded is not None
+    stamp = AuditStampClass(time=1_700_000_000_000, actor="urn:li:corpuser:alice")
+    seeded[1].created = stamp
     seeded[1].properties = {"k": "v"}
 
-    dashboard.set_charts([new, kept, new])
+    setter([new, kept, new])
 
-    assert dashboard.charts == [new, kept]
-    # The edge for a chart that stays keeps its metadata.
-    edges = dashboard._ensure_dashboard_props().chartEdges
-    assert edges is not None and edges[1].properties == {"k": "v"}
+    assert getattr(dashboard, kwarg) == [new, kept]
+    # The edge for an entry that stays keeps its metadata.
+    edges = getattr(dashboard._ensure_dashboard_props(), edges_field)
+    assert edges[1].created == stamp
+    assert edges[1].properties == {"k": "v"}
 
 
 def test_dashboard_set_charts_rejects_bad_input_atomically() -> None:
@@ -464,16 +504,6 @@ def test_dashboard_set_charts_rejects_bad_input_atomically() -> None:
     with pytest.raises(InvalidUrnError):
         dashboard.set_charts([ChartUrn("looker", "other"), "not-an-urn"])
     assert dashboard.charts == [chart]
-
-
-def test_dashboard_set_dashboards_replaces() -> None:
-    old = DashboardUrn("looker", "old")
-    new = DashboardUrn("looker", "new")
-    dashboard = Dashboard(platform="looker", name="d", dashboards=[old])
-
-    dashboard.set_dashboards([new, new])
-
-    assert dashboard.dashboards == [new]
 
 
 def test_dashboard_upstream_metrics_golden() -> None:

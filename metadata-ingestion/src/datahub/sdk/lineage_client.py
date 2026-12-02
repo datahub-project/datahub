@@ -282,9 +282,13 @@ class LineageClient:
         - metric to metric (the downstream is derived from the upstream)
         - metric to chart, dashboard or dataset (the downstream reads the metric)
 
-        Every route adds one edge with a patch and keeps the other edges. Adding
-        a column to a metric also adds the column's parent dataset to the
-        metric. Adding an edge that already exists replaces it.
+        Every route adds lineage with a patch and keeps the existing edges.
+        Most routes add a single edge. Dataset to dataset with
+        ``column_lineage`` also adds a column-level edge per mapped column, and
+        with ``transformation_text`` it also creates a Query entity for the
+        transformation. Adding a column to a metric also adds the column's
+        parent dataset to the metric. Adding an edge that already exists
+        replaces it.
 
         Args:
             upstream: URN of the upstream entity (see the combinations above)
@@ -1006,7 +1010,6 @@ class LineageClient:
                 graphql_query,
                 variables=variables,
                 strip_unsupported_fields=True,
-                # Fail loudly rather than index a projected-away key below.
                 required_fields=[
                     "scrollAcrossLineage.searchResults.entity.urn",
                     "scrollAcrossLineage.searchResults.entity.type",
