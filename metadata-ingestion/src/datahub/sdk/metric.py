@@ -428,10 +428,15 @@ class Metric(
         return upstreams
 
     @property
-    def upstream_datasets(self) -> List[str]:
+    def upstream_datasets(self) -> Optional[List[str]]:
+        """The dataset URNs this metric reads.
+
+        ``None`` when ``metricUpstreams`` (or its ``datasetUpstreams``) is
+        unset, and a list, possibly empty, when it is set.
+        """
         upstreams = self._get_aspect(MetricUpstreamsClass)
         if upstreams is None or upstreams.datasetUpstreams is None:
-            return []
+            return None
         return [edge.destinationUrn for edge in upstreams.datasetUpstreams]
 
     @property
@@ -498,7 +503,7 @@ class Metric(
     def add_upstream_dataset(self, upstream_dataset: UpstreamDatasetInputType) -> None:
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=[*self.upstream_datasets, upstream_dataset],
+                datasets=[*(self.upstream_datasets or []), upstream_dataset],
                 fields=self.upstream_fields or [],
             ),
             fields_given=False,
@@ -515,7 +520,7 @@ class Metric(
             return
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=[ds for ds in self.upstream_datasets if ds != dataset],
+                datasets=[ds for ds in self.upstream_datasets or [] if ds != dataset],
                 fields=[
                     f
                     for f in self.upstream_fields or []
@@ -533,14 +538,16 @@ class Metric(
         Each field's parent dataset is added to the upstream datasets.
         """
         self._write_upstreams(
-            _resolve_upstreams(datasets=self.upstream_datasets, fields=upstream_fields),
+            _resolve_upstreams(
+                datasets=self.upstream_datasets or [], fields=upstream_fields
+            ),
             fields_given=True,
         )
 
     def add_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=self.upstream_datasets,
+                datasets=self.upstream_datasets or [],
                 fields=[*(self.upstream_fields or []), upstream_field],
             ),
             fields_given=True,
@@ -553,7 +560,7 @@ class Metric(
             return
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=self.upstream_datasets,
+                datasets=self.upstream_datasets or [],
                 fields=[f for f in self.upstream_fields or [] if f != field],
             ),
             fields_given=True,

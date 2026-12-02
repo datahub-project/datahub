@@ -136,6 +136,13 @@ def _orders_metric(**kwargs: Any) -> Metric:
 def test_metric_upstream_fields() -> None:
     # Unset reads as None, so it can be told apart from an explicit [].
     assert _orders_metric().upstream_fields is None
+    # A metric read from the server without metricUpstreams has no datasets set.
+    built = _orders_metric()
+    aspects = dict(built._aspects)
+    aspects.pop("metricUpstreams")
+    hydrated = Metric._new_from_graph(built.urn, aspects)
+    assert hydrated.upstream_datasets is None
+    assert hydrated.upstream_fields is None
 
     metric = _orders_metric(upstream_fields=[_AMOUNT_FIELD])
     assert metric.upstream_fields == [_AMOUNT_FIELD]
