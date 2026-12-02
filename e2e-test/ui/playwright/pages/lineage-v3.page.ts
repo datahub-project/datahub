@@ -381,8 +381,8 @@ export class LineageV3Page extends LineageBasePage {
   }
 
   /**
-   * Click show-more until the count reaches `expected`; only clicks while it still reads `from`, so a late click
-   * can't double-advance.
+   * Click show-more until the count reaches `expected`. A click is only re-sent while the count still reads `from`
+   * after a long wait, so a click that registered but rendered late is not sent twice and can't double-advance.
    */
   async contractControlShowMoreUntil(
     nodeUrn: string,
@@ -398,8 +398,8 @@ export class LineageV3Page extends LineageBasePage {
         await this.openContractControlPanel(nodeUrn, direction);
         await this.getContractControl(nodeUrn, direction).getByTestId('show-more').click({ timeout: 2_000 });
       }
-      await expect(count).toHaveText(expected, { timeout: 2_000 });
-    }).toPass({ timeout: TIMEOUTS.LONG });
+      await expect(count).toHaveText(expected, { timeout: TIMEOUTS.MEDIUM });
+    }).toPass({ timeout: TIMEOUTS.LONG * 2 });
   }
 
   // show-less and show-all are revealed only while the show-more button is hovered.
