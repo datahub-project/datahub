@@ -8,12 +8,28 @@
         "json": {
             "datasetUpstreams": [
                 {
-                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)",
+                    "created": {
+                        "time": 1796214529853,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    },
+                    "lastModified": {
+                        "time": 1796214529853,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    }
                 }
             ],
             "fieldUpstreams": [
                 {
-                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD),amount)"
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD),amount)",
+                    "created": {
+                        "time": 1796214529853,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    },
+                    "lastModified": {
+                        "time": 1796214529853,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    }
                 }
             ]
         }
