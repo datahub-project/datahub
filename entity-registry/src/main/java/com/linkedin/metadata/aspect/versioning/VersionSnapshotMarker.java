@@ -2,6 +2,7 @@ package com.linkedin.metadata.aspect.versioning;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.mxe.SystemMetadata;
 import java.net.URISyntaxException;
 import javax.annotation.Nonnull;
@@ -25,6 +26,20 @@ public final class VersionSnapshotMarker {
    */
   public static final String HEAD_KEY = "versionSnapshotHead";
 
+  /** Label carried by the live entity (HEAD) of a snapshot-style version set. */
+  public static final String HEAD_LABEL = "HEAD";
+
+  /** Lookup label for the newest snapshot; reserved like {@link #HEAD_LABEL}. */
+  public static final String LATEST_LABEL = "latest";
+
+  /**
+   * System metadata property the snapshot create call puts on the snapshot's versionProperties
+   * item: the key field naming snapshots. The side effect that creates the version set stores it on
+   * the set and never copies it to other rows. It stays on the trigger's own item because side
+   * effects run again on the same item when a transaction retries.
+   */
+  public static final String NAMING_HINT_KEY = "versionSnapshotNaming";
+
   private VersionSnapshotMarker() {}
 
   /** True when this write was made by createVersionSnapshot for {@code urn} itself. */
@@ -33,6 +48,11 @@ public final class VersionSnapshotMarker {
       return false;
     }
     return urn.toString().equals(systemMetadata.getProperties().get(SYSTEM_METADATA_KEY));
+  }
+
+  /** True when {@code item} is a write to a snapshot row: its marker names its own URN. */
+  public static boolean isSnapshotRow(@Nonnull BatchItem item) {
+    return isSnapshotWrite(item.getUrn(), item.getSystemMetadata());
   }
 
   /** True when the system metadata carries a snapshot marker for any URN. */
