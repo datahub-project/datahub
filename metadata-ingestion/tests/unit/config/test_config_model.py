@@ -296,8 +296,11 @@ def test_config_redaction_kafka_client_properties():
                 "ssl.key.password": "my-key-password",
                 "sasl.oauthbearer.client.secret": "my-client-secret",
                 "ssl.key.pem": "-----BEGIN PRIVATE KEY-----",
+                "sasl.oauthbearer.assertion.private.key.pem": "-----BEGIN PRIVATE KEY-----",
+                "sasl.oauthbearer.assertion.private.key.passphrase": "my-passphrase",
             },
             "schema_registry_config": {
+                "bearer.auth.token": "my-bearer-token",
                 "basic.auth.user.info": "registry-key:registry-secret",
                 "value.converter.basic.auth.user.info": "registry-key:registry-secret",
             },
@@ -314,8 +317,11 @@ def test_config_redaction_kafka_client_properties():
                 "ssl.key.password": "********",
                 "sasl.oauthbearer.client.secret": "********",
                 "ssl.key.pem": "********",
+                "sasl.oauthbearer.assertion.private.key.pem": "********",
+                "sasl.oauthbearer.assertion.private.key.passphrase": "********",
             },
             "schema_registry_config": {
+                "bearer.auth.token": "********",
                 "basic.auth.user.info": "********",
                 "value.converter.basic.auth.user.info": "********",
             },

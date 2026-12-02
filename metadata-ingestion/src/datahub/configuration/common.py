@@ -46,8 +46,11 @@ REDACT_KEYS = {
     "connection_string",
     # Kafka schema registry credentials, in "<api key>:<api secret>" form.
     "basic.auth.user.info",
-    # librdkafka's inline PEM private key.
+    # librdkafka's inline PEM private keys, and the passphrase for the
+    # OAuth JWT-bearer assertion key.
     "ssl.key.pem",
+    "sasl.oauthbearer.assertion.private.key.pem",
+    "sasl.oauthbearer.assertion.private.key.passphrase",
 }
 REDACT_SUFFIXES = {
     "_password",
