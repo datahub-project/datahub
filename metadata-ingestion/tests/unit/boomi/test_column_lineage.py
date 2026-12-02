@@ -411,6 +411,16 @@ SOURCE = "urn:li:dataset:(urn:li:dataPlatform:postgres,pfmegrnargs.staging_order
             ],
             {},
         ),
+        # One source column copied into two targets fills both.
+        (
+            "INSERT INTO my_table (rna_db_id, rna_db_label) "
+            "SELECT id, id FROM staging_orders",
+            [
+                _edge([(SOURCE, "id")], (MY_TABLE, "rna_db_id"), "IDENTITY"),
+                _edge([(SOURCE, "id")], (MY_TABLE, "rna_db_label"), "IDENTITY"),
+            ],
+            {},
+        ),
         (
             "INSERT INTO my_table SELECT id FROM staging_orders",
             [],
@@ -482,8 +492,6 @@ def test_insert_select_columns_take_precedence_over_map_edges() -> None:
         "SELECT id, display_name FROM staging_orders "
         "UNION SELECT id, display_name FROM staging_orders",
         "INSERT INTO my_table (rna_db_id, rna_db_label) SELECT id FROM staging_orders",
-        "INSERT INTO my_table (rna_db_id, rna_db_label) "
-        "SELECT id, id FROM staging_orders",
     ],
 )
 def test_map_edges_skipped_when_write_sql_columns_are_unknown(sql: str) -> None:
@@ -868,27 +876,28 @@ def test_graph_schema_sets_column_casing_and_drops_unknown_columns() -> None:
         ("UPDATE my_table SET a = ?", InsertColumns(parsed=True)),
         (
             "INSERT INTO my_table SELECT a FROM src",
-            InsertColumns(parsed=True, is_insert=True, by_output=None),
+            InsertColumns(parsed=True, is_insert=True, by_target=None),
         ),
         # Without one SELECT output per listed column, position says nothing.
         (
             "INSERT INTO my_table (a, b) SELECT * FROM src",
-            InsertColumns(parsed=True, is_insert=True, by_output={}),
+            InsertColumns(parsed=True, is_insert=True, by_target={}),
         ),
         (
             "INSERT INTO my_table (a, b) SELECT x FROM src",
-            InsertColumns(parsed=True, is_insert=True, by_output={}),
+            InsertColumns(parsed=True, is_insert=True, by_target={}),
         ),
         (
             "MERGE INTO my_table t USING src s ON t.a = s.a "
             "WHEN NOT MATCHED THEN INSERT (a) VALUES (s.a)",
             InsertColumns(parsed=True, is_merge=True),
         ),
-        # An output name used twice cannot be tied to one column.
+        # The parser names each target column from the list by position, so an
+        # output used twice still maps to both columns.
         (
-            "INSERT INTO my_table (a, b, c) SELECT x, x, y FROM src",
+            "INSERT INTO my_table (a, B, c) SELECT x, x, y FROM src",
             InsertColumns(
-                parsed=True, is_insert=True, by_output={"y": "c"}, unambiguous=False
+                parsed=True, is_insert=True, by_target={"a": "a", "b": "B", "c": "c"}
             ),
         ),
     ],
