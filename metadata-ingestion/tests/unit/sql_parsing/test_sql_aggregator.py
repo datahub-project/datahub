@@ -2373,6 +2373,26 @@ def test_view_definition_table_level_fallback_on_parse_failure() -> None:
     assert aggregator.report.num_views_self_reference_dropped == 0
 
 
+def test_parse_failures_are_kept_per_defining_object() -> None:
+    aggregator = SqlParsingAggregator(
+        platform="clickhouse",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+    target = DatasetUrn("clickhouse", "db.target").urn()
+    for mv in ("db.mv_a", "db.mv_b"):
+        aggregator.add_view_definition(
+            view_urn=target,
+            view_definition=f"CREATE MATERIALIZED VIEW {mv} TO db.target AS SELECT FROM (((",
+            defining_urn=DatasetUrn("clickhouse", mv).urn(),
+        )
+    list(aggregator.gen_metadata())
+
+    assert aggregator.report.num_views_failed == 2
+    assert len(aggregator.report.views_parse_failures) == 2
+
+
 def test_table_level_fallback_excludes_self() -> None:
     """The table-level fallback path drops the view from its own upstreams, so a caller that includes
     the view in the fallback list can't produce a self-loop."""
