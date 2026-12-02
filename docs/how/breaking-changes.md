@@ -35,6 +35,49 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   `upstream_fields`. Re-emitting a metric built from scratch therefore clears column lineage
   written by someone else. To keep it, read the metric with `client.entities.get` and update it.
 
+### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
+
+**Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.
+
+**Before:** a prompted dashboard's visualizations were refused until their prompts were answered, so they were ingested without visualization details. With `skip_unchanged_objects`, such a dashboard was read again on every run.
+
+**Now:** `answer_dashboard_prompts` (on by default) answers each prompted dashboard's prompts and reads its visualizations, which runs the dashboard against the warehouse, also when `dashboard_instance_resolve_only` is set. Those reads use `warehouse_lineage_sql_timeout_seconds` with a single attempt and count towards `max_consecutive_execution_timeouts`. Not every prompt is answered: optional prompts without a configured answer or default stay unanswered, object, level and value prompts are answered only from their defaults, and a configured element name that is not listed is not used. A dashboard left with an unanswered required prompt still counts as read and is skipped while unchanged; a failed prompt listing, answer or read is tried again next run. With `skip_unchanged_objects`, the first run after upgrading reads every object again.
+
+**Action:** none. To keep prompted dashboards from running, set `answer_dashboard_prompts: false`.
+
+### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
+
+**Affected config:** MicroStrategy recipes with `extract_lineage` and `extract_model_lineage` on (both default) whose
+dossier, document or report datasets have no SQL lineage: document datasets when
+`extract_document_dataset_sql_lineage` is off, report datasets when `extract_report_sql_lineage` is off, and any
+dataset whose SQL view could not be read.
+
+**Now:** those datasets get warehouse table and column upstreams from the logical tables that hold their attributes and
+facts. When an attribute or fact is in more than one table, no upstream is guessed for it.
+
+**Action:** none. Expect new upstream edges on MicroStrategy datasets after upgrading. To keep the previous output, set
+`extract_model_lineage: false`, which also turns off logical table lineage.
+
+### MicroStrategy: projects with an unmapped datasource no longer get project-level warehouse lineage ([#21694](https://github.com/datahub-project/datahub/pull/21694))
+
+**Affected config:** MicroStrategy projects whose datasources include one that the connector does not recognize and that `datasource_platform_mapping` does not map, alongside a supported warehouse.
+
+**Before:** the supported warehouse was used for every dataset in the project, including datasets that read from the unmapped datasource, so those got lineage to tables in the wrong warehouse.
+
+**Now:** such a project has no single project-level warehouse. Logical tables still resolve through their own datasource, and datasets that name their own datasource keep their SQL-view lineage. Other datasets get no SQL-view warehouse lineage, and their previously ingested upstreams stay until they are re-read with a resolved warehouse.
+
+**Action:** add a `datasource_platform_mapping` entry for the unmapped datasource, keyed by its connection or datasource name, so every datasource maps to a platform.
+
+### MicroStrategy: Athena and Teradata warehouse lineage uses two-part table names ([#21694](https://github.com/datahub-project/datahub/pull/21694))
+
+**Affected config:** MicroStrategy projects with an Athena or Teradata datasource.
+
+**Before:** upstream warehouse tables on these platforms were named `database.schema.table`, which never matched the datasets the Athena and Teradata connectors ingest.
+
+**Now:** they are named `database.table`, the shape those connectors use, so the lineage joins. The next run points lineage at the new URNs; the old upstreams were never ingested datasets.
+
+**Action:** none.
+
 ### Model plugins that declare a plugin class that cannot be loaded ([#21461](https://github.com/datahub-project/datahub/pull/21461))
 
 A model plugin whose `entity-registry.yaml` names a validator, mutation hook, side effect or
@@ -639,6 +682,30 @@ For most entity types, creating needs **Create Entity** or **Edit Entity**, so p
 
 **Action:** if a service account creates any of these with a PATCH, grant it the create privilege listed above. An UPSERT of the same item already needed it.
 
+### Vertex AI pipelines show every step ([#21614](https://github.com/datahub-project/datahub/pull/21614))
+
+The Vertex AI source now shows a pipeline as it is defined and as it ran. This applies only when `include_pipelines` is on (the default).
+
+- Some records from earlier versions remain: task runs with 1970 times, task runs for steps that never started, and merged records, where steps with the same name in different sub-pipelines, or passes of a loop, wrote over each other. This release does not remove these records, and stale entity removal does not either.
+- Nested tasks (inside exit handlers, conditions, loops and sub-pipelines) appear as new entities, so pipelines look bigger than before.
+- Task runs show their outcome as Vertex AI reports it. On the next ingestion, a task run written by an earlier version gets a start event at the time the task started and an end event at the time it ended, carrying the Vertex AI state (for example `SUCCEEDED` or `CANCELLED`). A task served from the cache now counts as a success, and a cancelled task counts as skipped. The end event that an earlier version wrote at the task's create time stays in the run's history as an earlier entry.
+- Pipeline runs change their type from Task Run to Pipeline Run when they are next ingested, so a search or filter on Task Run no longer returns them.
+- A top-level task whose pipeline definition gives it a display name, and its task runs, now show that name instead of its step key. URNs do not change.
+- Task lineage links are only ever added. A link stays after a pipeline stops using a table. This release does not remove it, and stale entity removal does not either. On versions before this release, set `incremental_lineage: true` to stop them from erasing links.
+- Task lineage is now written only as lineage edges. In the GraphQL API, the `inputOutput` lists of a Vertex AI task (`inputDatasets`, `outputDatasets` and `inputDatajobs`) are no longer filled: they are empty for a task first written by this release, and keep what an earlier version wrote for an older task. This release does not clear those older lists, and stale entity removal does not either. Read a task's inputs and outputs from its lineage instead.
+
+**Action:** none for most users. If you read a Vertex AI task's inputs and outputs from the GraphQL `inputOutput` lists, read them from its lineage instead.
+
+### Vertex AI pipeline-backed custom jobs move under their task runs ([#21615](https://github.com/datahub-project/datahub/pull/21615))
+
+This applies only when `include_pipelines` is on (the default).
+
+- A pipeline-backed custom job (a custom job that a pipeline task ran) no longer appears in the Training Jobs folder. It keeps its Training Job type, so a search by type still finds it. It appears under the task run that ran it. Some jobs get no record there: see the Vertex AI connector page for the conditions.
+- Jobs ingested before this change stay in the Training Jobs folder. Those the connector lists, up to `max_training_jobs_per_type`, are also linked to their task runs only when the same ingestion reads the pipeline run that ran them and finds their task in it. This release does not remove them from the folder, and stale entity removal does not either.
+- With `include_pipelines: false`, nothing changes for pipeline-backed jobs.
+
+**Action:** none.
+
 <!--
 
 ## <version number>
@@ -700,6 +767,28 @@ Requirements:
 - Helm Chart: (TBD)
 
 ### Breaking Changes
+
+- [#18670](https://github.com/datahub-project/datahub/pull/18670) **(Ingestion / Power BI)** ODBC lineage now uses the table names each platform's own DataHub source produces. Some upstream links change, some are now skipped with a warning, and some platforms get ODBC lineage for the first time. The full rules are in [ODBC hierarchical navigation](https://docs.datahub.com/docs/generated/ingestion/sources/powerbi#odbc-hierarchical-navigation).
+
+  - **BigQuery, Snowflake, Postgres, MSSQL, Redshift, Databricks, Db2, Informix:** a table missing its schema level is skipped with a warning instead of getting an incomplete name. Databricks no longer emits `spark.<schema>.<table>` for the Simba Spark driver, and a configured `metastore` now prefixes the catalog.
+  - **Oracle:** `schema.table`, or `database.schema.table` when `default_database` is set. In navigation, a table missing its schema is skipped with a warning. A one-part `dsn_to_database_schema` value is now a database, never the schema, so an unqualified table in an `Odbc.Query` on that DSN loses it (`sales.orders` becomes `orders`) and gets a warning, as native Oracle queries do.
+  - **Athena:** `database.table` instead of `catalog.database.table`, keeping the server's `platform_instance`.
+  - **Athena overrides:** `athena_table_platform_override` now applies to navigation too, matches names regardless of case, and also applies when the Athena server has a `platform_instance`, which the target URN does not keep. New `platform_instance` and `env` fields name the target's instance and environment. Overridden lineage is kept only if the target platform is in `dataset_type_mapping`, and overrides that never match are reported once per run.
+  - **MySQL, Teradata:** `database.table`. A table whose navigation shows a different schema level is skipped with a warning, and `Schema + Table` navigation, previously skipped, now emits `schema.table`.
+  - **ODBC SQL queries:** Oracle, MySQL, Teradata and Hive queries now follow the same rules, so for example `employees.bank.transactions` becomes `bank.transactions`. `Odbc.Query` is always parsed as SQL, so `UNION` queries get lineage for every side, and SQL that resolves no tables gets a "No upstream tables found in native SQL" warning.
+  - **Newly emitted:** ODBC lineage to MSSQL through its own `Sql` entry of `dataset_type_mapping`, to Informix, Teradata and Db2 (Db2 through navigation only) through the `Odbc` entry, and navigation that was skipped for a missing level that `dsn_to_database_schema` can now supply.
+  - **Config:** DSN names match regardless of case, and `dsn={My DSN}` matches the key `My DSN` as well as `{My DSN}`. Keys that differ only in case or braces but map to different values, and empty `dsn_to_database_schema` parts such as `project.`, now fail validation.
+  - **Other platforms:** unchanged.
+
+  Lineage written by earlier runs is not removed: a table that is now skipped keeps its old upstream links, and with `incremental_lineage: true` a table whose upstream name changed keeps both links.
+
+  **Action:**
+
+  - For each DSN named in a "Can not determine qualified table name", "Cannot build two-tier ODBC table name" or "Cannot map Spark ODBC catalog to Databricks" warning, add the missing level with `dsn_to_database_schema`, for example `my_dsn: analytics.public`.
+  - For each DSN named in an "Oracle ODBC query lineage missing schema" warning, write its `dsn_to_database_schema` value as `<database>.<schema>` or set `default_schema` under `server_to_platform_instance`.
+  - Fix mapping keys or empty values that now fail validation.
+  - If an Athena override's target is ingested under a `platform_instance` or another `env`, set them on the override. With a custom `dataset_type_mapping`, include the target platform.
+  - To drop outdated upstream links, remove the lineage of the affected Power BI tables, then re-run ingestion.
 
 - [#21648](https://github.com/datahub-project/datahub/pull/21648) **(Ingestion / Omni)** Owners of Omni dashboards and charts are now DataHub users named by the owner's lowercased email address (for example `urn:li:corpuser:jane.doe@example.com`) instead of Omni's internal user ID, so they match users provisioned through SSO. The source looks up emails once per run through the Omni users API, which accepts only Organization API keys. If the key may not read users, as with a personal access token, owners stay as Omni user IDs. If the lookup fails for another reason, that run leaves ownership unchanged. The rest of ingestion is unaffected either way. The previous ID-based user entities stay in DataHub but are no longer referenced. **Action:** ingest with an Organization API key to get email-based owners. Set `lowercase_owner_emails: false` if your DataHub user IDs keep the email's original case, or `resolve_owner_emails: false` to keep the previous behaviour.
 - [#21608](https://github.com/datahub-project/datahub/pull/21608) **(Ingestion / Qlik Sense)** The `type` property of Qlik space and stream containers now holds the space type, such as `managed`, `shared` or `stream`, instead of the Python enum name, such as `SpaceType.MANAGED`. URNs and other metadata are unchanged. **Action:** after the next Qlik Sense run, update any saved search or filter that matches the old `SpaceType.<TYPE>` values.
@@ -862,6 +951,8 @@ Requirements:
 - [#18483](https://github.com/datahub-project/datahub/pull/18483) **(Ingestion / Grafana)** Grafana dashboards are now placed in a folder only when that folder is ingested in the same run ([#18260](https://github.com/datahub-project/datahub/issues/18260)). Dashboards in the General folder, in a folder excluded by `folder_pattern`, or in a nested folder no longer point at a folder that does not exist. A dashboard whose folder was not ingested is listed in the ingestion report under the `Dashboard folder not ingested` warning. A folder without a title is now named after its uid or id, and a folder Grafana returns without an id is skipped with a `Folder Parse Error` warning instead of stopping ingestion. If stateful ingestion removes stale metadata, a run that skips such a folder is marked as failed and removes no stale metadata at all, so that the folder is not deleted from DataHub. Later runs do the same until the folder is fixed in Grafana. **Action:** optional cleanup. Dashboards ingested earlier into the General, excluded or nested folders still point at a folder that does not exist; in DataHub these dashboard containers show a parent folder that cannot be opened. To remove that link, delete the `container` aspect of each such dashboard container: `curl -X DELETE "<gms_url>/openapi/v3/entity/container/<url-encoded dashboard container urn>/container" -H "Authorization: Bearer <token>"` (`datahub delete --aspect` only handles timeseries aspects).
 
 - [#20247](https://github.com/datahub-project/datahub/pull/20247) **(Ingestion / Sigma)** A column of a Sigma Data Model join element that reads a join key now also gets column lineage from the other side's key, marked with transformOperation `JOIN_KEY` and scored 0.7 (0.6 for an outer join). The other side is added as an upstream of the element. **Action:** none. Set `extract_data_model_spec_lineage: false` to turn this off; that also turns off union lineage.
+
+- [#20492](https://github.com/datahub-project/datahub/pull/20492) **(Sigma ingestion)** A Data Model column whose formula names a warehouse table the element reads, such as `[ORDERS/Order Id]`, now gets column lineage to that table's column, even when the column is calculated or renamed. The column name comes from Sigma's column id when the formula is just that ref; otherwise it is derived from the display name (`Order Id` -> `order_id`) at confidence 0.5, and only on platforms whose identifiers are lowercased (Snowflake), since the derived case is a guess. No edge is emitted when the name could mean something else the element reads (another table, a Sigma Dataset on another source, another Data Model's element, or a source whose name could not be looked up, including a Data Model this run did not load), or for a three-part `[Element/Relationship/Column]` ref, or when the derived name could not be a column (`Revenue (USD)`); these are counted under `data_model_element_fgl_warehouse_table_name_declined`. Refs resolved this way no longer count under `data_model_element_fgl_cross_dm_deferred`, so that counter can drop. No new API calls. **Action:** none. Expect more column lineage on some Data Model elements.
 
 - [#20466](https://github.com/datahub-project/datahub/pull/20466) **(Sigma ingestion)** A Data Model column with an empty formula now gets column lineage to the warehouse column Sigma's column id names. These columns previously had none. A column whose formula is not empty but reads no other element or table (a constant, only parameters, or only columns of its own element) still gets none, and a column whose id does not name a warehouse column is not matched to other elements by name. Such an empty-formula column whose warehouse table cannot be resolved, for example on a connection DataHub cannot map, now counts once per column under `data_model_element_fgl_warehouse_passthrough_deferred`, so that counter can rise. That counter no longer counts a column whose id does not name a column of one of its element's own source tables, or names a Sigma Dataset this run ingested, since nothing failed there. Among same-named columns of an element, a whitespace-only formula no longer outranks one with no formula, which can change which of them lands in the schema. **Action:** none. Expect more warehouse column lineage on Data Model elements.
 

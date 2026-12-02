@@ -31,7 +31,11 @@ from datahub_core_mcp_tools.tools.glossary_versioning import (
     create_glossary_term_version,
     get_glossary_term_versions,
 )
-from datahub_core_mcp_tools.version_requirements import get_version_requirement
+from datahub_core_mcp_tools.version_requirements import (
+    GmsFeature,
+    get_required_feature,
+    get_version_requirement,
+)
 
 VERSION_SET_URN = "urn:li:versionSet:(kpi-revenue,glossaryTerm)"
 TERM_A_URN = "urn:li:glossaryTerm:Revenue"
@@ -446,10 +450,15 @@ def test_needs_a_gms_with_glossary_term_versioning(tool: Callable[..., dict]) ->
     assert requirement is not None
     assert requirement.oss_min == (1, 10, 0, 0)
     assert requirement.cloud_min == (0, 3, 16, 0)
+    assert get_required_feature(tool) is GmsFeature.ENTITY_VERSIONING
 
 
+# Registered unless the service turns them off; the version filter then shows
+# them only while GMS has entity versioning on.
 @pytest.mark.parametrize("value", ["true", "false", None])
-async def test_registration_is_gated_by_env_flag(value: Optional[str]) -> None:
+async def test_registration_is_off_only_when_env_flag_is_false(
+    value: Optional[str],
+) -> None:
     instance = FastMCP("test-versioning")
     env = {"ENTITY_VERSIONING_ENABLED": value} if value is not None else {}
     with mock.patch.dict(os.environ, env):
@@ -460,13 +469,13 @@ async def test_registration_is_gated_by_env_flag(value: Optional[str]) -> None:
     async with Client(instance) as client:
         tools = {t.name: t for t in await client.list_tools()}
     registered = VERSIONING_TOOLS & set(tools)
-    assert registered == (VERSIONING_TOOLS if value == "true" else set())
+    assert registered == (set() if value == "false" else VERSIONING_TOOLS)
     for name in registered:
         annotations = tools[name].annotations
         assert annotations is not None
         assert annotations.read_only_hint is (name in READ_TOOLS)
         assert annotations.destructive_hint is False
-    if value == "true":
+    if value != "false":
         assert (
             "mutation" in tools["create_glossary_term_version"].meta["fastmcp"]["tags"]
         )

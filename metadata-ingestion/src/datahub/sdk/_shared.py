@@ -558,9 +558,9 @@ class HasBrowsePath(Entity):
     __slots__ = ()
 
     def set_browse_path(self, parent: BrowsePathInputType) -> None:
-        # A single string or a tuple is a one-entry or fixed path, not a
+        # A single urn/string or a tuple is a one-entry or fixed path, not a
         # container; normalize to a list so it is not taken as "no parent".
-        if isinstance(parent, str):
+        if isinstance(parent, (str, Urn)):
             parent = [parent]
         elif isinstance(parent, tuple):
             parent = list(parent)
