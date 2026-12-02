@@ -13,7 +13,9 @@
     "changeEventString.defaultFieldPath": "A new field",
     "changeEventString.defaultRelationship": "related",
     "changeEventString.deprecated": "Marked as deprecated.",
+    "changeEventString.deprecatedWithDecommission": "Marked as deprecated. Scheduled for decommission on {{date}}.",
     "changeEventString.deprecatedWithNote": "Marked as deprecated: {{note}}",
+    "changeEventString.deprecatedWithNoteAndDecommission": "Marked as deprecated: {{note}} (scheduled for decommission on {{date}})",
     "changeEventString.fieldDocEmpty": "Field documentation for {{fieldPath}} is empty.",
     "changeEventString.lifecycleChanged": "Lifecycle stage changed from \"{{fromStage}}\" to \"{{toStage}}\".",
     "changeEventString.lifecycleCleared": "Lifecycle stage \"{{stage}}\" cleared.",
@@ -199,5 +201,6 @@
     "fieldLogical.physicalChildrenInfo": "Physical implementations of this Logical Model column. Changes to this column's metadata propagate automatically to these child columns.",
     "fieldLogical.physicalChildrenTitle": "Physical Children",
     "fieldLogical.viewAllPhysicalChildren": "View All Physical Children",
-    "historySidebar.categoryLifecycle": "Lifecycle stage"
+    "historySidebar.categoryLifecycle": "Lifecycle stage",
+    "emptyState.title": "No columns"
 }
