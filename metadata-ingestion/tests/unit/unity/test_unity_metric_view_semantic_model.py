@@ -556,12 +556,18 @@ def _genie_space(identifier: str, *, metric_view: bool) -> GenieSpace:
     )
 
 
-@pytest.mark.parametrize("metric_view", [True, False])
+@pytest.mark.parametrize(
+    "metric_view, logical",
+    [
+        (True, [_dataset("source"), _dataset("customer")]),
+        # A metric view that was not mapped and has no logical dataset left.
+        (True, []),
+        (False, [_dataset("source"), _dataset("customer")]),
+    ],
+)
 def test_genie_points_metric_views_at_logical_datasets(
-    source: UnityCatalogSource, metric_view: bool
+    source: UnityCatalogSource, metric_view: bool, logical: List[str]
 ) -> None:
-    logical = [_dataset("source"), _dataset("customer")]
-
     def metric_view_urns(ref: TableReference) -> Optional[List[str]]:
         return logical if ref.qualified_table_name == VIEW else None
 
@@ -582,9 +588,13 @@ def test_genie_points_metric_views_at_logical_datasets(
             metric_view_urns_builder=metric_view_urns,
         ).get_workunits()
     )
-    (lineage,) = _aspects(workunits, UpstreamLineageClass).values()
-    assert isinstance(lineage, UpstreamLineageClass)
-    upstreams = sorted(u.dataset for u in lineage.upstreams)
+    lineages = list(_aspects(workunits, UpstreamLineageClass).values())
+    upstreams = sorted(
+        u.dataset
+        for lineage in lineages
+        if isinstance(lineage, UpstreamLineageClass)
+        for u in lineage.upstreams
+    )
     if metric_view:
         assert upstreams == sorted(logical)
     else:
@@ -1215,13 +1225,15 @@ def test_unreadable_yaml_is_skipped_not_emitted_as_a_dataset(
     )
 
 
+@pytest.mark.parametrize("kind", FAILURE_KINDS)
 def test_failed_view_without_stale_removal_does_not_read_checkpoints(
-    source: UnityCatalogSource,
+    source: UnityCatalogSource, kind: str
 ) -> None:
-    table, schema = _metric_view(UNREADABLE_YAML)
+    table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
     source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
 
     with (
+        _failing(kind, table),
         patch.object(
             source.state_provider, "get_current_checkpoint", return_value=None
         ),
@@ -1233,14 +1245,16 @@ def test_failed_view_without_stale_removal_does_not_read_checkpoints(
     assert source.report.num_metric_views_semantic_model_failed == 1
 
 
+@pytest.mark.parametrize("kind", FAILURE_KINDS)
 def test_failed_view_on_a_first_run_carries_nothing_forward(
-    source: UnityCatalogSource,
+    source: UnityCatalogSource, kind: str
 ) -> None:
-    table, schema = _metric_view(UNREADABLE_YAML)
+    table, schema = _metric_view(STAR_SCHEMA, columns=("order_date", "region"))
     source.unity_catalog_api_proxy = Mock(tables=Mock(return_value=[table]))
     current = Mock(state=GenericCheckpointState())
 
     with (
+        _failing(kind, table),
         patch.object(
             source.state_provider, "get_current_checkpoint", return_value=current
         ),
@@ -1457,6 +1471,41 @@ def test_view_urn_matcher_covers_dotted_join_names(source: UnityCatalogSource) -
     assert matches(make_schema_field_urn(dotted, "id"))
     assert not matches(_physical("c.s.revenue_old.source"))
     assert not matches(_physical(VIEW))
+
+
+def test_unqualified_columns_read_source(source: UnityCatalogSource) -> None:
+    workunits = _emit(
+        source,
+        """
+version: 1.1
+source: c.s.orders
+joins:
+  - name: customer
+    source: c.s.customers
+    on: source.customer_id = customer.id
+dimensions:
+  - name: order_date
+    expr: order_date
+measures:
+  - name: per_customer
+    expr: SUM(amount) / COUNT(DISTINCT customer.id)
+""",
+    )
+
+    upstreams = _aspects(workunits, MetricUpstreamsClass)[_metric("per_customer")]
+    assert isinstance(upstreams, MetricUpstreamsClass)
+    assert sorted(e.destinationUrn for e in upstreams.datasetUpstreams or []) == [
+        _dataset("customer"),
+        _dataset("source"),
+    ]
+    lineage = _aspects(workunits, UpstreamLineageClass)[_dataset("source")]
+    assert isinstance(lineage, UpstreamLineageClass)
+    assert [
+        fgl.upstreams
+        for fgl in lineage.fineGrainedLineages or []
+        if fgl.downstreams == [make_schema_field_urn(_dataset("source"), "order_date")]
+    ] == [[make_schema_field_urn(_physical("c.s.orders"), "order_date")]]
+    assert source.report.num_metric_view_unresolved_qualifiers == 0
 
 
 def test_semantic_model_setting_without_metric_views_warns() -> None:

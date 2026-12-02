@@ -2075,26 +2075,7 @@ def test_flag_flip_soft_deletes_legacy_tags(
     if not hasattr(TableType, "METRIC_VIEW"):
         pytest.skip("Installed databricks-sdk lacks TableType.METRIC_VIEW")
 
-    stateful: Dict[str, Any] = {
-        "stateful_ingestion": {
-            "enabled": True,
-            "remove_stale_metadata": True,
-            "fail_safe_threshold": 100,
-            "state_provider": {
-                "type": "file",
-                "config": {"filename": str(tmp_path / "checkpoint.json")},
-            },
-        }
-    }
-    metric_view_dataset = (
-        "urn:li:dataset:(urn:li:dataPlatform:databricks,"
-        "metric_catalog.analytics.revenue_metrics,PROD)"
-    )
-    legacy_tags = {
-        "urn:li:tag:Dimension",
-        "urn:li:tag:Measure",
-        "urn:li:tag:Window Measure",
-    }
+    stateful = _stateful(tmp_path)
 
     legacy = _run_metric_view_pipeline(
         tmp_path,
@@ -2103,7 +2084,7 @@ def test_flag_flip_soft_deletes_legacy_tags(
         emit_semantic_model_entities=False,
         **stateful,
     )
-    assert legacy_tags | {metric_view_dataset} <= {m["entityUrn"] for m in legacy}
+    assert _LEGACY_TAGS | {_METRIC_VIEW_DATASET} <= {m["entityUrn"] for m in legacy}
     assert not _soft_deleted(legacy)
 
     # The tags were only ever attached by the `Metric View` dataset path, so the
@@ -2115,7 +2096,7 @@ def test_flag_flip_soft_deletes_legacy_tags(
         emit_semantic_model_entities=True,
         **stateful,
     )
-    assert _soft_deleted(semantic) == legacy_tags | {metric_view_dataset}
+    assert _soft_deleted(semantic) == _LEGACY_TAGS | {_METRIC_VIEW_DATASET}
 
     again = _run_metric_view_pipeline(
         tmp_path,
