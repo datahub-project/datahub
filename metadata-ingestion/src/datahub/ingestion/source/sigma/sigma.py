@@ -2277,10 +2277,8 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
             # Reading only sigma_element() is already reported above.
             if not reads_sigma_element:
                 self.reporter.dm_customsql_skipped += 1
-                self.reporter.warning(
-                    title="Sigma DM customSQL reads no warehouse tables",
-                    message="No warehouse lineage is emitted for this element. The SQL parser found no table in it, for example because it reads a table function such as TABLE(my_fn()).",
-                    context=f"urn={element_dataset_urn!r}",
+                logger.debug(
+                    f"Sigma DM customSQL reads no warehouse tables, no lineage emitted: urn={element_dataset_urn!r}"
                 )
             return None
         fgls = self._build_dm_customsql_fine_grained_lineages(
@@ -6558,6 +6556,13 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
         for resolver in self._customsql_schema_resolvers.values():
             resolver.close()
         self._customsql_schema_resolvers.clear()
+
+    def close(self) -> None:
+        # A run that fails before the end of get_workunits_internal leaves resolvers open.
+        for resolver in self._customsql_schema_resolvers.values():
+            resolver.close()
+        self._customsql_schema_resolvers.clear()
+        super().close()
 
     def get_report(self) -> SourceReport:
         return self.reporter

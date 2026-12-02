@@ -52,14 +52,14 @@ Data Model elements backed by a customSQL source emit warehouse `UpstreamLineage
 
 Column lineage joins the parsed SQL with each element column's formula (`[Custom SQL/<output column>]`), including calculated columns built on those. Column lineage for `SELECT *` and for SQL reading more than one table needs every table's schema already in DataHub, with a recipe that can reach DataHub (a `datahub-rest` sink, or `datahub_api`); ingest the warehouse first. SQL that reads another Sigma element with `sigma_element()` gets table lineage to its warehouse tables only, with no column lineage; SQL that reads only `sigma_element()`, or no warehouse table at all, gets no lineage. A column whose source cannot be determined gets no column lineage and is listed in a report warning with the reason, for example an unaliased aggregate, a name the SQL outputs twice, or a missing upstream schema. One exception: a column the SQL reads from a table whose schema in DataHub lacks it (for example a column added since the warehouse was last ingested) gets no column lineage and no warning. SQL using Sigma templating such as `{{#identifier}}` cannot be parsed and gets no lineage.
 
-| Counter                               | Meaning                                                                                                                                |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `dm_customsql_skipped`                | Elements skipped (missing definition, unknown connection, unsupported platform, two SQL sources, or SQL that reads no warehouse table) |
-| `dm_customsql_parse_failed`           | Definitions the SQL parser could not interpret                                                                                         |
-| `dm_customsql_upstream_emitted`       | Elements with warehouse table lineage emitted                                                                                          |
-| `dm_customsql_column_lineage_emitted` | Elements with at least one column lineage edge                                                                                         |
-| `dm_customsql_columns_resolved`       | Element columns given column lineage                                                                                                   |
-| `dm_customsql_columns_unresolved`     | Element columns reading the SQL that got none (see the report warnings for why)                                                        |
+| Counter                               | Meaning                                                                                                                                                                            |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dm_customsql_skipped`                | Elements skipped (missing definition, unknown connection, unsupported platform, two SQL sources, or SQL that reads no table; SQL that reads only `sigma_element()` is not counted) |
+| `dm_customsql_parse_failed`           | Definitions the SQL parser could not interpret                                                                                                                                     |
+| `dm_customsql_upstream_emitted`       | Elements with warehouse table lineage emitted                                                                                                                                      |
+| `dm_customsql_column_lineage_emitted` | Elements with at least one column lineage edge                                                                                                                                     |
+| `dm_customsql_columns_resolved`       | Element columns given column lineage                                                                                                                                               |
+| `dm_customsql_columns_unresolved`     | Element columns reading the SQL that got none (see the report warnings for why)                                                                                                    |
 
 #### Data Model columns that name a warehouse table
 
