@@ -30,6 +30,7 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.incremental_lineage_helper import (
     convert_dashboard_info_to_patch,
+    dashboard_info_patch_builder,
 )
 from datahub.ingestion.api.source import (
     CapabilityReport,
@@ -149,6 +150,11 @@ logger = logging.getLogger(__name__)
 
 # Most filters serialized into the `filters` custom property of a report or page.
 MAX_FILTERS_IN_PROPERTY = 50
+FILTER_PROPERTY_KEYS = (
+    Constant.FILTERS,
+    Constant.FILTER_COUNT,
+    Constant.FILTERS_TRUNCATED,
+)
 
 # Power BI visual types with an obvious DataHub chart type; anything else (cards,
 # slicers, maps, gauges, custom visuals, ...) keeps only the raw `visualType`
@@ -3271,14 +3277,30 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             work_unit.get_aspect_of_type(DashboardInfoClass)
         )
 
-        if dashboard_info_aspect and self.source_config.patch_metadata:
+        if not (dashboard_info_aspect and self.source_config.patch_metadata):
+            return work_unit
+        if not self.source_config.extract_report_field_usage:
             return convert_dashboard_info_to_patch(
                 work_unit.get_urn(),
                 dashboard_info_aspect,
                 work_unit.metadata.systemMetadata,
             )
-        else:
-            return work_unit
+        # The patch only adds custom properties, so filter keys this run does
+        # not emit (the report lost its filters, or fell under the cap) would
+        # otherwise stay from an earlier run.
+        patch = dashboard_info_patch_builder(
+            work_unit.get_urn(),
+            dashboard_info_aspect,
+            work_unit.metadata.systemMetadata,
+        )
+        emitted = dashboard_info_aspect.customProperties or {}
+        for key in FILTER_PROPERTY_KEYS:
+            if key not in emitted:
+                patch.remove_custom_property(key)
+        mcp = next(iter(patch.build()))
+        return MetadataWorkUnit(
+            id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
+        )
 
     def get_excluded_workunit_processors(self):
         # For modified_since, stale removal is handled per-workspace in get_workunits_internal()

@@ -5,6 +5,7 @@ containers, ownership, profiling, dashboard/report/app emission) without
 any HTTP: the mapper is driven from hand-built data classes.
 """
 
+import json
 from typing import Any, Dict, Iterable, List, Optional
 from unittest import mock
 
@@ -392,6 +393,44 @@ def test_dashboard_info_is_patched_only_when_enabled(patch_metadata: bool) -> No
     )
     assert (patched.metadata.changeType == "PATCH") is patch_metadata
     assert source._get_dashboard_patch_work_unit(other_wu) is other_wu
+
+
+def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
+    """The patch only adds custom properties, so with report field usage on,
+    filter keys absent from this run are removed rather than left stale."""
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis", extract_report_field_usage=True
+        ),
+        workspace,
+    )
+    info_wu = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(powerbi,reports.r-1)",
+        aspect=DashboardInfoClass(
+            title="Report",
+            description="",
+            charts=[],
+            lastModified=ChangeAuditStampsClass(),
+            customProperties={"filters": "[]", "filterCount": "1"},
+        ),
+    ).as_workunit()
+
+    patched = source._get_dashboard_patch_work_unit(info_wu)
+    assert patched is not None
+    assert isinstance(patched.metadata, MetadataChangeProposalClass)
+    assert patched.metadata.aspect is not None
+    ops = json.loads(patched.metadata.aspect.value)
+    custom = {
+        (op["op"], op["path"])
+        for op in ops
+        if op["path"].startswith("/customProperties/")
+    }
+    assert custom == {
+        ("add", "/customProperties/filters"),
+        ("add", "/customProperties/filterCount"),
+        ("remove", "/customProperties/filtersTruncated"),
+    }
 
 
 def test_unknown_dataset_type_mapping_platform_is_rejected() -> None:
