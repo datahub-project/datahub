@@ -573,11 +573,21 @@ class JsonSchemaTranslator:
                 DataHubType(type=MapTypeClass, nested_type=value_type)
             )
             # FIXME: description not set. This is present in schema["description"].
+            value_schema = schema["additionalProperties"]
+            if field_path.keep_annotations:
+                # The map emits no field of its own, so its annotations go on the value
+                # field; the value schema's own annotations win.
+                inherited = {
+                    keyword: value
+                    for keyword, value in schema.items()
+                    if keyword not in _JSON_SCHEMA_VOCABULARY
+                    and keyword not in value_schema
+                }
+                if inherited:
+                    value_schema = {**value_schema, **inherited}
             yield from JsonSchemaTranslator.get_fields(
-                JsonSchemaTranslator._get_type_from_schema(
-                    schema["additionalProperties"]
-                ),
-                schema["additionalProperties"],
+                JsonSchemaTranslator._get_type_from_schema(value_schema),
+                value_schema,
                 required=required,
                 base_field_path=field_path,
             )

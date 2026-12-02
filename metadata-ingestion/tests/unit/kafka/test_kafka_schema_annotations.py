@@ -1,5 +1,5 @@
 import json
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,13 +16,16 @@ from datahub.ingestion.extractor.json_schema_util import JsonSchemaTranslator
 from datahub.ingestion.extractor.protobuf_util import (
     ProtobufSchema,
     get_protobuf_annotations,
+    protobuf_schema_to_mce_fields,
 )
 from datahub.ingestion.source.kafka.kafka import KafkaSource
+from datahub.ingestion.source.kafka.kafka_write_semantics import merge_owners
 from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     GlobalTagsClass,
     GlossaryTermAssociationClass,
     GlossaryTermsClass,
+    MetadataChangeProposalClass,
     OwnerClass,
     OwnershipClass,
     OwnershipSourceClass,
@@ -95,7 +98,7 @@ EVENT_JSON = {
     },
 }
 
-RECIPE = {
+RECIPE: Dict[str, Any] = {
     "connection": {"bootstrap": "localhost:9092"},
     "schema_tags_field": "acme.event.tags",
     "meta_mapping": {
@@ -163,6 +166,14 @@ def _workunits(
     graph: Optional[MagicMock] = None,
     subjects: Optional[Dict[str, RegisteredSchema]] = None,
 ) -> List:
+    return _run(recipe, graph, subjects)[0]
+
+
+def _run(
+    recipe: Dict,
+    graph: Optional[MagicMock] = None,
+    subjects: Optional[Dict[str, RegisteredSchema]] = None,
+) -> Tuple[List, KafkaSource]:
     subjects = SUBJECTS if subjects is None else subjects
     with (
         patch(
@@ -192,7 +203,8 @@ def _workunits(
         ctx = PipelineContext(run_id="test", graph=graph)
         # As inside a pipeline run: ingestion writes the non-editable aspects.
         with change_default_attribution(KnownAttribution.INGESTION):
-            return list(KafkaSource.create(recipe, ctx).get_workunits())
+            source = KafkaSource.create(recipe, ctx)
+            return list(source.get_workunits()), source
 
 
 def _aspects(workunits: List, entity_urn: str) -> Dict[str, object]:
@@ -311,7 +323,19 @@ def test_patch_keeps_edits_made_outside_the_source() -> None:
         auditStamp=MagicMock(),
     )
 
-    workunits = _workunits({**RECIPE, "write_semantics": "PATCH"}, graph=graph)
+    recipe = {
+        **RECIPE,
+        "write_semantics": "PATCH",
+        "meta_mapping": {
+            **RECIPE["meta_mapping"],
+            "acme.event.tags": {
+                "match": ".+",
+                "operation": "add_terms",
+                "config": {"separator": ","},
+            },
+        },
+    }
+    workunits = _workunits(recipe, graph=graph)
     aspects = _aspects(workunits, TOPIC_URN.format("orders"))
 
     tags = aspects["globalTags"]
@@ -327,14 +351,29 @@ def test_patch_keeps_edits_made_outside_the_source() -> None:
         "urn:li:corpGroup:orders-team",
         "urn:li:corpuser:steward",
     }
-    # Structured properties go out as a patch, so other properties on the topic survive.
+    terms = aspects["glossaryTerms"]
+    assert isinstance(terms, GlossaryTermsClass)
+    assert {t.urn for t in terms.terms} == {
+        "urn:li:glossaryTerm:alpha",
+        "urn:li:glossaryTerm:beta",
+        "urn:li:glossaryTerm:Reviewed",
+    }
+    # Structured properties go out as a patch that sets only the schema's property,
+    # so other properties on the topic survive.
     patches = [
         wu.metadata
         for wu in workunits
-        if getattr(wu.metadata, "entityUrn", None) == TOPIC_URN.format("orders")
-        and getattr(wu.metadata, "aspectName", None) == "structuredProperties"
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.entityUrn == TOPIC_URN.format("orders")
+        and wu.metadata.aspectName == "structuredProperties"
     ]
-    assert patches and all(p.changeType == "PATCH" for p in patches)
+    assert len(patches) == 1 and patches[0].changeType == "PATCH"
+    assert patches[0].aspect is not None
+    operations = json.loads(patches[0].aspect.value)["patch"]
+    assert [(op["op"], op["value"]["propertyUrn"]) for op in operations] == [
+        ("add", PII)
+    ]
+    assert operations[0]["value"]["values"] == [{"string": "PII"}]
 
 
 def test_default_write_semantics_override_replaces_existing_values() -> None:
@@ -354,8 +393,21 @@ def test_default_write_semantics_override_replaces_existing_values() -> None:
 
 def test_patch_without_graph_falls_back_to_override() -> None:
     workunits = _workunits({**RECIPE, "write_semantics": "PATCH"})
-    aspects = _aspects(workunits, TOPIC_URN.format("accounts"))
-    assert isinstance(aspects["structuredProperties"], StructuredPropertiesClass)
+    urn = TOPIC_URN.format("accounts")
+    structured = [
+        wu.metadata
+        for wu in workunits
+        if getattr(wu.metadata, "entityUrn", None) == urn
+        and getattr(wu.metadata, "aspectName", None) == "structuredProperties"
+    ]
+    # A full replacement carrying the schema's value, not a patch.
+    assert len(structured) == 1
+    assert isinstance(structured[0], MetadataChangeProposalWrapper)
+    assert structured[0].changeType != "PATCH"
+    assert isinstance(structured[0].aspect, StructuredPropertiesClass)
+    assert [(p.propertyUrn, p.values) for p in structured[0].aspect.properties] == [
+        (PII, ["PII"])
+    ]
 
 
 def test_protobuf_annotations_include_nested_messages() -> None:
@@ -379,12 +431,59 @@ def test_protobuf_annotations_include_nested_messages() -> None:
     assert nested.description == "Seconds the checkout took."
 
 
-def test_protobuf_annotations_of_an_uncompilable_schema_are_empty() -> None:
-    annotations = get_protobuf_annotations(
-        ProtobufSchema("broken.proto", 'syntax = "proto3"; message {')
+def test_protobuf_annotations_of_an_uncompilable_schema_raise() -> None:
+    # The caller reports the failure; an empty result would hide it.
+    with pytest.raises(ValueError):
+        get_protobuf_annotations(
+            ProtobufSchema("broken.proto", 'syntax = "proto3"; message {')
+        )
+
+
+def test_protobuf_annotations_use_google_type_fallbacks() -> None:
+    # The field compile adds bundled google/type definitions when the registry does
+    # not supply them; the annotation compile must too, or comments are lost.
+    dated = """
+syntax = "proto3";
+package dated;
+import "google/type/date.proto";
+// A booking was made.
+message Booking {
+  // Day of the stay.
+  google.type.Date day = 1;
+}
+"""
+    annotations = get_protobuf_annotations(ProtobufSchema("dated-value.proto", dated))
+    assert annotations.messages["dated.Booking"].description == "A booking was made."
+    assert (
+        annotations.fields[("dated.Booking", "day")].description == "Day of the stay."
     )
-    assert annotations.main_message is None
-    assert not annotations.messages and not annotations.fields
+
+
+def test_protobuf_annotations_of_imported_messages_reach_their_fields() -> None:
+    common = """
+syntax = "proto3";
+package shipping.common;
+message Address {
+  // City of delivery.
+  string city = 1;
+}
+"""
+    main = """
+syntax = "proto3";
+package shipping.events;
+import "shipping/common.proto";
+message Shipped {
+  shipping.common.Address address = 1;
+}
+"""
+    main_schema = ProtobufSchema("shipped-value.proto", main)
+    imported = [ProtobufSchema("shipping/common.proto", common)]
+    annotations = get_protobuf_annotations(main_schema, list(imported))
+    fields = protobuf_schema_to_mce_fields(
+        main_schema, imported, annotations=annotations
+    )
+    city = next(f for f in fields if f.fieldPath.endswith(".city"))
+    assert city.description == "City of delivery."
 
 
 def test_json_schema_custom_keywords_are_kept_in_json_props() -> None:
@@ -444,15 +543,91 @@ message Reading {
     assert set(_fields(aspects)) == {"value", "samples"}
 
 
-def test_protobuf_annotation_failure_keeps_fields() -> None:
+def test_protobuf_annotation_failure_keeps_fields_and_warns() -> None:
     with patch(
         "datahub.ingestion.extractor.protobuf_util.get_protobuf_annotations",
         side_effect=RuntimeError("boom"),
     ):
-        aspects = _aspects(
-            _workunits(RECIPE, subjects=SUBJECTS), TOPIC_URN.format("orders")
-        )
-    assert "customer_id" in _fields(aspects)
+        workunits, source = _run(RECIPE, subjects=SUBJECTS)
+    assert "customer_id" in _fields(_aspects(workunits, TOPIC_URN.format("orders")))
+    assert any(
+        warning.title == "Failed to read protobuf schema annotations"
+        for warning in source.get_report().warnings
+    )
+
+
+def test_avro_field_tags_follow_a_dotted_schema_tags_field() -> None:
+    payment = {
+        "type": "record",
+        "name": "Payment",
+        "fields": [
+            {"name": "card", "type": "string", "acme": {"event": {"tags": ["pci"]}}}
+        ],
+    }
+    aspects = _aspects(
+        _workunits(
+            RECIPE,
+            subjects={
+                "payments-value": _registered(
+                    "payments-value", json.dumps(payment), "AVRO"
+                )
+            },
+        ),
+        TOPIC_URN.format("payments"),
+    )
+    card = _fields(aspects)["card"]
+    assert card.globalTags is not None
+    assert [t.tag for t in card.globalTags.tags] == ["urn:li:tag:pci"]
+
+
+def test_json_schema_map_annotations_reach_the_value_field() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "labels": {
+                "type": "object",
+                "additionalProperties": {"type": "string"},
+                "acme": {"field": {"glossary_terms": ["Label"]}},
+            }
+        },
+    }
+    fields = list(
+        JsonSchemaTranslator.get_fields_from_schema(schema, keep_annotations=True)
+    )
+    value = next(f for f in fields if "labels" in f.fieldPath)
+    assert value.jsonProps is not None
+    assert json.loads(value.jsonProps)["acme"] == {
+        "field": {"glossary_terms": ["Label"]}
+    }
+
+
+def test_patch_keeps_owners_that_differ_only_in_provenance() -> None:
+    steward = "urn:li:corpuser:steward"
+    graph = MagicMock()
+    graph.get_ownership.return_value = OwnershipClass(
+        owners=[
+            OwnerClass(owner=steward, type=OwnershipTypeClass.BUSINESS_OWNER),
+            OwnerClass(
+                owner=steward,
+                type=OwnershipTypeClass.BUSINESS_OWNER,
+                source=OwnershipSourceClass(type="SOURCE_CONTROL"),
+            ),
+        ]
+    )
+    merged = merge_owners(
+        graph,
+        TOPIC_URN.format("orders"),
+        OwnershipClass(
+            owners=[
+                OwnerClass(
+                    owner="urn:li:corpGroup:orders-team",
+                    type=OwnershipTypeClass.TECHNICAL_OWNER,
+                )
+            ]
+        ),
+        "SERVICE",
+    )
+    assert len([o for o in merged.owners if o.owner == steward]) == 2
 
 
 def test_protobuf_repeated_custom_options_become_lists() -> None:
