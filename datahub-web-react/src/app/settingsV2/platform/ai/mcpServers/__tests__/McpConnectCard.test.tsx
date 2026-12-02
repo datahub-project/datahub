@@ -72,7 +72,11 @@ describe('McpConnectCard', () => {
         expect(screen.getByText('Add MCP server')).toBeInTheDocument();
         expect(screen.getByText('Streamable HTTP')).toBeInTheDocument();
         expect(screen.getByTestId('mcp-connect-chatgpt-url')).toHaveTextContent(`${window.location.origin}/mcp`);
-        expect(screen.getByTestId('mcp-connect-chatgpt-header')).toHaveTextContent('Bearer <your-access-token>');
+        const header = screen.getByTestId('mcp-connect-chatgpt-header');
+        expect(header).toHaveTextContent('Bearer <your-access-token>');
+        // The value goes under the Authorization header, not any other name.
+        expect(header.previousElementSibling).toHaveTextContent(/^Authorization$/);
+        expect(screen.getByTestId('mcp-connect-chatgpt-desktop')).toHaveTextContent('desktop app');
     });
 
     it('adds DataHub in the ChatGPT app without a header when token auth is off', () => {
