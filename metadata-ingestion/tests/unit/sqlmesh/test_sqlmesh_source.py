@@ -1687,6 +1687,210 @@ class TestColumnLineageFailures:
         assert ", ".join(columns[:10]) + " +2 more: macro @boom" in context
         assert "COL_10" not in context
 
+    @pytest.mark.parametrize(
+        "dialect, sql, columns, mapping_schema, failed, reason",
+        [
+            pytest.param(
+                "snowflake",
+                """
+                SELECT p.product_name, f.value AS bad
+                FROM sf.raw.products AS p, LATERAL FLATTEN(input => p.nope) AS f
+                """,
+                ["PRODUCT_NAME", "BAD"],
+                MAPPING_SCHEMA,
+                "BAD",
+                "Unknown column: NOPE",
+                id="snowflake-lateral-flatten",
+            ),
+            pytest.param(
+                "duckdb",
+                "SELECT p.product_name, u AS bad FROM sf.raw.products AS p, UNNEST(p.nope) AS t(u)",
+                ["product_name", "bad"],
+                {
+                    "sf": {
+                        "raw": {
+                            "products": {"product_id": "INT", "product_name": "VARCHAR"}
+                        }
+                    }
+                },
+                "bad",
+                "Unknown column: nope",
+                id="duckdb-unnest",
+            ),
+        ],
+    )
+    def test_unknown_udtf_input_gets_no_edges(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        dialect: str,
+        sql: str,
+        columns: List[str],
+        mapping_schema: dict,
+        failed: str,
+        reason: str,
+    ) -> None:
+        # sqlglot traces a column a UDTF produces to the UDTF's input columns,
+        # which aren't in the traced node's expression; missing them invented
+        # an edge to the unknown input column.
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        source = _make_source()
+        model = _make_sql_model(
+            "marts.flattened", sql, columns, mapping_schema, dialect
+        )
+
+        workunits = _run_project(source, {"marts.flattened": model}, {})
+
+        lineage = {
+            fgl.downstreams[0].rsplit(",", 1)[1]: [
+                u.rsplit(",", 1)[1] for u in fgl.upstreams
+            ]
+            for fgl in _column_lineage(workunits)
+        }
+        assert lineage == {"product_name)": ["product_name)"]}
+        assert list(source.report.column_lineage_failures) == [
+            f"marts.flattened.{failed}"
+        ]
+        [warning] = [
+            w
+            for w in source.report.warnings
+            if w.title == "Column lineage extraction failed"
+        ]
+        assert f"{failed}: {reason}" in list(warning.context)[0]
+
+    def test_pivoted_source_keeps_lineage_on_the_per_column_check(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # c.nope fails strict qualification model-wide. Columns inside the
+        # PIVOT(...) are only given a table after sqlglot's check, so they
+        # must not be checked against the post-pivot columns either.
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        source = _make_source()
+        model = _make_sql_model(
+            "marts.pivoted",
+            """
+            WITH c AS (
+                SELECT * FROM sf.raw.products
+                PIVOT(SUM(product_id) FOR product_name IN ('a', 'b')) AS pv
+            )
+            SELECT c.productcategory AS category, c.nope AS bad FROM c
+            """,
+            ["CATEGORY", "BAD"],
+            self.MAPPING_SCHEMA,
+            "snowflake",
+        )
+
+        workunits = _run_project(source, {"marts.pivoted": model}, {})
+
+        lineage = {
+            fgl.downstreams[0].rsplit(",", 1)[1]: [
+                u.rsplit(",", 1)[1] for u in fgl.upstreams
+            ]
+            for fgl in _column_lineage(workunits)
+        }
+        assert lineage == {"category)": ["productcategory)"]}
+        assert list(source.report.column_lineage_failures) == ["marts.pivoted.BAD"]
+
+    def test_one_column_failing_after_qualification_keeps_the_model_strict(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # EXTRA isn't in the query: the query qualified (and is cached), so
+        # only EXTRA fails and the other columns still get SQLMesh's own
+        # strict answer.
+        install_sqlglot_backed_column_dependencies(monkeypatch)
+        from sqlmesh.core import lineage as sqlmesh_lineage
+
+        strict_calls: List[str] = []
+        strict = sqlmesh_lineage.column_dependencies
+
+        def _counting(ctx: Any, model_name: str, column: Any) -> Any:
+            strict_calls.append(column.name)
+            return strict(ctx, model_name, column)
+
+        monkeypatch.setattr(sqlmesh_lineage, "column_dependencies", _counting)
+        source = _make_source()
+        model = _make_sql_model(
+            "marts.products",
+            "SELECT p.product_name, p.product_id FROM sf.raw.products AS p",
+            ["EXTRA", "PRODUCT_NAME", "PRODUCT_ID"],
+            self.MAPPING_SCHEMA,
+            "snowflake",
+        )
+
+        workunits = _run_project(source, {"marts.products": model}, {})
+
+        assert strict_calls == ["EXTRA", "PRODUCT_NAME", "PRODUCT_ID"]
+        assert len(_column_lineage(workunits)) == 2
+        assert list(source.report.column_lineage_failures) == ["marts.products.EXTRA"]
+
+    @pytest.mark.parametrize(
+        "normalize_schema, mapping_schema",
+        [
+            pytest.param(False, MAPPING_SCHEMA, id="normalized-keys"),
+            pytest.param(
+                True,
+                {
+                    "sf": {
+                        "raw": {
+                            "Products": {
+                                "product_id": "INT",
+                                "Product_Name": "VARCHAR",
+                            }
+                        }
+                    }
+                },
+                id="keys-normalized-for-dialect",
+            ),
+        ],
+    )
+    def test_unknown_column_only_in_join_or_filter_is_reported(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        normalize_schema: bool,
+        mapping_schema: dict,
+    ) -> None:
+        # No output column's lineage reads s.status_cd or q.nope, so no column
+        # fails, but strict SQLMesh rejects the model for them.
+        install_sqlglot_backed_column_dependencies(
+            monkeypatch, normalize_schema=normalize_schema
+        )
+        source = _make_source()
+        model = _make_sql_model(
+            "marts.active_products",
+            """
+            SELECT p.product_name, q.product_id
+            FROM sf.raw.products AS p
+            JOIN sf.raw.products AS q ON p.product_id = q.nope
+            WHERE p.status_cd = 'A'
+            """,
+            ["PRODUCT_NAME", "PRODUCT_ID"],
+            mapping_schema,
+            "snowflake",
+        )
+
+        workunits = _run_project(source, {"marts.active_products": model}, {})
+
+        lineage = {
+            fgl.downstreams[0].rsplit(",", 1)[1]: [
+                u.rsplit(",", 1)[1] for u in fgl.upstreams
+            ]
+            for fgl in _column_lineage(workunits)
+        }
+        assert lineage == {
+            "product_name)": ["product_name)"],
+            "product_id)": ["product_id)"],
+        }
+        assert source.report.num_column_lineage_parse_failures == 0
+        assert "Column lineage extraction failed" not in _warning_titles(source)
+        [warning] = [
+            w
+            for w in source.report.warnings
+            if w.title == "Unknown columns outside column lineage"
+        ]
+        [context] = list(warning.context)
+        assert context.startswith(
+            "marts.active_products: Unknown column: NOPE, STATUS_CD"
+        )
+
     def test_python_model_is_reported_as_python_not_as_a_failure(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
