@@ -1233,44 +1233,6 @@ public class LineageService {
     }
   }
 
-  @Nonnull
-  public MetadataChangeProposal buildMlModelLineageProposal(
-      @Nonnull OperationContext opContext,
-      @Nonnull final Urn mlModelUrn,
-      @Nonnull final List<Urn> upstreamUrnsToAdd,
-      @Nonnull final List<Urn> upstreamUrnsToRemove,
-      @Nonnull final List<Urn> downstreamUrnsToAdd,
-      @Nonnull final List<Urn> downstreamUrnsToRemove,
-      @Nonnull final Urn actor)
-      throws Exception {
-    return buildMlLineageProposal(
-        opContext,
-        Constants.ML_MODEL_ENTITY_NAME,
-        mlModelUrn,
-        new MlLineageChanges(
-            upstreamUrnsToAdd, upstreamUrnsToRemove, downstreamUrnsToAdd, downstreamUrnsToRemove),
-        actor);
-  }
-
-  @Nonnull
-  public MetadataChangeProposal buildMlModelGroupLineageProposal(
-      @Nonnull OperationContext opContext,
-      @Nonnull final Urn mlModelGroupUrn,
-      @Nonnull final List<Urn> upstreamUrnsToAdd,
-      @Nonnull final List<Urn> upstreamUrnsToRemove,
-      @Nonnull final List<Urn> downstreamUrnsToAdd,
-      @Nonnull final List<Urn> downstreamUrnsToRemove,
-      @Nonnull final Urn actor)
-      throws Exception {
-    return buildMlLineageProposal(
-        opContext,
-        Constants.ML_MODEL_GROUP_ENTITY_NAME,
-        mlModelGroupUrn,
-        new MlLineageChanges(
-            upstreamUrnsToAdd, upstreamUrnsToRemove, downstreamUrnsToAdd, downstreamUrnsToRemove),
-        actor);
-  }
-
   /**
    * MLModelProperties and MLModelGroupProperties both include MLModelLineageInfo, so the lineage
    * fields are edited through an MLModelLineageInfo view over the aspect's DataMap.
