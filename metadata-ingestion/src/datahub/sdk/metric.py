@@ -194,9 +194,11 @@ class Metric(
 
     ``metricRelationships`` is always emitted (even with empty ``derivedFrom``)
     so ``hasParentMetric`` indexes as false. ``metricUpstreams`` is likewise
-    always emitted with both lists (possibly empty), because it is a snapshot:
-    re-emits clear stale dataset and column edges. ``metricInfo.expression``
-    is optional and is omitted when not provided.
+    always emitted, because it is a snapshot: re-emits clear stale dataset
+    edges. ``fieldUpstreams`` is written only when the metric has columns or
+    ``upstream_fields`` is passed; since the aspect is replaced whole on
+    upsert, leaving it out also clears column edges written earlier.
+    ``metricInfo.expression`` is optional and is omitted when not provided.
 
     Semantic models and metrics cannot have a ``container`` aspect; use
     ``browse_path`` to place the metric in the browse tree.
