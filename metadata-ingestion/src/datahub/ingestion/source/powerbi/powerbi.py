@@ -2926,7 +2926,8 @@ class Mapper:
 @capability(
     SourceCapability.LINEAGE_FINE,
     "Enabled by default, configured using `extract_column_level_lineage`. In "
-    "`metadata_api_mode: workspace_apis`, `extract_report_field_usage` adds the "
+    "`metadata_api_mode: workspace_apis` or with `enrich_from_item_definitions`, "
+    "`extract_report_field_usage` adds the "
     "model fields each report page reads as `inputFields` on the page chart, and "
     "`extract_report_visuals` emits each named, non-group visual as its own chart "
     "with the fields it reads.",

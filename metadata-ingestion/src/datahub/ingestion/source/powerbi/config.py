@@ -1142,7 +1142,8 @@ class PowerBiDashboardSourceConfig(
         "principals can use Fabric APIs', like `workspace_apis` mode; cannot be "
         "combined with `admin_apis_only` or `metadata_api_mode: workspace_apis` "
         "(which always reads the definitions). Unlocks `extract_model_relationships`, "
-        "`extract_report_field_usage`, `extract_dax_reference_lineage`, "
+        "`extract_report_field_usage` (and with it `extract_report_visuals`), "
+        "`extract_dax_reference_lineage`, "
         "`extract_model_properties` and `extract_composite_model_lineage` in "
         "`admin_scan` mode.",
     )
