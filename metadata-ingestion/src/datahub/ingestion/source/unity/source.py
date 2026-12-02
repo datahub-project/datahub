@@ -25,6 +25,9 @@ import sqlglot.errors
 import sqlglot.expressions as sqlglot_exp
 import yaml
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.core import DatabricksError
+from databricks.sdk.errors import OperationFailed
+from databricks.sdk.service.catalog import TableType
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
 from datahub.emitter.mce_builder import (
@@ -48,6 +51,8 @@ from datahub.emitter.mcp_builder import (
     NotebookKey,
     UnitySchemaKey,
     UnitySchemaKeyWithMetastore,
+    UnityVolumeKey,
+    UnityVolumeKeyWithMetastore,
     add_dataset_to_container,
     add_entity_to_container,
     gen_containers,
@@ -70,6 +75,9 @@ from datahub.ingestion.source.aws import s3_util
 from datahub.ingestion.source.aws.s3_util import (
     make_s3_urn_for_lineage,
     strip_s3_prefix,
+)
+from datahub.ingestion.source.common.semantic_model_gate import (
+    resolve_emit_semantic_model_entities,
 )
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
@@ -104,6 +112,11 @@ from datahub.ingestion.source.unity.hive_metastore_proxy import (
     HiveMetastoreProxy,
 )
 from datahub.ingestion.source.unity.identifier_helper import split_databricks_identifier
+from datahub.ingestion.source.unity.metric_view_semantic_model import (
+    MEASURE_REF_RE as _MEASURE_REF_RE,
+    MetricViewEntityContext,
+    UnityMetricViewSemanticModelMapper,
+)
 from datahub.ingestion.source.unity.platform_resource_repository import (
     UnityCatalogPlatformResourceRepository,
 )
@@ -125,6 +138,7 @@ from datahub.ingestion.source.unity.proxy_types import (
     ServicePrincipal,
     Table,
     TableReference,
+    Volume,
 )
 from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.ingestion.source.unity.tag_entities import (
@@ -149,6 +163,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
 )
 from datahub.metadata.schema_classes import (
     AuditStampClass,
+    BrowsePathEntryClass,
     BrowsePathsClass,
     DataPlatformInstanceClass,
     DatasetLineageTypeClass,
@@ -181,17 +196,16 @@ from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import SchemaResolverProvider
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.utilities.file_backed_collections import FileBackedDict
-from datahub.utilities.hive_schema_to_avro import get_schema_fields_for_hive_column
+from datahub.utilities.hive_schema_to_avro import (
+    get_column_descriptions_from_type_json,
+    get_schema_fields_for_hive_column,
+)
 from datahub.utilities.registries.domain_registry import DomainRegistry
+from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger: logging.Logger = logging.getLogger(__name__)
 
-
-# MEASURE(name) is a Databricks-specific token: https://docs.databricks.com/aws/en/business-semantics/metric-views/advanced-techniques
-_MEASURE_REF_RE = re.compile(
-    r"\bMEASURE\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)", re.IGNORECASE
-)
 
 _DISPLAY_NAME_MAX_LEN = 255
 _SYNONYMS_MAX_COUNT = 10
@@ -479,6 +493,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         # Global map of tables, for profiling
         self.tables: FileBackedDict[Table] = FileBackedDict()
+        # Semantic-model mode only: dataset URNs processed so far, and lineage
+        # held back because an upstream not processed yet may be a metric view.
+        self._processed_dataset_urns: Set[str] = set()
+        self._deferred_lineage: FileBackedDict[UpstreamLineageClass] = FileBackedDict()
         if self.ctx.graph:
             self.platform_resource_repository = UnityCatalogPlatformResourceRepository(
                 self.ctx.graph, platform_instance=self.platform_instance_name
@@ -517,6 +535,12 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 context=f"include_metric_views has no effect with databricks-sdk {_sdk_version}",
                 log=False,
             )
+
+        # Set by _resolve_semantic_model_emission when metric views are emitted as
+        # semanticModel/metric entities.
+        self._metric_view_semantic_model_mapper: Optional[
+            UnityMetricViewSemanticModelMapper
+        ] = None
 
         # Include platform resource repository in report for automatic cache statistics
         if self.config.include_tags and self.platform_resource_repository:
@@ -620,22 +644,56 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         config = UnityCatalogSourceConfig.model_validate(config_dict)
         return cls(ctx=ctx, config=config)
 
+    def _start_warehouse_or_report_failure(self) -> bool:
+        """Start the warehouse and wait for it; report a failure and return False."""
+        warehouse_id = self.config.profiling.warehouse_id
+        try:
+            wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
+        except TimeoutError as e:
+            # The Databricks SDK raises a plain TimeoutError (not a DatabricksError)
+            # once its retry budget is exhausted on the start request itself, e.g.
+            # when the workspace host is unreachable at the network layer.
+            self.report.failure(
+                message="Timed out reaching the Databricks workspace to start the SQL warehouse",
+                context=(
+                    f"SQL warehouse {warehouse_id}: verify network connectivity to "
+                    "the Databricks workspace host (firewall/proxy/egress)"
+                ),
+                exc=e,
+            )
+            return False
+        if wait_on_warehouse is None:
+            self.report.failure(
+                message="SQL warehouse not found",
+                context=f"SQL warehouse {warehouse_id} not found",
+            )
+            return False
+        try:
+            # Waits (can take several minutes) for the warehouse to reach a running state.
+            wait_on_warehouse.result()
+        # OperationFailed (a RuntimeError, not a DatabricksError) is raised when the
+        # warehouse lands in a failure state such as STOPPED or DELETED.
+        except (TimeoutError, DatabricksError, OperationFailed) as e:
+            self.report.failure(
+                message="Failed to start the Databricks SQL warehouse",
+                context=(
+                    f"SQL warehouse {warehouse_id} did not reach a running state "
+                    "(it may have stopped or been deleted, be slow to start, or the "
+                    "workspace may be unreachable)"
+                ),
+                exc=e,
+            )
+            return False
+        return True
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         with self.report.new_stage("Ingestion Setup"):
-            wait_on_warehouse = None
             if self.config.include_hive_metastore:
                 with self.report.new_stage("Start warehouse"):
-                    # Can take several minutes, so start now and wait later
-                    wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
-                    if wait_on_warehouse is None:
-                        self.report.failure(
-                            message="SQL warehouse not found",
-                            context=f"SQL warehouse {self.config.profiling.warehouse_id} not found",
-                        )
+                    if not self._start_warehouse_or_report_failure():
                         return
-                    else:
-                        # wait until warehouse is started
-                        wait_on_warehouse.result()
+
+        self._resolve_semantic_model_emission()
 
         if self.config.include_ownership:
             with self.report.new_stage("Ingest service principals"):
@@ -646,6 +704,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 yield from self.process_notebooks()
 
         yield from self.process_metastores()
+        yield from self._gen_deferred_lineage()
 
         yield from self.get_view_lineage()
 
@@ -672,19 +731,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         if self.config.is_profiling_enabled():
             with self.report.new_stage("Start warehouse"):
-                # Need to start the warehouse again for profiling,
-                # as it may have been stopped after ingestion might take
-                # longer time to complete
-                wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
-                if wait_on_warehouse is None:
-                    self.report.failure(
-                        message="SQL warehouse not found",
-                        context=f"SQL warehouse {self.config.profiling.warehouse_id} not found",
-                    )
+                # Need to start the warehouse again for profiling, as it may have
+                # been stopped after ingestion.
+                if not self._start_warehouse_or_report_failure():
                     return
-                else:
-                    # wait until warehouse is started
-                    wait_on_warehouse.result()
 
             with self.report.new_stage("Profiling"):
                 if isinstance(self.config.profiling, UnityCatalogAnalyzeProfilerConfig):
@@ -783,21 +833,40 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         if not notebook.upstreams:
             return None
 
-        upstreams = []
+        upstreams: List[UpstreamClass] = []
         for upstream_ref in notebook.upstreams:
             timestamp = make_ts_millis(upstream_ref.last_updated)
-            upstreams.append(
+            upstreams.extend(
                 self._create_upstream_class(
-                    self.gen_dataset_urn(upstream_ref),
-                    DatasetLineageTypeClass.COPY,
-                    timestamp,
+                    upstream_urn, DatasetLineageTypeClass.COPY, timestamp
                 )
+                for upstream_urn in self._notebook_upstream_urns(upstream_ref)
             )
 
         return MetadataChangeProposalWrapper(
             entityUrn=self.gen_notebook_urn(notebook),
             aspect=UpstreamLineageClass(upstreams=upstreams),
         ).as_workunit()
+
+    def _notebook_upstream_urns(self, upstream_ref: TableReference) -> List[str]:
+        # A metric view emitted as a semantic model has no dataset of its own;
+        # point the notebook at its logical datasets, as Genie does.
+        if self._metric_view_semantic_model_mapper is not None:
+            logical_urns = self._metric_view_semantic_model_mapper.logical_dataset_urns(
+                upstream_ref
+            )
+            if logical_urns:
+                return logical_urns
+        return [self.gen_dataset_urn(upstream_ref)]
+
+    def _add_notebook_upstreams(self, table: Table) -> None:
+        if not self.config.include_notebooks:
+            return
+        for notebook_id in table.downstream_notebooks:
+            if str(notebook_id) in self.notebooks:
+                self.notebooks[str(notebook_id)] = Notebook.add_upstream(
+                    table.ref, self.notebooks[str(notebook_id)]
+                )
 
     def _preserve_genie_agent_urn(self, urn: str) -> None:
         # A warned space is not emitted, so stale removal would soft-delete it.
@@ -851,6 +920,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     client=self.unity_catalog_api_proxy.genie,
                     report=self.report,
                     table_urn_builder=self.gen_dataset_urn,
+                    metric_view_urns_builder=(
+                        self._metric_view_semantic_model_mapper.logical_dataset_urns
+                        if self._metric_view_semantic_model_mapper is not None
+                        else None
+                    ),
                     platform_instance=self.platform_instance_name,
                     metastore=metastore.id if metastore else None,
                     preserve_urn=self._preserve_genie_agent_urn,
@@ -896,6 +970,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                 try:
                     yield from self.process_tables(schema)
                     yield from self.process_ml_models(schema)
+                    yield from self.process_volumes(schema)
                 except Exception as e:
                     logger.exception(f"Error parsing schema {schema}")
                     self.report.warning(
@@ -929,6 +1004,37 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     self.report.metric_views.dropped(table.id)
                 continue
 
+            metric_view_spec: Optional[Dict[str, Any]] = None
+            if table.is_metric_view and self.config.include_metric_views:
+                metric_view_spec = self._load_metric_view_spec(table)
+                if (
+                    metric_view_spec is not None
+                    and self._metric_view_semantic_model_mapper is not None
+                ):
+                    # Not added to table_refs or the profiler's tables: usage and
+                    # profiling would write aspects to the metric view's dataset
+                    # URN, which this mode does not emit.
+                    yield from self._process_metric_view_as_semantic_model(
+                        table, schema, metric_view_spec
+                    )
+                    self._add_notebook_upstreams(table)
+                    self.report.tables.processed(
+                        table.id, f"table ({table.table_type})"
+                    )
+                    self.report.metric_views.processed(table.id)
+                    continue
+                if self._metric_view_semantic_model_mapper is not None:
+                    self.report.num_metric_views_semantic_model_fallback += 1
+                    self.report.warning(
+                        title="Metric view emitted as a dataset",
+                        message="The metric view's YAML could not be read, so it was "
+                        "emitted as a `Metric View` dataset instead of a semantic model.",
+                        context=table.ref.qualified_table_name,
+                        log=False,
+                    )
+
+            # After the semantic-model branch: the profiler writes to the dataset
+            # URN, which that mode does not emit for a metric view.
             if (
                 self.config.is_profiling_enabled()
                 and self.config.uses_table_level_profiler()
@@ -944,47 +1050,39 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             else:
                 # Keep metric views in table_refs so stateful soft-delete still tracks them.
                 self.table_refs.add(table.ref)
-            yield from self.process_table(table, schema)
+            yield from self.process_table(
+                table,
+                schema,
+                metric_view_spec=metric_view_spec,
+                metric_view_spec_loaded=True,
+            )
             self.report.tables.processed(table.id, f"table ({table.table_type})")
             if table.is_metric_view and self.config.include_metric_views:
                 self.report.metric_views.processed(table.id)
 
-    def process_table(self, table: Table, schema: Schema) -> Iterable[MetadataWorkUnit]:
+    def process_table(
+        self,
+        table: Table,
+        schema: Schema,
+        *,
+        metric_view_spec: Optional[Dict[str, Any]] = None,
+        metric_view_spec_loaded: bool = False,
+    ) -> Iterable[MetadataWorkUnit]:
         dataset_urn = self.gen_dataset_urn(table.ref)
         yield from self.add_table_to_dataset_container(dataset_urn, schema)
 
-        metric_view_spec: Optional[Dict[str, Any]] = None
-        if table.is_metric_view and self.config.include_metric_views:
+        # process_tables loads the spec first to decide on semantic-model mode;
+        # reusing it keeps a YAML problem from being reported twice.
+        if (
+            not metric_view_spec_loaded
+            and table.is_metric_view
+            and self.config.include_metric_views
+        ):
             metric_view_spec = self._load_metric_view_spec(table)
 
         table_props = self._create_table_property_aspect(table, metric_view_spec)
-        tags = None
-        if not isinstance(table.table_type, HiveTableType) and self.config.include_tags:
-            try:
-                table_tags = self._get_table_tags(
-                    table.ref.catalog, table.ref.schema, table.ref.table
-                )
-                if table_tags:
-                    logger.debug(f"Table tags for {table.ref}: {table_tags}")
-                    attribution = MetadataAttribution(
-                        # source="unity-catalog",
-                        actor="urn:li:corpuser:datahub",
-                        time=int(time.time() * 1000),
-                    )
-                    tags = GlobalTags(
-                        tags=[
-                            TagAssociation(
-                                tag=tag.to_datahub_tag_urn().urn(),
-                                attribution=attribution,
-                            )
-                            for tag in table_tags
-                        ]
-                    )
-
-                    yield from self.gen_platform_resources(table_tags)
-
-            except Exception as e:
-                logger.exception(f"Error fetching table {table.ref} tags", exc_info=e)
+        tags, table_tags = self._create_table_tags_aspect(table)
+        yield from self.gen_platform_resources(table_tags)
 
         view_props = None
         if table.view_definition:
@@ -1024,13 +1122,9 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         lineage = self._with_federation_lineage(
             lineage, dataset_urn, table, schema_metadata
         )
+        lineage = self._redirect_metric_view_upstreams(dataset_urn, lineage)
 
-        if self.config.include_notebooks:
-            for notebook_id in table.downstream_notebooks:
-                if str(notebook_id) in self.notebooks:
-                    self.notebooks[str(notebook_id)] = Notebook.add_upstream(
-                        table.ref, self.notebooks[str(notebook_id)]
-                    )
+        self._add_notebook_upstreams(table)
 
         # Register every processed table's schema so that UC usage and
         # hive-metastore view lineage can resolve unqualified / partial table
@@ -1117,6 +1211,77 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
                     ml_model_urn, ml_model_version, schema
                 )
 
+    def process_volumes(self, schema: Schema) -> Iterable[MetadataWorkUnit]:
+        if not self.config.include_volumes:
+            return
+        # Contained here so a volume failure (e.g. a missing READ VOLUME/BROWSE
+        # grant) doesn't report the schema's already-emitted tables as missed.
+        try:
+            for volume in self.unity_catalog_api_proxy.volumes(schema):
+                if not self.config.volume_pattern.allowed(volume.id):
+                    self.report.volumes.dropped(volume.id)
+                    continue
+                yield from self._gen_volume_workunits(volume)
+                self.report.volumes.processed(volume.id)
+        except Exception as e:
+            self.report.warning(
+                title="Failed to ingest volumes",
+                message="Volumes in this schema were skipped. Check the READ VOLUME or BROWSE privilege.",
+                context=schema.id,
+                exc=e,
+            )
+
+    def _gen_volume_workunits(self, volume: Volume) -> Iterable[MetadataWorkUnit]:
+        catalog_name = volume.schema.catalog.name
+        schema_name = volume.schema.name
+        volume_tags: List[UnityCatalogTag] = []
+        if self.config.include_tags:
+            try:
+                volume_tags = self.unity_catalog_api_proxy.get_volume_tags(
+                    catalog_name
+                ).get(volume.id, [])
+            except Exception as e:
+                self.report.warning(
+                    title="Failed to fetch volume tags",
+                    message="Volume tags were skipped for this volume.",
+                    context=volume.id,
+                    exc=e,
+                )
+            yield from self.gen_platform_resources(volume_tags)
+
+        extra_properties = {
+            key: str(value)
+            for key, value in {
+                "volume_type": volume.volume_type,
+                "storage_location": volume.storage_location,
+                "volume_id": volume.volume_id,
+                "metastore_id": volume.metastore_id,
+                "created_by": volume.created_by,
+                "updated_by": volume.updated_by,
+                "browse_only": volume.browse_only,
+                "access_point": volume.access_point,
+                "encryption_algorithm": volume.encryption_algorithm,
+            }.items()
+            if value is not None
+        }
+        yield from gen_containers(
+            container_key=self.gen_volume_key(volume),
+            name=volume.name,
+            sub_types=[DatasetContainerSubTypes.DATABRICKS_VOLUME],
+            parent_container_key=self.gen_schema_key(volume.schema),
+            extra_properties=extra_properties,
+            domain_urn=self._gen_domain_urn(volume.id),
+            description=volume.comment,
+            owner_urn=self.get_owner_urn(volume.owner),
+            external_url=f"{self.external_url_base}/volumes/{catalog_name}/{schema_name}/{volume.name}",
+            tags=[tag.to_datahub_tag_urn().name for tag in volume_tags] or None,
+            qualified_name=volume.id,
+            created=make_ts_millis(volume.created_at) if volume.created_at else None,
+            last_modified=(
+                make_ts_millis(volume.updated_at) if volume.updated_at else None
+            ),
+        )
+
     def process_ml_model(
         self, ml_model: Model, schema: Schema
     ) -> Iterable[MetadataWorkUnit]:
@@ -1192,22 +1357,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         self.report.ml_model_versions.processed(ml_model_version.id)
 
     def ingest_lineage(self, table: Table) -> Optional[UpstreamLineageClass]:
-        # Calculate datetime filters for lineage
-        lineage_start_time = None
+        lineage_start_time = (
+            None if self.config.ignore_start_time_lineage else self.config.start_time
+        )
         lineage_end_time = self.config.end_time
-
-        if self.config.ignore_start_time_lineage:
-            lineage_start_time = None  # Ignore start time to get all lineage
-        else:
-            lineage_start_time = self.config.start_time
-
-        if self.config.include_table_lineage:
-            self.unity_catalog_api_proxy.table_lineage(
-                table,
-                include_entity_lineage=self.config.include_notebooks,
-                start_time=lineage_start_time,
-                end_time=lineage_end_time,
-            )
+        self._fetch_table_lineage(table)
 
         if self.config.include_column_lineage and table.upstreams:
             if len(table.columns) > self.config.column_lineage_column_limit:
@@ -1226,6 +1380,63 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         return self._generate_lineage_aspect(self.gen_dataset_urn(table.ref), table)
+
+    def _fetch_table_lineage(self, table: Table) -> List[TableReference]:
+        if not self.config.include_table_lineage:
+            return []
+        self.unity_catalog_api_proxy.table_lineage(
+            table,
+            include_entity_lineage=self.config.include_notebooks,
+            start_time=(
+                None
+                if self.config.ignore_start_time_lineage
+                else self.config.start_time
+            ),
+            end_time=self.config.end_time,
+        )
+        return sorted(table.upstreams)
+
+    def _redirect_metric_view_upstreams(
+        self, dataset_urn: str, lineage: Optional[UpstreamLineageClass]
+    ) -> Optional[UpstreamLineageClass]:
+        mapper = self._metric_view_semantic_model_mapper
+        if mapper is None:
+            return lineage
+        self._processed_dataset_urns.add(dataset_urn)
+        if lineage is None:
+            return None
+        own_platform = f"urn:li:dataset:({make_data_platform_urn(self.platform)},"
+        if any(
+            upstream.dataset.startswith(own_platform)
+            and upstream.dataset not in self._processed_dataset_urns
+            and not mapper.is_redirected(upstream.dataset)
+            for upstream in lineage.upstreams
+        ):
+            # Emitted after every table is processed, once it is known whether
+            # the upstream is a metric view without a dataset of its own.
+            self._deferred_lineage[dataset_urn] = lineage
+            return None
+        return self._redirect_lineage(mapper, lineage)
+
+    def _redirect_lineage(
+        self,
+        mapper: UnityMetricViewSemanticModelMapper,
+        lineage: UpstreamLineageClass,
+    ) -> UpstreamLineageClass:
+        redirected = mapper.redirect_lineage(lineage)
+        if redirected is not lineage:
+            self.report.num_metric_view_lineage_redirected += 1
+        return redirected
+
+    def _gen_deferred_lineage(self) -> Iterable[MetadataWorkUnit]:
+        mapper = self._metric_view_semantic_model_mapper
+        if mapper is None:
+            return
+        for dataset_urn, lineage in self._deferred_lineage.items():
+            yield MetadataChangeProposalWrapper(
+                entityUrn=dataset_urn,
+                aspect=self._redirect_lineage(mapper, lineage),
+            ).as_workunit()
 
     def _generate_lineage_aspect(
         self, dataset_urn: str, table: Table
@@ -1330,6 +1541,15 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             name=str(table_ref),
             env=self.config.env,
         )
+
+    def gen_volume_key(self, volume: Volume) -> ContainerKey:
+        schema_key = self.gen_schema_key(volume.schema)
+        if isinstance(schema_key, UnitySchemaKeyWithMetastore):
+            return UnityVolumeKeyWithMetastore(
+                **schema_key.model_dump(), volume=volume.name
+            )
+        assert isinstance(schema_key, UnitySchemaKey)
+        return UnityVolumeKey(**schema_key.model_dump(), volume=volume.name)
 
     def gen_ml_model_urn(self, name: str) -> str:
         return make_ml_model_group_urn(
@@ -2107,7 +2327,11 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         self, table: Table, metric_view_spec: Optional[Dict[str, Any]] = None
     ) -> ViewProperties:
         assert table.view_definition
-        materialized = False
+        # Unity gives these a view definition too, but they store data.
+        materialized = table.table_type in (
+            TableType.MATERIALIZED_VIEW,
+            TableType.STREAMING_TABLE,
+        )
         if table.is_metric_view and self.config.include_metric_views:
             view_language = "YAML"
             if metric_view_spec is not None:
@@ -2123,6 +2347,155 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             viewLanguage=view_language,
             viewLogic=table.view_definition,
         )
+
+    def _create_table_tags_aspect(
+        self, table: Table
+    ) -> Tuple[Optional[GlobalTags], List[UnityCatalogTag]]:
+        if isinstance(table.table_type, HiveTableType) or not self.config.include_tags:
+            return None, []
+        try:
+            table_tags = self._get_table_tags(
+                table.ref.catalog, table.ref.schema, table.ref.table
+            )
+        except Exception as e:
+            logger.exception(f"Error fetching table {table.ref} tags", exc_info=e)
+            return None, []
+        if not table_tags:
+            return None, []
+        logger.debug(f"Table tags for {table.ref}: {table_tags}")
+        attribution = MetadataAttribution(
+            actor="urn:li:corpuser:datahub",
+            time=int(time.time() * 1000),
+        )
+        tags = GlobalTags(
+            tags=[
+                TagAssociation(
+                    tag=tag.to_datahub_tag_urn().urn(),
+                    attribution=attribution,
+                )
+                for tag in table_tags
+            ]
+        )
+        return tags, table_tags
+
+    def _resolve_semantic_model_emission(self) -> None:
+        # Nothing to resolve when metric views are not enriched; skip the server
+        # probe so it adds no GraphQL traffic or warnings.
+        recipe_value = self.config.emit_semantic_model_entities
+        if not (
+            self.config.include_metric_views
+            and unity_proxy_types.metric_view_supported()
+        ):
+            if recipe_value is True:
+                self.report.semantic_model_emission_effective = False
+                self.report.semantic_model_emission_reason = (
+                    "metric views are not ingested"
+                )
+                self.report.warning(
+                    title="emit_semantic_model_entities has no effect",
+                    message="emit_semantic_model_entities only applies to metric "
+                    "views, which are not ingested: include_metric_views is false "
+                    "or the installed databricks-sdk does not support metric views.",
+                    log=False,
+                )
+            return
+
+        decision = resolve_emit_semantic_model_entities(self.ctx.graph, recipe_value)
+        self.report.semantic_model_emission_effective = decision.enabled
+        self.report.semantic_model_emission_reason = decision.reason
+        logger.info(
+            "Resolved emit_semantic_model_entities: effective=%s (recipe=%s, "
+            "managed_server=%s, version=%s, metricsEnabled=%s, reason=%s)",
+            decision.enabled,
+            recipe_value,
+            decision.is_saas,
+            decision.version,
+            decision.metrics_enabled,
+            decision.reason,
+        )
+
+        if decision.version_unparseable:
+            self.report.warning(
+                title="Could not parse DataHub server version",
+                message="The DataHub server version string could not be parsed, so "
+                "metric views were emitted as datasets rather than semantic models.",
+                context=decision.reason,
+                log=False,
+            )
+        if decision.metrics_probe_failed:
+            self.report.warning(
+                title="Could not verify Metrics kill-switch",
+                message="The metricsEnabled feature-flag probe failed, so metric "
+                "views were emitted as datasets rather than semantic models.",
+                context=decision.reason,
+                log=False,
+            )
+        if recipe_value is True and not decision.enabled:
+            self.report.warning(
+                title="emit_semantic_model_entities forced off",
+                message="emit_semantic_model_entities was requested but could not be "
+                "enabled; metric views were emitted as datasets.",
+                context=decision.reason,
+                log=False,
+            )
+
+        if decision.enabled:
+            self._metric_view_semantic_model_mapper = (
+                UnityMetricViewSemanticModelMapper(
+                    config=self.config,
+                    report=self.report,
+                    platform_instance=self.platform_instance_name,
+                    dataset_urn_builder=self.gen_dataset_urn,
+                    resolve_source=lambda raw, table: _parse_metric_view_source(
+                        raw,
+                        default_catalog=table.ref.catalog,
+                        default_metastore=table.ref.metastore,
+                    ),
+                    parse_expression_columns=lambda expr, alias_map, context: (
+                        self._parse_metric_view_expr(expr, alias_map, context=context)
+                    ),
+                )
+            )
+
+    def _process_metric_view_as_semantic_model(
+        self, table: Table, schema: Schema, spec: Dict[str, Any]
+    ) -> Iterable[MetadataWorkUnit]:
+        assert self._metric_view_semantic_model_mapper is not None
+        tags, table_tags = self._create_table_tags_aspect(table)
+        yield from self.gen_platform_resources(table_tags)
+        ownership = self._create_table_ownership_aspect(table)
+        context = MetricViewEntityContext(
+            schema_container_urn=self.gen_schema_key(schema).as_urn(),
+            parent_browse_path=self._schema_browse_path(schema),
+            owners=ownership.owners if ownership else None,
+            tags=tags.tags if tags else None,
+            domain_urn=self._gen_domain_urn(table.ref.qualified_table_name),
+        )
+        # Table lineage covers YAML sources that cannot be read as a table name
+        # and finds the notebooks that query the view.
+        yield from self._metric_view_semantic_model_mapper.gen_workunits(
+            table,
+            spec,
+            context,
+            table_lineage_upstreams=self._fetch_table_lineage(table),
+        )
+
+    def _schema_browse_path(self, schema: Schema) -> List[BrowsePathEntryClass]:
+        entries: List[BrowsePathEntryClass] = []
+        if self.platform_instance_name:
+            instance_urn = make_dataplatform_instance_urn(
+                self.platform, self.platform_instance_name
+            )
+            entries.append(BrowsePathEntryClass(id=instance_urn, urn=instance_urn))
+        container_urns: List[str] = []
+        if self.config.include_metastore and schema.catalog.metastore:
+            container_urns.append(
+                self.gen_metastore_key(schema.catalog.metastore).as_urn()
+            )
+        container_urns.append(self.gen_catalog_key(schema.catalog).as_urn())
+        container_urns.append(self.gen_schema_key(schema).as_urn())
+        entries.extend(BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns)
+        return entries
 
     def _load_metric_view_spec(self, table: Table) -> Optional[Dict[str, Any]]:
         if not table.view_definition:
@@ -2871,6 +3244,20 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             fields = get_schema_fields_for_hive_column(
                 column.name, column.type_text.lower(), description=description
             )
+            if column.type_json:
+                comment_map = {
+                    k.lower(): v
+                    for k, v in get_column_descriptions_from_type_json(
+                        column.type_json, column_name=column.name
+                    ).items()
+                }
+                for field in fields:
+                    if not field.description:
+                        simple_path = get_simple_field_path_from_v2_field_path(
+                            field.fieldPath
+                        ).lower()
+                        if simple_path in comment_map:
+                            field.description = comment_map[simple_path]
             # Complex types: tag the root field only; children carry no semantics.
             if fields and extra_tags:
                 fields[0].globalTags = GlobalTags(
@@ -2928,6 +3315,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             yield mcp.as_workunit()
 
     def close(self):
+        self._deferred_lineage.close()
         if self.hive_metastore_proxy:
             self.hive_metastore_proxy.close()
         if self.sql_parsing_aggregator:

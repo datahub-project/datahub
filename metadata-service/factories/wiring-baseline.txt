@@ -42,7 +42,6 @@ com.linkedin.gms.factory.entityclient.RestliEntityClientFactory
 com.linkedin.gms.factory.ermodelrelation.ERModelRelationshipServiceFactory
 com.linkedin.gms.factory.event.ExternalEventsServiceFactory
 com.linkedin.gms.factory.event.KafkaExternalEventsPollHandlerConfiguration
-com.linkedin.gms.factory.event.MetadataQueueStoreFactory
 com.linkedin.gms.factory.event.PgQueueEbeanConfigFactory
 com.linkedin.gms.factory.event.PgQueueExternalEventsConfiguration
 com.linkedin.gms.factory.file.DataHubFileServiceFactory
@@ -79,7 +78,6 @@ com.linkedin.gms.factory.search.CachingEvictionServiceFactory
 com.linkedin.gms.factory.search.ClusterMigrationMirrorLiveMarkerFactory
 com.linkedin.gms.factory.search.EntitySearchServiceFactory
 com.linkedin.gms.factory.search.LineageSearchServiceFactory
-com.linkedin.gms.factory.search.SearchClusterRegistryFactory
 com.linkedin.gms.factory.search.SearchDocumentTransformerFactory
 com.linkedin.gms.factory.search.SearchServiceFactory
 com.linkedin.gms.factory.search.SemanticSearchServiceFactory
