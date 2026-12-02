@@ -2,25 +2,32 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "parentMetric": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,base)",
-            "derivedFrom": [
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": [
                 {
-                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,orders)",
-                    "created": {
-                        "time": 1796214529856,
-                        "actor": "urn:li:corpuser:__ingestion"
-                    },
-                    "lastModified": {
-                        "time": 1796214529856,
-                        "actor": "urn:li:corpuser:__ingestion"
+                    "op": "add",
+                    "path": "/derivedFrom/urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,orders)",
+                    "value": {
+                        "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,orders)",
+                        "created": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        },
+                        "lastModified": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        }
                     }
                 }
-            ],
-            "relatedMetrics": []
+            ]
         }
     }
 }

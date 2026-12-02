@@ -46,6 +46,7 @@ from datahub.specific.chart import ChartPatchBuilder
 from datahub.specific.dashboard import DashboardPatchBuilder
 from datahub.specific.datajob import DataJobPatchBuilder
 from datahub.specific.dataset import DatasetPatchBuilder
+from datahub.specific.metric import MetricPatchBuilder
 from datahub.sql_parsing.fingerprint_utils import generate_hash
 from datahub.utilities.ordered_set import OrderedSet
 from datahub.utilities.urns.error import InvalidUrnError
@@ -64,8 +65,8 @@ logger = logging.getLogger(__name__)
 
 
 def _new_edge_stamp() -> models.AuditStampClass:
-    # Stamp edges the metric routes add, like the dataset/chart/dashboard patch
-    # builders do; edges already on the server keep their own stamps.
+    # Stamp the edge a metric route adds. The patch only touches that edge, so
+    # the other edges on the server keep their own stamps.
     return models.AuditStampClass(time=int(time.time() * 1000), actor=DEFAULT_ACTOR_URN)
 
 
@@ -281,10 +282,9 @@ class LineageClient:
         - metric to metric (the downstream is derived from the upstream)
         - metric to chart, dashboard or dataset (the downstream reads the metric)
 
-        Lineage that involves a metric is written by reading the current aspect,
-        adding the edge and writing the aspect back, because the server has no
-        patch support for those aspects. Concurrent writers to the same aspect
-        can overwrite each other's edges.
+        Every route adds one edge with a patch and keeps the other edges. Adding
+        a column to a metric also adds the column's parent dataset to the
+        metric. Adding an edge that already exists replaces it.
 
         Args:
             upstream: URN of the upstream entity (see the combinations above)
@@ -413,80 +413,46 @@ class LineageClient:
         patch.add_input_edge(upstream)
         self._client.entities.update(patch)
 
-    def _require_exists(self, urn: str) -> None:
-        # These handlers write a full aspect; writing one on a missing entity
-        # would create a key-only entity instead of failing.
-        if not self._client._graph.exists(urn):
-            raise SdkUsageError(
-                f"Cannot add lineage to {urn}: the entity does not exist."
-            )
-
     def _add_metric_upstream(self, *, upstream, downstream, upstream_type, **_):
-        metric_urn = str(MetricUrn.from_string(downstream))
-        self._require_exists(metric_urn)
-        aspect = (
-            self._client._graph.get_aspect(metric_urn, models.MetricUpstreamsClass)
-            or models.MetricUpstreamsClass()
-        )
-        dataset_edges = list(aspect.datasetUpstreams or [])
-        field_edges = list(aspect.fieldUpstreams or [])
+        patch = MetricPatchBuilder(str(MetricUrn.from_string(downstream)))
         if upstream_type == "schemaField":
             field_urn = SchemaFieldUrn.from_string(upstream)
-            dataset_urn = str(DatasetUrn.from_string(field_urn.parent))
-            if all(e.destinationUrn != str(field_urn) for e in field_edges):
-                field_edges.append(_new_edge(str(field_urn)))
-        else:
-            dataset_urn = str(DatasetUrn.from_string(upstream))
-        # The server requires every field's parent dataset to be upstream too.
-        if all(e.destinationUrn != dataset_urn for e in dataset_edges):
-            dataset_edges.append(_new_edge(dataset_urn))
-        self._client._graph.emit_mcp(
-            MetadataChangeProposalWrapper(
-                entityUrn=metric_urn,
-                aspect=models.MetricUpstreamsClass(
-                    datasetUpstreams=dataset_edges,
-                    # Left unset when there were none, as Metric does.
-                    fieldUpstreams=(
-                        field_edges
-                        if field_edges or aspect.fieldUpstreams is not None
-                        else None
-                    ),
-                ),
+            patch.add_upstream_field(
+                _new_edge(str(field_urn)),
+                dataset_edge=_new_edge(str(DatasetUrn.from_string(field_urn.parent))),
             )
-        )
+        else:
+            patch.add_upstream_dataset(_new_edge(str(DatasetUrn.from_string(upstream))))
+        self._client.entities.update(patch)
 
     def _add_metric_derived_from(self, *, upstream, downstream, **_):
-        metric_urn = str(MetricUrn.from_string(downstream))
-        parent_urn = str(MetricUrn.from_string(upstream))
-        self._require_exists(metric_urn)
-        aspect = (
-            self._client._graph.get_aspect(metric_urn, models.MetricRelationshipsClass)
-            or models.MetricRelationshipsClass()
-        )
-        if all(d.destinationUrn != parent_urn for d in aspect.derivedFrom):
-            aspect.derivedFrom.append(
-                models.DerivedMetricInputClass(
-                    destinationUrn=parent_urn,
-                    created=_new_edge_stamp(),
-                    lastModified=_new_edge_stamp(),
-                )
+        patch = MetricPatchBuilder(str(MetricUrn.from_string(downstream)))
+        stamp = _new_edge_stamp()
+        patch.add_derived_from(
+            models.DerivedMetricInputClass(
+                destinationUrn=str(MetricUrn.from_string(upstream)),
+                created=stamp,
+                lastModified=stamp,
             )
-        self._client._graph.emit_mcp(
-            MetadataChangeProposalWrapper(entityUrn=metric_urn, aspect=aspect)
         )
+        self._client.entities.update(patch)
 
     def _add_metric_consumer(self, *, upstream, downstream, **_):
-        metric_urn = str(MetricUrn.from_string(upstream))
-        consumer_urn = str(Urn.from_string(downstream))
-        self._require_exists(consumer_urn)
-        aspect = self._client._graph.get_aspect(
-            consumer_urn, models.UpstreamMetricsClass
-        ) or models.UpstreamMetricsClass(metrics=[])
-        if all(e.destinationUrn != metric_urn for e in aspect.metrics):
-            aspect.metrics.append(_new_edge(metric_urn))
-        self._client._graph.emit_mcp(
-            MetadataChangeProposalWrapper(entityUrn=consumer_urn, aspect=aspect)
-        )
+        metric_edge = _new_edge(str(MetricUrn.from_string(upstream)))
+        consumer_type = Urn.from_string(downstream).entity_type
+        patch: Union[ChartPatchBuilder, DashboardPatchBuilder, DatasetPatchBuilder]
+        if consumer_type == "chart":
+            patch = ChartPatchBuilder(str(downstream))
+        elif consumer_type == "dashboard":
+            patch = DashboardPatchBuilder(str(downstream))
+        elif consumer_type == "dataset":
+            patch = DatasetPatchBuilder(str(downstream))
+        else:
+            raise SdkUsageError(
+                f"Unsupported entity type combination: metric -> {consumer_type}"
+            )
+        patch.add_upstream_metric(metric_edge)
+        self._client.entities.update(patch)
 
     def _process_column_lineage(self, column_lineage, upstream_urn, downstream_urn):
         cll = None

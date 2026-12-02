@@ -168,9 +168,8 @@ DataHub:
 ```
 
 :::note
-These edges are added by reading the current list, adding the edge and writing the list
-back. If two writers update the same metric or chart at the same time, one of the edges
-can be lost.
+Each call sends a patch that adds one edge and keeps the edges already there. Adding a
+column also adds its dataset to the metric. Adding an edge that already exists replaces it.
 :::
 
 ## Which Connectors Write Metric Column Lineage

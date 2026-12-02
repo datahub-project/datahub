@@ -1,9 +1,11 @@
+import json
 import pathlib
 from typing import Dict, List, Optional, Sequence, Set, cast
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 import pytest
+import time_machine
 
 import datahub.metadata.schema_classes as models
 from datahub.errors import SdkUsageError
@@ -38,11 +40,7 @@ def assert_client_golden(
     client: DataHubClient, golden_path: pathlib.Path, ignore_paths: Sequence[str] = ()
 ) -> None:
     graph = client._graph
-    if graph.emit_mcps.called:  # type: ignore
-        mcps = graph.emit_mcps.call_args[0][0]  # type: ignore
-    else:
-        # Metric routes read-modify-write one aspect at a time via emit_mcp.
-        mcps = [c.args[0] for c in graph.emit_mcp.call_args_list]  # type: ignore
+    mcps = graph.emit_mcps.call_args[0][0]  # type: ignore
 
     mce_helpers.check_goldens_stream(
         outputs=mcps,
@@ -800,120 +798,86 @@ _DASHBOARD = "urn:li:dashboard:(looker,revenue_dashboard)"
 _DATAJOB = "urn:li:dataJob:(urn:li:dataFlow:(airflow,dag,PROD),task)"
 
 
-def _emitted_aspect(client: DataHubClient) -> object:
-    mcp = client._graph.emit_mcp.call_args[0][0]  # type: ignore
-    return mcp.aspect
+_FROZEN_TIME = "2026-01-01 00:00:00"
 
 
-def test_add_lineage_dataset_to_metric_merges_existing_edges(
-    client: DataHubClient, mock_graph: Mock
+def _emitted_patches(client: DataHubClient) -> List[Dict]:
+    """The patch MCPs of the single emit_mcps call, as aspect name plus payload."""
+    mcps = client._graph.emit_mcps.call_args[0][0]  # type: ignore
+    return [
+        {
+            "entityUrn": mcp.entityUrn,
+            "changeType": mcp.changeType,
+            "aspectName": mcp.aspectName,
+            "payload": json.loads(mcp.aspect.value),
+        }
+        for mcp in mcps
+    ]
+
+
+def _patched_urns(op: Dict) -> List[str]:
+    return [p["path"] for p in op["payload"]["patch"]]
+
+
+def test_add_lineage_dataset_to_metric_patches_one_edge(
+    client: DataHubClient,
 ) -> None:
-    mock_graph.get_aspect.return_value = models.MetricUpstreamsClass(
-        datasetUpstreams=[models.EdgeClass(destinationUrn=_CUSTOMERS)],
-        fieldUpstreams=[],
-    )
-
     client.lineage.add_lineage(upstream=_ORDERS, downstream=_METRIC)
 
-    aspect = _emitted_aspect(client)
-    assert isinstance(aspect, models.MetricUpstreamsClass)
-    assert [e.destinationUrn for e in aspect.datasetUpstreams or []] == [
-        _CUSTOMERS,
-        _ORDERS,
-    ]
-    assert aspect.fieldUpstreams == []
+    (op,) = _emitted_patches(client)
+    assert op["entityUrn"] == _METRIC
+    assert op["changeType"] == models.ChangeTypeClass.PATCH
+    assert op["aspectName"] == "metricUpstreams"
+    # Keyed by destinationUrn, so other edges stay and re-adding is idempotent.
+    assert op["payload"]["arrayPrimaryKeys"] == {"datasetUpstreams": ["destinationUrn"]}
+    assert _patched_urns(op) == [f"/datasetUpstreams/{_ORDERS}"]
+    client._graph.get_aspect.assert_not_called()  # type: ignore
 
 
-def test_add_lineage_column_to_metric_adds_parent_dataset(
-    client: DataHubClient, mock_graph: Mock
+def test_add_lineage_column_to_metric_adds_parent_dataset_in_same_patch(
+    client: DataHubClient,
 ) -> None:
-    mock_graph.get_aspect.return_value = None
-
     client.lineage.add_lineage(upstream=_AMOUNT, downstream=_METRIC)
 
-    aspect = _emitted_aspect(client)
-    assert isinstance(aspect, models.MetricUpstreamsClass)
-    assert [e.destinationUrn for e in aspect.datasetUpstreams or []] == [_ORDERS]
-    assert [e.destinationUrn for e in aspect.fieldUpstreams or []] == [_AMOUNT]
-
-
-def test_add_lineage_metric_to_metric_writes_derived_from(
-    client: DataHubClient, mock_graph: Mock
-) -> None:
-    other_parent = "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,other)"
-    mock_graph.get_aspect.return_value = models.MetricRelationshipsClass(
-        parentMetric="urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,p)",
-        derivedFrom=[models.DerivedMetricInputClass(destinationUrn=other_parent)],
-    )
-    client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
-    aspect = _emitted_aspect(client)
-    assert isinstance(aspect, models.MetricRelationshipsClass)
-    assert [d.destinationUrn for d in aspect.derivedFrom] == [
-        other_parent,
-        _PARENT_METRIC,
+    # One proposal: the server validates each one on its own and rejects a
+    # column whose parent dataset is not upstream.
+    (op,) = _emitted_patches(client)
+    assert op["aspectName"] == "metricUpstreams"
+    assert op["payload"]["arrayPrimaryKeys"] == {
+        "datasetUpstreams": ["destinationUrn"],
+        "fieldUpstreams": ["destinationUrn"],
+    }
+    assert _patched_urns(op) == [
+        f"/datasetUpstreams/{_ORDERS}",
+        f"/fieldUpstreams/{_AMOUNT.replace('/', '~1')}",
     ]
 
-    # An edge the server already has is not added twice.
-    mock_graph.get_aspect.return_value = models.MetricRelationshipsClass(
-        parentMetric="urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,p)",
-        derivedFrom=[models.DerivedMetricInputClass(destinationUrn=_PARENT_METRIC)],
-    )
-    client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
-    aspect = _emitted_aspect(client)
-    assert isinstance(aspect, models.MetricRelationshipsClass)
-    assert [d.destinationUrn for d in aspect.derivedFrom] == [_PARENT_METRIC]
-    # Other server-set fields survive the read-modify-write.
-    assert aspect.parentMetric is not None
 
-
-def test_add_lineage_column_to_metric_merges_existing_edges(
-    client: DataHubClient, mock_graph: Mock
+def test_add_lineage_metric_to_metric_patches_derived_from(
+    client: DataHubClient,
 ) -> None:
-    other_field = f"urn:li:schemaField:({_ORDERS},discount)"
-    mock_graph.get_aspect.return_value = models.MetricUpstreamsClass(
-        datasetUpstreams=[models.EdgeClass(destinationUrn=_ORDERS)],
-        fieldUpstreams=[models.EdgeClass(destinationUrn=other_field)],
-    )
+    client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
 
-    client.lineage.add_lineage(upstream=_AMOUNT, downstream=_METRIC)
-
-    aspect = _emitted_aspect(client)
-    assert isinstance(aspect, models.MetricUpstreamsClass)
-    assert [e.destinationUrn for e in aspect.datasetUpstreams or []] == [_ORDERS]
-    assert [e.destinationUrn for e in aspect.fieldUpstreams or []] == [
-        other_field,
-        _AMOUNT,
-    ]
+    (op,) = _emitted_patches(client)
+    assert op["entityUrn"] == _METRIC
+    assert op["aspectName"] == "metricRelationships"
+    assert op["payload"]["arrayPrimaryKeys"] == {"derivedFrom": ["destinationUrn"]}
+    assert _patched_urns(op) == [f"/derivedFrom/{_PARENT_METRIC}"]
+    value = op["payload"]["patch"][0]["value"]
+    assert value["created"] == value["lastModified"]
 
 
 @pytest.mark.parametrize("consumer", [_CHART, _DASHBOARD, _ORDERS])
-def test_add_lineage_metric_to_consumer_writes_upstream_metrics(
-    client: DataHubClient, mock_graph: Mock, consumer: str
+def test_add_lineage_metric_to_consumer_patches_upstream_metrics(
+    client: DataHubClient, consumer: str
 ) -> None:
-    mock_graph.get_aspect.return_value = models.UpstreamMetricsClass(
-        metrics=[models.EdgeClass(destinationUrn=_PARENT_METRIC)]
-    )
-
     client.lineage.add_lineage(upstream=_METRIC, downstream=consumer)
 
-    mcp = client._graph.emit_mcp.call_args[0][0]  # type: ignore
-    assert mcp.entityUrn == consumer
-    assert [e.destinationUrn for e in mcp.aspect.metrics] == [_PARENT_METRIC, _METRIC]
-
-
-def test_add_lineage_metric_already_on_consumer_is_not_duplicated(
-    client: DataHubClient, mock_graph: Mock
-) -> None:
-    stamp = models.AuditStampClass(time=5, actor="urn:li:corpuser:ingestion")
-    mock_graph.get_aspect.return_value = models.UpstreamMetricsClass(
-        metrics=[models.EdgeClass(destinationUrn=_METRIC, created=stamp)]
-    )
-
-    client.lineage.add_lineage(upstream=_METRIC, downstream=_CHART)
-
-    aspect = _emitted_aspect(client)
-    assert isinstance(aspect, models.UpstreamMetricsClass)
-    assert aspect.metrics == [models.EdgeClass(destinationUrn=_METRIC, created=stamp)]
+    (op,) = _emitted_patches(client)
+    assert op["entityUrn"] == consumer
+    assert op["aspectName"] == "upstreamMetrics"
+    assert op["payload"]["arrayPrimaryKeys"] == {"metrics": ["destinationUrn"]}
+    assert _patched_urns(op) == [f"/metrics/{_METRIC}"]
 
 
 @pytest.mark.parametrize(
@@ -928,7 +892,7 @@ def test_add_lineage_to_missing_downstream_fails(
 
     with pytest.raises(SdkUsageError):
         client.lineage.add_lineage(upstream=upstream, downstream=downstream)
-    mock_graph.emit_mcp.assert_not_called()
+    mock_graph.emit_mcps.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -940,7 +904,7 @@ def test_add_lineage_unsupported_metric_combination_fails(
 ) -> None:
     with pytest.raises(SdkUsageError):
         client.lineage.add_lineage(upstream=upstream, downstream=downstream)
-    mock_graph.emit_mcp.assert_not_called()
+    mock_graph.emit_mcps.assert_not_called()
 
 
 def test_add_lineage_handler_error_is_not_reported_as_unsupported(
@@ -972,7 +936,7 @@ def test_add_lineage_metric_rejects_dataset_only_options(
     # rejects them rather than silently dropping them.
     with pytest.raises(SdkUsageError):
         client.lineage.add_lineage(upstream=upstream, downstream=downstream, **extra)  # type: ignore[call-overload]
-    mock_graph.emit_mcp.assert_not_called()
+    mock_graph.emit_mcps.assert_not_called()
 
 
 def test_get_lineage_metric_result_uses_info(client: DataHubClient) -> None:
@@ -1000,62 +964,38 @@ def test_get_lineage_metric_result_uses_info(client: DataHubClient) -> None:
     assert results[0].platform == "snowflake"
 
 
-_EXISTING_EDGE_STAMP = models.AuditStampClass(
-    time=1735689600000, actor="urn:li:corpuser:ingestion"
-)
-
-
-def test_add_lineage_dataset_to_metric_golden(
-    client: DataHubClient, mock_graph: Mock
-) -> None:
-    mock_graph.get_aspect.return_value = models.MetricUpstreamsClass(
-        datasetUpstreams=[
-            models.EdgeClass(destinationUrn=_CUSTOMERS, created=_EXISTING_EDGE_STAMP)
-        ],
-        fieldUpstreams=[],
-    )
-
+@time_machine.travel(_FROZEN_TIME, tick=False)
+def test_add_lineage_dataset_to_metric_golden(client: DataHubClient) -> None:
     client.lineage.add_lineage(upstream=_ORDERS, downstream=_METRIC)
 
+    # Only the new edge is in the patch; edges already on the server are untouched.
     assert_client_golden(
-        client, _GOLDEN_DIR / "test_lineage_dataset_to_metric_golden.json", ["time"]
+        client, _GOLDEN_DIR / "test_lineage_dataset_to_metric_golden.json"
     )
 
 
-def test_add_lineage_column_to_metric_golden(
-    client: DataHubClient, mock_graph: Mock
-) -> None:
-    mock_graph.get_aspect.return_value = None
-
+@time_machine.travel(_FROZEN_TIME, tick=False)
+def test_add_lineage_column_to_metric_golden(client: DataHubClient) -> None:
     client.lineage.add_lineage(upstream=_AMOUNT, downstream=_METRIC)
 
     assert_client_golden(
-        client, _GOLDEN_DIR / "test_lineage_column_to_metric_golden.json", ["time"]
+        client, _GOLDEN_DIR / "test_lineage_column_to_metric_golden.json"
     )
 
 
-def test_add_lineage_metric_to_metric_golden(
-    client: DataHubClient, mock_graph: Mock
-) -> None:
-    mock_graph.get_aspect.return_value = models.MetricRelationshipsClass(
-        parentMetric="urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,base)",
-        derivedFrom=[],
-    )
-
+@time_machine.travel(_FROZEN_TIME, tick=False)
+def test_add_lineage_metric_to_metric_golden(client: DataHubClient) -> None:
     client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
 
     assert_client_golden(
-        client, _GOLDEN_DIR / "test_lineage_metric_to_metric_golden.json", ["time"]
+        client, _GOLDEN_DIR / "test_lineage_metric_to_metric_golden.json"
     )
 
 
-def test_add_lineage_metric_to_chart_golden(
-    client: DataHubClient, mock_graph: Mock
-) -> None:
-    mock_graph.get_aspect.return_value = None
-
+@time_machine.travel(_FROZEN_TIME, tick=False)
+def test_add_lineage_metric_to_chart_golden(client: DataHubClient) -> None:
     client.lineage.add_lineage(upstream=_METRIC, downstream=_CHART)
 
     assert_client_golden(
-        client, _GOLDEN_DIR / "test_lineage_metric_to_chart_golden.json", ["time"]
+        client, _GOLDEN_DIR / "test_lineage_metric_to_chart_golden.json"
     )
