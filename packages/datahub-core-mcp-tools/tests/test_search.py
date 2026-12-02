@@ -81,6 +81,27 @@ class FakeBackend:
     def structured_property(self, urn: str) -> dict | None:
         return None
 
+    def ingestion_source(self, urn: str) -> dict | None:
+        return None
+
+    def ingestion_sources(self, variables: dict) -> dict:
+        return {}
+
+    def ingestion_executions(self, urn: str, start: int, count: int) -> dict | None:
+        return None
+
+    def execution_request(self, urn: str, *, report: bool = True) -> dict | None:
+        return None
+
+    def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
+        return []
+
+    def dataset_assertions(self, variables: dict) -> dict | None:
+        return None
+
+    def lifecycle_stages(self, entity_type: str) -> list | None:
+        return None
+
     def description_sources(self, urn: str) -> dict | None:
         return None
 

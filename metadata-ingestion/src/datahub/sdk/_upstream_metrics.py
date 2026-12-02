@@ -8,7 +8,7 @@ from datahub.errors import InvalidUpstreamUrnError
 from datahub.metadata.schema_classes import EdgeClass, UpstreamMetricsClass
 from datahub.metadata.urns import MetricUrn
 from datahub.sdk._semantic_shared import as_input_list
-from datahub.sdk._utils import add_list_unique, remove_list_unique
+from datahub.sdk._utils import add_list_unique
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import Metric
 from datahub.utilities.urns.error import InvalidUrnError
@@ -80,8 +80,10 @@ class HasUpstreamMetrics(Entity):
             edges.append(EdgeClass(destinationUrn=urn))
 
     def remove_upstream_metric(self, metric: MetricInputType) -> None:
-        remove_list_unique(
-            self._ensure_upstream_metrics(),
-            key=_edge_key,
-            item=EdgeClass(destinationUrn=str(_metric_urn_from_input(metric))),
-        )
+        urn = str(_metric_urn_from_input(metric))
+        aspect = self._get_aspect(UpstreamMetricsClass)
+        # Nothing set locally: don't materialize an empty snapshot, which an
+        # upsert would write and so clear every server-side edge.
+        if aspect is None:
+            return
+        aspect.metrics = [edge for edge in aspect.metrics if edge.destinationUrn != urn]

@@ -47,6 +47,7 @@ from datahub.sdk._semantic_shared import (
     validate_semantic_model_urn,
 )
 from datahub.sdk._shared import (
+    BrowsePathInputType,
     DomainInputType,
     HasBrowsePath,
     HasDomain,
@@ -199,7 +200,7 @@ class SemanticModel(
         relationships: Optional[Sequence[SemanticModelRelationshipInput]] = None,
         ai_context: Optional[AiContextInput] = None,
         subtype: Optional[str] = None,
-        browse_path: Optional[ParentContainerInputType] = None,
+        browse_path: Optional[BrowsePathInputType] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -750,11 +751,15 @@ class SemanticModelDataset(Dataset):
     ) -> Optional[StructuredPropertiesClass]:
         if not structured_properties:
             return None
+        # Same audit stamps as HasStructuredProperties.set_structured_property.
+        stamp = make_audit_stamp(datetime.now())
         return StructuredPropertiesClass(
             properties=[
                 StructuredPropertyValueAssignmentClass(
                     propertyUrn=str(StructuredPropertyUrn.from_string(str(key))),
                     values=list(values),
+                    created=stamp,
+                    lastModified=stamp,
                 )
                 for key, values in structured_properties.items()
             ]

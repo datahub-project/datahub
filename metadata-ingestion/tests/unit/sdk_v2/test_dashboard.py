@@ -18,6 +18,7 @@ from datahub.metadata.urns import (
 )
 from datahub.sdk.dashboard import Dashboard
 from datahub.testing.sdk_v2_helpers import assert_entity_golden
+from datahub.utilities.urns.error import InvalidUrnError
 
 _GOLDEN_DIR = pathlib.Path(__file__).parent / "dashboard_golden"
 
@@ -438,3 +439,38 @@ def test_dashboard_audit_stamps_golden() -> None:
         _GOLDEN_DIR / "test_dashboard_audit_stamps_golden.json",
         ["lastRefreshed"],  # Exclude timestamp fields that might vary between test runs
     )
+
+
+def test_dashboard_set_charts_replaces() -> None:
+    old = ChartUrn("looker", "old_chart")
+    new = ChartUrn("looker", "new_chart")
+    kept = ChartUrn("looker", "kept_chart")
+    dashboard = Dashboard(platform="looker", name="d", charts=[old, kept])
+    seeded = dashboard._ensure_dashboard_props().chartEdges
+    assert seeded is not None
+    seeded[1].properties = {"k": "v"}
+
+    dashboard.set_charts([new, kept, new])
+
+    assert dashboard.charts == [new, kept]
+    # The edge for a chart that stays keeps its metadata.
+    edges = dashboard._ensure_dashboard_props().chartEdges
+    assert edges is not None and edges[1].properties == {"k": "v"}
+
+
+def test_dashboard_set_charts_rejects_bad_input_atomically() -> None:
+    chart = ChartUrn("looker", "chart")
+    dashboard = Dashboard(platform="looker", name="d", charts=[chart])
+    with pytest.raises(InvalidUrnError):
+        dashboard.set_charts([ChartUrn("looker", "other"), "not-an-urn"])
+    assert dashboard.charts == [chart]
+
+
+def test_dashboard_set_dashboards_replaces() -> None:
+    old = DashboardUrn("looker", "old")
+    new = DashboardUrn("looker", "new")
+    dashboard = Dashboard(platform="looker", name="d", dashboards=[old])
+
+    dashboard.set_dashboards([new, new])
+
+    assert dashboard.dashboards == [new]

@@ -24,6 +24,7 @@ from .result_policy import trust_label_tags
 from .schema_matching import SchemaFieldMatcher
 from .tool_context import BackgroundExecution
 from .tools.aspect_history import get_aspect_history
+from .tools.assertions import get_dataset_assertions
 from .tools.dataset_queries import get_dataset_queries
 from .tools.dataset_usage import get_dataset_usage_history
 from .tools.descriptions import update_description
@@ -45,9 +46,25 @@ from .tools.glossary_versioning import (
     compare_glossary_term_versions,
     create_glossary_term_version,
     get_glossary_term_versions,
-    is_entity_versioning_enabled,
 )
 from .tools.grep_entities import grep_entities
+from .tools.ingestion_recipes import (
+    get_recipe_schema,
+    list_connector_types,
+    validate_recipe,
+)
+from .tools.ingestion_runs import (
+    list_ingestion_run_entities,
+    list_ingestion_runs,
+    rollback_ingestion_run,
+    run_ingestion,
+)
+from .tools.ingestion_sources import (
+    create_ingestion_source,
+    list_ingestion_sources,
+    update_ingestion_source,
+)
+from .tools.lifecycle import list_lifecycle_stages, set_lifecycle_stage
 from .tools.lineage import get_lineage, get_lineage_paths_between
 from .tools.owners import add_owners, remove_owners
 from .tools.save_document import is_save_document_enabled, save_document
@@ -59,7 +76,8 @@ from .tools.structured_properties import (
 from .tools.tags import add_tags, create_tag, remove_tags
 from .tools.terms import add_glossary_terms, remove_glossary_terms
 from .tools.update_document import update_document
-from .version_requirements import tool_annotations
+from .version_filter import feature_override
+from .version_requirements import GmsFeature, tool_annotations
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -74,6 +92,9 @@ class ToolType(Enum):
     # Read-only tools outside the search surface. Like SEARCH, they belong to the
     # read group, so they are selected by default rather than left ungrouped.
     READ_ONLY = "read_only"
+    # The ingestion group, reads and writes alike: groups stay disjoint, so a
+    # write here carries readOnlyHint false rather than MUTATION.
+    INGESTION = "ingestion"
 
 
 def _tool_fn_label(fn: Callable) -> str:
@@ -179,26 +200,35 @@ def register_tools(
         is_oss: Whether the tools talk to DataHub Core (True) or DataHub Cloud
             (False). Some tools describe themselves differently on each.
         groups: Register only these tool groups (see tool_groups), plus the
-            system tools every server serves. None registers every group.
+            system tools every server serves. None registers every group on
+            DataHub Core; on DataHub Cloud, every group except the opt-in ones
+            (``ingestion``), which are registered only when named.
         schema_field_matcher: How the schema tools rank columns against names
             and keywords on this server; substring matching by default.
 
     Returns:
         The names of the tools registered.
 
-    TOOLS_IS_MUTATION_ENABLED=false registers no tool that changes metadata.
-    Writes are on by default: each one still runs with the caller's own
-    privileges, so it can do only what that caller could do in the UI.
+    TOOLS_IS_MUTATION_ENABLED=false registers no tool that changes metadata,
+    including the ingestion group's writes. Writes are on by default: each one
+    still runs with the caller's own privileges, so it can do only what that
+    caller could do in the UI. INGESTION_TOOLS_ENABLED=false registers no
+    ingestion tool, whatever ``groups`` names.
     """
     # tool_groups builds on ToolType from this module.
-    from .tool_groups import SYSTEM_TOOL_IDS, groups_for_tags
+    from .tool_groups import SYSTEM_TOOL_IDS, default_group_ids, groups_for_tags
 
     mutations_enabled = get_boolean_env_variable(
         "TOOLS_IS_MUTATION_ENABLED", default=True
     )
+    ingestion_enabled = get_boolean_env_variable(
+        "INGESTION_TOOLS_ENABLED", default=True
+    )
+    wanted_groups = set(default_group_ids(is_oss=is_oss) if groups is None else groups)
     logger.info(
         f"Registering DataHub MCP tools (is_oss={is_oss}, groups={groups}, "
-        f"mutations={'on' if mutations_enabled else 'off'})"
+        f"mutations={'on' if mutations_enabled else 'off'}, "
+        f"ingestion={'on' if ingestion_enabled else 'off'})"
     )
     registered: list[str] = []
 
@@ -210,10 +240,15 @@ def register_tools(
         description: Optional[str] = None,
         slow: bool = False,
     ) -> None:
-        if tool_type is ToolType.MUTATION and not mutations_enabled:
+        writes = tool_type is ToolType.MUTATION or (
+            tool_type is ToolType.INGESTION and not tool_annotations(fn).read_only_hint
+        )
+        if writes and not mutations_enabled:
             return
-        if groups is not None and name not in SYSTEM_TOOL_IDS:
-            if not set(groups_for_tags({tool_type.value})) & set(groups):
+        if tool_type is ToolType.INGESTION and not ingestion_enabled:
+            return
+        if name not in SYSTEM_TOOL_IDS:
+            if not set(groups_for_tags({tool_type.value})) & wanted_groups:
                 return
         register_tool(
             mcp_instance,
@@ -267,6 +302,15 @@ def register_tools(
     add("grep_documents", grep_documents, ToolType.SEARCH, slow=True)
     if get_boolean_env_variable("GREP_ENTITIES_ENABLED", default=True):
         add("grep_entities", grep_entities, ToolType.SEARCH, slow=True)
+    add("list_lifecycle_stages", list_lifecycle_stages, ToolType.SEARCH)
+    # Opt-in, as in mcp-server-datahub; DataHub Cloud only (@min_version).
+    if get_boolean_env_variable("DATA_QUALITY_TOOLS_ENABLED", default=False):
+        add("get_dataset_assertions", get_dataset_assertions, ToolType.SEARCH)
+    else:
+        logger.info(
+            "get_dataset_assertions not registered "
+            "(DATA_QUALITY_TOOLS_ENABLED is not set or false)"
+        )
     add("create_tag", create_tag, ToolType.MUTATION)
     add("add_tags", add_tags, ToolType.MUTATION)
     add("remove_tags", remove_tags, ToolType.MUTATION)
@@ -291,6 +335,7 @@ def register_tools(
         remove_structured_properties,
         ToolType.MUTATION,
     )
+    add("set_lifecycle_stage", set_lifecycle_stage, ToolType.MUTATION)
     if is_save_document_enabled():
         # They ship together: an agent that can create a document but not edit
         # it is not a configuration anyone needs.
@@ -300,7 +345,9 @@ def register_tools(
         logger.info(
             "Document tools not registered (SAVE_DOCUMENT_TOOL_ENABLED is false)"
         )
-    if is_entity_versioning_enabled():
+    # Shown only while GMS has entity versioning on (@requires_feature); an
+    # explicit ENTITY_VERSIONING_ENABLED=false keeps them out altogether.
+    if feature_override(GmsFeature.ENTITY_VERSIONING) is not False:
         add(
             "create_glossary_term_version",
             create_glossary_term_version,
@@ -315,6 +362,23 @@ def register_tools(
     else:
         logger.info(
             "Glossary term versioning tools not registered "
-            "(ENTITY_VERSIONING_ENABLED is not set or false)"
+            "(ENTITY_VERSIONING_ENABLED is false)"
         )
+    # The ingestion group: by default on Core; on Cloud only when `groups`
+    # names it.
+    add("list_connector_types", list_connector_types, ToolType.INGESTION)
+    add("get_recipe_schema", get_recipe_schema, ToolType.INGESTION)
+    add("validate_recipe", validate_recipe, ToolType.INGESTION)
+    add("list_ingestion_sources", list_ingestion_sources, ToolType.INGESTION)
+    add("create_ingestion_source", create_ingestion_source, ToolType.INGESTION)
+    add("update_ingestion_source", update_ingestion_source, ToolType.INGESTION)
+    # A connection test waits on the executor for up to five minutes.
+    add("run_ingestion", run_ingestion, ToolType.INGESTION, slow=True)
+    add("list_ingestion_runs", list_ingestion_runs, ToolType.INGESTION)
+    add(
+        "list_ingestion_run_entities",
+        list_ingestion_run_entities,
+        ToolType.INGESTION,
+    )
+    add("rollback_ingestion_run", rollback_ingestion_run, ToolType.INGESTION)
     return registered

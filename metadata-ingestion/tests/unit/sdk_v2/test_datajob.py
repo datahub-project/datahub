@@ -495,3 +495,63 @@ def test_datajob_new_from_graph_preserves_cluster() -> None:
     assert "PROD" not in str(job.urn)
     # Aspect env comes from the graph (already uppercase).
     assert job.env == "PROD"
+
+
+def test_datajob_set_inlets_outlets_replaces() -> None:
+    old = DatasetUrn("snowflake", "db.old")
+    new = DatasetUrn("snowflake", "db.new")
+    job = DataJob(
+        flow=DataFlow(platform="airflow", name="dag"),
+        name="task",
+        inlets=[old],
+        outlets=[old],
+    )
+
+    job.set_inlets([new, new])
+    job.set_outlets([new, new])
+
+    assert job.inlets == [new]
+    assert job.outlets == [new]
+
+
+def test_datajob_add_remove_inlet_outlet() -> None:
+    a = DatasetUrn("snowflake", "db.a")
+    b = DatasetUrn("snowflake", "db.b")
+    job = DataJob(
+        flow=DataFlow(platform="airflow", name="dag"),
+        name="task",
+        inlets=[a],
+        outlets=[a],
+    )
+
+    job.add_inlet(b)
+    job.add_inlet(b)
+    job.add_outlet(b)
+    job.remove_outlet(a)
+
+    assert job.inlets == [a, b]
+    assert job.outlets == [b]
+
+
+def test_datajob_set_fine_grained_lineages_replaces() -> None:
+    def lineage(column: str) -> models.FineGrainedLineageClass:
+        return models.FineGrainedLineageClass(
+            upstreamType=models.FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+            downstreamType=models.FineGrainedLineageDownstreamTypeClass.FIELD,
+            upstreams=[
+                f"urn:li:schemaField:({DatasetUrn('snowflake', 'db.a')},{column})"
+            ],
+        )
+
+    job = DataJob(
+        flow=DataFlow(platform="airflow", name="dag"),
+        name="task",
+        fine_grained_lineages=[lineage("old")],
+    )
+
+    job.set_fine_grained_lineages([lineage("new"), lineage("new")])
+    assert job.fine_grained_lineages == [lineage("new")]
+
+    job.add_fine_grained_lineage(lineage("other"))
+    job.add_fine_grained_lineage(lineage("other"))
+    assert job.fine_grained_lineages == [lineage("new"), lineage("other")]

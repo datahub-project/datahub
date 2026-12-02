@@ -1175,7 +1175,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
                         TimeValue.timeValueSeconds(retryInterval), numRetries))
                 .build();
 
-    initBulkProcessors(threadCount, processorFactory);
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} async bulk processors for parallel execution", threadCount);
   }
@@ -1207,7 +1207,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
                         TimeValue.timeValueSeconds(retryInterval), numRetries))
                 .build();
 
-    initBulkProcessors(threadCount, processorFactory);
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} bulk processors for parallel execution", threadCount);
   }

@@ -94,6 +94,19 @@ class ReadBackend(Protocol):
         returns no dataset."""
         ...
 
+    def dataset_assertions(self, variables: JsonObject) -> JsonObject | None:
+        """``searchAcrossEntities`` over assertions for the variables of
+        ``SearchDatasetAssertions`` (``dataset_assertions.gql``): a page of
+        assertions with their definitions and latest completed runs."""
+        ...
+
+    def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
+        """The lifecycle stages defined in DataHub, each with whether it can be
+        assigned to ``entity_type`` (a GraphQL EntityType), as
+        ``listLifecycleStages`` in ``lifecycle.gql`` selects them; None when this
+        GMS has no such query."""
+        ...
+
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:
         """One stored version of each (urn, aspect) pair as its raw envelope
         (``value``, ``systemMetadata``, ``auditStamp``); version 0 is the current
@@ -159,6 +172,38 @@ class ReadBackend(Protocol):
         value type;
         ``getStructuredPropertyDefinition`` in ``structured_properties.gql``);
         None when GMS returns no entity."""
+        ...
+
+    def ingestion_source(self, urn: str) -> JsonObject | None:
+        """The ingestion source with its recipe, executor, CLI version, extra
+        args and schedule (``getIngestionSource`` in ``ingestion.gql``); None when
+        GMS has none at ``urn``."""
+        ...
+
+    def ingestion_sources(self, variables: JsonObject) -> JsonObject:
+        """``listIngestionSources`` for the ``input`` of ``ingestion.gql``: the
+        ``total`` and each source's urn, name, type, schedule and latest run
+        (``ingestionSources``)."""
+        ...
+
+    def ingestion_executions(
+        self, urn: str, start: int, count: int
+    ) -> JsonObject | None:
+        """The source's name and a page of its runs, newest first
+        (``listIngestionExecutions`` in ``ingestion.gql``); None when GMS has no
+        source at ``urn``."""
+        ...
+
+    def execution_request(self, urn: str, *, report: bool = True) -> JsonObject | None:
+        """The execution request (``getExecution``), or with ``report=False``
+        only its status (``getExecutionStatus``); None when GMS has none."""
+        ...
+
+    def ingestion_run_rows(
+        self, run_id: str, start: int, count: int
+    ) -> list[JsonObject]:
+        """The aspects run ``run_id`` wrote, one row per aspect (Rest.li
+        ``/runs?action=describe``, without the aspect values)."""
         ...
 
 
@@ -346,6 +391,28 @@ class GraphQLReadBackend:
             )["dataset"],
         )
 
+    def dataset_assertions(self, variables: JsonObject) -> JsonObject | None:
+        return cast(
+            JsonObject | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("dataset_assertions.gql"),
+                variables=variables,
+                operation_name="SearchDatasetAssertions",
+            ).get("searchAcrossEntities"),
+        )
+
+    def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
+        return cast(
+            list[JsonObject] | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("lifecycle.gql"),
+                variables={"entityType": entity_type},
+                operation_name="listLifecycleStages",
+            ).get("listLifecycleStages"),
+        )
+
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:
         # GraphQL serves only current values; OpenAPI v3 reads stored versions.
         return VersionedOpenApiClient(self.graph).get_entities(pairs)
@@ -461,6 +528,70 @@ class GraphQLReadBackend:
                 operation_name="getStructuredPropertyDefinition",
             ).get("entity"),
         )
+
+    def ingestion_source(self, urn: str) -> JsonObject | None:
+        return cast(
+            JsonObject | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("ingestion.gql"),
+                variables={"urn": urn},
+                operation_name="getIngestionSource",
+            ).get("ingestionSource"),
+        )
+
+    def ingestion_sources(self, variables: JsonObject) -> JsonObject:
+        result = graphql_helpers.execute_graphql(
+            self.graph,
+            query=graphql_helpers.load_gql_document("ingestion.gql"),
+            variables={"input": variables},
+            operation_name="listIngestionSources",
+        )
+        return cast(JsonObject, result.get("listIngestionSources") or {})
+
+    def ingestion_executions(
+        self, urn: str, start: int, count: int
+    ) -> JsonObject | None:
+        return cast(
+            JsonObject | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("ingestion.gql"),
+                variables={"urn": urn, "start": start, "count": count},
+                operation_name="listIngestionExecutions",
+            ).get("ingestionSource"),
+        )
+
+    def execution_request(self, urn: str, *, report: bool = True) -> JsonObject | None:
+        return cast(
+            JsonObject | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("ingestion.gql"),
+                variables={"urn": urn},
+                operation_name="getExecution" if report else "getExecutionStatus",
+            ).get("executionRequest"),
+        )
+
+    def ingestion_run_rows(
+        self, run_id: str, start: int, count: int
+    ) -> list[JsonObject]:
+        # GraphQL has no per-run listing; Rest.li's runs resource does.
+        try:
+            response = self.graph._post_generic(
+                f"{self.graph._gms_server}/runs?action=describe",
+                {
+                    "runId": run_id,
+                    "start": start,
+                    "count": count,
+                    "includeSoft": False,
+                    "includeAspect": False,
+                },
+            )
+        except Exception as e:
+            raise ToolError(graphql_helpers.describe_datahub_error(e)) from e
+        rows = response.get("value") if isinstance(response, dict) else None
+        return [cast(JsonObject, r) for r in rows or [] if isinstance(r, dict)]
 
 
 def _live_siblings(entity: JsonObject, urn: str) -> set[str]:

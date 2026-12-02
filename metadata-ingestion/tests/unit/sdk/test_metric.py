@@ -107,6 +107,52 @@ def test_metric_upstream_datasets() -> None:
     ]
 
 
+_ORDERS_DS = "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders_model.orders_ds,PROD)"
+_AMOUNT_FIELD = f"urn:li:schemaField:({_ORDERS_DS},amount)"
+_OTHER_FIELD = "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.other,PROD),amount)"
+
+
+def _orders_metric(**kwargs: Any) -> Metric:
+    return Metric(
+        platform="snowflake",
+        path="analytics",
+        id="total_revenue",
+        semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
+        upstream_datasets=[_ORDERS_DS],
+        **kwargs,
+    )
+
+
+def test_metric_upstream_fields() -> None:
+    metric = _orders_metric(upstream_fields=[_AMOUNT_FIELD])
+    assert metric.upstream_fields == [_AMOUNT_FIELD]
+    assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == [
+        EdgeClass(destinationUrn=_AMOUNT_FIELD)
+    ]
+
+    metric.set_upstream_fields(SchemaFieldUrn.from_string(_AMOUNT_FIELD))
+    assert metric.upstream_fields == [_AMOUNT_FIELD]
+    assert _orders_metric(
+        upstream_fields=SchemaFieldUrn.from_string(_AMOUNT_FIELD)
+    ).upstream_fields == [_AMOUNT_FIELD]
+
+    metric.set_upstream_fields([])
+    assert _aspects_by_name(metric)["metricUpstreams"].fieldUpstreams == []
+
+
+def test_metric_upstream_fields_keep_their_datasets_consistent() -> None:
+    # A field's dataset is added rather than rejected.
+    other_ds = SchemaFieldUrn.from_string(_OTHER_FIELD).parent
+    metric = _orders_metric(upstream_fields=[_OTHER_FIELD])
+    assert metric.upstream_datasets == [_ORDERS_DS, other_ds]
+
+    # Removing a dataset drops its fields instead of raising.
+    metric = _orders_metric(upstream_fields=[_AMOUNT_FIELD])
+    metric.set_upstream_datasets([])
+    assert metric.upstream_datasets == []
+    assert metric.upstream_fields == []
+
+
 def test_metric_name_defaults_to_id() -> None:
     metric = Metric(
         platform="snowflake",
@@ -419,6 +465,14 @@ def test_upstream_fields_add_their_parent_datasets() -> None:
     ]
 
 
+def test_upstream_fields_accepts_a_single_field() -> None:
+    # A bare URN string must be one field, not iterated per character.
+    assert _metric(upstream_fields=_AMOUNT).upstream_fields == [_AMOUNT]
+    metric = _metric()
+    metric.set_upstream_fields(SchemaFieldUrn(_CUSTOMERS, "discount"))
+    assert metric.upstream_fields == [_DISCOUNT]
+
+
 def test_set_upstream_datasets_keeps_fields_unless_replaced() -> None:
     metric = _metric(upstream_fields=[_AMOUNT, _DISCOUNT])
 
@@ -513,3 +567,16 @@ def test_metric_external_url_subtype_and_browse_path() -> None:
     ]
     # Metrics cannot carry a container aspect.
     assert "container" not in aspects
+
+
+def test_metric_browse_path_accepts_tuple_and_single_string() -> None:
+    metric = _metric(browse_path=("analytics", "orders_model"))
+    assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
+        "analytics",
+        "orders_model",
+    ]
+    # A bare string is a one-entry path, not an empty one.
+    metric.set_browse_path("analytics")
+    assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
+        "analytics"
+    ]

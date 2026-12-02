@@ -827,13 +827,25 @@ def test_add_lineage_column_to_metric_adds_parent_dataset(
 def test_add_lineage_metric_to_metric_writes_derived_from(
     client: DataHubClient, mock_graph: Mock
 ) -> None:
+    other_parent = "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,other)"
     mock_graph.get_aspect.return_value = models.MetricRelationshipsClass(
-        parentMetric="urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,p)"
+        parentMetric="urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,p)",
+        derivedFrom=[models.DerivedMetricInputClass(destinationUrn=other_parent)],
     )
-
     client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
-    client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
+    aspect = _emitted_aspect(client)
+    assert isinstance(aspect, models.MetricRelationshipsClass)
+    assert [d.destinationUrn for d in aspect.derivedFrom] == [
+        other_parent,
+        _PARENT_METRIC,
+    ]
 
+    # An edge the server already has is not added twice.
+    mock_graph.get_aspect.return_value = models.MetricRelationshipsClass(
+        parentMetric="urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,p)",
+        derivedFrom=[models.DerivedMetricInputClass(destinationUrn=_PARENT_METRIC)],
+    )
+    client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
     aspect = _emitted_aspect(client)
     assert isinstance(aspect, models.MetricRelationshipsClass)
     assert [d.destinationUrn for d in aspect.derivedFrom] == [_PARENT_METRIC]
