@@ -22,9 +22,15 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
 - `Chart` input datasets and `Dataset` upstreams now only accept dataset URNs. Passing any
   other URN, such as a metric, raises an error instead of writing an invalid edge. To record
   that a chart, dashboard or dataset reads a metric, use the new `upstream_metrics` argument.
-- `Dashboard.set_input_datasets` now replaces the dashboard's input datasets, as
-  `Chart.set_input_datasets` already did. It used to add them to the existing list. Use
-  `add_input_dataset` to add one dataset.
+- The `set_*` methods that take a list now replace the existing list instead of adding to it,
+  as `Chart.set_input_datasets` already did. This covers `Dashboard.set_input_datasets`,
+  `Dashboard.set_charts`, `Dashboard.set_dashboards`, `DataJob.set_inlets`,
+  `DataJob.set_outlets` and `DataJob.set_fine_grained_lineages`. If your script calls one of
+  them more than once, or calls it on an entity read from DataHub to add to what is there,
+  it now keeps only the last list. To add one item, use `add_input_dataset`, `add_chart`,
+  `add_dashboard`, `add_inlet`, `add_outlet` or `add_fine_grained_lineage`, or pass the full
+  list. `DataJob` gains `add_inlet`, `add_outlet`, `remove_inlet`, `remove_outlet` and
+  `add_fine_grained_lineage`.
 - A `Metric` now always writes its column lineage list, which is empty unless you set
   `upstream_fields`. Re-emitting a metric built from scratch therefore clears column lineage
   written by someone else. To keep it, read the metric with `client.entities.get` and update it.
