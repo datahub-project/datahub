@@ -706,8 +706,10 @@ class TestDatabaseAlias:
         assert "analytics.metrics" in urn
 
 
+# The instance has capitals on purpose: the SQL parser lowercases an instance that it
+# is given, and the URN has to carry it the way the warehouse recipe writes it.
 _CLICKHOUSE_TABLE_URN = (
-    "urn:li:dataset:(urn:li:dataPlatform:clickhouse,my_instance.my_db.events,PROD)"
+    "urn:li:dataset:(urn:li:dataPlatform:clickhouse,My_Instance.my_db.events,PROD)"
 )
 _POSTGRES_TABLE_URN = (
     "urn:li:dataset:(urn:li:dataPlatform:postgres,pg1.analytics.public.events,DEV)"
@@ -774,7 +776,7 @@ class TestDatabaseToPlatformInstance:
             {
                 "database_to_platform_instance": {
                     "Warehouse": {
-                        "platform_instance": "my_instance",
+                        "platform_instance": "My_Instance",
                         "include_database_name": False,
                     }
                 }
@@ -811,7 +813,7 @@ class TestDatabaseToPlatformInstance:
     @pytest.mark.parametrize(
         "sql", [None, "SELECT col_a FROM public.events"], ids=["physical", "virtual"]
     )
-    def test_instance_named_like_an_aliased_database_is_not_rewritten(
+    def test_alias_renames_the_database_and_not_an_instance_of_the_same_name(
         self, requests_mock: rm.Mocker, sql: Optional[str]
     ) -> None:
         lineage = self._upstream_lineage(
@@ -832,6 +834,33 @@ class TestDatabaseToPlatformInstance:
             lineage,
             "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.analytics_db.public.events,PROD)",
         )
+
+    @pytest.mark.parametrize(
+        "sql", [None, "SELECT col_a FROM my_db.events"], ids=["physical", "virtual"]
+    )
+    def test_alias_is_ignored_when_the_database_name_is_left_out(
+        self, requests_mock: rm.Mocker, sql: Optional[str]
+    ) -> None:
+        # A recipe that used to alias the Superset database to the instance name,
+        # where the Superset database is named like the schema it points at.
+        lineage = self._upstream_lineage(
+            requests_mock,
+            {
+                "database_alias": {"my_db": "my_instance"},
+                "database_to_platform_instance": {
+                    "my_db": {
+                        "platform_instance": "My_Instance",
+                        "include_database_name": False,
+                    }
+                },
+            },
+            database_name="my_db",
+            backend="clickhousedb",
+            schema="my_db",
+            sql=sql,
+        )
+
+        self._assert_only_upstream(lineage, _CLICKHOUSE_TABLE_URN)
 
     @pytest.mark.parametrize(
         "sql", [None, "SELECT col_a FROM public.events"], ids=["physical", "virtual"]
