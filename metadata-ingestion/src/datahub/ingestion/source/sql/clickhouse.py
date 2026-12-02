@@ -136,6 +136,17 @@ _CLICKHOUSE_DICT_SOURCE_TABLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A materialized view's TO target directly follows its name (and REFRESH clause), so a
+# later "TO" (TTL ... TO VOLUME, a string literal in the SELECT) is not the target.
+_IDENTIFIER = r'(?:`[^`]*`|"[^"]*"|[^\s.`"(]+)'
+_QUALIFIED_NAME = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})?"
+_IDENTIFIER_RE = re.compile(_IDENTIFIER)
+_MV_TO_TARGET_RE = re.compile(
+    rf"\s*CREATE\s+MATERIALIZED\s+VIEW\s+{_QUALIFIED_NAME}\s+"
+    rf"(?:REFRESH\b[^(]*?\s)?TO\s+({_QUALIFIED_NAME})",
+    re.IGNORECASE,
+)
+
 # adding extra types not handled by clickhouse-sqlalchemy 0.1.8
 base.ischema_names["DateTime64(0)"] = DATETIME
 base.ischema_names["DateTime64(1)"] = DATETIME
@@ -853,8 +864,9 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
         - SRC → MV: Source tables → materialized view (with column-level lineage)
         - SRC → TO: Source tables → target table (with column-level lineage)
         """
+        # Two-tier source: the view's database arrives as default_schema.
         target_table_urn = self._extract_to_table_urn(
-            view_urn, view_definition, default_db
+            view_urn, view_definition, default_db or default_schema
         )
         if target_table_urn:
             # Register CLL: SRC → MV (source tables → materialized view)
@@ -864,12 +876,14 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
                 default_db=default_db,
                 default_schema=default_schema,
             )
-            # Register CLL: SRC → TO (source tables → target table)
+            # Register CLL: SRC → TO (source tables → target table). Several MVs can
+            # write to one target, so each MV's lineage is kept apart.
             self.aggregator.add_view_definition(
                 view_urn=target_table_urn,
                 view_definition=view_definition,
                 default_db=default_db,
                 default_schema=default_schema,
+                defining_urn=view_urn,
             )
         else:
             super()._add_view_to_aggregator(
@@ -886,17 +900,14 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
         default_db: Optional[str],
     ) -> Optional[str]:
         """Extract the TO table URN from a ClickHouse materialized view definition."""
-        if "MATERIALIZED VIEW" not in view_definition.upper():
-            return None
-
-        # Extract target table from TO clause (case-insensitive)
-        match = re.search(r"\bTO\s+(\S+)", view_definition, re.IGNORECASE)
+        match = _MV_TO_TARGET_RE.match(view_definition)
         if not match:
             return None
 
-        target_table = match.group(1)
-        # Remove backticks or quotes if present
-        target_table = target_table.strip("`\"'")
+        # ClickHouse writes `db`.`table` when a name needs quoting.
+        target_table = ".".join(
+            part.strip('`"') for part in _IDENTIFIER_RE.findall(match.group(1))
+        )
 
         # Build the target table URN
         if "." in target_table:

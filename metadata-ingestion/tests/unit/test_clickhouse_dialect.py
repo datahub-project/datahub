@@ -200,24 +200,55 @@ def test_unqualified_to_target_resolves_against_the_default_database() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "_extract_to_table_urn strips quotes only at the two ends of the whole "
-        "`TO` token, so a quoted table part (db.`target`) keeps its inner backtick "
-        "and the URN names a table that does not exist"
-    ),
-)
 @pytest.mark.parametrize(
-    "target",
-    ["db.`target`", "`db`.`target`", '"db"."target"'],
+    "target, expected",
+    [
+        ("db.`target`", "db.target"),
+        ("`db`.`target`", "db.target"),
+        ('"db"."target"', "db.target"),
+        ("db.`target-as-of (1)`", "db.target-as-of (1)"),
+    ],
 )
-def test_quoted_to_target_is_unquoted_before_building_the_urn(target: str) -> None:
+def test_quoted_to_target_is_unquoted_before_building_the_urn(
+    target: str, expected: str
+) -> None:
     source = _source()
     definition = f"CREATE MATERIALIZED VIEW db.mv TO {target} AS SELECT 1"
     assert source._extract_to_table_urn(_urn("db.mv"), definition, "db") == _urn(
+        expected
+    )
+
+
+@pytest.mark.parametrize(
+    "view_header",
+    [
+        "db.mv",
+        "db.`events-as-of`",
+        "`engine`.`as`",
+        "db.populate",
+        "db.mv REFRESH EVERY 1 HOUR APPEND",
+    ],
+)
+def test_to_target_follows_the_view_header(view_header: str) -> None:
+    definition = (
+        f"CREATE MATERIALIZED VIEW {view_header} TO db.target (`d` Date) AS SELECT 1"
+    )
+    assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") == _urn(
         "db.target"
     )
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "CREATE MATERIALIZED VIEW db.mv ENGINE = MergeTree ORDER BY d "
+        "TTL d + INTERVAL 1 DAY TO VOLUME 'cold' AS SELECT d FROM db.src",
+        "CREATE MATERIALIZED VIEW db.mv (`d` Date) ENGINE = MergeTree ORDER BY d "
+        "AS SELECT d FROM db.src WHERE note = 'moved to archive'",
+    ],
+)
+def test_to_outside_the_view_header_is_not_a_target(definition: str) -> None:
+    assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") is None
 
 
 def test_plain_views_register_once() -> None:
