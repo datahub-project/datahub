@@ -1,6 +1,7 @@
 import { Page, Locator, expect } from '@playwright/test';
 import { BasePage } from './base.page';
 import type { DataHubLogger } from '../utils/logger';
+import { TIMEOUTS } from '../utils/constants';
 
 const KAFKA_INCIDENTS_DATASET_URL =
   '/dataset/urn:li:dataset:(urn:li:dataPlatform:kafka,incidents-sample-dataset-v2,PROD)/Incidents';
@@ -223,7 +224,7 @@ export class IncidentsPage extends BasePage {
    * and the option already counts as visible there, so a force click can land in that window
    * and fail with "Element is outside of the viewport". toBeInViewport retries until alignment.
    */
-  private async clickDropdownOption(option: Locator, timeout = 10000): Promise<void> {
+  private async clickDropdownOption(option: Locator, timeout: number = TIMEOUTS.MEDIUM): Promise<void> {
     await option.waitFor({ state: 'visible', timeout });
     await option.scrollIntoViewIfNeeded();
     await expect(option).toBeInViewport({ timeout });
@@ -323,7 +324,7 @@ export class IncidentsPage extends BasePage {
     // Click the parent OptionLabel div which is always visible and handles the click.
     // eslint-disable-next-line playwright/no-raw-locators -- data-testid prefix match ([data-testid^="option-"]); getByTestId requires exact match
     const firstOption = this.assigneesOptionsList.locator('[data-testid^="option-"]').first();
-    await this.clickDropdownOption(firstOption, 15000);
+    await this.clickDropdownOption(firstOption, TIMEOUTS.LONG);
   }
 
   /** Click outside of the form dropdowns to dismiss them before submitting. */
