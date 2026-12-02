@@ -110,6 +110,11 @@ from datahub.utilities.file_backed_collections import (
 # Logger instance
 logger = logging.getLogger(__name__)
 
+VISUALS_LOST_NOT_FETCHED = "definition not fetched"
+VISUALS_LOST_NOT_PARSED = "definition not parsed"
+VISUALS_LOST_PAGE_UNMATCHED = "page not in definition"
+VISUALS_LOST_PART_UNREADABLE = "visual definition unreadable"
+
 
 # TMDL partition modes are camelCase; the scan API's `storageMode` uses the
 # TOM enum casing, which Table.storage_mode keeps. `directLake` is deliberately
@@ -1351,8 +1356,9 @@ class PowerBiAPI:
                     exc=e,
                 )
             return
-        # Report definitions only enrich existing entities (visual field usage,
-        # paginated-report dataset binding); losing them does not lose entities.
+        # Report definitions mostly enrich existing entities (visual field
+        # usage, paginated-report dataset binding). Visual charts are the
+        # exception: _fill_report_field_usage reports their loss as a failure.
         if data_resolver.is_permission_error(e):
             self.reporter.fabric_report_definitions_denied += 1
             self.reporter.warning(
@@ -1397,6 +1403,23 @@ class PowerBiAPI:
             exc=e,
         )
 
+    def _report_visuals_lost(
+        self, context: str, reason: str, exc: Optional[Exception] = None
+    ) -> None:
+        """Visual charts are entities that exist only when the report
+        definition is read, so with stale-entity removal a green run that
+        misses them would soft-delete charts that still exist. A failure keeps
+        the run from removing them."""
+        if not self.__config.extract_report_visuals:
+            return
+        self.reporter.report_visual_definitions_lost += 1
+        self.reporter.failure(
+            title="Report Visuals Not Emitted",
+            message="Visual charts of this report could not be built from its definition this run; the run is marked failed so stale-entity removal does not soft-delete them.",
+            context=f"{context}, reason={reason}",
+            exc=exc,
+        )
+
     def _fill_report_field_usage(self, workspace: Workspace, report: Report) -> None:
         if report.type is ReportType.PaginatedReport or not report.pages:
             return
@@ -1414,6 +1437,7 @@ class PowerBiAPI:
             self.reporter.fabric_definitions_fetched += 1
         except Exception as e:
             self._report_definition_failure(e, context, FABRIC_KIND_REPORTS)
+            self._report_visuals_lost(context, VISUALS_LOST_NOT_FETCHED, e)
             return
 
         try:
@@ -1428,6 +1452,7 @@ class PowerBiAPI:
                 context=context,
                 exc=e,
             )
+            self._report_visuals_lost(context, VISUALS_LOST_NOT_PARSED, e)
             return
         self.reporter.report_definitions_parsed += 1
         failed_parts = definition.failed_parts + parsed.failed_parts
@@ -1471,6 +1496,9 @@ class PowerBiAPI:
                 )
                 # Report-level filters apply to every page, matched or not.
                 page.field_references = parsed.report_filter_field_refs()
+                self._report_visuals_lost(
+                    f"{context}, page={page.name}", VISUALS_LOST_PAGE_UNMATCHED
+                )
                 continue
             page.visual_count = len(parsed_page.visuals)
             page.visual_types = parsed_page.visual_types
@@ -1492,6 +1520,7 @@ class PowerBiAPI:
         for index, parsed_visual in enumerate(parsed_page.visuals):
             page_context = f"{context}, page={page.name}, visual_index={index}"
             if parsed_visual.definition_failed:
+                self._report_visuals_lost(page_context, VISUALS_LOST_PART_UNREADABLE)
                 continue
             if parsed_visual.is_group:
                 self.reporter.report_visual_groups_skipped += 1

@@ -473,6 +473,7 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport):
     report_visuals_skipped_unnamed: int = 0
     report_visuals_duplicate_name: int = 0
     report_visual_filters_failed: int = 0
+    report_visual_definitions_lost: int = 0
     relationships_parsed: int = 0
     relationships_skipped: int = 0
     relationships_unresolved: int = 0

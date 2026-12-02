@@ -1294,6 +1294,85 @@ def test_visual_filter_failures_groups_unnamed_and_duplicates_are_reported() -> 
     assert [w.title for w in api.reporter.warnings] == ["Report Visual Without Name"]
 
 
+def _fill_visuals_with(definition: Any, extract_report_visuals: bool) -> Any:
+    """Like _fill_visuals, but `definition` may also be an exception that the
+    definition fetch raises."""
+    api = _api(
+        definitions={"r1": definition},
+        config=_config(
+            extract_report_field_usage=True,
+            extract_report_visuals=extract_report_visuals,
+        ),
+    )
+    report = Report(
+        id="r1",
+        name="Loss Report",
+        type=ReportType.PowerBIReport,
+        webUrl=None,
+        embedUrl=None,
+        description="",
+        dataset_id=MODEL_A,
+        dataset=None,
+        pages=[Page(id="r1.p1", displayName="Overview", name="p1", order=0)],
+        users=[],
+        tags=[],
+    )
+    api._fill_report_field_usage(_workspace(), report)
+    return api
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        _http_error(500),
+        _http_error(403),
+        # The page is described, but its only visual part is not valid JSON.
+        ItemDefinition(
+            format="PBIR",
+            parts=[
+                DefinitionPart(
+                    "definition/pages/p1/page.json",
+                    json.dumps({"name": "p1", "displayName": "Overview"}),
+                ),
+                DefinitionPart("definition/pages/p1/visuals/v1/visual.json", "{"),
+            ],
+        ),
+        # The REST page is not in the definition at all.
+        ItemDefinition(
+            format="PBIR",
+            parts=[
+                DefinitionPart(
+                    "definition/pages/other/page.json",
+                    json.dumps({"name": "other", "displayName": "Other"}),
+                )
+            ],
+        ),
+    ],
+)
+def test_lost_visual_charts_fail_the_run_only_when_emitted(definition: Any) -> None:
+    # Visual charts exist only when the definition is read; a green run that
+    # misses them would let stale-entity removal soft-delete them.
+    api = _fill_visuals_with(definition, extract_report_visuals=True)
+    assert [f.title for f in api.reporter.failures] == ["Report Visuals Not Emitted"]
+    assert api.reporter.report_visual_definitions_lost == 1
+
+    api = _fill_visuals_with(definition, extract_report_visuals=False)
+    assert not api.reporter.failures
+    assert api.reporter.report_visual_definitions_lost == 0
+
+
+def test_unparseable_definition_fails_the_run_with_visual_charts_on() -> None:
+    with patch(
+        "datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api.parse_report_definition",
+        side_effect=TypeError("boom"),
+    ):
+        api = _fill_visuals_with(
+            ItemDefinition(format="PBIR", parts=[]), extract_report_visuals=True
+        )
+    assert [f.title for f in api.reporter.failures] == ["Report Visuals Not Emitted"]
+    assert api.reporter.report_definitions_failed == 1
+
+
 # --- workspace users as ownership -------------------------------------------
 
 
