@@ -12,6 +12,16 @@ logger = logging.getLogger(__name__)
 
 STRING_COLUMNS = ("id", "amount")
 
+# Snapshots created per live URN, so purge can remove them one by one where the
+# version set delete endpoint is not available.
+_created_snapshots: Dict[str, List[str]] = {}
+
+
+def record_snapshot(live_urn: str, snapshot_urn: str) -> None:
+    snapshots = _created_snapshots.setdefault(live_urn, [])
+    if snapshot_urn not in snapshots:
+        snapshots.append(snapshot_urn)
+
 
 def quote(urn: str) -> str:
     return urllib.parse.quote(urn, safe="")
@@ -117,7 +127,10 @@ def create_snapshot(
         f"{session.gms_url()}/openapi/v3/entity/versioning/snapshot/{quote(urn)}",
         json=body,
     )
-    return response.status_code, json_of(response)
+    result = json_of(response)
+    if response.status_code == 200 and isinstance(result, dict) and result.get("urn"):
+        record_snapshot(urn, result["urn"])
+    return response.status_code, result
 
 
 def snapshot_ok(session: TestSessionWrapper, urn: str, **kwargs: Any) -> Dict[str, Any]:
@@ -143,14 +156,6 @@ def resolve(
 def batch_resolve(session: TestSessionWrapper, items: List[Dict[str, Any]]):
     response = session.raw_post(
         f"{session.gms_url()}/openapi/v3/entity/versioning/resolve", json=items
-    )
-    return response.status_code, json_of(response)
-
-
-def list_current(session: TestSessionWrapper, entity_type: str, count: int):
-    response = session.get(
-        f"{session.gms_url()}/openapi/v3/entity/versioning/current/{entity_type}"
-        f"?count={count}"
     )
     return response.status_code, json_of(response)
 
@@ -203,15 +208,45 @@ def graphql(
     return json_of(response)
 
 
+def _delete_checked(session: TestSessionWrapper, entity_type: str, urn: str) -> None:
+    code, text = hard_delete(session, entity_type, urn)
+    if code >= 300 and code != 404:
+        logger.warning("Cleanup delete of %s returned %s: %s", urn, code, text)
+
+
+def _column_copies(session: TestSessionWrapper, snapshot_urn: str) -> List[str]:
+    entity = get_entity(session, "dataset", snapshot_urn, aspects=["schemaMetadata"])
+    fields = aspect_value(entity, "schemaMetadata").get("fields") or []
+    return [f"urn:li:schemaField:({snapshot_urn},{f['fieldPath']})" for f in fields]
+
+
 def purge(session: TestSessionWrapper, entity_type: str, urn: str) -> None:
-    """Remove an entity and, if it has one, its version set with every snapshot."""
+    """Remove an entity and, if it has one, its version set with every snapshot.
+
+    Uses the version set delete endpoint when the server has it. Otherwise
+    hard-deletes the column copies and snapshots this module created, then the
+    version set and the live entity.
+    """
     try:
         entity = get_entity(session, entity_type, urn, aspects=["versionProperties"])
         version_set = aspect_value(entity, "versionProperties").get("versionSet")
+        snapshots = _created_snapshots.pop(urn, [])
         if version_set:
-            delete_set(session, version_set, delete_head=True)
-        else:
-            hard_delete(session, entity_type, urn)
+            code, body = delete_set(session, version_set, delete_head=True)
+            if code < 300:
+                return
+            if code not in (404, 405):
+                logger.warning(
+                    "Deleting version set %s returned %s: %s", version_set, code, body
+                )
+        for snapshot in snapshots:
+            if entity_type == "dataset":
+                for column in _column_copies(session, snapshot):
+                    _delete_checked(session, "schemaField", column)
+            _delete_checked(session, entity_type, snapshot)
+        if version_set:
+            _delete_checked(session, "versionSet", version_set)
+        _delete_checked(session, entity_type, urn)
     except Exception:
         logger.warning("Cleanup of %s failed", urn, exc_info=True)
 
