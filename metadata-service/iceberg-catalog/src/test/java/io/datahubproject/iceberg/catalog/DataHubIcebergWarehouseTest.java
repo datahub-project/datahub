@@ -800,6 +800,109 @@ public class DataHubIcebergWarehouseTest {
     verify(hardDeleteService, never()).deleteEntity(any(), any());
   }
 
+  /**
+   * A drop whose dataset hard delete fails keeps the resource, and the retry finishes the dataset
+   * delete (with its assertions) from the tombstoned resource.
+   */
+  @Test
+  public void testDeleteDatasetRetryFinishesFailedDatasetDelete() throws Exception {
+    TableIdentifier tableId = TableIdentifier.of("db", "table");
+    Urn resourceUrn =
+        Urn.createFromString("urn:li:platformResource:iceberg.test-platform.db.table");
+    DatasetUrn datasetUrn =
+        new DatasetUrn(
+            DataPlatformUrn.createFromString("urn:li:dataPlatform:iceberg"),
+            "uuid",
+            FabricType.PROD);
+    when(entityService.exists(eq(operationContext), eq(resourceUrn))).thenReturn(true);
+    PlatformResourceInfo resourceInfo = new PlatformResourceInfo();
+    resourceInfo.setPrimaryKey(datasetUrn.toString());
+    // First attempt sees a live resource; the retry sees the tombstone the first attempt wrote.
+    when(entityService.getLatestAspects(
+            same(operationContext),
+            eq(Set.of(resourceUrn)),
+            eq(Set.of(STATUS_ASPECT_NAME, PLATFORM_RESOURCE_INFO_ASPECT_NAME)),
+            eq(false)))
+        .thenReturn(Map.of(resourceUrn, List.of(new Status().setRemoved(false), resourceInfo)))
+        .thenReturn(Map.of(resourceUrn, List.of(new Status().setRemoved(true), resourceInfo)));
+    when(entityService.getLatestAspect(
+            same(operationContext), eq(resourceUrn), eq(PLATFORM_RESOURCE_INFO_ASPECT_NAME)))
+        .thenReturn(resourceInfo);
+    when(entityService.exists(eq(operationContext), eq(datasetUrn), eq(false))).thenReturn(false);
+    when(entityService.ingestProposal(same(operationContext), same(mockAspectsBatch), eq(false)))
+        .thenReturn(List.of());
+    doThrow(new RuntimeException("assertion delete failed"))
+        .doNothing()
+        .when(hardDeleteService)
+        .deleteEntity(operationContext, datasetUrn);
+
+    DataHubIcebergWarehouse warehouse =
+        new DataHubIcebergWarehouse(
+            "test-platform",
+            new IcebergWarehouseInfo(),
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext) {
+          @Override
+          IcebergBatch newIcebergBatch(OperationContext operationContext) {
+            return mockIcebergBatch;
+          }
+        };
+
+    expectThrows(RuntimeException.class, () -> warehouse.deleteDataset(tableId));
+    verify(entityService, never()).deleteUrn(any(), any(Urn.class));
+
+    assertFalse(warehouse.deleteDataset(tableId));
+
+    verify(hardDeleteService, times(2)).deleteEntity(operationContext, datasetUrn);
+    verify(entityService).deleteUrn(eq(operationContext), eq(resourceUrn));
+  }
+
+  /**
+   * A rename tombstones the old resource but its dataset lives on: dropping the old name keeps it.
+   */
+  @Test
+  public void testDeleteDatasetOfRenamedResourceKeepsLiveDataset() throws Exception {
+    TableIdentifier tableId = TableIdentifier.of("db", "table");
+    Urn resourceUrn =
+        Urn.createFromString("urn:li:platformResource:iceberg.test-platform.db.table");
+    DatasetUrn datasetUrn =
+        new DatasetUrn(
+            DataPlatformUrn.createFromString("urn:li:dataPlatform:iceberg"),
+            "uuid",
+            FabricType.PROD);
+    when(entityService.exists(eq(operationContext), eq(resourceUrn))).thenReturn(true);
+    PlatformResourceInfo resourceInfo = new PlatformResourceInfo();
+    resourceInfo.setPrimaryKey(datasetUrn.toString());
+    when(entityService.getLatestAspects(
+            same(operationContext),
+            eq(Set.of(resourceUrn)),
+            eq(Set.of(STATUS_ASPECT_NAME, PLATFORM_RESOURCE_INFO_ASPECT_NAME)),
+            eq(false)))
+        .thenReturn(Map.of(resourceUrn, List.of(new Status().setRemoved(true), resourceInfo)));
+    when(entityService.getLatestAspect(
+            same(operationContext), eq(resourceUrn), eq(PLATFORM_RESOURCE_INFO_ASPECT_NAME)))
+        .thenReturn(resourceInfo);
+    when(entityService.exists(eq(operationContext), eq(datasetUrn), eq(false))).thenReturn(true);
+
+    DataHubIcebergWarehouse warehouse =
+        new DataHubIcebergWarehouse(
+            "test-platform",
+            new IcebergWarehouseInfo(),
+            entityService,
+            hardDeleteService,
+            secretService,
+            cacheEvictionService,
+            operationContext);
+
+    assertFalse(warehouse.deleteDataset(tableId));
+
+    verify(hardDeleteService, never()).deleteEntity(any(), any());
+    verify(entityService).deleteUrn(eq(operationContext), eq(resourceUrn));
+  }
+
   @Test
   public void testCreateDataset() throws Exception {
     String platformInstance = "test-platform";

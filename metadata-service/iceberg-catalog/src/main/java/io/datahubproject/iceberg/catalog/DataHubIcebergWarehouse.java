@@ -286,7 +286,16 @@ public class DataHubIcebergWarehouse {
 
     Optional<DatasetUrn> datasetUrn = getDatasetUrn(tableIdentifier);
     if (datasetUrn.isEmpty()) {
-      log.warn("Dataset urn not found for platform resource {}; cleaning up resource", resourceUrn);
+      Optional<DatasetUrn> unfinishedDrop = unfinishedDropDatasetUrn(resourceUrn);
+      if (unfinishedDrop.isPresent()) {
+        // An earlier drop tombstoned the resource and then failed in the dataset's hard delete.
+        // Finish that delete before the resource goes, or nothing points at the dataset again.
+        hardDeleteService.deleteEntity(operationContext, unfinishedDrop.get());
+        invalidateCacheEntries(List.of(unfinishedDrop.get()));
+      } else {
+        log.warn(
+            "Dataset urn not found for platform resource {}; cleaning up resource", resourceUrn);
+      }
       entityService.deleteUrn(operationContext, resourceUrn);
       return false;
     }
@@ -311,10 +320,32 @@ public class DataHubIcebergWarehouse {
       }
     }
 
-    entityService.deleteUrn(operationContext, resourceUrn);
+    // The dataset goes before the resource: the resource is the only record of the dataset urn,
+    // so a retry after a failed dataset delete can still find and finish it.
     hardDeleteService.deleteEntity(operationContext, datasetUrn.get());
+    entityService.deleteUrn(operationContext, resourceUrn);
     invalidateCacheEntries(List.of(datasetUrn.get()));
     return result;
+  }
+
+  /**
+   * The dataset of a tombstoned resource, when a drop left it unfinished. A rename also tombstones
+   * the old resource, but its dataset is still live, so a live dataset is never returned.
+   */
+  @SneakyThrows
+  private Optional<DatasetUrn> unfinishedDropDatasetUrn(Urn resourceUrn) {
+    RecordTemplate info =
+        entityService.getLatestAspect(
+            operationContext, resourceUrn, PLATFORM_RESOURCE_INFO_ASPECT_NAME);
+    if (info == null) {
+      return Optional.empty();
+    }
+    DatasetUrn datasetUrn =
+        DatasetUrn.createFromString(new PlatformResourceInfo(info.data()).getPrimaryKey());
+    if (entityService.exists(operationContext, datasetUrn, false)) {
+      return Optional.empty();
+    }
+    return Optional.of(datasetUrn);
   }
 
   public DatasetUrn createDataset(
