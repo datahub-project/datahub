@@ -158,6 +158,15 @@ Retrieve data job information via the Python SDK:
 Data jobs are often used to define lineage relationships. See the existing lineage examples:
 
 <details>
+<summary>Python SDK: Add an inlet and remove an outlet on an existing data job</summary>
+
+```python
+{{ inline /metadata-ingestion/examples/library/datajob_update_inlets_outlets.py show_path_as_comment }}
+```
+
+</details>
+
+<details>
 <summary>Python SDK: Add lineage using DataJobPatchBuilder</summary>
 
 ```python
