@@ -2,6 +2,7 @@ package controllers;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import auth.AuthUtils;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.typesafe.config.Config;
@@ -44,6 +45,7 @@ class AiServiceControllerTest {
     upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     upstream.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
     upstream.createContext("/", this::handle);
+    upstream.createContext("/catalog/tools", this::handleCatalog);
     upstream.start();
     // Reference config only: application.conf needs secrets a unit test has no use for.
     system = ActorSystem.create("ai-proxy-test", ConfigFactory.defaultReference());
@@ -83,6 +85,25 @@ class AiServiceControllerTest {
     }
   }
 
+  private void handleCatalog(HttpExchange exchange) throws IOException {
+    seen.add(
+        new Seen(
+            exchange.getRequestMethod(),
+            exchange.getRequestURI().getPath(),
+            new HashMap<>(exchange.getRequestHeaders()),
+            ""));
+    byte[] body = CATALOG.getBytes(StandardCharsets.UTF_8);
+    exchange.getResponseHeaders().add("Content-Type", "application/json");
+    exchange.sendResponseHeaders(200, body.length);
+    try (OutputStream out = exchange.getResponseBody()) {
+      out.write(body);
+    }
+  }
+
+  private static final String CATALOG =
+      "{\"tools\":[{\"toolId\":\"search\",\"description\":\"Search\","
+          + "\"category\":\"read_only\",\"groups\":[\"read_metadata\"]}]}";
+
   private AiServiceController controller(Map<String, Object> overrides) {
     Map<String, Object> config = new HashMap<>();
     config.put(
@@ -115,6 +136,25 @@ class AiServiceControllerTest {
         .toCompletableFuture()
         .get(10, TimeUnit.SECONDS)
         .utf8String();
+  }
+
+  // The permit comes back from the stream's termination callback, which nothing orders before the
+  // body's consumer completes, so a finished body doesn't mean the permit is free yet. Retry for a
+  // while instead of expecting the next call to be admitted at once.
+  private int statusOnceAdmitted(AiServiceController controller) throws Exception {
+    long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+    while (true) {
+      Result next = call(controller, "", post("/mcp"));
+      if (next.status() == 200) {
+        releaseStream.countDown();
+        body(next);
+        return 200;
+      }
+      if (next.status() != 503 || System.nanoTime() >= deadline) {
+        return next.status();
+      }
+      Thread.sleep(50);
+    }
   }
 
   @Test
@@ -215,7 +255,7 @@ class AiServiceControllerTest {
 
     releaseStream.countDown();
     assertTrue(body(streaming).contains("data: two"));
-    assertEquals(200, call(controller, "", post("/mcp")).status());
+    assertEquals(200, statusOnceAdmitted(controller));
   }
 
   @Test
@@ -232,18 +272,7 @@ class AiServiceControllerTest {
         .toCompletableFuture()
         .get(5, TimeUnit.SECONDS);
 
-    long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-    int status = 503;
-    while (status == 503 && System.nanoTime() < deadline) {
-      Thread.sleep(50);
-      Result next = call(controller, "", post("/mcp"));
-      status = next.status();
-      if (status == 200) {
-        releaseStream.countDown();
-        body(next);
-      }
-    }
-    assertEquals(200, status);
+    assertEquals(200, statusOnceAdmitted(controller));
   }
 
   @Test
@@ -254,5 +283,57 @@ class AiServiceControllerTest {
 
     assertEquals(503, result.status());
     assertTrue(body(result).contains("\"jsonrpc\":\"2.0\""));
+  }
+
+  private static Http.RequestBuilder catalogRequest() {
+    return new Http.RequestBuilder().method("GET").uri("/ai/catalog/tools");
+  }
+
+  private static Http.Request signedIn() {
+    return catalogRequest()
+        .session(
+            Map.of(AuthUtils.ACCESS_TOKEN, "session-token", AuthUtils.ACTOR, "urn:li:corpuser:a"))
+        .cookie(Http.Cookie.builder(AuthUtils.ACTOR, "urn:li:corpuser:a").build())
+        .header("Authorization", "Bearer pat")
+        .header("Cookie", "PLAY_SESSION=secret")
+        .build();
+  }
+
+  private Result catalog(AiServiceController controller, Http.Request request) throws Exception {
+    return controller.toolCatalog(request).toCompletableFuture().get(10, TimeUnit.SECONDS);
+  }
+
+  @Test
+  void catalogIsServedToSignedInUsersWithoutTheirCredentials() throws Exception {
+    Result result = catalog(controller(Map.of()), signedIn());
+
+    assertEquals(200, result.status());
+    assertEquals(CATALOG, body(result));
+    assertEquals("application/json", result.contentType().orElse(""));
+    Seen upstreamSaw = seen.get(0);
+    assertEquals("/catalog/tools", upstreamSaw.path());
+    assertNull(upstreamSaw.headers().get("Authorization"));
+    assertNull(upstreamSaw.headers().get("Cookie"));
+  }
+
+  @Test
+  void catalogNeedsASessionNotJustAnAuthorizationHeader() throws Exception {
+    Http.Request headerOnly = catalogRequest().header("Authorization", "Bearer anything").build();
+
+    assertEquals(401, catalog(controller(Map.of()), headerOnly).status());
+    assertEquals(401, catalog(controller(Map.of()), catalogRequest().build()).status());
+    assertTrue(seen.isEmpty());
+  }
+
+  @Test
+  void catalogIsNotFoundWithoutAServiceUrlAndUnavailableWhileItIsDown() throws Exception {
+    assertEquals(404, catalog(new AiServiceController(ConfigFactory.empty()), signedIn()).status());
+
+    AiServiceController controller = controller(Map.of());
+    upstream.stop(0);
+    Result result = catalog(controller, signedIn());
+
+    assertEquals(503, result.status());
+    assertTrue(body(result).contains("unavailable"));
   }
 }

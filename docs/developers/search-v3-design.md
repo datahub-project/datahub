@@ -6,7 +6,7 @@ description: "Search V3 design: a template-based query builder on shared, unifie
 
 Search V2 and Search V2.5 stay as they are until they are deprecated.
 
-Search V3 templates change ranking once `SEARCH_V3_TEMPLATES_ENABLED` and Search V3 keyword read are on. Until then, `search_config.yaml` and the Java query builder still apply. Turning the flag on needs a GMS restart. Editing a template body does not. The enable and disable switches are listed in [Environment Variables](../deploy/environment-vars.md#search-v3-feature-switches).
+Search V3 templates change ranking when Search V3 keyword read and `SEARCH_V3_TEMPLATES_ENABLED` are on, which is the shipped default. Setting the flag to `false` restores `search_config.yaml` and the Java query builder. Changing the flag needs a GMS restart. Editing a template body does not. The enable and disable switches are listed in [Environment Variables](../deploy/environment-vars.md#search-v3-feature-switches).
 
 Search V3 is a template-based query builder on shared, unified fields. The builder renders a `searchTemplate`, addressed by URN, into the query. An operator changes relevance by writing that URN. A caller changes one request by selecting one.
 
@@ -45,7 +45,7 @@ A filter, a facet, a clause, a list boost, or a highlight names one indexed fiel
 
 A template is the `searchTemplateProperties` aspect, `urn:li:searchTemplate:<id>`. It holds the query body and the sections around it: clauses, scoring, field weights, a ladder, retrieval, sort, and an ordered route list. A surface and an engine resolve to a seed URN. That seed's routes choose the template from the query text. A deployment customizes by writing a child that replaces the sections it sets, or by pointing a slot at a different URN.
 
-A child inherits a parent. A section left unset stays. An explicit empty section drops the inherited one, so a boost, an exclusion, a rescore, a ranking preset, or the document rerank weights is a small write against a bootstrapped default. The next search renders the new body. There is no redeploy. The sections are in [Customization](#customization).
+A child inherits a parent. A section left unset stays. An explicit empty section drops the inherited one for most sections, and a few merge by key or keep the parent's value, so a boost, an exclusion, a rescore, a ranking preset, or the document rerank weights is a small write against a bootstrapped default. The next search renders the new body. There is no redeploy. The sections are in [Customization](#customization).
 
 ### Query time
 
@@ -55,7 +55,7 @@ A caller overrides the stored template for one request and does not write it. `S
 
 On a keyword rung, soft delete, hidden lifecycle stages, requested entity types, latest-version filtering, and view authorization wrap the rendered query. A template cannot widen what the caller is allowed to see. On a vector rung, soft delete and hidden lifecycle stages are inside the kNN request, and view authorization is applied after the top-k. See [Vector retrieval](#vector-retrieval). Paging and the result cache stay in the service. System templates are editable only by the system actor.
 
-The service does not classify the query in code. The surface, the engine, and the fulltext flag select a seed template. The seed's ordered routes then match the trimmed query, and the first match wins. A query that matches none stays on the seed unless the seed sets a default target. An empty query or `*`, with no caller URN, selects list and runs on the API the caller used. It does not force scroll. A caller-supplied URN is the entry, and its merged routes still run. Fully qualified name and deep path are shape flags. A quoted query is exact and requires the phrase. A single term with no spaces is not exact. Column search matches the column name. A structured `/q` query uses the shared field names, which the caller reads from the schema. The route tables are in [Selection](#selection).
+The service does not classify the query in code. The surface, the engine, and the fulltext flag select a seed template. The seed's ordered routes then match the trimmed query, and the first match wins. A query that matches none stays on the seed unless the seed sets a default target. An empty query or `*`, with no caller URN, selects `listUrn` on the `search` seed and `list` on `searchLight` and `structured`, and runs on the API the caller used. It does not force scroll. A caller-supplied URN is the entry, and its merged routes still run. Fully qualified name and deep path are shape flags. A quoted query is exact and requires the phrase. A single term with no spaces is not exact. Column search matches the column name. A structured `/q` query uses the shared field names, which the caller reads from the schema. The route tables are in [Selection](#selection).
 
 The template body chooses a placeholder. The service computes the variations. The template does not supply a rewrite. See [Query variations](#query-variations).
 
@@ -111,7 +111,7 @@ These are the sections on `searchTemplateProperties`. The bodies behind the boot
 | `capabilities`            | Section names this body declares. An unknown name is rejected when the template is written.                                                                                                             | [Capabilities](#capabilities)                                                    |
 | `query`                   | Mustache body for this rung. Used when retrieval is keyword. Setting it replaces the whole body.                                                                                                        | [Query composition](#query-composition)                                          |
 | `queryFragments`          | JSON spliced into a named hole the parent body has opened.                                                                                                                                              | [Query holes](#query-holes)                                                      |
-| `clauses`                 | Extra bool clauses merged into that body.                                                                                                                                                               | [Query composition](#query-composition)                                          |
+| `clauses`                 | Extra bool clauses merged into that body, and the merged bool's `minimum_should_match`.                                                                                                                 | [Query composition](#query-composition)                                          |
 | `functionScore`           | Score functions wrapped around the body. A filter snippet is for a boost that is not list membership.                                                                                                   | [Query composition](#query-composition), [List boosts](#list-boosts)             |
 | `boosts`                  | List-membership weights. Each entry is a field, an injectable list, and a weight.                                                                                                                       | [List boosts](#list-boosts)                                                      |
 | `fieldValueScores`        | Numeric multipliers for an index field or a structured property. Naming a property turns scoring on. Omitted extents come from the definition's `score`.                                                | [Numeric property scores](#numeric-property-scores)                              |
@@ -194,10 +194,15 @@ Each fragment is rewritten for structured-property definition URNs, then rendere
 | `sort`                    | Sort                                             |
 | `boosts`                  | List-membership weights                          |
 | `fieldValueScores`        | Numeric field and property scores                |
+| `fieldFactors`            | Numeric factors inside the function score        |
+| `termWeights`             | Term weights inside the function score           |
 | `entityTypeBoosts`        | Entity-type weights                              |
 | `queryFragments`          | Query holes                                      |
+| `component`               | A named component                                |
+| `rankingSignals`          | Stored ranking signals                           |
+| `rankingFormula`          | A stored ranking formula                         |
 
-After parent merge, a ranking preset other than `none`, a window sizer other than `fixed`, a semantic shape whose capability this build does not advertise, a bridge, and a merge join fail the search. See [Embedding profiles and gates](#embedding-profiles-and-gates). A `knn` with only `field` and no `combine` runs through document rerank when the request includes the Document entity; without it the search fails rather than drop that section. A `knn` with both `model` and `field` and no `combine` is read as keywordRerank, which keeps keyword order when it cannot rerank. On scroll, `next` is unread, so a `next` this release cannot run does not fail the scroll. On a search, it does. Scroll still skips the sections that a cursor cannot continue. See [Search and scroll](#search-and-scroll) and [Document rerank](#document-rerank).
+After parent merge, a ranking preset other than `none` or a window sizer other than `fixed` fails the search when the ranking stores no signals. A semantic shape whose capability this build does not advertise, a bridge, and a merge join fail the search. See [Embedding profiles and gates](#embedding-profiles-and-gates). A `knn` with only `field` and no `combine` runs through document rerank when the request includes the Document entity; without it the search fails rather than drop that section. A `knn` with both `model` and `field` and no `combine` is read as keywordRerank, which keeps keyword order when it cannot rerank. On scroll, `next` is unread, so a `next` this release cannot run does not fail the scroll. On a search, it does. Scroll still skips the sections that a cursor cannot continue. See [Search and scroll](#search-and-scroll) and [Document rerank](#document-rerank).
 
 ### Field weights
 
@@ -430,7 +435,7 @@ The same template URN serves both. On scroll the ladder section is left unread, 
 
 `includeExplain` and `searchType` apply to the query that was served on either API. System filters and view authorization wrap the keyword query on either API. Scroll runs the composed keyword query, including whole-value terms and name-and-value clauses, and still drops rescore, ranking, and knn. See [Name and value](#name-and-value).
 
-An empty query or `*`, with no `SearchFlags.searchTemplate`, selects the list query and runs on the API the caller used. It does not force scroll. That query has no `next`, so a search does not walk, and scroll does not follow `next`. Scroll still drops `rescore`, `ranking`, and `knn`. A caller `sortCriteria` is the list order. An explicit template URN skips that selection. Its merged routes still run, and on a search the ladder runs after routing finishes. See [Selection](#selection).
+An empty query or `*`, with no `SearchFlags.searchTemplate`, selects `listUrn` on the `search` seed and `list` on `searchLight` and `structured`, and runs on the API the caller used. The seed comes from the fulltext flag, so a structured scroll, which sets it false, starts on `structured` and renders `list`, and only a full-text scroll selects `listUrn`. It does not force scroll. That query has no `next`, so a search does not walk, and scroll does not follow `next`. Scroll still drops `rescore`, `ranking`, and `knn`. A caller `sortCriteria` is the list order. An explicit template URN skips that selection. Its merged routes still run, and on a search the ladder runs after routing finishes. See [Selection](#selection).
 
 ### Query sequence
 
@@ -460,46 +465,51 @@ System filters, the caller's filter, and view authorization wrap every keyword r
 
 ### Selection
 
-A caller-supplied template URN is the entry. Its merged `routes` still run, so naming a child of a seed follows the routes that child inherited. An explicit empty `routes` list is what pins one template. On a search, the ladder then follows `next`. Scroll does not. Otherwise the surface, the engine, and the fulltext flag select a seed, and that seed's routes choose the template. Lineage search uses the same seed as entity search. The graph walk adds a URN filter outside the template. Browse text uses the `search` router. Browse path, depth, and group aggregation stay in Java. `fulltext=false` selects the structured seed, because that flag is not part of the query text. Both seeds carry the identity and list routes.
+A caller-supplied template URN is the entry. Its merged `routes` still run, so naming a child of a seed follows the routes that child inherited. An explicit empty `routes` list is what pins one template. On a search, the ladder then follows `next`. Scroll does not. Otherwise the surface, the engine, and the fulltext flag select a seed, and that seed's routes choose the template. Lineage search uses the same seed as entity search. The graph walk adds a URN filter outside the template. Browse text uses the `search` router. Browse path, depth, and group aggregation stay in Java. `fulltext=false` selects the structured seed, because that flag is not part of the query text. `search`, `searchLight`, and `structured` each carry the identity route and an empty-query route. `search` sends that query to `listUrn`. `searchLight` and `structured` send it to `list`.
 
 Routes match the trimmed query as the search receives it: GraphQL keyword search escapes `/` as `\/` first, and semantic search and the Rest.li and OpenAPI search APIs pass the query as typed. Each pattern is a full-string match, so a prefix consumes the rest of the query. The first match wins. A route may also set `match` conditions. It matches only when its pattern matches and every condition holds, and otherwise the next route is tried. The conditions read the full request: `entityTypes` holds when every requested entity type is in the list, and `surfaces` when the request's surface is. `semanticEligible` holds when its value equals whether every requested type is enabled for semantic search, and `anySemanticEligible` when its value equals whether at least one is. Eligibility reads `semanticSearch.enabledEntities` alone, not the other entity gates. A condition this release does not know fails the search when its route's pattern matches. A query that matches none stays on the current template unless that template sets a default target, so a seed does not need a catch-all `.*` route. The structured prefix is the characters `\/q `, including the leading backslash. Identity, list, and the structured routes precede the quoted route.
 
-On the search seed, a miss stays unless that seed sets a default target.
+On the `search` seed, a miss follows `defaultRoute` to `fulltext`.
 
-| Order | Pattern                                  | Template                                |
-| ----- | ---------------------------------------- | --------------------------------------- |
-| 1     | `(?i)^(?:urn:.*\|(?:s3\|gs\|hdfs)://.*)` | `urn:li:searchTemplate:identity`        |
-| 2     | `^$`                                     | `urn:li:searchTemplate:list`            |
-| 3     | `^\*$`                                   | `urn:li:searchTemplate:list`            |
-| 4     | `^\\/q ["'].+["']$`                      | `urn:li:searchTemplate:structuredExact` |
-| 5     | `^\\/q .*`                               | `urn:li:searchTemplate:structured`      |
-| 6     | `^["'].+["']$`                           | `urn:li:searchTemplate:exact`           |
+| Order | Pattern                                                              | Template                                |
+| ----- | -------------------------------------------------------------------- | --------------------------------------- |
+| 1     | `(?i)^(?:urn:li:[a-z][a-z0-9]*[:()].*\|(?:s3\|gs\|hdfs):\\?/\\?/.*)` | `urn:li:searchTemplate:identity`        |
+| 2     | `^\*?$`                                                              | `urn:li:searchTemplate:listUrn`         |
+| 3     | `^\\/q ["'].+["']$`                                                  | `urn:li:searchTemplate:structuredExact` |
+| 4     | `^\\/q .*`                                                           | `urn:li:searchTemplate:structured`      |
+| 5     | `^["'].+["']$`                                                       | `urn:li:searchTemplate:exact`           |
 
-On the structured seed, a miss stays unless that seed sets a default target. With `fulltext=false`, one unquoted token stays on that seed.
+`searchLight` uses the same patterns, except an empty query or `*` selects `list`. A miss follows `defaultRoute` to `light`.
 
-| Order | Pattern                                  | Template                                |
-| ----- | ---------------------------------------- | --------------------------------------- |
-| 1     | `(?i)^(?:urn:.*\|(?:s3\|gs\|hdfs)://.*)` | `urn:li:searchTemplate:identity`        |
-| 2     | `^$`                                     | `urn:li:searchTemplate:list`            |
-| 3     | `^\*$`                                   | `urn:li:searchTemplate:list`            |
-| 4     | `^\\/q ["'].+["']$`                      | `urn:li:searchTemplate:structuredExact` |
-| 5     | `^["'].+["']$`                           | `urn:li:searchTemplate:structuredExact` |
+| Order | Pattern                                                              | Template                                |
+| ----- | -------------------------------------------------------------------- | --------------------------------------- |
+| 1     | `(?i)^(?:urn:li:[a-z][a-z0-9]*[:()].*\|(?:s3\|gs\|hdfs):\\?/\\?/.*)` | `urn:li:searchTemplate:identity`        |
+| 2     | `^\*?$`                                                              | `urn:li:searchTemplate:list`            |
+| 3     | `^\\/q ["'].+["']$`                                                  | `urn:li:searchTemplate:structuredExact` |
+| 4     | `^\\/q .*`                                                           | `urn:li:searchTemplate:structured`      |
+| 5     | `^["'].+["']$`                                                       | `urn:li:searchTemplate:exact`           |
+
+On the structured seed, a miss stays. That seed sets no default route. With `fulltext=false`, one unquoted token stays on that seed.
+
+| Order | Pattern                                                              | Template                                |
+| ----- | -------------------------------------------------------------------- | --------------------------------------- |
+| 1     | `(?i)^(?:urn:li:[a-z][a-z0-9]*[:()].*\|(?:s3\|gs\|hdfs):\\?/\\?/.*)` | `urn:li:searchTemplate:identity`        |
+| 2     | `^\*?$`                                                              | `urn:li:searchTemplate:list`            |
+| 3     | `^(?:\\/q )?["'].+["']$`                                             | `urn:li:searchTemplate:structuredExact` |
 
 An empty `routes` list pins the template. A hop to a pinned template does not route again.
 
 ```yaml
 routes:
-  - queryRegex: (?i)^(?:urn:.*|(?:s3|gs|hdfs)://.*)
+  - queryRegex: (?i)^(?:urn:li:[a-z][a-z0-9]*[:()].*|(?:s3|gs|hdfs):\\?/\\?/.*)
     template: urn:li:searchTemplate:identity
-  - queryRegex: ^$
-    template: urn:li:searchTemplate:list
-  - queryRegex: ^\*$
-    template: urn:li:searchTemplate:list
+  - queryRegex: ^\*?$
+    template: urn:li:searchTemplate:listUrn
 ```
 
 A route target may itself have routes, so an operator can insert another router without a client change. Patterns are RE2. Java-only lookarounds and backreferences from a legacy `queryRegex` are rejected. Write time compiles each pattern, checks its length, checks the list length, checks that the target exists and uses the same dialect, and rejects a route whose target is the template being written. Bind time fails the search when a hop repeats a URN or spends the hop budget. Two routers may point at each other when no one query can follow both patterns. Parent cycles stay on the parent chain and use the existing depth of five. They are not route hops.
 
-Fully qualified name is not a route. `fullyQualifiedName` and `deepPath` are shape flags. The old exploratory tier is a later ladder rung. A template with no `next` is the last rung. A deployment that wants strict-then-broad writes a child, sets `next`, and points the slot at the child. An empty query or `*` selects list and runs on the API the caller used, so that path does not force scroll and does not walk. On a search, after routing, the walk follows `next` when the chosen template has one. See [Search and scroll](#search-and-scroll).
+Fully qualified name is not a route. `fullyQualifiedName` and `deepPath` are shape flags. The old exploratory tier is a later ladder rung. A template with no `next` is the last rung. A deployment that wants strict-then-broad writes a child, sets `next`, and points the slot at the child. An empty query or `*` selects `listUrn` on the `search` seed and `list` on `searchLight` and `structured`, and runs on the API the caller used, so that path does not force scroll and does not walk. On a search, after routing, the walk follows `next` when the chosen template has one. See [Search and scroll](#search-and-scroll).
 
 A quoted query selects exact, and that query requires the phrase. A single term with no spaces is not exact. It stays on the seed. Whole-value identity selects `identity`.
 
@@ -648,7 +658,11 @@ The cache key includes every member that ran and the join, along with the sequen
 
 `query`, `clauses`, `functionScore`, and `rescore` are separate because each one is a different kind of change, and a child should be able to replace one without rewriting the others.
 
-The service builds one request from them, in order. It renders `query`, substituting resolved paths and filling the weighted field list from the queried set. It does not emit a clause because a mode was set. It then attaches one whole-value term per included structured property, at that field's weight, and the name-and-value `dis_max` when `nameAndValue.weight` is set. Both sit before `functionScore`. See [Name and value](#name-and-value) and [Structured properties](#structured-properties). `bool`, `dis_max`, and `match_all` are valid roots. A missing `query` renders as `match_all`. It merges `clauses` (`must`, `must_not`, `filter`, `should`) into the bool wrapped around that body. It wraps `functionScore` once, with that template's `functions`, `score_mode`, and `boost_mode`, and appends one weight function for each structured boost. It attaches `rescore` after the wrapper. A top-level `function_score` inside `query` is rejected, because the wrapper belongs in `functionScore`. `rescore` cannot be combined with `sort`, or with `boost_mode: replace`. While `rescore` is applied, `sort` is not attached, so an unset `sort` is not yet score, then URN. Scroll drops `rescore`, `ranking`, and `knn`, and that default sort returns. The composed keyword query still runs. The [query sequence](#query-sequence) attaches `aggregations` and `sort` on the rung that the walk kept. [Ranking](#ranking) runs after the engine returns.
+The service builds one request from them, in order. It renders `query`, substituting resolved paths and filling the weighted field list from the queried set. It does not emit a clause because a mode was set. It then attaches one whole-value term per included structured property, at that field's weight, and the name-and-value `dis_max` when `nameAndValue.weight` is set. Both sit before `functionScore`. See [Name and value](#name-and-value) and [Structured properties](#structured-properties). `bool`, `dis_max`, and `match_all` are valid roots. A missing `query` renders as `match_all`. It merges `clauses` (`must`, `must_not`, `filter`, `should`) into the body's bool when the body is a bool, and into a bool wrapped around it otherwise.
+
+`clauses` can also set `minimum_should_match` for that bool. A value there replaces that bool's (the body's, or the structured-property wrapper's `1` below), and without one the body's value stays: the merge infers none. A value that renders blank sets none. A bool with no minimum of its own needs one of its `should` clauses only while it has no `must` or `filter`, so a template that adds a `must` or `filter` to a should-only body sets `"minimum_should_match": 1` in `clauses`. Otherwise those `should` clauses become optional and the query matches everything the clause allows. A `should` from `clauses` counts toward that minimum, so a broad one, such as `match_all`, satisfies it alone. When `clauses` set the minimum, a `clauses` `should` whose field is empty or removed for the request stays in that count as `match_none`, so it never matches. The body is pruned on its own first, so a body `should` clause on such a field is dropped, but the minimum keeps requiring as many `should` clauses as it required of the query the template wrote: a percentage, negative or conditional minimum is computed over the `should` clauses as written, and when pruning leaves fewer than that, the query matches nothing. When pruning empties a body of `should` clauses, the `clauses` `should` clauses must meet that requirement alone. A body written as one query stays required, even where a search folds it into a bool, as it folds a case-insensitive wildcard for text with an upper-case letter: the `clauses` merge into a bool around it. A folded wildcard in the body's `should` list keeps its place there as one clause, so the minimum counts it once; everywhere else the fold is the one every search uses. Beside structured-property clauses the body instead stays one `should` that never matches. Without them, when the `clauses` add no `should` clause that can match, the query searches nothing. To add score without matching on its own, wrap the boosts as `"must": [ { "bool": { "should": [ { "match_all": { "boost": 0 } }, <boosts> ] } } ]`; a selective clause placed directly under `must` becomes required. When structured-property clauses apply, the body is one `should` of a bool with `minimum_should_match: 1` beside those clauses, and a `clauses` minimum replaces that `1`, so it then counts the body, each property clause and the `clauses` `should` clauses; there, `1`, or no minimum, keeps the wrapper's own meaning, and a stored minimum that computes to none keeps the wrapper's `1`. Those clauses apply only when the request has such properties; otherwise the `clauses` merge into the body itself. So while a template's structured-property clauses run, its `clauses` minimum is accepted only as `1` over a body bool with only `should` clauses and no minimum of its own, the one shape where it means the same either way; a body that needs more of its own `should` clauses sets its own `minimum_should_match`. The engine does not cap the minimum at the number of `should` clauses, so a minimum larger than that number matches no document. A template whose `clauses` set a minimum above the composed query's `should` count is rejected, a `clauses` minimum must be an integer or a spec string, and `clauses` must be one JSON object with only `must`, `must_not`, `filter`, `should` and `minimum_should_match`. A parent write is rejected when it would leave an inheriting child breaking either rule: a `clauses` minimum above the `should` count of the query the child inherits, or one that the structured-property rule above rejects under the clauses it inherits. A search whose `clauses` minimum is still above its `should` count, from a template stored before that check or a `should` list the query's shape leaves empty, is counted in `search.template.clauses.unmatchableMinimum` and logged at most once an hour per template.
+
+The service then wraps `functionScore` once, with that template's `functions`, `score_mode`, and `boost_mode`, and appends one weight function for each structured boost. It attaches `rescore` after the wrapper. A top-level `function_score` inside `query` is rejected, because the wrapper belongs in `functionScore`. `rescore` cannot be combined with `sort`, or with `boost_mode: replace`. While `rescore` is applied, `sort` is not attached, so an unset `sort` is not yet score, then URN. Scroll drops `rescore`, `ranking`, and `knn`, and that default sort returns. The composed keyword query still runs. The [query sequence](#query-sequence) attaches `aggregations` and `sort` on the rung that the walk kept. [Ranking](#ranking) runs after the engine returns.
 
 `rescore` reorders only the top `window_size` hits of a `from`/`size` search. Scroll continues with `search_after`, and the engine rejects `rescore` on that request. The service drops `rescore`, `ranking`, and `knn` on every scroll execution and sorts by score, then URN. A standard template is not split to get there: the same URN serves search and scroll, and a scroll surface points at a different URN only when scroll should rank differently for a reason of its own. The scroll order is the query order, not the rescored order, and a scroll cursor is not a continuation of a rescored page. The rescored ranking exists only inside that window. Past it, the engine has not computed the order. A caller `sortCriteria` replaces engine `rescore`, `ranking`, and `knn` on a search. On scroll those three are already dropped, and `sortCriteria` replaces the score, then URN sort. The full split is in [Search and scroll](#search-and-scroll).
 

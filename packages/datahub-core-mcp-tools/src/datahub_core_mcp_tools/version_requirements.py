@@ -1,7 +1,8 @@
 """Markers that tool functions carry into registration.
 
-``@min_version`` declares the oldest DataHub a tool works on; the version filter
-that reads it is added with the GMS compatibility work. ``@read_only``,
+``@min_version`` declares the oldest DataHub a tool works on, and
+``@requires_feature`` a GMS feature flag it needs; the version filter reads both.
+``@read_only``,
 ``@destructive``, ``@idempotent`` and ``@open_world`` become the tool's MCP
 annotations. ``@pre_approval_validator`` names a check for hosts that ask a human
 to approve a call.
@@ -15,6 +16,7 @@ and OSS >= 1.4.0; omitting one side makes the tool unavailable there.
 """
 
 import dataclasses
+import enum
 import re
 from typing import Callable, Optional
 
@@ -64,6 +66,34 @@ def min_version(cloud: str | None = None, oss: str | None = None) -> Callable:
 
 def get_version_requirement(fn: Callable) -> VersionRequirement | None:
     return getattr(fn, "_version_requirement", None)
+
+
+class GmsFeature(enum.Enum):
+    """A GMS feature flag that tools can depend on.
+
+    Each names the service env var that overrides it and the ``GmsServerInfo``
+    field that holds what GMS reports for it.
+    """
+
+    ENTITY_VERSIONING = ("ENTITY_VERSIONING_ENABLED", "entity_versioning_enabled")
+
+    def __init__(self, env_var: str, info_field: str) -> None:
+        self.env_var = env_var
+        self.info_field = info_field
+
+
+def requires_feature(feature: GmsFeature) -> Callable:
+    """Declare that a tool works only while GMS has ``feature`` on."""
+
+    def decorator(fn: Callable) -> Callable:
+        fn._required_feature = feature  # type: ignore[attr-defined]
+        return fn
+
+    return decorator
+
+
+def get_required_feature(fn: Callable) -> GmsFeature | None:
+    return getattr(fn, "_required_feature", None)
 
 
 def read_only(fn: Callable) -> Callable:

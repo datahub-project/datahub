@@ -122,23 +122,36 @@ class ConfluentSchemaRegistry(KafkaSchemaRegistryBase):
             return self.source_config.topic_subject_map[subject_key]
 
         # Subject name format when the schema registry subject name strategy is
-        #  (a) TopicNameStrategy(default strategy): <topic name>-<key/value>
+        #  (a) TopicNameStrategy (default): <topic name>-<key/value>
         #  (b) TopicRecordNameStrategy: <topic name>-<fully-qualified record name>-<key/value>
-        #  there's a third case
-        #  (c) TopicNameStrategy differing by environment name suffixes.
-        #       e.g "a.b.c.d-value" and "a.b.c.d.qa-value"
-        #       For such instances, the wrong schema registry entries could picked by the previous logic.
+        # (a) is unambiguous, so honour it before considering any longer subject. A
+        # prefix-only scan cannot tell this topic's own subject from one belonging to a
+        # topic whose name merely begins the same way: given "a.b.c.d-value" and
+        # "a.b.c.d.qa-value", topic "a.b.c.d" would get either, depending on registry order.
+        if subject_key in self.known_schema_registry_subjects:
+            return subject_key
+
+        if self.source_config.disable_topic_record_naming_strategy:
+            return None
+
+        # (b) appends "-<record name>" to the topic, so require that delimiter. It keeps
+        # "<topic>.<suffix>" companions (".RETRY", ".DLT", ".qa") out. A hyphenated
+        # sibling topic cannot be told apart from a record name without knowing the
+        # record names: if "orders" has no subject of its own, it still matches
+        # "orders-eu-value". Report the fallback match so a wrong one can be spotted.
+        record_name_prefix: str = topic + "-"
         for subject in self.known_schema_registry_subjects:
-            if (
-                self.source_config.disable_topic_record_naming_strategy
-                and subject == subject_key
+            if subject.startswith(record_name_prefix) and subject.endswith(
+                subject_key_suffix
             ):
-                return subject
-            if (
-                (not self.source_config.disable_topic_record_naming_strategy)
-                and subject.startswith(topic)
-                and subject.endswith(subject_key_suffix)
-            ):
+                self.report.info(
+                    title="Schema subject matched by TopicRecordNameStrategy",
+                    message="The topic has no <topic>-key/value subject, so a subject "
+                    "starting with '<topic>-' was used. If that subject belongs to a "
+                    "different topic, map the topic explicitly with topic_subject_map.",
+                    context=f"{topic} -> {subject}",
+                    log=False,
+                )
                 return subject
         return None
 
