@@ -11,6 +11,7 @@ import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.UsageQueryResult;
 import com.linkedin.datahub.graphql.types.usage.UsageQueryResultMapper;
+import com.linkedin.datahub.graphql.util.SelectionSetUtils;
 import com.linkedin.metadata.authorization.EntityAspectAuthorizationUtils;
 import com.linkedin.usage.UsageClient;
 import com.linkedin.usage.UsageTimeRange;
@@ -22,8 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class DatasetUsageStatsResolver implements DataFetcher<CompletableFuture<UsageQueryResult>> {
 
-  /** Selection-set glob matching the topSqlQueries field anywhere under usageStats. */
-  private static final String TOP_SQL_QUERIES_FIELD_GLOB = "**/topSqlQueries";
+  private static final String TOP_SQL_QUERIES_FIELD = "topSqlQueries";
 
   private final UsageClient usageClient;
 
@@ -41,9 +41,10 @@ public class DatasetUsageStatsResolver implements DataFetcher<CompletableFuture<
     final Long startTimeMillis =
         environment.getArgumentOrDefault(Constants.START_TIME_MILLIS_INPUT_FIELD, null);
     final String timeZone = environment.getArgument(Constants.TIME_ZONE_INPUT_FIELD);
+    // Read the query AST rather than environment.getSelectionSet(): the latter normalizes the
+    // whole operation, which on a large entity-page query costs far more than this field itself.
     final boolean requestsSqlQueries =
-        environment.getSelectionSet() != null
-            && environment.getSelectionSet().contains(TOP_SQL_QUERIES_FIELD_GLOB);
+        SelectionSetUtils.selectsFieldAtAnyDepth(environment, TOP_SQL_QUERIES_FIELD);
 
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
@@ -76,7 +77,7 @@ public class DatasetUsageStatsResolver implements DataFetcher<CompletableFuture<
                     timeZone);
             UsageQueryResult mapped = UsageQueryResultMapper.map(context, usageQueryResult);
             if (sqlQueriesRestricted) {
-              // Safety net for selections the glob did not detect: never return the SQL.
+              // Safety net for selections the AST check did not detect: never return the SQL.
               removeTopSqlQueries(mapped);
             }
             return mapped;
