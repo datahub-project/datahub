@@ -25,6 +25,8 @@ import sqlglot.errors
 import sqlglot.expressions as sqlglot_exp
 import yaml
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.core import DatabricksError
+from databricks.sdk.errors import OperationFailed
 from databricks.sdk.service.catalog import TableType
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
@@ -194,8 +196,12 @@ from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import SchemaResolverProvider
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.utilities.file_backed_collections import FileBackedDict
-from datahub.utilities.hive_schema_to_avro import get_schema_fields_for_hive_column
+from datahub.utilities.hive_schema_to_avro import (
+    get_column_descriptions_from_type_json,
+    get_schema_fields_for_hive_column,
+)
 from datahub.utilities.registries.domain_registry import DomainRegistry
+from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -638,22 +644,54 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         config = UnityCatalogSourceConfig.model_validate(config_dict)
         return cls(ctx=ctx, config=config)
 
+    def _start_warehouse_or_report_failure(self) -> bool:
+        """Start the warehouse and wait for it; report a failure and return False."""
+        warehouse_id = self.config.profiling.warehouse_id
+        try:
+            wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
+        except TimeoutError as e:
+            # The Databricks SDK raises a plain TimeoutError (not a DatabricksError)
+            # once its retry budget is exhausted on the start request itself, e.g.
+            # when the workspace host is unreachable at the network layer.
+            self.report.failure(
+                message="Timed out reaching the Databricks workspace to start the SQL warehouse",
+                context=(
+                    f"SQL warehouse {warehouse_id}: verify network connectivity to "
+                    "the Databricks workspace host (firewall/proxy/egress)"
+                ),
+                exc=e,
+            )
+            return False
+        if wait_on_warehouse is None:
+            self.report.failure(
+                message="SQL warehouse not found",
+                context=f"SQL warehouse {warehouse_id} not found",
+            )
+            return False
+        try:
+            # Waits (can take several minutes) for the warehouse to reach a running state.
+            wait_on_warehouse.result()
+        # OperationFailed (a RuntimeError, not a DatabricksError) is raised when the
+        # warehouse lands in a failure state such as STOPPED or DELETED.
+        except (TimeoutError, DatabricksError, OperationFailed) as e:
+            self.report.failure(
+                message="Failed to start the Databricks SQL warehouse",
+                context=(
+                    f"SQL warehouse {warehouse_id} did not reach a running state "
+                    "(it may have stopped or been deleted, be slow to start, or the "
+                    "workspace may be unreachable)"
+                ),
+                exc=e,
+            )
+            return False
+        return True
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         with self.report.new_stage("Ingestion Setup"):
-            wait_on_warehouse = None
             if self.config.include_hive_metastore:
                 with self.report.new_stage("Start warehouse"):
-                    # Can take several minutes, so start now and wait later
-                    wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
-                    if wait_on_warehouse is None:
-                        self.report.failure(
-                            message="SQL warehouse not found",
-                            context=f"SQL warehouse {self.config.profiling.warehouse_id} not found",
-                        )
+                    if not self._start_warehouse_or_report_failure():
                         return
-                    else:
-                        # wait until warehouse is started
-                        wait_on_warehouse.result()
 
         self._resolve_semantic_model_emission()
 
@@ -693,19 +731,10 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
 
         if self.config.is_profiling_enabled():
             with self.report.new_stage("Start warehouse"):
-                # Need to start the warehouse again for profiling,
-                # as it may have been stopped after ingestion might take
-                # longer time to complete
-                wait_on_warehouse = self.unity_catalog_api_proxy.start_warehouse()
-                if wait_on_warehouse is None:
-                    self.report.failure(
-                        message="SQL warehouse not found",
-                        context=f"SQL warehouse {self.config.profiling.warehouse_id} not found",
-                    )
+                # Need to start the warehouse again for profiling, as it may have
+                # been stopped after ingestion.
+                if not self._start_warehouse_or_report_failure():
                     return
-                else:
-                    # wait until warehouse is started
-                    wait_on_warehouse.result()
 
             with self.report.new_stage("Profiling"):
                 if isinstance(self.config.profiling, UnityCatalogAnalyzeProfilerConfig):
@@ -3215,6 +3244,20 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             fields = get_schema_fields_for_hive_column(
                 column.name, column.type_text.lower(), description=description
             )
+            if column.type_json:
+                comment_map = {
+                    k.lower(): v
+                    for k, v in get_column_descriptions_from_type_json(
+                        column.type_json, column_name=column.name
+                    ).items()
+                }
+                for field in fields:
+                    if not field.description:
+                        simple_path = get_simple_field_path_from_v2_field_path(
+                            field.fieldPath
+                        ).lower()
+                        if simple_path in comment_map:
+                            field.description = comment_map[simple_path]
             # Complex types: tag the root field only; children carry no semantics.
             if fields and extra_tags:
                 fields[0].globalTags = GlobalTags(

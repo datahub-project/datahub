@@ -83,7 +83,12 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
     #   stl_insert/delete/scan/load_commits/unload_log,
     #     svl_query_metrics_summary -- operational history feeding lineage
     #     and usage, not shape a probe needs to report.
+    #
+    # Redshift lowercases quoted identifiers too unless
+    # enable_case_sensitive_identifier is on, which the gate cannot see: on a
+    # default cluster a quoted name in another case is refused needlessly.
     catalog_scope = CatalogScope(
+        unquoted_case="lower",
         schemas=frozenset({INFORMATION_SCHEMA}),
         relations=frozenset(
             {
