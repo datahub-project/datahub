@@ -92,7 +92,7 @@ public class AddOwnersResolverTest {
     // A urn whose origin is not a FabricType symbol can't be written; the mutation must fail
     // instead of answering true.
     String invalidEntityUrn =
-        "urn:li:dataset:(urn:li:dataPlatform:mysql,my-test,NOT_A_FABRIC_TYPE)";
+        "urn:li:dataset:(urn:li:dataPlatform:mysql,my-test,not_a_fabric_type)";
     EntityService<?> mockService = getMockEntityService();
     stubExistingUrns(
         mockService,
