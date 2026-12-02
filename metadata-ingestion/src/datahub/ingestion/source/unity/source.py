@@ -2375,8 +2375,8 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             recipe_value,
             self.report,
             setting_name="emit_semantic_model_entities",
-            fallback_description="metric views were emitted as datasets rather "
-            "than semantic models",
+            fallback_description="semantic model emission resolved to off and "
+            "metric views are ingested as `Metric View` datasets",
         )
 
         if decision.enabled:
