@@ -40,7 +40,7 @@ from datahub.metadata.schema_classes import (
 
 declare_env_var(
     name="QUERY_PROPERTIES_STATEMENT_MAX_PAYLOAD_BYTES",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SQL,
     default=5 * 1024 * 1024,
     description=(

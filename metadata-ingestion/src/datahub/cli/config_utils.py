@@ -166,7 +166,6 @@ def available_profile_message() -> str:
 
 @env_var(
     name="DATAHUB_PROFILE",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     tier=EnvVarTier.BASIC,
     description=(

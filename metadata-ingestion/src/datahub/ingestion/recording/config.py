@@ -13,14 +13,12 @@ from datahub.configuration.env_var_registry import (
 
 declare_env_var(
     name="DATAHUB_RECORDING_PASSWORD",
-    type=str,
     group=EnvVarGroup.RECORDING,
     secret=True,
     description="Password used to encrypt and decrypt recording archives produced by `--record` and read by `--replay`.",
 )
 declare_env_var(
     name="ADMIN_PASSWORD",
-    type=str,
     group=EnvVarGroup.RECORDING,
     secret=True,
     deprecated=True,

@@ -106,7 +106,6 @@ from datahub.utilities.server_config_util import RestServiceConfig, ServiceFeatu
 # Read inline in DataHubRestEmitter._build_session.
 declare_env_var(
     name="DATAHUB_CLIENT_CERT_PATH",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     description=(
         "Path to a PEM file holding the client certificate to present when GMS sits behind a "
@@ -118,7 +117,6 @@ declare_env_var(
 )
 declare_env_var(
     name="DATAHUB_CLIENT_KEY_PATH",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     description=(
         "Path to the PEM private key matching DATAHUB_CLIENT_CERT_PATH. Needed only when the "

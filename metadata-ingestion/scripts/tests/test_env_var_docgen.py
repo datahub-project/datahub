@@ -8,6 +8,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from env_var_docgen import (
     backtick_known_names,
+    format_accepts,
     format_default,
     format_description,
     render,
@@ -24,7 +25,6 @@ from datahub.configuration.env_var_registry import (
 def spec(**overrides: Any) -> EnvVarSpec:
     kwargs: Dict[str, Any] = {
         "name": "DATAHUB_EXAMPLE",
-        "type": str,
         "description": "An example variable.",
         "group": EnvVarGroup.MISC,
     }
@@ -71,12 +71,24 @@ def test_non_risky_rows_carry_no_warning_mark() -> None:
     assert "⚠️" not in format_description(spec(), frozenset())
 
 
-def test_choices_and_recipe_field_are_rendered() -> None:
-    rendered = format_description(
-        spec(choices=("SYNC", "ASYNC"), recipe_field="mode"), frozenset()
-    )
-    assert "Accepts: `SYNC`, `ASYNC`." in rendered
+def test_recipe_field_is_rendered() -> None:
+    rendered = format_description(spec(recipe_field="mode"), frozenset())
     assert "Recipe field: `mode` (takes precedence)." in rendered
+
+
+def test_choices_render_in_the_accepts_column() -> None:
+    """Accepted values belong in their own column, not buried in prose."""
+    assert format_accepts(spec(choices=("SYNC", "ASYNC"))) == "`SYNC`, `ASYNC`"
+    assert "_any case_" in format_accepts(
+        spec(choices=("true",), case_insensitive=True)
+    )
+    assert format_accepts(spec(format="integer")) == "integer"
+    assert format_accepts(spec()) == "—"
+
+
+def test_inverted_switch_says_what_other_values_do() -> None:
+    rendered = format_description(spec(other_values_disable=True), frozenset())
+    assert "Any other value disables it." in rendered
 
 
 def test_known_names_are_backticked_once() -> None:

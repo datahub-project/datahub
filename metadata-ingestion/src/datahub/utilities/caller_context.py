@@ -25,7 +25,6 @@ from datahub.configuration.env_var_registry import (
 
 declare_env_var(
     name="DATAHUB_CALLER",
-    type=str,
     group=EnvVarGroup.MISC,
     description=(
         "Overrides the caller label sent in the User-Agent header to GMS. The CLI auto-detects "

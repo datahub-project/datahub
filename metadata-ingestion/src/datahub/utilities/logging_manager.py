@@ -32,7 +32,6 @@ from datahub.utilities.tee_io import TeeIO
 
 declare_env_var(
     name="DATAHUB_LOG_CONFIG_FILE",
-    type=str,
     group=EnvVarGroup.LOGGING,
     risky=True,
     description=(

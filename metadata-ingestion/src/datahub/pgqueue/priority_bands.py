@@ -15,9 +15,8 @@ from datahub.configuration.env_var_registry import (
 
 declare_env_var(
     name="DATAHUB_PGQUEUE_PRIORITY_BANDS",
-    type=str,
     group=EnvVarGroup.MISC,
-    type_label="JSON",
+    format="JSON",
     tier=EnvVarTier.EXPERIMENTAL,
     description=(
         "Priority band definitions as JSON, overriding the built-in defaults. GMS-supplied config "

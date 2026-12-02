@@ -46,34 +46,6 @@ def _load_all_declarations(scan):
     )
 
 
-# Variables the SDK reads but does not own. Each entry is a deliberate exemption, not a gap --
-# adding a DataHub variable here instead of declaring it is what this allowlist is meant to
-# make visible in review.
-UNDECLARED_ALLOWLIST = {
-    # Third-party credentials and settings, owned by the tool that defines them. Documenting
-    # them here would duplicate -- and eventually contradict -- their own documentation.
-    "AWS_ACCESS_KEY_ID": "AWS SDK credential, read only to detect whether credentials are present.",
-    "AWS_PROFILE": "AWS SDK credential profile, read only for presence detection.",
-    "COHERE_API_KEY": "Cohere SDK credential, used by the unstructured embedding provider.",
-    "OPENAI_API_KEY": "OpenAI SDK credential, used by the unstructured embedding provider.",
-    "VERTEX_AI_PROJECT_ID": "Vertex AI setting for the unstructured embedding provider.",
-    "LOCAL_EMBEDDING_ENDPOINT": "Endpoint for a self-hosted embedding server.",
-    "ONNX_EMBEDDING_MODEL_DIR": "Local ONNX model directory for the unstructured source.",
-    "ONNX_EMBEDDING_POOLING": "ONNX pooling strategy for the unstructured source.",
-    "ONNX_EMBEDDING_QUERY_INSTRUCTION": "ONNX query instruction prefix for the unstructured source.",
-    "PGCONNECT_TIMEOUT": "libpq setting; DataHub defers to an operator-set value.",
-    "HTTP_PROXY": "Standard proxy setting, read only to report it in debug output.",
-    "HTTPS_PROXY": "Standard proxy setting, read only to report it in debug output.",
-    "http_proxy": "Lower-case form of HTTP_PROXY, which requests also honours.",
-    "https_proxy": "Lower-case form of HTTPS_PROXY, which requests also honours.",
-    "JAVA_HOME": "Standard JVM location, read to find a Java runtime.",
-    "PATH": "Standard search path, set for ingestion subprocesses.",
-    "TZ": "Standard timezone variable, manipulated only by test helpers.",
-    "SCARF_NO_ANALYTICS": "Scarf's own telemetry opt-out, defaulted off for unstructured.",
-    "UNSTRUCTURED_DISABLE_NOTICE": "unstructured.io's own notice switch, defaulted off.",
-}
-
-
 @pytest.fixture(scope="module")
 def scan():
     return scan_tree(default_source_root())
@@ -87,25 +59,36 @@ def test_every_env_var_read_is_declared_or_allowlisted(scan):
     undocumented in the first place.
     """
     undeclared = {
-        name: sites
-        for name, sites in scan.reads.items()
-        if name not in scan.declared and name not in UNDECLARED_ALLOWLIST
+        name: sites for name, sites in scan.reads.items() if name not in scan.declared
     }
     assert not undeclared, (
         "These environment variables are read but not declared:\n"
         + "\n".join(
             f"  {name}  ({sites[0]})" for name, sites in sorted(undeclared.items())
         )
-        + "\n\nDeclare each one with @env_var or declare_env_var next to the code that reads it, "
-        "so it appears in the environment variable reference. If it belongs to a third-party "
-        "library rather than DataHub, add it to UNDECLARED_ALLOWLIST with a reason."
+        + "\n\nDeclare each one next to the code that reads it, so it appears in the "
+        "environment variable reference. If it belongs to another tool rather than DataHub, "
+        "declare it in configuration/third_party_env_vars.py with owner=THIRD_PARTY."
     )
 
 
-def test_allowlist_has_no_stale_entries(scan):
-    """An allowlisted variable that is no longer read should leave the allowlist."""
-    stale = sorted(set(UNDECLARED_ALLOWLIST) - set(scan.reads))
-    assert not stale, f"No longer read; drop from UNDECLARED_ALLOWLIST: {stale}"
+def test_declared_variables_are_read_or_say_why_not(scan):
+    """A declaration with no read must state which of the four cases it is.
+
+    Otherwise a variable nobody reads any more sits on the page for ever. The exceptions are
+    real -- the compose stack reads some of these, and one is read before this package can be
+    imported -- so they are declared as exceptions rather than quietly tolerated.
+    """
+    unread = []
+    for spec in get_registry(include_undocumented=True):
+        if spec.name in scan.reads or spec.declared_only is not None:
+            continue
+        unread.append(spec.name)
+    assert not unread, (
+        "Declared but never read, and not marked as a declaration-only case:\n"
+        + "\n".join(f"  {name}" for name in sorted(unread))
+        + "\n\nEither drop the declaration, or set declared_only to the case that applies."
+    )
 
 
 def test_declared_defaults_match_the_code(monkeypatch):
@@ -169,6 +152,80 @@ def test_no_description_is_empty():
         if not spec.description.strip()
     ]
     assert not empty, f"Declared with an empty description: {empty}"
+
+
+# Values a reader might plausibly try. The probe below asks which of them actually change
+# behaviour, so the page states what the code does rather than what we assumed.
+_CANDIDATE_VALUES = ("true", "1", "yes", "on", "false", "0", "no", "off")
+
+
+def _probe_boolean(spec, accessor):
+    """Derive, by calling the accessor, which values change it and whether case matters."""
+    with patch.dict(os.environ, {}, clear=True):
+        baseline = accessor()
+
+    def result(value):
+        with patch.dict(os.environ, {spec.name: value}, clear=True):
+            try:
+                return accessor()
+            except (
+                Exception
+            ) as exc:  # an invalid value that fails the run is its own outcome
+                return f"raises:{type(exc).__name__}"
+
+    flips = {v for v in _CANDIDATE_VALUES if result(v) != baseline}
+    # A switch that defaults on and compares against one literal is flipped by everything else.
+    inverted = result("zzz-unlikely-value") != baseline
+    accepted = {v for v in _CANDIDATE_VALUES if v not in flips} if inverted else flips
+    case_insensitive = all(result(v) == result(v.upper()) for v in accepted)
+    return accepted, case_insensitive, inverted
+
+
+def test_declared_choices_are_what_the_code_accepts():
+    """The accepted values must be derived from the code, not asserted by hand.
+
+    Checking `spec.choices` against itself proves nothing: the regression that matters is the
+    accessor changing what it accepts. This calls each one with the values a reader might try
+    and compares the result to what we publish.
+    """
+    problems = []
+    for spec in get_registry(include_undocumented=True):
+        accessor = get_accessor(spec.name)
+        if accessor is None:
+            continue
+        with patch.dict(os.environ, {}, clear=True):
+            if not isinstance(accessor(), bool):
+                continue
+        accepted, case_insensitive, inverted = _probe_boolean(spec, accessor)
+        declared = set(spec.choices or ())
+        if declared != accepted:
+            problems.append(
+                f"{spec.name}: declares {sorted(declared)}, code accepts {sorted(accepted)}"
+            )
+        if spec.case_insensitive != case_insensitive:
+            problems.append(
+                f"{spec.name}: case_insensitive={spec.case_insensitive}, code says {case_insensitive}"
+            )
+        if spec.other_values_disable != inverted:
+            problems.append(
+                f"{spec.name}: other_values_disable={spec.other_values_disable}, code says {inverted}"
+            )
+    assert not problems, "Published values disagree with the code:\n" + "\n".join(
+        problems
+    )
+
+
+def test_hidden_specs_are_never_published():
+    """`hidden` is the editorial override. Nothing uses it yet, so prove the hatch works."""
+    from datahub.configuration.env_var_registry import EnvVarGroup
+
+    spec = EnvVarSpec(
+        name="DATAHUB_TEST_HIDDEN",
+        description="Deliberately unpublished.",
+        group=EnvVarGroup.MISC,
+        hidden=True,
+    )
+    assert not spec.is_documented
 
 
 def test_enum_backed_choices_match_the_enum():
@@ -265,7 +322,6 @@ def test_conflicting_declaration_keeps_the_first_without_raising(monkeypatch):
     name = "DATAHUB_TEST_DUPLICATE_DECLARATION"
     first = EnvVarSpec(
         name=name,
-        type=str,
         description="First declaration.",
         group=registry.EnvVarGroup.MISC,
     )
@@ -275,7 +331,6 @@ def test_conflicting_declaration_keeps_the_first_without_raising(monkeypatch):
     kept = registry.register_env_var(
         EnvVarSpec(
             name=name,
-            type=str,
             description="Conflicting declaration.",
             group=registry.EnvVarGroup.MISC,
         )

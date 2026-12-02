@@ -37,7 +37,6 @@ from datahub.utilities.perf_timer import PerfTimer
 
 declare_env_var(
     name="DATAHUB_TELEMETRY_ENABLED",
-    type=bool,
     group=EnvVarGroup.TELEMETRY,
     default=True,
     tier=EnvVarTier.BASIC,

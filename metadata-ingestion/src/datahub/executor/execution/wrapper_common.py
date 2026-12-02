@@ -28,7 +28,6 @@ from datahub.masking.secret_registry import SecretRegistry, is_masking_enabled
 declare_env_var(
     name="DATAHUB_ENABLE_SECRET_MASKING",
     risky=True,
-    type=bool,
     group=EnvVarGroup.EXECUTOR,
     default=True,
     choices=["true", "false"],
@@ -42,9 +41,8 @@ declare_env_var(
 )
 declare_env_var(
     name="EXECUTOR_TASK_MEMORY_LIMIT",
-    type=int,
     group=EnvVarGroup.EXECUTOR,
-    type_label="integer (bytes)",
+    format="integer (bytes)",
     description="Address-space cap applied to each ingestion subprocess via RLIMIT_AS. Unset means no limit.",
 )
 

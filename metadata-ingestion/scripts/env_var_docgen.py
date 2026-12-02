@@ -98,6 +98,19 @@ def backtick_known_names(text: str, known: "frozenset[str]") -> str:
     return _BARE_NAME.sub(repl, text)
 
 
+def format_accepts(spec: EnvVarSpec) -> str:
+    """What the reader may type.
+
+    Every environment variable is a string, so a Python type told them nothing. Where the
+    accepted values are enumerable they are listed exactly, derived from the code by
+    tests/unit/configuration/test_env_var_registry.py; otherwise the shape is named.
+    """
+    if spec.choices:
+        values = ", ".join(f"`{c}`" for c in spec.choices)
+        return f"{values}<br />_any case_" if spec.case_insensitive else values
+    return spec.format or "—"
+
+
 def format_description(spec: EnvVarSpec, known: "frozenset[str]") -> str:
     parts: List[str] = []
     if spec.risky:
@@ -121,8 +134,8 @@ def format_description(spec: EnvVarSpec, known: "frozenset[str]") -> str:
         description += "."
     parts.append(description.replace("|", "\\|"))
 
-    if spec.choices:
-        parts.append("Accepts: " + ", ".join(f"`{c}`" for c in spec.choices) + ".")
+    if spec.other_values_disable:
+        parts.append("Any other value disables it.")
     if spec.recipe_field:
         parts.append(f"Recipe field: `{spec.recipe_field}` (takes precedence).")
     if spec.since:
@@ -156,7 +169,7 @@ def render(specs: List[EnvVarSpec]) -> str:
             # Every row states its tier. Leaving the commonest one implicit meant a reader had
             # to know that no tag meant advanced.
             out.append(
-                f"| `{spec.name}`<br />_{spec.tier.display_name}_ | {spec.display_type} "
+                f"| `{spec.name}`<br />_{spec.tier.display_name}_ | {format_accepts(spec)} "
                 f"| {format_default(spec)} | {format_description(spec, known)} |"
             )
         out.append("\n</div>\n")

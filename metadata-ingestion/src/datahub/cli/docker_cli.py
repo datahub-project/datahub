@@ -43,6 +43,7 @@ from datahub.cli.quickstart_versioning import (
     QuickstartVersionMappingConfig,
 )
 from datahub.configuration.env_var_registry import (
+    DeclaredOnly,
     EnvVarGroup,
     declare_env_var,
 )
@@ -57,7 +58,7 @@ from datahub.utilities.perf_timer import PerfTimer
 # because they are variables a user sets when running quickstart.
 declare_env_var(
     name="DATAHUB_REPO",
-    type=str,
+    declared_only=DeclaredOnly.NO_PYTHON_READ,
     group=EnvVarGroup.DOCKER,
     default="acryldata",
     description=(
@@ -67,7 +68,7 @@ declare_env_var(
 )
 declare_env_var(
     name="DATAHUB_ACTIONS_IMAGE",
-    type=str,
+    declared_only=DeclaredOnly.NO_PYTHON_READ,
     group=EnvVarGroup.DOCKER,
     default="acryldata/datahub-actions",
     description=(
@@ -77,7 +78,7 @@ declare_env_var(
 )
 declare_env_var(
     name="DATAHUB_ACTIONS_VERSION",
-    type=str,
+    declared_only=DeclaredOnly.NO_PYTHON_READ,
     group=EnvVarGroup.DOCKER,
     description=(
         "Tag for the actions image in the docker/profiles development stack. Defaults to "
@@ -89,7 +90,6 @@ declare_env_var(
 # Quickstart generates these on first run and persists them so tokens survive a restart.
 declare_env_var(
     name="DATAHUB_TOKEN_SERVICE_SIGNING_KEY",
-    type=str,
     group=EnvVarGroup.DOCKER,
     secret=True,
     description=(
@@ -99,7 +99,6 @@ declare_env_var(
 )
 declare_env_var(
     name="DATAHUB_TOKEN_SERVICE_SALT",
-    type=str,
     group=EnvVarGroup.DOCKER,
     secret=True,
     description=(
@@ -322,7 +321,7 @@ def _set_environment_variables(
 
 declare_env_var(
     name="DATAHUB_SEARCH_TAG",
-    type=str,
+    declared_only=DeclaredOnly.WRITTEN_FOR_ANOTHER_COMPONENT,
     group=EnvVarGroup.DOCKER,
     risky=True,
     description=(
@@ -332,7 +331,7 @@ declare_env_var(
 )
 declare_env_var(
     name="DATAHUB_SEARCH_VOLUME",
-    type=str,
+    declared_only=DeclaredOnly.WRITTEN_FOR_ANOTHER_COMPONENT,
     group=EnvVarGroup.DOCKER,
     risky=True,
     description=(

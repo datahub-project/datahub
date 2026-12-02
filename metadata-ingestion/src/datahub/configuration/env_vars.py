@@ -6,6 +6,7 @@ import os
 from typing import Optional
 
 from datahub.configuration.env_var_registry import (
+    DeclaredOnly,
     EnvVarAudience,
     EnvVarGroup,
     EnvVarSpec,
@@ -28,7 +29,6 @@ DEFAULT_SINK_KAFKA = "datahub-kafka"
 
 @env_var(
     name="DATAHUB_GMS_URL",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     tier=EnvVarTier.BASIC,
     description=(
@@ -44,7 +44,6 @@ def get_gms_url() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_GMS_HOST",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     tier=EnvVarTier.BASIC,
     description=(
@@ -59,7 +58,6 @@ def get_gms_host() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_GMS_PORT",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     tier=EnvVarTier.BASIC,
     description=(
@@ -73,7 +71,6 @@ def get_gms_port() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_GMS_PROTOCOL",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     default="http",
     tier=EnvVarTier.BASIC,
@@ -86,7 +83,6 @@ def get_gms_protocol() -> str:
 
 @env_var(
     name="DATAHUB_GMS_TOKEN",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     tier=EnvVarTier.BASIC,
     secret=True,
@@ -98,7 +94,6 @@ def get_gms_token() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_USERNAME",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     tier=EnvVarTier.BASIC,
     description="Username for generating access tokens.",
@@ -109,7 +104,6 @@ def get_username() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_PASSWORD",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     tier=EnvVarTier.BASIC,
     secret=True,
@@ -121,7 +115,6 @@ def get_password() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_SYSTEM_CLIENT_ID",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     description="System client id, for service-to-service authentication against GMS.",
 )
@@ -131,7 +124,6 @@ def get_system_client_id() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_SYSTEM_CLIENT_SECRET",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     secret=True,
     description="System client secret paired with DATAHUB_SYSTEM_CLIENT_ID.",
@@ -142,12 +134,12 @@ def get_system_client_secret() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_SKIP_CONFIG",
+    choices=["true"],
+    case_insensitive=True,
     risky=True,
-    type=bool,
     group=EnvVarGroup.CONNECTION,
     default=False,
     tier=EnvVarTier.BASIC,
-    choices=["true", "false"],
     description=(
         "Skip loading saved connection files, so connection settings come from the "
         "environment only. Cannot be combined with `--profile`, and `DATAHUB_PROFILE` "
@@ -160,7 +152,6 @@ def get_skip_config() -> bool:
 
 @env_var(
     name="DATAHUB_GMS_BASE_PATH",
-    type=str,
     group=EnvVarGroup.CONNECTION,
     default="",
     description=(
@@ -181,7 +172,6 @@ def get_gms_base_path() -> str:
 
 @env_var(
     name="DATAHUB_INGESTION_DEFAULT_SINK",
-    type=str,
     group=EnvVarGroup.SINK,
     default=DEFAULT_SINK_REST,
     tier=EnvVarTier.BASIC,
@@ -211,7 +201,6 @@ def get_ingestion_default_sink() -> str:
 
 @env_var(
     name="KAFKA_BOOTSTRAP_SERVER",
-    type=str,
     group=EnvVarGroup.SINK,
     description=(
         "Kafka bootstrap servers for the default Kafka ingestion sink. Reuses the "
@@ -243,7 +232,7 @@ def _get_int_env(var: str, default: int) -> int:
 
 @env_var(
     name="DATAHUB_KAFKA_SINK_QUEUE_MAX_KBYTES",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SINK,
     default=131072,
     description=(
@@ -258,7 +247,7 @@ def get_kafka_sink_queue_max_kbytes() -> int:
 
 @env_var(
     name="DATAHUB_KAFKA_SINK_QUEUE_MAX_MESSAGES",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SINK,
     default=20000,
     description=(
@@ -272,7 +261,7 @@ def get_kafka_sink_queue_max_messages() -> int:
 
 @env_var(
     name="DATAHUB_KAFKA_SINK_LINGER_MS",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SINK,
     default=100,
     description=(
@@ -286,7 +275,7 @@ def get_kafka_sink_linger_ms() -> int:
 
 @env_var(
     name="DATAHUB_KAFKA_SINK_MAX_MESSAGE_BYTES",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SINK,
     default=5242880,
     description=(
@@ -306,7 +295,7 @@ def get_kafka_sink_max_message_bytes() -> int:
 
 @env_var(
     name="DATAHUB_KAFKA_SINK_INIT_PROBE_TIMEOUT",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SINK,
     default=10,
     description=(
@@ -328,7 +317,6 @@ def get_kafka_sink_init_probe_timeout() -> int:
 
 @env_var(
     name="DATAHUB_AUTH_TYPE",
-    type=str,
     group=EnvVarGroup.OAUTH,
     choices=["k8s_oidc", "azure_entra", "oidc_client_credentials"],
     description=(
@@ -342,7 +330,6 @@ def get_auth_type() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_TOKEN_FILE",
-    type=str,
     group=EnvVarGroup.OAUTH,
     description="Path to the projected service-account token file (k8s_oidc).",
 )
@@ -352,7 +339,6 @@ def get_auth_token_file() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_AUDIENCE",
-    type=str,
     group=EnvVarGroup.OAUTH,
     description="Expected token audience (k8s_oidc, oidc_client_credentials).",
 )
@@ -362,7 +348,6 @@ def get_auth_audience() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_SCOPE",
-    type=str,
     group=EnvVarGroup.OAUTH,
     description="OAuth scope (oidc_client_credentials).",
 )
@@ -372,7 +357,6 @@ def get_auth_scope() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_TOKEN_ENDPOINT",
-    type=str,
     group=EnvVarGroup.OAUTH,
     description="IdP token endpoint URL (oidc_client_credentials).",
 )
@@ -382,7 +366,6 @@ def get_auth_token_endpoint() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_CLIENT_ID",
-    type=str,
     group=EnvVarGroup.OAUTH,
     description="OAuth client id (oidc_client_credentials).",
 )
@@ -392,7 +375,6 @@ def get_auth_client_id() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_CLIENT_SECRET",
-    type=str,
     group=EnvVarGroup.OAUTH,
     secret=True,
     description="OAuth client secret (oidc_client_credentials).",
@@ -403,7 +385,6 @@ def get_auth_client_secret() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_AZURE_TENANT_ID",
-    type=str,
     group=EnvVarGroup.OAUTH,
     description="Azure Entra tenant id (azure_entra).",
 )
@@ -413,7 +394,6 @@ def get_auth_azure_tenant_id() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_AZURE_CLIENT_ID",
-    type=str,
     group=EnvVarGroup.OAUTH,
     description="Azure Entra client id (azure_entra).",
 )
@@ -423,7 +403,6 @@ def get_auth_azure_client_id() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_AZURE_SCOPE",
-    type=str,
     group=EnvVarGroup.OAUTH,
     description="Azure Entra token scope (azure_entra).",
 )
@@ -433,7 +412,6 @@ def get_auth_azure_scope() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_AUTH_AZURE_CLIENT_SECRET",
-    type=str,
     group=EnvVarGroup.OAUTH,
     secret=True,
     description="Azure Entra client secret; omit for workload identity (azure_entra).",
@@ -449,8 +427,7 @@ def get_auth_azure_client_secret() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_REST_EMITTER_DEFAULT_RETRY_MAX_TIMES",
-    type=str,
-    type_label="integer",
+    format="integer",
     group=EnvVarGroup.EMITTER,
     default="4",
     description="Times a failed request to GMS is retried before the emit fails.",
@@ -461,7 +438,7 @@ def get_rest_emitter_default_retry_max_times() -> str:
 
 @env_var(
     name="DATAHUB_REST_EMITTER_429_RETRY_MULTIPLIER",
-    type=int,
+    format="integer",
     group=EnvVarGroup.EMITTER,
     default=2,
     description=(
@@ -476,7 +453,7 @@ def get_rest_emitter_429_retry_multiplier() -> int:
 
 @env_var(
     name="DATAHUB_REST_EMITTER_DEFAULT_POOL_CONNECTIONS",
-    type=int,
+    format="integer",
     group=EnvVarGroup.EMITTER,
     default=100,
     description="Max number of different hosts to cache connection pools for.",
@@ -487,7 +464,7 @@ def get_rest_emitter_default_pool_connections() -> int:
 
 @env_var(
     name="DATAHUB_REST_EMITTER_DEFAULT_POOL_MAXSIZE",
-    type=int,
+    format="integer",
     group=EnvVarGroup.EMITTER,
     default=100,
     description="Max connections per host in each connection pool.",
@@ -498,7 +475,7 @@ def get_rest_emitter_default_pool_maxsize() -> int:
 
 @env_var(
     name="DATAHUB_REST_EMITTER_BATCH_MAX_PAYLOAD_BYTES",
-    type=int,
+    format="integer",
     group=EnvVarGroup.EMITTER,
     default=15 * 1024 * 1024,
     description="Maximum payload size in bytes for batch operations.",
@@ -511,7 +488,7 @@ def get_rest_emitter_batch_max_payload_bytes() -> int:
 
 @env_var(
     name="DATAHUB_REST_EMITTER_BATCH_MAX_PAYLOAD_LENGTH",
-    type=int,
+    format="integer",
     group=EnvVarGroup.EMITTER,
     default=200,
     description="Maximum number of MCPs per batch.",
@@ -522,7 +499,6 @@ def get_rest_emitter_batch_max_payload_length() -> int:
 
 @env_var(
     name="DATAHUB_EMIT_MODE",
-    type=str,
     group=EnvVarGroup.EMITTER,
     choices=["SYNC_PRIMARY", "SYNC_WAIT", "ASYNC", "ASYNC_WAIT"],
     description=(
@@ -539,7 +515,6 @@ def get_emit_mode() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_REST_EMITTER_DEFAULT_ENDPOINT",
-    type=str,
     group=EnvVarGroup.EMITTER,
     choices=["RESTLI", "OPENAPI"],
     description=(
@@ -554,10 +529,10 @@ def get_rest_emitter_default_endpoint() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_EMITTER_TRACE",
-    type=bool,
+    choices=["true"],
+    case_insensitive=True,
     group=EnvVarGroup.EMITTER,
     default=False,
-    choices=["true"],
     description="Enable detailed emitter tracing.",
 )
 def get_emitter_trace() -> bool:
@@ -571,7 +546,7 @@ def get_emitter_trace() -> bool:
 
 @env_var(
     name="DATAHUB_REST_SINK_DEFAULT_MAX_THREADS",
-    type=int,
+    format="integer",
     group=EnvVarGroup.REST_SINK,
     default=15,
     recipe_field="sink.config.max_threads",
@@ -586,7 +561,6 @@ def get_rest_sink_default_max_threads() -> int:
 
 @env_var(
     name="DATAHUB_REST_SINK_DEFAULT_MODE",
-    type=str,
     group=EnvVarGroup.REST_SINK,
     choices=["SYNC", "ASYNC", "ASYNC_BATCH"],
     recipe_field="sink.config.mode",
@@ -601,10 +575,10 @@ def get_rest_sink_default_mode() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_REST_SINK_DEFAULT_TCP_KEEPALIVE",
-    type=bool,
+    choices=["true"],
+    case_insensitive=True,
     group=EnvVarGroup.REST_SINK,
     default=False,
-    choices=["true"],
     recipe_field="sink.config.tcp_keepalive",
     description=(
         "Whether TCP keepalive is on by default. Applies to the REST sink, the DataHub graph "
@@ -623,8 +597,7 @@ def get_rest_sink_default_tcp_keepalive() -> bool:
 
 @env_var(
     name="DATAHUB_TELEMETRY_TIMEOUT",
-    type=str,
-    type_label="integer",
+    format="integer",
     group=EnvVarGroup.TELEMETRY,
     default="10",
     tier=EnvVarTier.BASIC,
@@ -638,7 +611,6 @@ def get_telemetry_timeout() -> str:
 
 @env_var(
     name="SENTRY_DSN",
-    type=str,
     group=EnvVarGroup.TELEMETRY,
     secret=True,
     description="Sentry error tracking DSN.",
@@ -649,7 +621,6 @@ def get_sentry_dsn() -> Optional[str]:
 
 @env_var(
     name="SENTRY_ENVIRONMENT",
-    type=str,
     group=EnvVarGroup.TELEMETRY,
     default="dev",
     description="Sentry environment (dev/prod).",
@@ -665,7 +636,7 @@ def get_sentry_environment() -> str:
 
 @env_var(
     name="DATAHUB_REPORT_FAILURE_SAMPLE_SIZE",
-    type=int,
+    format="integer",
     group=EnvVarGroup.REPORTING,
     default=10,
     recipe_field="flags.report_failure_sample_size",
@@ -677,7 +648,7 @@ def get_report_failure_sample_size() -> int:
 
 @env_var(
     name="DATAHUB_REPORT_WARNING_SAMPLE_SIZE",
-    type=int,
+    format="integer",
     group=EnvVarGroup.REPORTING,
     default=10,
     recipe_field="flags.report_warning_sample_size",
@@ -689,7 +660,7 @@ def get_report_warning_sample_size() -> int:
 
 @env_var(
     name="DATAHUB_REPORT_INFO_SAMPLE_SIZE",
-    type=int,
+    format="integer",
     group=EnvVarGroup.REPORTING,
     default=10,
     recipe_field="flags.report_info_sample_size",
@@ -701,7 +672,7 @@ def get_report_info_sample_size() -> int:
 
 @env_var(
     name="DATAHUB_PROGRESS_REPORT_MAX_FAILURES",
-    type=int,
+    format="integer",
     group=EnvVarGroup.REPORTING,
     default=10,
     recipe_field="flags.progress_report_max_failures",
@@ -713,7 +684,7 @@ def get_progress_report_max_failures() -> int:
 
 @env_var(
     name="DATAHUB_PROGRESS_REPORT_MAX_WARNINGS",
-    type=int,
+    format="integer",
     group=EnvVarGroup.REPORTING,
     default=10,
     recipe_field="flags.progress_report_max_warnings",
@@ -725,7 +696,7 @@ def get_progress_report_max_warnings() -> int:
 
 @env_var(
     name="DATAHUB_PROGRESS_REPORT_MAX_INFOS",
-    type=int,
+    format="integer",
     group=EnvVarGroup.REPORTING,
     default=10,
     recipe_field="flags.progress_report_max_infos",
@@ -742,7 +713,6 @@ def get_progress_report_max_infos() -> int:
 
 @env_var(
     name="DATAHUB_SUPPRESS_LOGGING_MANAGER",
-    type=str,
     group=EnvVarGroup.LOGGING,
     audience=EnvVarAudience.INTERNAL,
     description="Suppress DataHub logging manager initialization.",
@@ -753,11 +723,11 @@ def get_suppress_logging_manager() -> Optional[str]:
 
 @env_var(
     name="NO_COLOR",
-    type=bool,
+    choices=["true"],
+    case_insensitive=True,
     group=EnvVarGroup.LOGGING,
     default=False,
     tier=EnvVarTier.BASIC,
-    choices=["true"],
     description=(
         "Disable ANSI colour in CLI output. DataHub reads it as a strict boolean and accepts "
         "only `true`, unlike the no-color.org convention where any non-empty value disables "
@@ -770,7 +740,6 @@ def get_no_color() -> bool:
 
 @env_var(
     name="DATAHUB_TEST_MODE",
-    type=str,
     group=EnvVarGroup.LOGGING,
     audience=EnvVarAudience.INTERNAL,
     description="Indicates running in test context.",
@@ -781,11 +750,11 @@ def get_test_mode() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_DEBUG",
-    type=bool,
+    choices=["true", "1"],
+    case_insensitive=True,
     group=EnvVarGroup.LOGGING,
     default=False,
     tier=EnvVarTier.BASIC,
-    choices=["true", "1"],
     risky=True,
     description=(
         "Enable debug logging, the same as passing `--debug`. Debug logs expose "
@@ -799,11 +768,11 @@ def get_debug() -> bool:
 
 @env_var(
     name="DATAHUB_DISABLE_SECRET_MASKING",
+    choices=["true", "1"],
+    case_insensitive=True,
     risky=True,
-    type=bool,
     group=EnvVarGroup.LOGGING,
     default=False,
-    choices=["true", "1"],
     description=(
         "Disable secret masking in logs, for debugging. Credentials then appear in run output, "
         "which is visible to anyone who can see the ingestion run. Development only."
@@ -815,10 +784,10 @@ def get_disable_secret_masking() -> bool:
 
 @env_var(
     name="DATAHUB_PROBE_DISABLE_RAW_ACCESS",
-    type=bool,
+    choices=["true", "1"],
+    case_insensitive=True,
     group=EnvVarGroup.LOGGING,
     default=False,
-    choices=["true", "1"],
     description=(
         "Refuse the probe's raw passthrough commands, `sql` and `api`, so an agent cannot run "
         "its own queries or API calls against a source. Typed listings keep working on most "
@@ -835,10 +804,10 @@ def get_disable_agent_probe_raw_access() -> bool:
 
 @env_var(
     name="DATAHUB_PROBE_DISABLED",
-    type=bool,
+    choices=["true", "1"],
+    case_insensitive=True,
     group=EnvVarGroup.LOGGING,
     default=False,
-    choices=["true", "1"],
     description=(
         "Refuse every `datahub probe run` command, so the probe never opens a connection to "
         "the source. Wider than `DATAHUB_PROBE_DISABLE_RAW_ACCESS`, which blocks only the "
@@ -858,10 +827,10 @@ def get_probe_disabled() -> bool:
 
 @env_var(
     name="DATAHUB_PROBE_VERBOSE_LOGS",
-    type=bool,
+    choices=["true", "1"],
+    case_insensitive=True,
     group=EnvVarGroup.LOGGING,
     default=False,
-    choices=["true", "1"],
     description=(
         "Pass through logs and error text that a probe normally withholds, for debugging a "
         "connector locally. By default a probe scrubs log records the framework did not write "
@@ -882,10 +851,10 @@ def get_probe_verbose_logs() -> bool:
 
 @env_var(
     name="DATAHUB_DISABLE_EXECUTOR_TASK_SECRET_SCOPE",
-    type=bool,
+    choices=["true", "1"],
+    case_insensitive=True,
     group=EnvVarGroup.EXECUTOR,
     default=False,
-    choices=["true", "1"],
     risky=True,
     description=(
         "Turn off per-task secret scopes in the executor, which are on by default. An "
@@ -914,7 +883,6 @@ def get_disable_executor_task_secret_scope() -> bool:
 
 @env_var(
     name="DATAHUB_SQL_AGG_QUERY_LOG",
-    type=str,
     group=EnvVarGroup.SQL,
     default="DISABLED",
     choices=["DISABLED", "STORE_ALL", "STORE_FAILED"],
@@ -930,10 +898,10 @@ def get_sql_agg_query_log() -> str:
 
 @env_var(
     name="DATAHUB_SQL_AGG_SKIP_JOINS",
-    type=bool,
+    choices=["true"],
+    case_insensitive=True,
     group=EnvVarGroup.SQL,
     default=False,
-    choices=["true"],
     description="Skip join processing in SQL aggregator (default: False).",
 )
 def get_sql_agg_skip_joins() -> bool:
@@ -943,7 +911,7 @@ def get_sql_agg_skip_joins() -> bool:
 @env_var(
     name="DATAHUB_SQL_AGG_MAX_QUERIES_PER_DOWNSTREAM",
     risky=True,
-    type=int,
+    format="integer",
     group=EnvVarGroup.SQL,
     default=0,
     description=(
@@ -966,7 +934,7 @@ def get_sql_agg_max_queries_per_downstream() -> int:
 
 @env_var(
     name="DATAHUB_SQL_PARSE_CACHE_SIZE",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SQL,
     default=1000,
     description="SQL parse result cache size (number of entries).",
@@ -977,7 +945,7 @@ def get_sql_parse_cache_size() -> int:
 
 @env_var(
     name="SQL_LINEAGE_TIMEOUT_SECONDS",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SQL,
     default=10,
     description=(
@@ -993,7 +961,7 @@ def get_sql_lineage_timeout_seconds() -> int:
 
 @env_var(
     name="DATAHUB_MAX_TRANSFORM_OPERATION_LENGTH",
-    type=int,
+    format="integer",
     group=EnvVarGroup.SQL,
     risky=True,
     description=(
@@ -1019,7 +987,6 @@ def get_max_transform_operation_length() -> Optional[int]:
 @env_var(
     name="DATAHUB_DATASET_URN_TO_LOWER",
     risky=True,
-    type=str,
     group=EnvVarGroup.SQL,
     default="false",
     choices=["true", "false"],
@@ -1039,7 +1006,6 @@ def get_dataset_urn_to_lower() -> str:
 
 @env_var(
     name="KAFKA_SCHEMAREGISTRY_URL",
-    type=str,
     group=EnvVarGroup.CONNECTORS,
     description=(
         "Schema registry the Kafka connector and Kafka sink use when none is set in "
@@ -1052,11 +1018,12 @@ def get_kafka_schema_registry_url() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_KAFKA_AUTO_REGISTER_SCHEMAS",
+    choices=["true"],
+    case_insensitive=True,
+    other_values_disable=True,
     risky=True,
-    type=bool,
     group=EnvVarGroup.CONNECTORS,
     default=True,
-    choices=["true", "false"],
     description=(
         "Auto-register MCE/MCP schemas with the Kafka Schema Registry (default: "
         'True). Set to "false" when the ingestion user only has read access to the '
@@ -1069,7 +1036,6 @@ def get_kafka_auto_register_schemas() -> bool:
 
 @env_var(
     name="SPARK_VERSION",
-    type=str,
     group=EnvVarGroup.CONNECTORS,
     description="Spark version (for S3 source).",
 )
@@ -1079,10 +1045,10 @@ def get_spark_version() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_VERTEXAI_DISABLE_PARALLELISM",
-    type=bool,
+    choices=["true", "1"],
+    case_insensitive=True,
     group=EnvVarGroup.CONNECTORS,
     default=False,
-    choices=["true", "1"],
     description="Disable parallel resource fetching in Vertex AI connector.",
 )
 def get_vertexai_disable_parallelism() -> bool:
@@ -1094,7 +1060,7 @@ def get_vertexai_disable_parallelism() -> bool:
 
 @env_var(
     name="DATAHUB_BIGQUERY_SCHEMA_PARALLELISM",
-    type=int,
+    format="integer",
     group=EnvVarGroup.CONNECTORS,
     default=20,
     description="Parallelism level for BigQuery schema extraction.",
@@ -1105,7 +1071,7 @@ def get_bigquery_schema_parallelism() -> int:
 
 @env_var(
     name="DATAHUB_SNOWFLAKE_SCHEMA_PARALLELISM",
-    type=int,
+    format="integer",
     group=EnvVarGroup.CONNECTORS,
     default=20,
     description="Parallelism level for Snowflake schema extraction.",
@@ -1116,7 +1082,7 @@ def get_snowflake_schema_parallelism() -> int:
 
 @env_var(
     name="DATAHUB_POWERBI_M_QUERY_PARSE_TIMEOUT",
-    type=int,
+    format="integer",
     group=EnvVarGroup.CONNECTORS,
     default=60,
     description="Timeout for PowerBI M query parsing.",
@@ -1127,10 +1093,10 @@ def get_powerbi_m_query_parse_timeout() -> int:
 
 @env_var(
     name="DATAHUB_TRACE_POWERBI_MQUERY_PARSER",
-    type=bool,
+    choices=["true"],
+    case_insensitive=True,
     group=EnvVarGroup.CONNECTORS,
     default=False,
-    choices=["true"],
     description="Enable PowerBI M query parser tracing.",
 )
 def get_trace_powerbi_mquery_parser() -> bool:
@@ -1139,7 +1105,6 @@ def get_trace_powerbi_mquery_parser() -> bool:
 
 @env_var(
     name="DATAHUB_LOOKML_GIT_TEST_SSH_KEY",
-    type=str,
     group=EnvVarGroup.CONNECTORS,
     audience=EnvVarAudience.INTERNAL,
     secret=True,
@@ -1156,7 +1121,6 @@ def get_lookml_git_test_ssh_key() -> Optional[str]:
 
 @env_var(
     name="AWS_LAMBDA_FUNCTION_NAME",
-    type=str,
     group=EnvVarGroup.CLOUD,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="Indicates running in AWS Lambda.",
@@ -1167,7 +1131,6 @@ def get_aws_lambda_function_name() -> Optional[str]:
 
 @env_var(
     name="AWS_EXECUTION_ENV",
-    type=str,
     group=EnvVarGroup.CLOUD,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="AWS execution environment.",
@@ -1178,7 +1141,6 @@ def get_aws_execution_env() -> Optional[str]:
 
 @env_var(
     name="AWS_WEB_IDENTITY_TOKEN_FILE",
-    type=str,
     group=EnvVarGroup.CLOUD,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="OIDC token file path.",
@@ -1189,7 +1151,6 @@ def get_aws_web_identity_token_file() -> Optional[str]:
 
 @env_var(
     name="AWS_ROLE_ARN",
-    type=str,
     group=EnvVarGroup.CLOUD,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="AWS role ARN for OIDC.",
@@ -1200,7 +1161,6 @@ def get_aws_role_arn() -> Optional[str]:
 
 @env_var(
     name="AWS_APP_RUNNER_SERVICE_ID",
-    type=str,
     group=EnvVarGroup.CLOUD,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="AWS App Runner service ID.",
@@ -1211,7 +1171,6 @@ def get_aws_app_runner_service_id() -> Optional[str]:
 
 @env_var(
     name="ECS_CONTAINER_METADATA_URI_V4",
-    type=str,
     group=EnvVarGroup.CLOUD,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="ECS metadata endpoint v4.",
@@ -1222,7 +1181,6 @@ def get_ecs_container_metadata_uri_v4() -> Optional[str]:
 
 @env_var(
     name="ECS_CONTAINER_METADATA_URI",
-    type=str,
     group=EnvVarGroup.CLOUD,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="ECS metadata endpoint v3.",
@@ -1233,7 +1191,6 @@ def get_ecs_container_metadata_uri() -> Optional[str]:
 
 @env_var(
     name="ELASTIC_BEANSTALK_ENVIRONMENT_NAME",
-    type=str,
     group=EnvVarGroup.CLOUD,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="Elastic Beanstalk environment.",
@@ -1249,7 +1206,6 @@ def get_elastic_beanstalk_environment_name() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_COMPOSE_PROJECT_NAME",
-    type=str,
     group=EnvVarGroup.DOCKER,
     default="datahub",
     description="Docker Compose project name.",
@@ -1260,7 +1216,6 @@ def get_compose_project_name() -> str:
 
 @env_var(
     name="DOCKER_COMPOSE_BASE",
-    type=str,
     group=EnvVarGroup.DOCKER,
     description="Base path for Docker Compose files.",
 )
@@ -1270,7 +1225,6 @@ def get_docker_compose_base() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_VERSION",
-    type=str,
     group=EnvVarGroup.DOCKER,
     description=(
         "Docker image tag quickstart runs: `quickstart`, a release `v*`, or a commit pin "
@@ -1284,7 +1238,6 @@ def get_datahub_version() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_MAPPED_MYSQL_PORT",
-    type=str,
     group=EnvVarGroup.DOCKER,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="MySQL port mapping (set during docker init).",
@@ -1295,7 +1248,6 @@ def get_mapped_mysql_port() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_MAPPED_KAFKA_BROKER_PORT",
-    type=str,
     group=EnvVarGroup.DOCKER,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="Kafka broker port mapping (set during docker init).",
@@ -1306,7 +1258,6 @@ def get_mapped_kafka_broker_port() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_MAPPED_ELASTIC_PORT",
-    type=str,
     group=EnvVarGroup.DOCKER,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="Elasticsearch port mapping (set during docker init).",
@@ -1317,7 +1268,6 @@ def get_mapped_elastic_port() -> Optional[str]:
 
 @env_var(
     name="METADATA_SERVICE_AUTH_ENABLED",
-    type=str,
     group=EnvVarGroup.DOCKER,
     default="false",
     choices=["true", "false"],
@@ -1333,7 +1283,6 @@ def get_metadata_service_auth_enabled() -> str:
 
 @env_var(
     name="UI_INGESTION_DEFAULT_CLI_VERSION",
-    type=str,
     group=EnvVarGroup.DOCKER,
     audience=EnvVarAudience.AUTO_DETECTED,
     description="CLI version for UI ingestion (set during init).",
@@ -1349,7 +1298,6 @@ def get_ui_ingestion_default_cli_version() -> Optional[str]:
 
 @env_var(
     name="DATAHUB_COMPONENT",
-    type=str,
     group=EnvVarGroup.MISC,
     default="datahub",
     audience=EnvVarAudience.AUTO_DETECTED,
@@ -1364,7 +1312,6 @@ def get_datahub_component() -> str:
 
 @env_var(
     name="FORCE_LOCAL_QUICKSTART_MAPPING",
-    type=str,
     group=EnvVarGroup.MISC,
     default="",
     audience=EnvVarAudience.INTERNAL,
@@ -1376,7 +1323,6 @@ def get_force_local_quickstart_mapping() -> str:
 
 @env_var(
     name="DATAHUB_DATAPRODUCT_EXTERNAL_URL",
-    type=str,
     group=EnvVarGroup.MISC,
     description="External URL for data products.",
 )
@@ -1386,7 +1332,6 @@ def get_dataproduct_external_url() -> Optional[str]:
 
 @env_var(
     name="OVERRIDE_SQLITE_VERSION_REQ",
-    type=str,
     group=EnvVarGroup.MISC,
     default="",
     audience=EnvVarAudience.INTERNAL,
@@ -1398,7 +1343,6 @@ def get_override_sqlite_version_req() -> str:
 
 @env_var(
     name="UPDATE_ENTITY_REGISTRY",
-    type=str,
     group=EnvVarGroup.MISC,
     default="false",
     audience=EnvVarAudience.INTERNAL,
@@ -1414,7 +1358,7 @@ def get_update_entity_registry() -> str:
 register_env_var(
     EnvVarSpec(
         name="DATAHUB_SQLGLOT_DISABLE_C",
-        type=bool,
+        declared_only=DeclaredOnly.REGISTRY_UNAVAILABLE,
         group=EnvVarGroup.SQL,
         default=False,
         choices=("true", "1", "yes", "false", "0", "no"),
@@ -1431,7 +1375,6 @@ register_env_var(
 register_env_var(
     EnvVarSpec(
         name="GITHUB_ACTIONS",
-        type=str,
         group=EnvVarGroup.MISC,
         audience=EnvVarAudience.AUTO_DETECTED,
         description=(
@@ -1444,7 +1387,6 @@ register_env_var(
 
 @env_var(
     name="CI",
-    type=str,
     group=EnvVarGroup.MISC,
     audience=EnvVarAudience.AUTO_DETECTED,
     description=(

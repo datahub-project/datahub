@@ -19,7 +19,6 @@ from datahub.configuration.env_var_registry import (
 
 declare_env_var(
     name="DATAHUB_DATAPACK_REGISTRY_URL",
-    type=str,
     group=EnvVarGroup.MISC,
     description="Base URL the datapack registry is fetched from. Defaults to the public GitHub-hosted registry.",
 )

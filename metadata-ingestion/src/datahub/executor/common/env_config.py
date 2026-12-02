@@ -28,7 +28,7 @@ def string_to_bool(string: str) -> bool:
 
 @env_var(
     name="ACRYL_EXECUTOR_GMS_PAYLOAD_MAX_LENGTH",
-    type=int,
+    format="integer",
     group=EnvVarGroup.EXECUTOR,
     default=DEFAULT_GMS_PAYLOAD_MAX_LENGTH,
     description=(
@@ -43,7 +43,6 @@ def get_payload_max_length() -> int:
 
 @env_var(
     name="DATAHUB_BUNDLED_VENV_PATH",
-    type=str,
     group=EnvVarGroup.EXECUTOR,
     default="/opt/datahub/venvs",
     description="Directory holding the pre-built ingestion virtualenvs bundled into the executor image.",
@@ -54,10 +53,11 @@ def get_bundled_venv_path() -> str:
 
 @env_var(
     name="INGESTION_DEPENDENCY_RESOLUTION_ENABLED",
-    type=bool,
+    choices=["true"],
+    case_insensitive=True,
+    other_values_disable=True,
     group=EnvVarGroup.EXECUTOR,
     default=True,
-    choices=["true", "false"],
     description="Whether the executor resolves a recipe's plugin dependencies before running it.",
 )
 def get_dependency_resolution_enabled() -> bool:
@@ -68,10 +68,11 @@ def get_dependency_resolution_enabled() -> bool:
 
 @env_var(
     name="DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS",
-    type=bool,
+    choices=["true"],
+    case_insensitive=True,
+    other_values_disable=True,
     group=EnvVarGroup.EXECUTOR,
     default=True,
-    choices=["true", "false"],
     description="Whether the ingestion subprocess's own output is echoed into the executor's logs.",
 )
 def get_print_subprocess_logs() -> bool:
@@ -86,10 +87,11 @@ EXTRA_PIP_REQUIREMENTS_ALLOWLIST_ENV = "INGESTION_EXTRA_PIP_REQUIREMENTS_ALLOWLI
 
 @env_var(
     name="INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED",
-    type=bool,
+    choices=["true"],
+    case_insensitive=True,
+    other_values_disable=True,
     group=EnvVarGroup.EXECUTOR,
     default=True,
-    choices=["true", "false"],
     description=(
         "Whether recipes may request extra pip requirements. Set to false to stop a recipe "
         "installing arbitrary packages into the run's virtualenv."
@@ -101,7 +103,6 @@ def get_extra_pip_requirements_enabled() -> bool:
 
 @env_var(
     name="INGESTION_EXTRA_PIP_REQUIREMENTS_ALLOWLIST",
-    type=str,
     group=EnvVarGroup.EXECUTOR,
     description=(
         "Comma-separated package names a recipe's extra pip requirements are restricted to. "

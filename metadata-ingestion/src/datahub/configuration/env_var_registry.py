@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 from enum import Enum
-from typing import Callable, Dict, List, Optional, Sequence, Tuple, Type, TypeVar
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
 
 _UNSET = object()
 
@@ -53,6 +53,35 @@ class EnvVarTier(Enum):
         return self.value.title()
 
 
+class EnvVarOwner(Enum):
+    DATAHUB = "datahub"
+    """Ours. Documented on the reference page."""
+
+    THIRD_PARTY = "third-party"
+    """Belongs to a library or tool we use. We read or set it, but its own documentation is
+    authoritative, so it is declared to be accounted for and never published."""
+
+    PLATFORM = "platform"
+    """Belongs to another DataHub component (GMS, the compose stack). We may set it; we do not
+    own its meaning."""
+
+
+class DeclaredOnly(Enum):
+    """Why a variable has no spec-owned read. Required when nothing in Python reads it."""
+
+    NO_PYTHON_READ = "no-python-read"
+    """Consumed outside Python -- the compose stack reads it from the environment."""
+
+    REGISTRY_UNAVAILABLE = "registry-unavailable"
+    """The read runs before this module can be imported (a .pth at interpreter startup)."""
+
+    WRITTEN_FOR_ANOTHER_COMPONENT = "written-for-another-component"
+    """We only set it; GMS or a subprocess reads it."""
+
+    NAME_NOT_CONSTANT = "name-not-constant"
+    """The name is built at runtime or swept by prefix, so no single spec can own the read."""
+
+
 class EnvVarAudience(Enum):
     USER = "user"
     """You set this."""
@@ -75,10 +104,22 @@ class EnvVarSpec:
     """
 
     name: str
-    type: Type[object]
     description: str
     group: EnvVarGroup
     default: object = None
+    format: Optional[str] = None
+    """Shape of the value where ``choices`` cannot express it -- "integer", "JSON", "path".
+    Every environment variable is a string; this says what the string must look like."""
+
+    case_insensitive: bool = False
+    """Whether ``choices`` match regardless of case. Derived and asserted by the tests."""
+
+    other_values_disable: bool = False
+    """Whether a value outside ``choices`` turns the feature off rather than being ignored.
+    True for switches that default on and compare against one literal."""
+
+    owner: EnvVarOwner = EnvVarOwner.DATAHUB
+    declared_only: Optional[DeclaredOnly] = None
     tier: EnvVarTier = EnvVarTier.ADVANCED
     audience: EnvVarAudience = EnvVarAudience.USER
     secret: bool = False
@@ -87,7 +128,6 @@ class EnvVarSpec:
     duplicate entities, dropped lineage, credentials in logs. Rendered with a warning mark,
     and the description must say what actually goes wrong."""
     choices: Optional[Tuple[str, ...]] = None
-    type_label: Optional[str] = None
     recipe_field: Optional[str] = None
     since: Optional[str] = None
     deprecated: bool = False
@@ -96,16 +136,17 @@ class EnvVarSpec:
     hidden: bool = False
 
     @property
-    def display_type(self) -> str:
-        if self.type_label:
-            return self.type_label
-        return {str: "string", int: "integer", bool: "boolean", float: "number"}.get(
-            self.type, self.type.__name__
-        )
-
-    @property
     def is_documented(self) -> bool:
-        return not self.hidden and self.audience is not EnvVarAudience.INTERNAL
+        """Whether the reference page shows it.
+
+        ``hidden`` is the editorial override -- do not publish this, whatever it is -- while
+        ``audience`` and ``owner`` are classifications that happen to imply the same.
+        """
+        return (
+            not self.hidden
+            and self.audience is not EnvVarAudience.INTERNAL
+            and self.owner is EnvVarOwner.DATAHUB
+        )
 
 
 _REGISTRY: Dict[str, EnvVarSpec] = {}
@@ -140,7 +181,6 @@ def register_env_var(spec: EnvVarSpec) -> EnvVarSpec:
 def env_var(
     *,
     name: str,
-    type: Type[object],
     description: str,
     group: EnvVarGroup,
     default: object = _UNSET,
@@ -149,7 +189,11 @@ def env_var(
     secret: bool = False,
     risky: bool = False,
     choices: Optional[Sequence[str]] = None,
-    type_label: Optional[str] = None,
+    format: Optional[str] = None,
+    case_insensitive: bool = False,
+    other_values_disable: bool = False,
+    owner: EnvVarOwner = EnvVarOwner.DATAHUB,
+    declared_only: Optional[DeclaredOnly] = None,
     recipe_field: Optional[str] = None,
     since: Optional[str] = None,
     deprecated: bool = False,
@@ -175,7 +219,6 @@ def env_var(
     def wrapper(func: F) -> F:
         spec = EnvVarSpec(
             name=name,
-            type=type,
             description=description,
             group=group,
             default=None if default is _UNSET else default,
@@ -184,7 +227,11 @@ def env_var(
             secret=secret,
             risky=risky,
             choices=tuple(choices) if choices is not None else None,
-            type_label=type_label,
+            format=format,
+            case_insensitive=case_insensitive,
+            other_values_disable=other_values_disable,
+            owner=owner,
+            declared_only=declared_only,
             recipe_field=recipe_field,
             since=since,
             deprecated=deprecated,
@@ -202,7 +249,6 @@ def env_var(
 def declare_env_var(
     *,
     name: str,
-    type: Type[object],
     description: str,
     group: EnvVarGroup,
     default: object = None,
@@ -211,7 +257,11 @@ def declare_env_var(
     secret: bool = False,
     risky: bool = False,
     choices: Optional[Sequence[str]] = None,
-    type_label: Optional[str] = None,
+    format: Optional[str] = None,
+    case_insensitive: bool = False,
+    other_values_disable: bool = False,
+    owner: EnvVarOwner = EnvVarOwner.DATAHUB,
+    declared_only: Optional[DeclaredOnly] = None,
     recipe_field: Optional[str] = None,
     since: Optional[str] = None,
     deprecated: bool = False,
@@ -227,7 +277,6 @@ def declare_env_var(
     return register_env_var(
         EnvVarSpec(
             name=name,
-            type=type,
             description=description,
             group=group,
             default=default,
@@ -236,7 +285,11 @@ def declare_env_var(
             secret=secret,
             risky=risky,
             choices=tuple(choices) if choices is not None else None,
-            type_label=type_label,
+            format=format,
+            case_insensitive=case_insensitive,
+            other_values_disable=other_values_disable,
+            owner=owner,
+            declared_only=declared_only,
             recipe_field=recipe_field,
             since=since,
             deprecated=deprecated,

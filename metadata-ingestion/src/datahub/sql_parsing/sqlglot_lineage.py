@@ -112,7 +112,6 @@ from datahub.utilities.ordered_set import OrderedSet
 
 declare_env_var(
     name="SQL_LINEAGE_TIMEOUT_ENABLED",
-    type=bool,
     group=EnvVarGroup.SQL,
     default=True,
     choices=["true", "1", "false", "0"],
@@ -123,7 +122,6 @@ declare_env_var(
 )
 declare_env_var(
     name="DATAHUB_SQL_PARSER_TRACE",
-    type=bool,
     group=EnvVarGroup.SQL,
     default=False,
     choices=["true", "1", "false", "0"],

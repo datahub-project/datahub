@@ -43,13 +43,11 @@ from datahub.ingestion.recording.patcher import ModulePatcher
 
 declare_env_var(
     name="INGESTION_ARTIFACT_DIR",
-    type=str,
     group=EnvVarGroup.RECORDING,
     description="Directory recordings are written to when S3 upload is off. Defaults to a temporary directory.",
 )
 declare_env_var(
     name="DATAHUB_S3_RECORDINGS_BUCKET",
-    type=str,
     group=EnvVarGroup.RECORDING,
     tier=EnvVarTier.EXPERIMENTAL,
     description=(
