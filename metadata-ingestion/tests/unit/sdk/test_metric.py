@@ -419,6 +419,14 @@ def test_upstream_fields_add_their_parent_datasets() -> None:
     ]
 
 
+def test_upstream_fields_accepts_a_single_field() -> None:
+    # A bare URN string must be one field, not iterated per character.
+    assert _metric(upstream_fields=_AMOUNT).upstream_fields == [_AMOUNT]
+    metric = _metric()
+    metric.set_upstream_fields(SchemaFieldUrn(_CUSTOMERS, "discount"))
+    assert metric.upstream_fields == [_DISCOUNT]
+
+
 def test_set_upstream_datasets_keeps_fields_unless_replaced() -> None:
     metric = _metric(upstream_fields=[_AMOUNT, _DISCOUNT])
 
@@ -513,3 +521,14 @@ def test_metric_external_url_subtype_and_browse_path() -> None:
     ]
     # Metrics cannot carry a container aspect.
     assert "container" not in aspects
+
+
+def test_metric_browse_path_accepts_tuple_and_rejects_string() -> None:
+    metric = _metric(browse_path=("analytics", "orders_model"))
+    assert [e.id for e in _aspects_by_name(metric)["browsePathsV2"].path] == [
+        "analytics",
+        "orders_model",
+    ]
+    # A bare string would otherwise silently write an empty browse path.
+    with pytest.raises(SdkUsageError):
+        metric.set_browse_path("analytics")  # type: ignore[arg-type]

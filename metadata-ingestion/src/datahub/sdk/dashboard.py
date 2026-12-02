@@ -377,7 +377,9 @@ class Dashboard(
         if isinstance(input_dataset, Dataset):
             input_dataset_urn = input_dataset.urn
         else:
-            input_dataset_urn = DatasetUrn.from_string(input_dataset)
+            input_dataset_urn = parse_dataset_urn_input(
+                input_dataset, input_name="input_datasets"
+            )
         props = self._ensure_dashboard_props()
         props.datasetEdges = [
             edge

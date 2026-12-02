@@ -3,6 +3,9 @@ from datahub.sdk import DataHubClient
 
 client = DataHubClient.from_env()
 
+# add_lineage fails if the metric, chart or dataset is missing. Run
+# metric_create.py and chart_add_upstream_metrics.py first.
+
 orders = DatasetUrn(platform="snowflake", name="analytics.orders_model.orders")
 total_revenue = MetricUrn(platform="snowflake", path="analytics", id="total_revenue")
 average_order_value = MetricUrn(

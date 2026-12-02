@@ -473,7 +473,13 @@ def _resolve_parent_path(
                 urn=container_urn,
             ),
         ]
-    elif isinstance(container, list):
+    elif isinstance(container, str):
+        # A bare string is a Sequence too; without this it would fall through
+        # to the empty-path branch and silently drop the entity from browse.
+        raise SdkUsageError(
+            "Parent must be a Container, ContainerKey, or a sequence of urns, not a single string."
+        )
+    elif isinstance(container, (list, tuple)):
         parsed_path = [_maybe_parse_as_urn(entry) for entry in container]
 
         # Use the last container in the path as the container urn.
