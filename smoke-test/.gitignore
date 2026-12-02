@@ -114,7 +114,7 @@ ENV/
 # The smoke job's env layer (--job smoke-test), not a virtualenv.
 !/env/
 # The AI embedding smoke leg's env layer.
-!/tests/e2e/semantic/env/
+!/test_resources/semantic/env/
 env.bak/
 venv.bak/
 

@@ -1619,7 +1619,7 @@ jobs:
       # when there is no label). That profile may or may not run separate MAE/MCE
       # containers. The local leg also activates quickstart-ai (Ollama); classical
       # embeds in-process and does not.
-      # Settings come from the leg's job layer (smoke-test/tests/e2e/semantic/env).
+      # Settings come from the leg's job layer (smoke-test/test_resources/semantic/env).
       # The matrix provider's file goes to every service through
       # DATAHUB_LOCAL_COMMON_ENV. The CI runner reaches Ollama via the mapped port
       # at localhost:11434.
@@ -1650,12 +1650,12 @@ jobs:
           XPACK_SECURITY_ENABLED=plugins.security.disabled=true \
           ELASTICSEARCH_USE_SSL=false \
           USE_AWS_ELASTICSEARCH=true \
-          DATAHUB_ENV_JOB_DIR=$(pwd)/smoke-test/tests/e2e/semantic/env \
+          DATAHUB_ENV_JOB_DIR=$(pwd)/smoke-test/test_resources/semantic/env \
           DATAHUB_ENV_MODE=ci \
           DATAHUB_TELEMETRY_ENABLED=false \
           DATAHUB_ACTIONS_IMAGE=acryldata/datahub-actions \
           DATAHUB_LOCAL_ACTIONS_ENV=$(pwd)/smoke-test/test_resources/actions/actions.env \
-          DATAHUB_LOCAL_COMMON_ENV=$(pwd)/smoke-test/tests/e2e/semantic/env/providers/${{ matrix.provider }}.env \
+          DATAHUB_LOCAL_COMMON_ENV=$(pwd)/smoke-test/test_resources/semantic/env/providers/${{ matrix.provider }}.env \
           LOCAL_EMBEDDING_MODEL=${LOCAL_EMBEDDING_MODEL} \
           docker compose \
             -p datahub \
