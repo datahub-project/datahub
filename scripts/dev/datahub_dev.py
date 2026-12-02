@@ -40,7 +40,9 @@ import shlex
 import dataclasses
 import datetime
 import fcntl
+import functools
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -1047,6 +1049,36 @@ def _check_gcp_credentials_file(env: Dict[str, str]) -> None:
         )
 
 
+@functools.lru_cache(maxsize=None)
+def _launcher() -> Any:
+    """Load the Docker-free launcher module (its file name is not importable) so Docker mode
+    shares its job folders, mode names and `env_mode` rule instead of restating them."""
+    bin_dir = REPO_ROOT / "metadata-service/gms-lite/bin"
+    if str(bin_dir) not in sys.path:
+        sys.path.insert(0, str(bin_dir))
+    spec = importlib.util.spec_from_file_location(
+        "gms_lite_stack", bin_dir / "gms-lite-stack.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _docker_env_layers(
+    instance: Optional[Mapping[str, Any]],
+) -> Tuple[str, Optional[Path]]:
+    """Env mode and absolute job folder compose should use for this worktree.
+
+    `start --job/--mode` records them in the instance's `docker_options`.
+    """
+    options = (instance or {}).get("docker_options", {})
+    launcher = _launcher()
+    job = options.get("job")
+    job_dir = (REPO_ROOT / launcher.JOB_DIRS[job]) if job else None
+    return launcher.env_mode(options.get("mode")), job_dir
+
+
 def _dev_env() -> Dict[str, str]:
     """Return a copy of os.environ with DATAHUB_LOCAL_COMMON_ENV and
     COMPOSE_PROJECT_NAME injected.
@@ -1069,6 +1101,12 @@ def _dev_env() -> Dict[str, str]:
     env["DATAHUB_LOCAL_COMMON_ENV"] = str(DEV_ENV_FILE)
     # Only inject if not already set (respects explicit user override)
     env.setdefault("COMPOSE_PROJECT_NAME", COMPOSE_PROJECT)
+    # Compose cannot test CI itself; the job dir must be absolute because compose resolves
+    # relative paths from docker/profiles/.
+    mode, job_dir = _docker_env_layers(_get_instance())
+    env["DATAHUB_ENV_MODE"] = mode
+    if job_dir is not None:
+        env["DATAHUB_ENV_JOB_DIR"] = str(job_dir)
     return env
 
 
@@ -1807,17 +1845,26 @@ def cmd_env_list(args: argparse.Namespace) -> int:
     else:
         pending_restart = True  # vars exist but no successful restart recorded
 
-    print(
-        json.dumps(
-            {
-                "file": str(env_file),
-                "pending_restart": pending_restart,
-                "vars": vars_dict,
-            },
-            indent=2,
-        )
-    )
+    report: Dict[str, Any] = {
+        "file": str(env_file),
+        "pending_restart": pending_restart,
+        "vars": vars_dict,
+    }
+    if not (instance and instance.get("mode") == "local"):
+        report["layers"] = _docker_layer_order(instance)
+    print(json.dumps(report, indent=2))
     return 0
+
+
+def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
+    """Existing env files compose reads for GMS, lowest precedence first, repo-relative."""
+    mode, job_dir = _docker_env_layers(instance)
+    folders = [REPO_ROOT / "env/docker", REPO_ROOT / "env/docker" / mode]
+    if job_dir is not None:
+        folders += [job_dir, job_dir / mode, job_dir / "docker"]
+    files = [f / f"{name}.env" for f in folders for name in ("all", "gms")]
+    files.append(DEV_ENV_FILE)
+    return [str(f.relative_to(REPO_ROOT)) for f in files if f.exists()]
 
 
 def cmd_env_restart(args: argparse.Namespace) -> int:
@@ -2845,6 +2892,18 @@ def cmd_start(args: argparse.Namespace) -> int:
         _log(f"  GMS:      http://localhost:{ports['DATAHUB_MAPPED_GMS_PORT']}")
         _log(f"  Frontend: http://localhost:{ports['DATAHUB_MAPPED_FRONTEND_PORT']}")
     # --------------------------------------------------------------------------
+
+    chosen = {
+        key: value
+        for key in ("job", "mode")
+        if (value := getattr(args, key, None)) is not None
+    }
+    if chosen:
+        instance["docker_options"] = {
+            **instance.get("docker_options", {}),
+            **chosen,
+        }
+        _update_registry(lambda r: r["instances"].__setitem__(WORKTREE_ID, instance))
 
     # Conflict detection: stop any non-DataHub process occupying our ports.
     our_ports: Set[int] = set(instance["ports"].values())

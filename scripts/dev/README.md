@@ -41,6 +41,9 @@ to GMS. `frontend.log` contains startup and HMR output; use `tail -f <data-dir>/
   `env-overrides.env`, passed to the launcher through `--env-file`. Restart retains
   the previous process count, authentication and frontend settings. The launcher protects its
   per-instance storage, port and authentication settings from env overrides.
+  In Docker mode `env list` also prints `layers`: the existing env files compose reads for GMS,
+  lowest precedence first. `start --job smoke-test|playwright` and `--mode local|ci` select the job
+  and mode layers there too; later commands reuse them.
 - `stop`: stop GMS and Vite processes, retaining data, profiles and the registry reservation.
 - `reset`: stop and warm-start with the recorded options.
 - `rebuild`: rebuild the GMS artifact and warm-start with the recorded options.
