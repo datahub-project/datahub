@@ -454,10 +454,14 @@ def _metric(**kwargs: Any) -> Metric:
     )
 
 
-def test_field_upstreams_always_emitted_and_empty_by_default() -> None:
+def test_field_upstreams_written_only_when_given() -> None:
+    # Omitted: left unset (an upsert replaces the whole aspect anyway).
     upstreams = _aspects_by_name(_metric())["metricUpstreams"]
     assert upstreams.datasetUpstreams == []
-    assert upstreams.fieldUpstreams == []
+    assert upstreams.fieldUpstreams is None
+    # An explicit empty list is kept, to state "no columns".
+    explicit = _aspects_by_name(_metric(upstream_fields=[]))["metricUpstreams"]
+    assert explicit.fieldUpstreams == []
 
 
 def test_upstream_fields_add_their_parent_datasets() -> None:

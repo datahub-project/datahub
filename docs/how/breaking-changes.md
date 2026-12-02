@@ -35,9 +35,6 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   metric URNs, as does the new `remove_derived_from`. Passing any other string, such as a
   dataset URN, raises an error instead of writing an invalid edge. To record the datasets a
   metric reads, use `upstream_datasets`.
-- A `Metric` now always writes its column lineage list, which is empty unless you set
-  `upstream_fields`. Re-emitting a metric built from scratch therefore clears column lineage
-  written by someone else. To keep it, read the metric with `client.entities.get` and update it.
 
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 

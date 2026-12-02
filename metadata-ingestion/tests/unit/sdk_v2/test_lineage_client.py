@@ -997,7 +997,7 @@ def test_add_lineage_dataset_to_metric_golden(
     client.lineage.add_lineage(upstream=_ORDERS, downstream=_METRIC)
 
     assert_client_golden(
-        client, _GOLDEN_DIR / "test_lineage_dataset_to_metric_golden.json"
+        client, _GOLDEN_DIR / "test_lineage_dataset_to_metric_golden.json", ["time"]
     )
 
 
@@ -1009,7 +1009,7 @@ def test_add_lineage_column_to_metric_golden(
     client.lineage.add_lineage(upstream=_AMOUNT, downstream=_METRIC)
 
     assert_client_golden(
-        client, _GOLDEN_DIR / "test_lineage_column_to_metric_golden.json"
+        client, _GOLDEN_DIR / "test_lineage_column_to_metric_golden.json", ["time"]
     )
 
 
@@ -1024,7 +1024,7 @@ def test_add_lineage_metric_to_metric_golden(
     client.lineage.add_lineage(upstream=_PARENT_METRIC, downstream=_METRIC)
 
     assert_client_golden(
-        client, _GOLDEN_DIR / "test_lineage_metric_to_metric_golden.json"
+        client, _GOLDEN_DIR / "test_lineage_metric_to_metric_golden.json", ["time"]
     )
 
 
@@ -1036,5 +1036,5 @@ def test_add_lineage_metric_to_chart_golden(
     client.lineage.add_lineage(upstream=_METRIC, downstream=_CHART)
 
     assert_client_golden(
-        client, _GOLDEN_DIR / "test_lineage_metric_to_chart_golden.json"
+        client, _GOLDEN_DIR / "test_lineage_metric_to_chart_golden.json", ["time"]
     )

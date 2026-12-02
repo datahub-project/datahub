@@ -1127,7 +1127,9 @@ class DbtSemanticModelMapper:
             description=metric_definition.description or None,
             expression=self._metric_definition_expression(metric_definition, index),
             upstream_datasets=upstreams,
-            upstream_fields=upstream_fields,
+            # None when unresolved, so fieldUpstreams is left unset (the SDK
+            # default); the whole-aspect upsert clears stale edges either way.
+            upstream_fields=upstream_fields or None,
             derived_from=resolved.metric_urns,
             tags=[make_tag_urn(tag) for tag in metric_definition.tags] or None,
             extra_aspects=[

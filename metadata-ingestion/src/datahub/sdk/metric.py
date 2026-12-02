@@ -267,10 +267,11 @@ class Metric(
             self.set_ai_context(ai_context)
         # Always emit metricRelationships so hasParentMetric indexes as false.
         self.set_derived_from(derived_from or [])
-        # Always emit metricUpstreams with both lists so re-emits clear stale
-        # dataset and column edges.
+        # Always emit metricUpstreams so re-emits clear stale dataset edges.
+        # fieldUpstreams is written only when given or non-empty; the aspect is
+        # replaced whole on upsert, so leaving it out also clears column edges.
         self.set_upstream_datasets(
-            upstream_datasets or [], upstream_fields=upstream_fields or []
+            upstream_datasets or [], upstream_fields=upstream_fields
         )
         if subtype is not None:
             self.set_subtype(subtype)
@@ -445,14 +446,20 @@ class Metric(
             return []
         return [edge.destinationUrn for edge in upstreams.fieldUpstreams]
 
-    def _write_upstreams(self, resolved: _ResolvedUpstreams) -> None:
+    def _write_upstreams(
+        self, resolved: _ResolvedUpstreams, *, fields_given: bool
+    ) -> None:
         upstreams = self._ensure_metric_upstreams()
         upstreams.datasetUpstreams = replace_edges(
             upstreams.datasetUpstreams, resolved.datasets
         )
-        upstreams.fieldUpstreams = replace_edges(
-            upstreams.fieldUpstreams, resolved.fields
-        )
+        # Leave fieldUpstreams unset unless there are columns, the caller set
+        # them (an explicit [] is kept), or it is already set. Upserts replace
+        # the whole aspect, so unset and [] leave the server in the same state.
+        if resolved.fields or fields_given or upstreams.fieldUpstreams is not None:
+            upstreams.fieldUpstreams = replace_edges(
+                upstreams.fieldUpstreams, resolved.fields
+            )
 
     def set_upstream_datasets(
         self,
@@ -473,6 +480,7 @@ class Metric(
                 ``[]``, replaces the column edges; their parent datasets are
                 added to ``upstream_datasets``.
         """
+        fields_given = upstream_fields is not None
         if upstream_fields is None:
             datasets = {
                 _parse_upstream_dataset(ds) for ds in as_input_list(upstream_datasets)
@@ -483,7 +491,8 @@ class Metric(
                 if SchemaFieldUrn.from_string(f).parent in datasets
             ]
         self._write_upstreams(
-            _resolve_upstreams(datasets=upstream_datasets, fields=upstream_fields)
+            _resolve_upstreams(datasets=upstream_datasets, fields=upstream_fields),
+            fields_given=fields_given,
         )
 
     def add_upstream_dataset(self, upstream_dataset: UpstreamDatasetInputType) -> None:
@@ -491,7 +500,8 @@ class Metric(
             _resolve_upstreams(
                 datasets=[*self.upstream_datasets, upstream_dataset],
                 fields=self.upstream_fields,
-            )
+            ),
+            fields_given=False,
         )
 
     def remove_upstream_dataset(
@@ -511,7 +521,8 @@ class Metric(
                     for f in self.upstream_fields
                     if SchemaFieldUrn.from_string(f).parent != dataset
                 ],
-            )
+            ),
+            fields_given=False,
         )
 
     def set_upstream_fields(self, upstream_fields: _UpstreamFieldsInputType) -> None:
@@ -520,7 +531,8 @@ class Metric(
         Each field's parent dataset is added to the upstream datasets.
         """
         self._write_upstreams(
-            _resolve_upstreams(datasets=self.upstream_datasets, fields=upstream_fields)
+            _resolve_upstreams(datasets=self.upstream_datasets, fields=upstream_fields),
+            fields_given=True,
         )
 
     def add_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
@@ -528,7 +540,8 @@ class Metric(
             _resolve_upstreams(
                 datasets=self.upstream_datasets,
                 fields=[*self.upstream_fields, upstream_field],
-            )
+            ),
+            fields_given=True,
         )
 
     def remove_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
@@ -540,7 +553,8 @@ class Metric(
             _resolve_upstreams(
                 datasets=self.upstream_datasets,
                 fields=[f for f in self.upstream_fields if f != field],
-            )
+            ),
+            fields_given=True,
         )
 
     @property

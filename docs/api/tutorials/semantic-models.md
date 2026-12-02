@@ -68,8 +68,9 @@ wires the lineage chain automatically:
   fabricated when omitted), `MetricRelationships` (**always** emitted, even with empty
   `derivedFrom`, so `hasParentMetric` indexes as false), `MetricUpstreams` (**always**
   emitted, with `datasetUpstreams` pointing at the Semantic Model Dataset URN(s) the
-  metric reads from and `fieldUpstreams` pointing at their columns, both possibly
-  empty), and an `AiContext` only when non-empty.
+  metric reads from, possibly empty, and `fieldUpstreams` pointing at their columns
+  when the metric has any or you pass `upstream_fields`), and an `AiContext` only when
+  non-empty.
 
 Lineage is `Metric → Logical Dataset → Physical Dataset` via `metricUpstreams` and each
 logical dataset's `upstreamLineage`. The SemanticModel is a container (bounding box) of its

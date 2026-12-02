@@ -8134,8 +8134,7 @@
     "aspectName": "metricUpstreams",
     "aspect": {
         "json": {
-            "datasetUpstreams": [],
-            "fieldUpstreams": []
+            "datasetUpstreams": []
         }
     },
     "systemMetadata": {

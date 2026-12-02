@@ -15,7 +15,15 @@
                     }
                 },
                 {
-                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)",
+                    "created": {
+                        "time": 1796214529841,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    },
+                    "lastModified": {
+                        "time": 1796214529841,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    }
                 }
             ],
             "fieldUpstreams": []

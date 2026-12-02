@@ -8,7 +8,15 @@
         "json": {
             "metrics": [
                 {
-                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)"
+                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
+                    "created": {
+                        "time": 1796214529859,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    },
+                    "lastModified": {
+                        "time": 1796214529859,
+                        "actor": "urn:li:corpuser:__ingestion"
+                    }
                 }
             ]
         }

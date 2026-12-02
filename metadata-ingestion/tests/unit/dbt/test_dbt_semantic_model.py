@@ -861,7 +861,7 @@ def test_a_ratio_keeps_lineage_to_the_dataset_its_expression_reads():
 
 def _field_upstreams(workunits: List[MetadataWorkUnit]) -> Dict[str, List[str]]:
     return {
-        urn: _destinations(aspect.fieldUpstreams)
+        urn: _destinations(aspect.fieldUpstreams or [])
         for urn, aspect in _aspects(workunits, MetricUpstreamsClass)
     }
 
