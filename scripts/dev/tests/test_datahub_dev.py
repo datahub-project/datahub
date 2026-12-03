@@ -613,9 +613,46 @@ def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch):
     _register_docker_instance({"job": "smoke-test"})
     env = datahub_dev._dev_env()
     assert env["DATAHUB_ENV_JOB_DIR"] == str(datahub_dev.REPO_ROOT / "smoke-test/env")
-    layers = datahub_dev._docker_layer_order(datahub_dev._get_instance())
-    assert layers[:2] == ["env/common/gms.env", "env/docker/gms.env"]
+    assert datahub_dev._docker_layer_order(datahub_dev._get_instance()) == [
+        "env/common/gms.env",
+        "env/docker/gms.env",
+        "smoke-test/env/gms.env",
+        "smoke-test/env/docker/all.env",
+        "smoke-test/env/docker/gms.env",
+        datahub_dev.DEV_ENV_FILE.relative_to(datahub_dev.REPO_ROOT).as_posix(),
+    ]
+
+
+def test_dev_env_drops_inherited_job_dir_without_recorded_job(monkeypatch):
+    monkeypatch.setenv("DATAHUB_ENV_JOB_DIR", "/stale")
+    assert "DATAHUB_ENV_JOB_DIR" not in datahub_dev._dev_env()
+
+
+def test_env_list_shows_layers_for_docker_instance_only(capsys):
+    _register_docker_instance({"job": "smoke-test"})
+    assert datahub_dev.cmd_env_list(argparse.Namespace()) == 0
+    layers = json.loads(capsys.readouterr().out)["layers"]
     assert "smoke-test/env/gms.env" in layers
+
+
+def test_remote_start_forwards_job_and_mode(monkeypatch):
+    calls = []
+    monkeypatch.setattr(datahub_dev, "RUNNER", "runner.sh")
+    monkeypatch.setattr(
+        datahub_dev,
+        "_run",
+        lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0),
+    )
+    monkeypatch.setattr(
+        datahub_dev,
+        "_register_remote_instance",
+        lambda runner, slot: {"ports": datahub_dev._compute_ports(slot)},
+    )
+    args = argparse.Namespace(job="playwright", mode="ci", timeout=1)
+    assert datahub_dev._cmd_start_remote(args) == 0
+    exec_cmd = next(c for c in calls if c[1:2] == ["exec"])
+    assert exec_cmd[exec_cmd.index("--job") + 1] == "playwright"
+    assert exec_cmd[exec_cmd.index("--mode") + 1] == "ci"
 
 
 def test_docker_start_records_job_and_mode(monkeypatch):
