@@ -127,6 +127,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -4510,13 +4511,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     Urn entityUrn = UrnUtils.getUrn(urn);
     MCPItem deleteItem = validateDeleteItem(opContext, entityUrn, aspectName);
 
-    // Hard delete wipes all aspects in one shot; capture aspects needed by post-commit side
-    // effects before deleteUrn. Structured properties: PropertyDefinitionDeleteSideEffect.
-    // Data products: DataProductAssetsSideEffect scrubs asset-side dataProducts membership.
-    final PropertyDefinitionBeforeHardDelete propertyDefinitionBeforeHardDelete =
-        new PropertyDefinitionBeforeHardDelete();
-    final DataProductPropertiesBeforeHardDelete dataProductPropertiesBeforeHardDelete =
-        new DataProductPropertiesBeforeHardDelete();
+    // Hard delete wipes all aspects in one shot; capture, before deleteUrn, the aspects that
+    // post-commit side effects watching this entity's deletion need (see
+    // aspectsWatchedOnEntityDelete), e.g. PropertyDefinitionDeleteSideEffect and
+    // DataProductAssetsSideEffect.
+    final List<SystemAspect> capturedBeforeHardDelete = new ArrayList<>();
 
     final boolean entityWideHardDelete =
         hardDelete && aspectName.equals(opContext.getKeyAspectName(entityUrn));
@@ -4765,53 +4764,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                         if (hardDelete) {
                           // If this is the key aspect, delete the entity entirely.
                           // If Using CDCs, need to ensure key aspect is the deleted last.
-                          if (STRUCTURED_PROPERTY_ENTITY_NAME.equals(entityUrn.getEntityType())) {
-                            try {
-                              // getLatestAspect returns null (rather than throwing) when the
-                              // entity row exists but this aspect does not — e.g. a status-only
-                              // structured property created via the aspect API. Nothing to
-                              // capture; the hard delete proceeds and the definition-delete side
-                              // effect simply has nothing to clean up.
-                              SystemAspect definitionAspect =
-                                  aspectDao.getLatestAspect(
-                                      opContext,
-                                      urn,
-                                      STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
-                                      false);
-                              if (definitionAspect != null) {
-                                propertyDefinitionBeforeHardDelete.definition =
-                                    definitionAspect.getRecordTemplate();
-                                propertyDefinitionBeforeHardDelete.metadata =
-                                    definitionAspect.getSystemMetadata();
-                              } else {
-                                log.debug(
-                                    "No {} aspect to capture before hard delete of {}",
-                                    STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
-                                    urn);
-                              }
-                            } catch (EntityNotFoundException e) {
-                              log.debug(
-                                  "No {} aspect to capture before hard delete of {}",
-                                  STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
-                                  urn);
-                            }
-                          }
-                          if (DATA_PRODUCT_ENTITY_NAME.equals(entityUrn.getEntityType())) {
-                            SystemAspect propertiesAspect =
-                                aspectDao.getLatestAspect(
-                                    opContext, urn, DATA_PRODUCT_PROPERTIES_ASPECT_NAME, false);
-                            if (propertiesAspect != null) {
-                              dataProductPropertiesBeforeHardDelete.properties =
-                                  propertiesAspect.getRecordTemplate();
-                              dataProductPropertiesBeforeHardDelete.metadata =
-                                  propertiesAspect.getSystemMetadata();
-                            } else {
-                              log.debug(
-                                  "No {} aspect to capture before hard delete of {}",
-                                  DATA_PRODUCT_PROPERTIES_ASPECT_NAME,
-                                  urn);
-                            }
-                          }
+                          // Reset per attempt: the transaction may be retried.
+                          capturedBeforeHardDelete.clear();
+                          capturedBeforeHardDelete.addAll(
+                              captureAspectsWatchedOnEntityDelete(opContext, entityUrn));
                           if (ceiling == null) {
                             additionalRowsDeleted = aspectDao.deleteUrn(opContext, txContext, urn);
                           } else {
@@ -4919,33 +4875,19 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
     if (result != null) {
       List<MetadataChangeLog> mclsForSideEffects = new ArrayList<>();
-      if (propertyDefinitionBeforeHardDelete.definition != null) {
+      for (SystemAspect captured : capturedBeforeHardDelete) {
         mclsForSideEffects.add(
             constructMCL(
                 null,
                 urnToEntityName(entityUrn),
                 entityUrn,
                 ChangeType.DELETE,
-                STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+                captured.getAspectName(),
                 auditStamp,
                 null,
                 null,
-                propertyDefinitionBeforeHardDelete.definition,
-                propertyDefinitionBeforeHardDelete.metadata));
-      }
-      if (dataProductPropertiesBeforeHardDelete.properties != null) {
-        mclsForSideEffects.add(
-            constructMCL(
-                null,
-                urnToEntityName(entityUrn),
-                entityUrn,
-                ChangeType.DELETE,
-                DATA_PRODUCT_PROPERTIES_ASPECT_NAME,
-                auditStamp,
-                null,
-                null,
-                dataProductPropertiesBeforeHardDelete.properties,
-                dataProductPropertiesBeforeHardDelete.metadata));
+                captured.getRecordTemplate(),
+                captured.getSystemMetadata()));
       }
       mclsForSideEffects.add(result.toMCL(auditStamp));
       processPostCommitMCLSideEffects(opContext, mclsForSideEffects);
@@ -6094,15 +6036,45 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return opContext.withReadPreference(ReadPreference.PRIMARY);
   }
 
-  /** Mutable holder for propertyDefinition captured inside a transaction lambda. */
-  private static final class PropertyDefinitionBeforeHardDelete {
-    private RecordTemplate definition;
-    private SystemMetadata metadata;
-  }
+  /**
+   * Hard delete removes every aspect in one statement, so a post-commit side effect sees only the
+   * key-aspect DELETE. A side effect that watches the key aspect on DELETE is watching the entity's
+   * deletion; it also gets a DELETE, with the previous value, for each other aspect of the entity
+   * it watches on DELETE. Side effects that do not watch the key aspect are unchanged.
+   */
+  @Nonnull
+  private List<SystemAspect> captureAspectsWatchedOnEntityDelete(
+      @Nonnull OperationContext opContext, @Nonnull Urn entityUrn) {
+    final String keyAspectName = opContext.getKeyAspectName(entityUrn);
+    final Set<String> entityAspects = opContext.getEntityAspectNames(entityUrn);
+    final Set<String> watched =
+        opContext.getEntityRegistry().getAllMCPSideEffects().stream()
+            .filter(
+                sideEffect -> sideEffect.shouldApply(ChangeType.DELETE, entityUrn, keyAspectName))
+            .flatMap(
+                sideEffect ->
+                    entityAspects.stream()
+                        .filter(aspect -> !aspect.equals(keyAspectName))
+                        .filter(
+                            aspect -> sideEffect.shouldApply(ChangeType.DELETE, entityUrn, aspect)))
+            .collect(Collectors.toCollection(LinkedHashSet::new));
 
-  /** Mutable holder for dataProductProperties captured inside a transaction lambda. */
-  private static final class DataProductPropertiesBeforeHardDelete {
-    private RecordTemplate properties;
-    private SystemMetadata metadata;
+    final List<SystemAspect> captured = new ArrayList<>();
+    for (String aspect : watched) {
+      try {
+        // getLatestAspect returns null (rather than throwing) when the entity row exists but this
+        // aspect does not; there is nothing to capture and the delete proceeds.
+        SystemAspect latest =
+            aspectDao.getLatestAspect(opContext, entityUrn.toString(), aspect, false);
+        if (latest != null) {
+          captured.add(latest);
+        } else {
+          log.debug("No {} aspect to capture before hard delete of {}", aspect, entityUrn);
+        }
+      } catch (EntityNotFoundException e) {
+        log.debug("No {} aspect to capture before hard delete of {}", aspect, entityUrn);
+      }
+    }
+    return captured;
   }
 }
