@@ -104,8 +104,16 @@ x-localstack-env: &localstack-env
   AWS_REGION: ${DATAHUB_AWS_REGION:-us-east-1}
   DATAHUB_EXECUTOR_ROLE_ARN: ${DATAHUB_EXECUTOR_ROLE_ARN:-arn:aws:iam::000000000000:role/test-role}
 
-# The token secrets come from the shell or Gradle (resolveTokenServiceSecrets), so they stay here.
+# These stay in environment: because other compose values interpolate them (PLAY_HTTP_CONTEXT,
+# the schema registry URLs, the AI service's GMS URL), and interpolation never sees env_file values.
+x-datahub-common: &datahub-common-env
+  DATAHUB_BASE_PATH: ${DATAHUB_BASE_PATH:-/}
+  DATAHUB_GMS_BASE_PATH: ${DATAHUB_GMS_BASE_PATH:-/}
+
+# The token secrets come from the shell or Gradle (resolveTokenServiceSecrets). The client secret
+# stays here too, so every service that shares it gets the same value.
 x-datahub-token-authentication-env: &datahub-authentication-env
+  DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SYSTEM_CLIENT_SECRET:-JohnSnowKnowsNothing}
   DATAHUB_TOKEN_SERVICE_SIGNING_KEY: ${DATAHUB_TOKEN_SERVICE_SIGNING_KEY}
   DATAHUB_TOKEN_SERVICE_SALT: ${DATAHUB_TOKEN_SERVICE_SALT}
 #################################
@@ -145,7 +153,7 @@ x-datahub-system-update-service: &datahub-system-update-service
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_SYS_UPDATE_ENV:-empty2.env}
   environment: &datahub-system-update-env
-    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
 
     CREATE_USER: ${DATAHUB_CREATE_USER:-false}
     CREATE_USER_USERNAME: ${DATAHUB_CREATE_USER_USERNAME:-datahub}
@@ -260,7 +268,7 @@ x-datahub-gms-service: &datahub-gms-service
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_GMS_ENV:-empty2.env}
   environment: &datahub-gms-env
-    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
     # The server type stays here: a later env file's ${KEY:-default} sees the value an earlier file set.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
     ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
@@ -376,9 +384,7 @@ x-datahub-mae-consumer-service: &datahub-mae-consumer-service
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_MAE_ENV:-empty2.env}
   environment: &datahub-mae-consumer-env
-    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
-    # Cleanup: one mae service lacks the client secret, so it cannot live in mae-consumer.env yet.
-    DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SYSTEM_CLIENT_SECRET:-JohnSnowKnowsNothing}
+    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
     ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
     MCL_CONSUMER_BATCH_ENABLED: ${MCL_CONSUMER_BATCH_ENABLED:-true}
     KAFKA_LISTENER_CONCURRENCY: ${KAFKA_LISTENER_CONCURRENCY:-1}
@@ -468,7 +474,7 @@ x-datahub-mce-consumer-service: &datahub-mce-consumer-service
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_MCE_ENV:-empty2.env}
   environment: &datahub-mce-consumer-env
-    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+    <<: [*primary-datastore-mysql-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
     # The server type stays here: a later env file's ${KEY:-default} sees the value an earlier file set.
     DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
     ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
@@ -1078,10 +1084,8 @@ services:
   datahub-mae-consumer-quickstart-postgres-cdc:
     <<: *datahub-mae-consumer-service
     environment:
-      # Cleanup: the quickstart mae services differ in telemetry and client secret; these stay
-      # here until they are made consistent.
-      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *datahub-quickstart-telemetry-env, *kafka-env, *datahub-authentication-env]
-      DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SYSTEM_CLIENT_SECRET:-JohnSnowKnowsNothing}
+      # Cleanup: the quickstart mae services differ in telemetry; it stays here until they match.
+      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *datahub-quickstart-telemetry-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
       CDC_MCL_PROCESSING_ENABLED: true
       CDC_CONFIGURE_SOURCE: true
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-kafka}
@@ -1094,7 +1098,7 @@ services:
     <<: *datahub-mae-consumer-service
     environment:
       # Cleanup: no client secret or token keys here, unlike every other mae service (see above).
-      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *datahub-quickstart-telemetry-env, *kafka-env]
+      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *datahub-quickstart-telemetry-env, *kafka-env, *datahub-common-env]
       ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
       DATAHUB_MESSAGING_TRANSPORT: ${DATAHUB_MESSAGING_TRANSPORT:-pgqueue}
       MCL_CONSUMER_BATCH_ENABLED: ${MCL_CONSUMER_BATCH_ENABLED:-true}
@@ -1158,7 +1162,7 @@ services:
   datahub-mce-consumer-quickstart-postgres-consumers-cdc:
     <<: *datahub-mce-consumer-service
     environment:
-      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
       DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
       CDC_MCL_PROCESSING_ENABLED: true
       CDC_CONFIGURE_SOURCE: true
@@ -1171,7 +1175,7 @@ services:
   datahub-mce-consumer-quickstart-postgres-consumers:
     <<: *datahub-mce-consumer-service
     environment:
-      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-authentication-env]
+      <<: [*primary-datastore-postgres-env, *graph-datastore-search-env, *search-datastore-env, *kafka-env, *datahub-common-env, *datahub-authentication-env]
       DATAHUB_SERVER_TYPE: ${DATAHUB_SERVER_TYPE:-quickstart}
       ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
       STRICT_URN_VALIDATION_ENABLED: ${STRICT_URN_VALIDATION_ENABLED:-true}

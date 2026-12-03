@@ -142,7 +142,7 @@ For example, to run the migration named "NoCodeDataMigration", you would do exec
 OR
 
 ```aidl
-docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file ../../env/docker/system-update.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
+docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file <(grep -v '${' ../../env/docker/system-update.env) acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
 ```
 
 ### Provided Arguments for a Given Upgrade Job
@@ -160,5 +160,5 @@ To specify these, you can use a combination of `-a` arguments and of the form _a
 OR
 
 ```aidl
-docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file ../../env/docker/system-update.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
+docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file <(grep -v '${' ../../env/docker/system-update.env) acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
 ```
