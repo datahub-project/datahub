@@ -13,8 +13,11 @@ import static io.datahubproject.test.search.SearchTestUtils.TEST_ES_SEARCH_CONFI
 import static io.datahubproject.test.search.SearchTestUtils.TEST_OS_SEARCH_CONFIG;
 import static io.datahubproject.test.search.SearchTestUtils.TEST_SEARCH_SERVICE_CONFIG;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.*;
@@ -72,6 +75,8 @@ import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewrit
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchAfterWrapper;
 import com.linkedin.metadata.search.elasticsearch.query.request.SearchRequestHandler;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.RenderedQueryFields;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRollout;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
@@ -1909,6 +1914,15 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
         matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
         List.of("name"),
         matched.toString());
+
+    // The template rollout's shadow run belongs to the search's own query build, so finding the
+    // term clauses again must not run it a second time
+    SearchTemplateCoordinator shadowing = mock(SearchTemplateCoordinator.class);
+    when(shadowing.effect(any())).thenReturn(SearchTemplateRollout.Effect.SHADOW);
+    handler.extractResult(
+        highlighting.withSearchTemplateRuntime(shadowing), response, null, 0, 10, "id");
+    verify(shadowing, never())
+        .shadow(any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean());
   }
 
   private static QueryBuilder relevancyQuery(SearchSourceBuilder source) {

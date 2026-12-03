@@ -2,6 +2,7 @@ package com.linkedin.metadata.search.elasticsearch.query.request.v3;
 
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.DATAHUB_STOP_WORDS_LIST;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.metadata.search.MatchedField;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.CustomizedQueryHandler;
@@ -49,11 +50,13 @@ import org.tartarus.snowball.ext.EnglishStemmer;
  * of the rule's inputs. As in the analyzers' synonym graph, the longest phrase at each word wins,
  * such as {@code data platform}, and its words get no synonyms of their own, unless the query also
  * searched them, as a template body that loops {@code synonyms} does. A multi-word synonym of the
- * graph matches a value that holds its words in order, with no other kept word between them, at the
- * synonym level, reading the words inside a word at its underscores and camelCase changes as the
- * index analyzers split them. This is best effort: a multi-word synonym that a template loops over
- * is not applied, words are split on what is not a letter, a digit or an underscore even when a
- * main tokenizer is configured, and as on V2 only the first matching value of a field is reported.
+ * graph matches, at the synonym level, a value that holds its words at the positions the phrase
+ * gives them, as the index analyzers place them: each part of a camelCase word takes the next
+ * position, the parts of an identifier around its underscores share the position of the token they
+ * come from, and a word the analyzers drop, such as a stop word, still takes its position, in the
+ * value and in the phrase. This is best effort: a multi-word synonym that a template loops over is
+ * not applied, words are split on what is not a letter, a digit or an underscore even when a main
+ * tokenizer is configured, and as on V2 only the first matching value of a field is reported.
  *
  * <p>One instance serves one query, for the hits of one response, from one thread.
  */
@@ -69,6 +72,11 @@ public final class MatchedFields {
   // The rules of the stem_override filter, which the stemmed analyzers apply before snowball
   private static final String STEM_OVERRIDE_RULES = "elasticsearch/stem_override.txt";
   private static final Map<String, String> STEM_OVERRIDES = stemOverrides();
+  // A phrase word the analyzers drop: its position still separates the words around it
+  private static final String GAP = "";
+  // The analyzers' v3_max_token_length: they drop a longer word whole, before splitting it, and it
+  // keeps its position
+  private static final int MAX_TOKEN_LENGTH = 10922;
 
   private final String query;
   private final int minWordLength;
@@ -76,8 +84,9 @@ public final class MatchedFields {
   private final Set<String> queryStems;
   // Stems of one-word synonyms of the query's words and phrases, matched after the typed words
   private final Set<String> synonymStems;
-  // Multi-word synonyms from the analyzers' synonym graph, as the stem of each kept word; a value
-  // matches one only when it holds all of them as consecutive words, as the graph's phrase does
+  // Multi-word synonyms from the analyzers' synonym graph, as the stem of each word, or GAP for one
+  // the analyzers drop; a value matches one only when it holds the words at the same positions, as
+  // the graph's phrase does
   private final List<List<String>> synonymPhrases;
   private final int longestPhrase;
   // The forms of the query's last word, which match as a prefix
@@ -115,7 +124,10 @@ public final class MatchedFields {
     final Matcher matcher = WORD.matcher(query);
     while (matcher.find()) {
       foldedWords.add(SearchTemplateSynonyms.fold(matcher.group()));
-      final List<String> wordForms = forms(matcher.group());
+      // The search analyzers drop a word as long as the index analyzers do, so only a keyword
+      // clause, which compares the whole value, can match it
+      final List<String> wordForms =
+          matcher.group().length() > MAX_TOKEN_LENGTH ? List.of() : forms(matcher.group());
       if (!wordForms.isEmpty()) {
         queryWords.add(wordForms);
         tokens.add(matcher.group());
@@ -141,7 +153,8 @@ public final class MatchedFields {
     synonymStems.removeAll(queryStems);
     this.synonymStems = Set.copyOf(synonymStems);
     // A phrase whose every word the query typed already matches at the typed level
-    synonymPhrases.removeIf(queryStems::containsAll);
+    synonymPhrases.removeIf(
+        phrase -> phrase.stream().filter(word -> !GAP.equals(word)).allMatch(queryStems::contains));
     this.synonymPhrases = List.copyOf(synonymPhrases);
     this.longestPhrase = synonymPhrases.stream().mapToInt(List::size).max().orElse(0);
     this.lastQueryForms = queryWords.isEmpty() ? List.of() : queryWords.get(queryWords.size() - 1);
@@ -156,7 +169,8 @@ public final class MatchedFields {
 
   /**
    * Adds a one-word synonym's stems to {@code stems}, or a multi-word one's to {@code phrases} as
-   * the stem of each word the analyzers keep, or drops it when {@code phrases} is null.
+   * the stem of each word, with {@link #GAP} for a word the analyzers drop inside it, or drops it
+   * when {@code phrases} is null.
    */
   private void addSynonym(
       @Nonnull final String synonym,
@@ -177,11 +191,17 @@ public final class MatchedFields {
     final List<String> phrase = new ArrayList<>();
     for (String word : words) {
       final List<String> wordForms = forms(word);
-      if (!wordForms.isEmpty()) {
-        phrase.add(stem(wordForms.get(0)));
-      }
+      phrase.add(wordForms.isEmpty() ? GAP : stem(wordForms.get(0)));
     }
-    if (phrase.size() > 1 && !phrases.contains(phrase)) {
+    // A dropped word at either end binds no other word's position
+    while (!phrase.isEmpty() && GAP.equals(phrase.get(0))) {
+      phrase.remove(0);
+    }
+    while (!phrase.isEmpty() && GAP.equals(phrase.get(phrase.size() - 1))) {
+      phrase.remove(phrase.size() - 1);
+    }
+    if (phrase.stream().filter(word -> !GAP.equals(word)).count() > 1
+        && !phrases.contains(phrase)) {
       phrases.add(List.copyOf(phrase));
     }
   }
@@ -473,12 +493,15 @@ public final class MatchedFields {
     }
     WordMatch found = null;
     int limit = bound;
-    // The stems and start of the last kept words, for the synonym phrases that end at a word
-    final List<Set<String>> recentStems = new ArrayList<>();
+    // The stems of the last positions, each with where it starts in its word, and that word's
+    // start, for the synonym phrases that end at a position
+    final List<Map<String, Integer>> recentStems = new ArrayList<>();
     final List<Integer> recentStarts = new ArrayList<>();
     final Matcher matcher = WORD.matcher(text);
     while (limit > top && matcher.find()) {
-      final Level level = wordLevel(matcher.group(), limit);
+      final String word = matcher.group();
+      final boolean indexed = word.length() <= MAX_TOKEN_LENGTH;
+      final Level level = indexed ? wordLevel(word, limit) : null;
       if (level != null) {
         found = new WordMatch(level, matcher.start());
         limit = level.ordinal();
@@ -486,9 +509,9 @@ public final class MatchedFields {
       if (longestPhrase == 0) {
         continue;
       }
-      // The analyzers drop a short word or a stop word, so it does not break a phrase around it
-      for (Set<String> stems : positionStems(matcher.group())) {
-        recentStems.add(stems);
+      // A word the analyzers drop keeps its position, empty, so it still breaks a phrase around it
+      for (Position position : indexed ? positions(word) : List.of(new Position(Map.of()))) {
+        recentStems.add(position.stems());
         recentStarts.add(matcher.start());
         if (recentStems.size() > longestPhrase) {
           recentStems.remove(0);
@@ -507,45 +530,74 @@ public final class MatchedFields {
   }
 
   /**
-   * The stems at each position the index analyzers give one word of a value, in order: one for each
-   * of its underscore parts and, within a part, each of its camelCase parts, so {@code
-   * dataPlatform} and {@code data_platform} hold two words in a row. The word kept whole shares the
-   * first position. A part the analyzers drop takes no position.
+   * The positions the index analyzers give one word of a value, in order, each with the stems of
+   * the tokens they keep there and where each stem's text starts in the word. Each camelCase part
+   * takes the next position, so {@code dataPlatform} holds two words in a row, and the whole word
+   * shares the first. The parts of a token around its underscores share that token's position, so
+   * {@code data_platform} holds its words at one position, each starting where its part does. A
+   * position whose tokens the analyzers all drop, such as a stop word's, is empty.
    */
+  @VisibleForTesting
   @Nonnull
-  private List<Set<String>> positionStems(@Nonnull final String word) {
-    final List<String> pieces = new ArrayList<>();
-    for (String part : UNDERSCORES.split(word)) {
-      final List<String> camel = camelParts(part);
-      pieces.addAll(camel.isEmpty() ? List.of(part) : camel);
+  List<Position> positions(@Nonnull final String word) {
+    // The parts split the folded word, so their offsets hold in the word only when folding kept its
+    // length; otherwise the whole word's start stands in
+    final boolean sameLength = SearchTemplateSynonyms.fold(word).length() == word.length();
+    final List<String> parts = camelParts(word);
+    final List<Position> positions = new ArrayList<>();
+    int offset = 0;
+    for (String part : parts.isEmpty() ? List.of(word) : parts) {
+      positions.add(new Position(tokenStems(part, sameLength ? offset : 0, sameLength)));
+      offset += part.length();
     }
-    final List<Set<String>> positions = new ArrayList<>();
-    for (String piece : pieces) {
-      final String folded = SearchTemplateSynonyms.fold(piece);
-      if (isKept(folded)) {
-        final Set<String> stems = new HashSet<>();
-        stems.add(stem(folded));
-        positions.add(stems);
-      }
-    }
-    if (pieces.size() > 1) {
-      final String whole = SearchTemplateSynonyms.fold(word);
-      if (isKept(whole)) {
-        if (positions.isEmpty()) {
-          positions.add(new HashSet<>());
-        }
-        positions.get(0).add(stem(whole));
-      }
+    if (!parts.isEmpty()) {
+      tokenStems(word, 0, sameLength).forEach(positions.get(0).stems()::putIfAbsent);
     }
     return positions;
   }
+
+  /**
+   * The stems of the forms the analyzers keep of one token that starts at {@code start} in its
+   * word, each with where its text starts there: a part around the token's underscores starts where
+   * it does when {@code exact}, and at the token's start otherwise.
+   */
+  @Nonnull
+  private Map<String, Integer> tokenStems(
+      @Nonnull final String token, final int start, final boolean exact) {
+    final String folded = SearchTemplateSynonyms.fold(token);
+    final Map<String, Integer> stems = new HashMap<>();
+    for (String form : forms(token)) {
+      stems.putIfAbsent(stem(form), exact ? start + partStart(folded, form) : start);
+    }
+    return stems;
+  }
+
+  /**
+   * Where {@code form}, the folded token itself or one of its parts around the underscores, starts
+   * in it: not where the same text first appears inside another part, as data does in metadata.
+   */
+  private static int partStart(@Nonnull final String folded, @Nonnull final String form) {
+    for (int at = folded.indexOf(form); at >= 0; at = folded.indexOf(form, at + 1)) {
+      final int end = at + form.length();
+      if ((at == 0 || folded.charAt(at - 1) == '_')
+          && (end == folded.length() || folded.charAt(end) == '_')) {
+        return at;
+      }
+    }
+    return 0;
+  }
+
+  /** One position of a value's word: its stems, each with where its text starts in the word. */
+  @VisibleForTesting
+  record Position(@Nonnull Map<String, Integer> stems) {}
 
   /**
    * Where the synonym phrase that ends at the last of {@code recentStems} starts, or -1 when none
    * does.
    */
   private int phraseStart(
-      @Nonnull final List<Set<String>> recentStems, @Nonnull final List<Integer> recentStarts) {
+      @Nonnull final List<Map<String, Integer>> recentStems,
+      @Nonnull final List<Integer> recentStarts) {
     for (List<String> phrase : synonymPhrases) {
       final int offset = recentStems.size() - phrase.size();
       if (offset < 0) {
@@ -553,10 +605,12 @@ public final class MatchedFields {
       }
       boolean matches = true;
       for (int i = 0; i < phrase.size() && matches; i++) {
-        matches = recentStems.get(offset + i).contains(phrase.get(i));
+        matches =
+            GAP.equals(phrase.get(i)) || recentStems.get(offset + i).containsKey(phrase.get(i));
       }
       if (matches) {
-        return recentStarts.get(offset);
+        // A phrase never starts with GAP, so its first word is one of the stems there
+        return recentStarts.get(offset) + recentStems.get(offset).get(phrase.get(0));
       }
     }
     return -1;

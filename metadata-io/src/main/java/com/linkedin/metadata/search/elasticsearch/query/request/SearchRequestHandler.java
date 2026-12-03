@@ -1143,14 +1143,17 @@ public class SearchRequestHandler extends BaseRequestHandler {
     final MatchedFields wordMatcher =
         new MatchedFields(input, v3MinWordLength, List.of(), Set.of());
     // A query too short for the analyzers matched only on keyword clauses, so the fields those
-    // clauses compared, in the query this search built, are the ones that can hold an exact match
+    // clauses compared, in the query this search built, are the ones that can hold an exact match.
+    // A search reaches this path only when the template rollout does not serve it, so the Java
+    // builder's query is the one it ran. It is built again without the rollout's shadow run, which
+    // runs once per search.
     final MatchedFields matcher =
         wordMatcher.comparesWholeValuesOnly()
             ? new MatchedFields(
                 input,
                 v3MinWordLength,
                 List.of(),
-                RenderedQueryFields.keywordRoots(getQuery(opContext, input, true)))
+                RenderedQueryFields.keywordRoots(getQuery(opContext, input, true, false)))
             : wordMatcher;
     final Map<String, String> labels = V3SearchFieldModel.of(entitySpecs).storedParsedNameLabels();
     SearchFlags flags = opContext.getSearchContext().getSearchFlags();

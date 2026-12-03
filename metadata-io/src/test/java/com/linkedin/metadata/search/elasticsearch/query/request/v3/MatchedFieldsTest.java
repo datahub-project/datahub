@@ -155,23 +155,37 @@ public class MatchedFieldsTest {
     assertEquals(phrase.size(), 1);
     assertEquals(phrase.get(0).mode(), MatchEvidence.WORD);
     assertEquals(phrase.get(0).value(), "Data Platform Handbook");
-    // A stop word between the words is dropped by the analyzers, so the phrase still holds
-    assertEquals(
-        names(dataplatform.find(Map.of("name", "data the platforms"), List.of("name"))),
-        List.of("name"));
+    // A stop word between the words keeps its position in the index, so the words are not a
+    // phrase. The parts of an identifier around its underscores share one position, so they are
+    // not one either.
     for (String value :
         List.of(
             "customer_data",
             "data",
             "platform data",
             "data team platform",
-            "data customer_platform")) {
+            "data the platforms",
+            "data_platform",
+            "data_the_platform")) {
       assertTrue(dataplatform.find(Map.of("name", value), List.of("name")).isEmpty(), value);
     }
-    // The index splits a word at underscores and camelCase changes, so these hold the phrase
-    for (String value : List.of("dataPlatformTeam", "data_platform", "the dataPlatform")) {
+    // Each camelCase part takes the next position, and an identifier's part sits at the position
+    // right after the word before it, so these hold the phrase
+    for (String value : List.of("dataPlatformTeam", "the dataPlatform", "data customer_platform")) {
       assertEquals(
           names(dataplatform.find(Map.of("name", value), List.of("name"))), List.of("name"), value);
+    }
+    // A long value is cut around the phrase, which here starts inside a word: after a camelCase
+    // change, or after an underscore, in a part that shares its position with the q's. The word
+    // can hold the phrase's first word earlier, inside another part.
+    for (String head : List.of("", "metadata")) {
+      for (String tail : List.of("DataPlatform", "_data Platform")) {
+        String longValue = head + "q".repeat(250) + tail;
+        List<MatchEvidence> cut =
+            dataplatform.explain(Map.of("name", longValue), List.of("name"), Map.of());
+        assertEquals(cut.size(), 1, head + tail);
+        assertTrue(cut.get(0).value().endsWith(tail), cut.get(0).value());
+      }
     }
     // A typed word beats the phrase synonym across fields
     Map<String, Object> source = new HashMap<>();
@@ -180,6 +194,58 @@ public class MatchedFieldsTest {
     assertEquals(
         names(dataplatform.find(source, List.of("name", "description"))),
         List.of("description", "name"));
+  }
+
+  /**
+   * A value word's positions as OpenSearch's _analyze API gives them for the V3 index analyzers,
+   * with min_length 3: each camelCase part takes the next position, the parts around underscores
+   * share their token's position, the whole token included, and a dropped word keeps an empty
+   * position. Each stem starts where its text does in the word.
+   */
+  @Test
+  public void testValuePositionsFollowTheIndexAnalyzers() {
+    MatchedFields matcher = new MatchedFields("dataplatform", 3, List.of(), Set.of());
+    assertEquals(matcher.positions("the"), List.of(new MatchedFields.Position(Map.of())));
+    assertEquals(
+        matcher.positions("data_platform"),
+        List.of(new MatchedFields.Position(Map.of("data_platform", 0, "data", 0, "platform", 5))));
+    assertEquals(
+        matcher.positions("foo_"),
+        List.of(new MatchedFields.Position(Map.of("foo_", 0, "foo", 0))));
+    assertEquals(
+        matcher.positions("fooBar_bazQux"),
+        List.of(
+            new MatchedFields.Position(
+                Map.of("foobar_bazqux", 0, "foobar", 0, "bazqux", 7, "foo", 0)),
+            new MatchedFields.Position(Map.of("bar_baz", 3, "bar", 3, "baz", 7)),
+            new MatchedFields.Position(Map.of("qux", 10))));
+    assertEquals(
+        matcher.positions("xxDataPlatform"),
+        List.of(
+            new MatchedFields.Position(Map.of("xxdataplatform", 0)),
+            new MatchedFields.Position(Map.of("data", 2)),
+            new MatchedFields.Position(Map.of("platform", 6))));
+  }
+
+  /**
+   * The index analyzers drop a word longer than 10,922 characters whole, before they split it, so
+   * no word inside it matches; one of exactly that length is kept. The search analyzers drop such a
+   * query word too, so only a keyword clause, which compares the whole value, can match it.
+   */
+  @Test
+  public void testAWordTheAnalyzersDropMatchesNothing() {
+    MatchedFields dataplatform = new MatchedFields("dataplatform", 3, List.of(), Set.of());
+    MatchedFields prefix = new MatchedFields("xxx", 3, List.of(), Set.of());
+    String dropped = "x".repeat(10_911) + "DataPlatform";
+    assertTrue(dataplatform.find(Map.of("name", dropped), List.of("name")).isEmpty());
+    assertTrue(prefix.find(Map.of("name", dropped), List.of("name")).isEmpty());
+    String kept = dropped.substring(1);
+    assertEquals(names(dataplatform.find(Map.of("name", kept), List.of("name"))), List.of("name"));
+    assertEquals(names(prefix.find(Map.of("name", kept), List.of("name"))), List.of("name"));
+    MatchedFields droppedQuery = new MatchedFields(dropped, 3, List.of(), Set.of("tags"));
+    assertEquals(
+        names(droppedQuery.find(Map.of("tags", dropped, "name", dropped), List.of("name", "tags"))),
+        List.of("tags"));
   }
 
   /**
