@@ -1,0 +1,14 @@
+id: cascade-core-only-model
+entities: []
+plugins:
+  mcpSideEffects:
+    - className: 'com.mycompany.cascade.DataProductTagCascadeSideEffect'
+      enabled: true
+      supportedOperations:
+        - CREATE
+        - CREATE_ENTITY
+        - UPSERT
+        - DELETE
+      supportedEntityAspectNames:
+        - entityName: dataProduct
+          aspectName: dataProductProperties

@@ -267,6 +267,10 @@ dependencies {
   }
 }
 
+// PluginCascadeSideEffectEndToEndTest loads this plugin from disk through the plugin registry
+// loader; its classes must stay off the test classpath, so only the deployed files are depended on.
+compileTestJava.dependsOn tasks.getByPath(':metadata-io:plugin-cascade-test-model:modelDeploy')
+
 test {
   doFirst {
     // override, testng controlling parallelization
