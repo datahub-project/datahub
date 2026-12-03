@@ -28,10 +28,10 @@ The agent acts as the user who owns the token. It can see only what that user ca
 
 The examples below use these base URLs:
 
-| API       | URL                                                        |
-| --------- | ---------------------------------------------------------- |
-| GraphQL   | `https://<tenant>.acryl.io/gms/api/graphql`                |
-| Streaming | `https://<tenant>.acryl.io/gms/openapi/v1/ai-chat/message` |
+| API       | URL                                                    |
+| --------- | ------------------------------------------------------ |
+| GraphQL   | `https://<tenant>.acryl.io/api/graphql`                |
+| Streaming | `https://<tenant>.acryl.io/openapi/v1/ai-chat/message` |
 
 ## 1. Create a conversation
 
@@ -66,7 +66,7 @@ The mutation returns the conversation URN, such as `urn:li:dataHubAiConversation
 ## 2. Send a message
 
 ```bash
-curl -N -X POST "https://<tenant>.acryl.io/gms/openapi/v1/ai-chat/message" \
+curl -N -X POST "https://<tenant>.acryl.io/openapi/v1/ai-chat/message" \
   -H "Authorization: Bearer $DATAHUB_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Accept: text/event-stream" \
