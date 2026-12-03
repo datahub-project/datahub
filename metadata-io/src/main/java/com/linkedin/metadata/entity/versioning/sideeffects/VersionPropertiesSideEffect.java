@@ -170,12 +170,14 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
    * the set row it was computed from, and the transaction (which re-reads the row under lock)
    * rejects it when another create got there first. Two creates racing in one set can then never
    * both end up latest; the loser gets a retryable precondition failure.
+   *
+   * @param storedSetAspect the set row the write was computed from
+   * @param trigger the versionProperties that triggered the write
+   * @return the If-Version-Match header for a snapshot trigger, none otherwise
    */
   @Nonnull
   private static Map<String, String> setVersionPrecondition(
-      @Nonnull SystemAspect storedSetAspect,
-      @Nonnull VersionSetProperties stored,
-      @Nonnull VersionProperties trigger) {
+      @Nonnull SystemAspect storedSetAspect, @Nonnull VersionProperties trigger) {
     if (!VersioningSideEffectSupport.isSnapshot(trigger)) {
       return Map.of();
     }
@@ -312,9 +314,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
     }
     ChangeMCP updateVersionSetProperties =
         ChangeItemImpl.builder()
-            .headers(
-                setVersionPrecondition(
-                    storedSetAspect, storedVersionSetProperties, versionProperties))
+            .headers(setVersionPrecondition(storedSetAspect, versionProperties))
             .urn(versionSetUrn)
             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
             .changeType(ChangeType.UPSERT)

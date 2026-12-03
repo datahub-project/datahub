@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -13,8 +14,10 @@ import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
@@ -301,39 +304,65 @@ public class VersionPropertiesValidatorTest {
             .isEmpty());
   }
 
+  private static VersionProperties labelled(String label) {
+    return new VersionProperties()
+        .setVersionSet(MANAGED_VERSION_SET_URN)
+        .setSortId("ABCDEFGH")
+        .setVersion(new VersionTag().setVersionTag(label));
+  }
+
+  /** A write as pre-commit validation sees it: the merged value, so a PATCH looks the same. */
+  private static ChangeMCP change(VersionProperties stored, VersionProperties proposed) {
+    final ChangeMCP item = Mockito.mock(ChangeMCP.class);
+    Mockito.when(item.getUrn()).thenReturn(TEST_ENTITY_URN);
+    Mockito.when(item.getAspectName()).thenReturn(VERSION_PROPERTIES_ASPECT_NAME);
+    Mockito.when(item.getChangeType()).thenReturn(ChangeType.UPSERT);
+    Mockito.when(item.getAspect(VersionProperties.class)).thenReturn(proposed);
+    Mockito.when(item.getPreviousAspect(VersionProperties.class)).thenReturn(stored);
+    return item;
+  }
+
+  private static boolean rejected(
+      OperationFingerprint ctx, VersionProperties stored, VersionProperties proposed) {
+    return VersionPropertiesValidator.validateReservedFields(ctx, List.of(change(stored, proposed)))
+        .findAny()
+        .isPresent();
+  }
+
   @Test
   public void testClientCannotLabelAVersionHeadOrLatest() {
     for (String label : List.of("HEAD", "head", "latest")) {
-      VersionProperties properties = new VersionProperties();
-      properties.setVersionSet(MANAGED_VERSION_SET_URN);
-      properties.setSortId("ABCDEFGH");
-      properties.setVersion(new VersionTag().setVersionTag(label));
-
+      Assert.assertTrue(rejected(OperationFingerprint.EMPTY, null, labelled(label)), label);
       Assert.assertTrue(
-          VersionPropertiesValidator.validatePropertiesProposals(
-                  OperationFingerprint.EMPTY,
-                  TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()))
-              .findAny()
-              .isPresent(),
-          label);
+          rejected(OperationFingerprint.EMPTY, labelled("1"), labelled(label)), label);
     }
   }
 
   @Test
+  public void testClientCannotRelabelHead() {
+    Assert.assertTrue(rejected(OperationFingerprint.EMPTY, labelled("HEAD"), labelled("x")));
+  }
+
+  @Test
+  public void testWriteThatKeepsHeadsLabelIsAccepted() {
+    Assert.assertFalse(rejected(OperationFingerprint.EMPTY, labelled("HEAD"), labelled("HEAD")));
+  }
+
+  @Test
+  public void testClientCannotChangeIsSnapshot() {
+    Assert.assertTrue(
+        rejected(OperationFingerprint.EMPTY, labelled("1"), labelled("1").setIsSnapshot(true)));
+    Assert.assertTrue(
+        rejected(OperationFingerprint.EMPTY, labelled("1").setIsSnapshot(true), labelled("1")));
+  }
+
+  @Test
   public void testSnapshotWriterMayLabelHead() {
-    VersionProperties properties = new VersionProperties();
-    properties.setVersionSet(MANAGED_VERSION_SET_URN);
-    properties.setSortId("ABCDEFGH");
-    properties.setVersion(new VersionTag().setVersionTag(VersionSnapshotMarker.HEAD_LABEL));
     OperationFingerprint exempt =
         VersionSnapshotWriters.markExempt(
             TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
 
-    Assert.assertTrue(
-        VersionPropertiesValidator.validatePropertiesProposals(
-                exempt,
-                TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()))
-            .findAny()
-            .isEmpty());
+    Assert.assertFalse(
+        rejected(exempt, null, labelled(VersionSnapshotMarker.HEAD_LABEL).setIsSnapshot(false)));
   }
 }
