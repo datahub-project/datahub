@@ -95,7 +95,7 @@ public final class VersionSnapshotResolvers {
       final CreateVersionSnapshotInput input =
           bindArgument(env.getArgument("input"), CreateVersionSnapshotInput.class);
       final Urn urn = parseUrn(input.getUrn());
-      if (!AuthUtil.isAPIAuthorizedEntityUrns(
+      if (!AuthUtil.isAuthorizedEntityUrns(
           context.getOperationContext(), UPDATE, ImmutableSet.of(urn))) {
         throw new AuthorizationException(
             "Unauthorized to snapshot " + urn + ": edit rights on the entity are required.");
@@ -105,7 +105,7 @@ public final class VersionSnapshotResolvers {
             final Urn existingSet =
                 VersionSnapshotApiSupport.versionSetToAuthorize(context.getOperationContext(), urn);
             if (existingSet != null
-                && !AuthUtil.isAPIAuthorizedEntityUrns(
+                && !AuthUtil.isAuthorizedEntityUrns(
                     context.getOperationContext(), UPDATE, ImmutableSet.of(existingSet))) {
               throw new AuthorizationException(
                   "Unauthorized to snapshot "
