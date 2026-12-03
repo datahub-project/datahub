@@ -44,8 +44,8 @@ import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
 
 /**
- * GraphQL resolvers for version snapshots. All are gated by the entityVersioning flag and, while
- * the feature is in progress, the entitySnapshotting flag.
+ * GraphQL resolvers for version snapshots. All are gated by the entityVersioning and
+ * entitySnapshotting flags.
  */
 public final class VersionSnapshotResolvers {
 
