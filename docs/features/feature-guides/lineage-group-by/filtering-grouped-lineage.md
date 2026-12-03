@@ -65,4 +65,4 @@ Each field can have one filter. When multiple filters are applied, you can choos
 
 ## Enabling This Feature
 
-Lineage filters require both `LINEAGE_GROUP_BY_ENABLED` and `LINEAGE_FILTERS_ENABLED`. See [Enabling This Feature](overview.md#enabling-this-feature).
+Lineage filters are on by default for DataHub Cloud instances on v2.5.0 or later. For self-managed deployments, see [Lineage Filters](overview.md#lineage-filters) under Enabling This Feature.

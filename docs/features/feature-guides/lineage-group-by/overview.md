@@ -42,7 +42,9 @@ Groups are computed on the server one hop at a time, so Group by supports lineag
 
 ## Enabling This Feature
 
-Group by is enabled by default. For self-managed deployments, turn it off by setting `LINEAGE_GROUP_BY_ENABLED=false` on GMS and the integrations service and restarting them, or via Helm:
+### Group By
+
+Group by is on by default. For self-managed deployments, turn it off by setting `LINEAGE_GROUP_BY_ENABLED=false` on GMS and the integrations service and restarting them, or via Helm:
 
 ```yaml
 global:
@@ -52,9 +54,13 @@ global:
 
 `global.datahub.lineageGroupByEnabled` also controls the `get_lineage_groups`, `get_lineage_group_members`, and `list_lineage_lenses` tools on DataHub's MCP server, which allow AI agents, e.g. Ask DataHub, to summarize lineage using groups.
 
-When Group by is disabled, the **Group by** section is hidden from the lineage graph, and shared links that specify a lens open the ungrouped graph.
+When Group by is off, the **Group by** section is hidden from the lineage graph, and shared links that specify a lens open the ungrouped graph.
 
-[Lineage filters](filtering-grouped-lineage.md) are in Public Beta. They are on by default for DataHub Cloud instances on v2.5.0 or later. Self-managed deployments have them off by default; to turn them on, set the following environment variable on GMS and restart it. Filters also require Group by to be enabled:
+### Lineage Filters
+
+[Lineage filters](filtering-grouped-lineage.md) are in Public Beta. They are on by default for DataHub Cloud instances on v2.5.0 or later.
+
+Self-managed deployments have them off by default. To turn them on, set the following environment variable on GMS and restart it:
 
 ```bash
 LINEAGE_FILTERS_ENABLED=true
@@ -66,6 +72,8 @@ Or via Helm:
 datahub-gms:
   lineageFiltersEnabled: true
 ```
+
+Filters only work while Group by is on. If you turned Group by off, turn it back on as well: remove `LINEAGE_GROUP_BY_ENABLED=false` from GMS and the integrations service, or set `global.datahub.lineageGroupByEnabled: true` in Helm.
 
 ## Related Reading
 
