@@ -44,17 +44,17 @@ public final class VersionSnapshotVisibility {
   }
 
   /**
-   * What the service reports when the live entity exists but the requested version does not: a
-   * requested label is echoed with no entity. Used for a version the caller may not see, so it
-   * looks the same as a label that was never created.
+   * The answer for a version the caller may not see, chosen to match what a caller would get if
+   * that version had never been created: a label is echoed with no entity (a label that does not
+   * exist), and {@code latest} is HEAD itself (a set with no snapshot yet).
    */
   @Nonnull
   public static ResolvedVersion hiddenVersion(
       @Nonnull Urn liveUrn, @Nonnull String requestedVersion) {
-    return new ResolvedVersion(
-        liveUrn,
-        VersionSnapshotMarker.isReservedLabel(requestedVersion) ? null : requestedVersion,
-        null);
+    if (VersionSnapshotMarker.isReservedLabel(requestedVersion)) {
+      return new ResolvedVersion(liveUrn, VersionSnapshotMarker.HEAD_LABEL, liveUrn);
+    }
+    return new ResolvedVersion(liveUrn, requestedVersion, null);
   }
 
   /**

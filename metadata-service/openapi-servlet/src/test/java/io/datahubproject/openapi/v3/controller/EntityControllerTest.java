@@ -1856,7 +1856,14 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                   MockMvcResultMatchers.jsonPath("$.results[0].urn")
                       .value(SNAPSHOT_LIVE_URN.toString()));
 
-          // An entity whose latest snapshot the caller may not read is left out of the page.
+          // An entity, or its latest snapshot, that the caller may not read is left out.
+          stubAuthorizer(request -> !names(request, SNAPSHOT_LIVE_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/dataset")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(MockMvcResultMatchers.jsonPath("$.results").isEmpty());
           stubAuthorizer(request -> !names(request, SNAPSHOT_URN));
           mockMvc
               .perform(
