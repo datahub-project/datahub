@@ -187,6 +187,17 @@ public class VersionSnapshotResolversTest {
   }
 
   @Test
+  public void testCreateIsAuthorizedEvenWithRestApiAuthorizationOff() throws Exception {
+    setRestApiAuthorizationEnabled(false);
+    final var resolver = new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags);
+
+    assertThrows(
+        AuthorizationException.class,
+        () -> resolver.get(env(getMockDenyContext(), createInput(LIVE_URN))));
+    verify(service, never()).createVersionSnapshot(any(), any(), any());
+  }
+
+  @Test
   public void testCreateDeniedWithoutEditOnExistingVersionSet() throws Exception {
     final var resolver = new VersionSnapshotResolvers.CreateVersionSnapshotResolver(service, flags);
 
