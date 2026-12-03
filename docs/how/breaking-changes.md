@@ -17,13 +17,13 @@ the one you are on and the one you are moving to, not just the target.
 
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
-**Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, and the Java `StructuredPropertiesPatchBuilder`.
+**Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual`, `add_structured_property_manual` and `remove_structured_property` on patch builders, and the Java `StructuredPropertiesPatchBuilder`.
 
-**Before:** these patches were keyed on the property and its attribution source. A patch for a property that already held a value from another source, or one set without attribution, such as in the UI, added a second entry. The server allows one entry per property, so it rejected the whole patch, including the other properties in it.
+**Before:** these patches were keyed on the property urn plus the attribution source, so a patch for a property whose value was written by another source, or in the UI, added a second value assignment. The server allows one per property and rejected the patch, including its changes to other properties.
 
-**Now:** the patch replaces the property's existing value whoever wrote it. `remove_structured_property(key, attribution_source=...)` still removes the value only if that source wrote it, and is sent as a separate request from the builder's other operations. In Java, `build()` throws when a builder mixes `removeProperty(urn, attributionSource)` with other operations; use `buildAll()` there.
+**Now:** these patches are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. `remove_structured_property(key, attribution_source=...)` still deletes the value only if that source wrote it, in a separate request, so a builder given both kinds sends two requests. The Java `setStringProperty(urn, value, attributionSource)` overload is deprecated; the source was never stored.
 
-**Action:** none for most code. Java callers that mix a source-scoped `removeProperty` with other operations must switch from `build()` to `buildAll()`.
+**Action:** none for most code. In Java, a builder given a source-scoped `removeProperty` along with other operations needs `buildAll()` instead of `build()`. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
 
 ### PATCH writes are checked against `@UrnValidation` ([#21465](https://github.com/datahub-project/datahub/pull/21465))
 
