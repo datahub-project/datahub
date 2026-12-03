@@ -38,12 +38,14 @@ public class VersionSnapshotMarkerTest {
     SystemMetadata marked = VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT);
     SystemMetadata plain = new SystemMetadata();
 
-    assertTrue(VersionSnapshotMarker.isSnapshotEvent(marked, null));
+    assertTrue(VersionSnapshotMarker.isSnapshotEvent(SNAPSHOT, marked, null));
     // A delete event carries the marker only on the previous side.
-    assertTrue(VersionSnapshotMarker.isSnapshotEvent(plain, marked));
-    assertTrue(VersionSnapshotMarker.isSnapshotEvent(null, marked));
-    assertFalse(VersionSnapshotMarker.isSnapshotEvent(plain, plain));
-    assertFalse(VersionSnapshotMarker.isSnapshotEvent(null, null));
+    assertTrue(VersionSnapshotMarker.isSnapshotEvent(SNAPSHOT, plain, marked));
+    assertTrue(VersionSnapshotMarker.isSnapshotEvent(SNAPSHOT, null, marked));
+    assertFalse(VersionSnapshotMarker.isSnapshotEvent(SNAPSHOT, plain, plain));
+    assertFalse(VersionSnapshotMarker.isSnapshotEvent(SNAPSHOT, null, null));
+    // A marker copied onto another entity's item (HEAD's isLatest patch) is not a snapshot event.
+    assertFalse(VersionSnapshotMarker.isSnapshotEvent(HEAD, marked, marked));
   }
 
   @Test
