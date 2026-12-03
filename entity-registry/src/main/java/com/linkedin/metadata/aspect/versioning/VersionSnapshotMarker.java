@@ -112,13 +112,16 @@ public final class VersionSnapshotMarker {
   }
 
   /**
-   * True when an MCL / write event concerns a snapshot row: the marker is on the new system
-   * metadata or on the previous one (a delete event carries the marker only on the previous side).
-   * Either argument may be null.
+   * True when an MCL / write event on {@code urn} concerns a snapshot row: the marker names {@code
+   * urn} on the new system metadata or on the previous one (a delete event carries the marker only
+   * on the previous side). Every snapshot row, column copies included, is marked with its own URN,
+   * so a marker copied onto another entity's item does not count. Either metadata may be null.
    */
   public static boolean isSnapshotEvent(
-      @Nullable SystemMetadata systemMetadata, @Nullable SystemMetadata previousSystemMetadata) {
-    return hasMarker(systemMetadata) || hasMarker(previousSystemMetadata);
+      @Nonnull Urn urn,
+      @Nullable SystemMetadata systemMetadata,
+      @Nullable SystemMetadata previousSystemMetadata) {
+    return isSnapshotWrite(urn, systemMetadata) || isSnapshotWrite(urn, previousSystemMetadata);
   }
 
   /** The HEAD URN recorded on a key row's system metadata, or null when absent / unparseable. */
