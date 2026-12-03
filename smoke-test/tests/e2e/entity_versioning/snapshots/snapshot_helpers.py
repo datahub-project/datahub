@@ -175,8 +175,9 @@ def list_all_current(session: TestSessionWrapper, entity_type: str) -> List[str]
         assert response.status_code == 200, response.text
         page = response.json()
         urns += [r["urn"] for r in page["results"]]
+        # A page can be empty after access filtering while later pages still hold results.
         scroll_id = page.get("nextScrollId")
-        if not scroll_id or not page["results"]:
+        if not scroll_id:
             return urns
 
 
