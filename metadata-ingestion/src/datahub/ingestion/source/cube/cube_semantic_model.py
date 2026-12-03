@@ -375,6 +375,8 @@ class CubeSemanticModelMapper:
             description=member.description,
             expression=expression,
             upstream_datasets=[logical_urn],
+            # Cube owns these metrics: [] clears stale metric-to-metric edges.
+            derived_from=[],
         )
 
     def _relationships(

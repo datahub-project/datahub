@@ -65,12 +65,16 @@ wires the lineage chain automatically:
   a field-anchored `aiContext`.
 - **`metric`s**: each gets `Status`, `MetricInfo` (with `semanticModel=<model urn>`
   membership (`ModeledBy`) and an optional `expression`; the expression is **never**
-  fabricated when omitted), `MetricRelationships` (**always** emitted, even with empty
-  `derivedFrom`, so `hasParentMetric` indexes as false), `MetricUpstreams` (**always**
-  emitted, with `datasetUpstreams` pointing at the Semantic Model Dataset URN(s) the
-  metric reads from, possibly empty, and `fieldUpstreams` pointing at their columns
-  when the metric has any or you pass `upstream_fields`), and an `AiContext` only when
-  non-empty.
+  fabricated when omitted), and an `AiContext` only when non-empty. Lineage is written only
+  for the arguments you pass, so leaving one out keeps what DataHub already has:
+  - `MetricRelationships` holds `derived_from`, `parent_metric` and `related_metrics`, and is
+    written whole when any of them is set. Setting one on a new `Metric` clears the other two
+    in DataHub, so the producer that owns a metric's relationships should pass all three.
+    When none is set, the SDK still makes sure the aspect exists, without changing an
+    existing one, so the metric is listed at the top level of its model.
+  - `MetricUpstreams` holds `datasetUpstreams`, pointing at the Semantic Model Dataset
+    URN(s) the metric reads from, and `fieldUpstreams`, pointing at their columns when the
+    metric has any or you pass `upstream_fields`.
 
 Lineage is `Metric → Logical Dataset → Physical Dataset` via `metricUpstreams` and each
 logical dataset's `upstreamLineage`. The SemanticModel is a container (bounding box) of its
@@ -129,8 +133,9 @@ Column-level lineage for a semantic-model-backed metric takes two hops:
    to the metric. Pass it on the `SemanticModelDataset` through `upstreams`, for example
    `{physical_dataset_urn: {"amount": ["amount"]}}`.
 
-`metricUpstreams` is written in full every time, so a re-emitted metric replaces its
-upstream datasets and columns. To change the upstream datasets of a metric that is already
+When you pass `upstream_datasets` or `upstream_fields`, `metricUpstreams` is written in
+full, so a re-emitted metric replaces its upstream datasets and columns. Leave both out to
+keep what DataHub has, for example when you only update a metric's description. To change the upstream datasets of a metric that is already
 in DataHub without losing its column lineage, read it first and call
 `set_upstream_datasets`. By default it keeps the columns whose dataset is still upstream;
 pass `upstream_fields=[...]` to replace them, or `upstream_fields=[]` to clear them.
