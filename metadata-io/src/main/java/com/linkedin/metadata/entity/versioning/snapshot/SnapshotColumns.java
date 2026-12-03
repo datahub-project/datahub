@@ -13,6 +13,7 @@ import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
+import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
 import java.util.HashMap;
@@ -117,7 +118,11 @@ final class SnapshotColumns {
    */
   @Nonnull
   static Urn copyUrn(@Nonnull Urn snapshotUrn, @Nonnull Urn liveColumn) {
-    return SchemaFieldUtils.generateSchemaFieldUrn(snapshotUrn, liveColumn.getEntityKey().get(1));
+    final String fieldPath =
+        SchemaFieldUtils.parseSchemaFieldUrn(liveColumn)
+            .map(Pair::getSecond)
+            .orElseThrow(() -> new IllegalArgumentException(liveColumn + " is not a column"));
+    return SchemaFieldUtils.generateSchemaFieldUrn(snapshotUrn, fieldPath);
   }
 
   /**
@@ -138,13 +143,6 @@ final class SnapshotColumns {
    */
   @Nullable
   static Urn parentOf(@Nonnull Urn urn) {
-    if (!SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType()) || urn.getEntityKey().size() != 2) {
-      return null;
-    }
-    try {
-      return Urn.createFromString(urn.getEntityKey().get(0));
-    } catch (URISyntaxException e) {
-      return null;
-    }
+    return SchemaFieldUtils.parseSchemaFieldUrn(urn).map(Pair::getFirst).orElse(null);
   }
 }
