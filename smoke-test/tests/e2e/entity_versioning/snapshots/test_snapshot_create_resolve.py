@@ -131,10 +131,14 @@ def test_resolve_labels(auth_session: TestSessionWrapper, orders: str) -> None:
 
     graphql = sh.graphql(
         auth_session,
-        'query($u:String!){ resolveVersion(urn:$u, version:"1"){ urn } }',
+        # Selecting more than urn loads the entity through its data loader.
+        """query($u:String!){ resolveVersion(urn:$u, version:"1"){
+          urn ... on Dataset { versionProperties { isSnapshot } } } }""",
         {"u": orders},
     )
-    assert graphql["data"]["resolveVersion"]["urn"] == first["urn"], graphql
+    resolved = graphql["data"]["resolveVersion"]
+    assert resolved["urn"] == first["urn"], graphql
+    assert resolved["versionProperties"]["isSnapshot"] is True, graphql
 
 
 def test_resolve_unversioned_entity_returns_itself(
