@@ -3,7 +3,6 @@ package com.linkedin.datahub.upgrade.impl;
 import com.google.common.base.Throwables;
 import com.linkedin.datahub.upgrade.UpgradeReport;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 
@@ -34,7 +33,7 @@ public class DefaultUpgradeReport implements UpgradeReport {
   @Override
   public List<String> lines() {
     synchronized (reportLines) {
-      return Collections.unmodifiableList(new ArrayList<>(reportLines));
+      return new ArrayList<>(reportLines);
     }
   }
 }

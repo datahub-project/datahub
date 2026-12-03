@@ -182,6 +182,7 @@ public class RestoreStorageStepTest {
 
   @Test
   public void testAnotherFailedWriteFailsTheReaderAfterTheOtherWritesFinish() throws Exception {
+    // Tolerance off: a failed write fails the reader, as before the tolerance.
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
     when(entityService.ingestAspects(
             any(OperationContext.class),
@@ -227,7 +228,6 @@ public class RestoreStorageStepTest {
   @Test
   public void testWaitsAfterEveryThousandWritesEvenWhenTheRowThereIsSkipped() {
     // A failed write in the first batch, and at row 1,000 a row that isn't written.
-    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
     final List<EbeanAspectV2> rows = new ArrayList<>();
     rows.add(row(OTHER_DATASET, KNOWN_OWNERSHIP));
     for (int i = 2; i < 1000; i++) {
@@ -258,6 +258,23 @@ public class RestoreStorageStepTest {
     verify(entityService, never())
         .ingestAspects(
             any(OperationContext.class), eq(filler(1002)), anyList(), any(AuditStamp.class), any());
+  }
+
+  @Test
+  public void testAWriteThatChangesNothingCountsAsRestored() {
+    // The value is already stored, so the write returns no result.
+    when(entityService.ingestAspects(
+            any(OperationContext.class), eq(DATASET), anyList(), any(AuditStamp.class), any()))
+        .thenReturn(List.of());
+
+    step.readerExecutable(readerOf(row(DATASET, OWNERSHIP_FROM_NEWER_VERSION)), context);
+
+    verify(report)
+        .addLine(
+            argThat(
+                (String line) ->
+                    line.startsWith("backup.parquet: " + RESTORED)
+                        && line.contains("ownership of " + DATASET)));
   }
 
   @Test

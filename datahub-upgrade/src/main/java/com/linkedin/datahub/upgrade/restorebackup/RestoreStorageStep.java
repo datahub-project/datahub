@@ -288,17 +288,16 @@ public class RestoreStorageStep implements UpgradeStep {
               urn,
               aspectName,
               isFromNewerVersion,
+              // No result when the value is already stored (a write that changes nothing), which
+              // is still restored.
               _gmsThreadPool.submit(
                   () ->
-                      _entityService
-                          .ingestAspects(
-                              context.opContext(),
-                              urn,
-                              List.of(Pair.of(aspectName, aspectRecord)),
-                              auditStamp,
-                              null)
-                          .get(0)
-                          .getNewValue())));
+                      _entityService.ingestAspects(
+                          context.opContext(),
+                          urn,
+                          List.of(Pair.of(aspectName, aspectRecord)),
+                          auditStamp,
+                          null))));
       // Counted in writes, not rows read: a skipped row must not move the wait.
       if (pendingWrites.size() >= REPORT_BATCH_SIZE) {
         awaitWrites(pendingWrites, restoredFromNewerVersion, context);
@@ -381,7 +380,7 @@ public class RestoreStorageStep implements UpgradeStep {
   }
 
   private record PendingWrite(
-      Urn urn, String aspectName, boolean isFromNewerVersion, Future<RecordTemplate> future) {}
+      Urn urn, String aspectName, boolean isFromNewerVersion, Future<?> future) {}
 
   /** Rows of one backup file that a newer version wrote: counts per aspect, and examples. */
   private static final class NewerVersionRows {
