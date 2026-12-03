@@ -41,12 +41,13 @@ def orders(
 ) -> str:
     """A live dataset with a schema, owner, tag, deprecation and an upstream."""
     upstream = live_entities("dataset", sh.dataset_urn("upstream_src"))
-    sh.upsert(
+    upstream_response = sh.upsert(
         auth_session,
         "dataset",
         upstream,
         {"datasetProperties": {"description": "upstream"}},
     )
+    assert upstream_response.status_code == 200, upstream_response.text
     urn = live_entities("dataset", sh.dataset_urn("orders"))
     response = sh.upsert(
         auth_session,
