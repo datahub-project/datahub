@@ -54,7 +54,7 @@ global:
 
 When Group by is disabled, the **Group by** section is hidden from the lineage graph, and shared links that specify a lens open the ungrouped graph.
 
-[Lineage filters](filtering-grouped-lineage.md) are in Public Beta and off by default. Contact your DataHub representative to enable them for your instance. For self-managed deployments, set the following environment variable on GMS and restart it; filters also require Group by to be enabled:
+[Lineage filters](filtering-grouped-lineage.md) are in Public Beta. They are on by default for DataHub Cloud instances on v2.5.0 or later. Self-managed deployments have them off by default; to turn them on, set the following environment variable on GMS and restart it. Filters also require Group by to be enabled:
 
 ```bash
 LINEAGE_FILTERS_ENABLED=true
