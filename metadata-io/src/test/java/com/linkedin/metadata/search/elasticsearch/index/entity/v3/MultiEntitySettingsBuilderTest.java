@@ -205,6 +205,33 @@ public class MultiEntitySettingsBuilderTest {
     }
   }
 
+  /**
+   * The matched-field scan reads the longest word the analyzers keep from the file this builder
+   * loads, so it reads the max of the filter the built settings hold. With no file the analyzers
+   * keep every word.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testMaxTokenLengthIsTheBuiltFilterMax() throws IOException {
+    when(v3Config.getAnalyzerConfig()).thenReturn("search_entity_analyzer_config.yaml");
+    IndexConvention indexConvention = mock(IndexConvention.class);
+    when(indexConvention.isV3EntityIndexType("test_index")).thenReturn(true);
+    Map<String, Object> filters =
+        (Map<String, Object>)
+            ((Map<String, Object>)
+                    new MultiEntitySettingsBuilder(entityIndexConfiguration, indexConvention)
+                        .getSettings(
+                            IndexConfiguration.builder().minSearchFilterLength(3).build(),
+                            "test_index")
+                        .get("analysis"))
+                .get("filter");
+    assertEquals(
+        MultiEntitySettingsBuilder.maxTokenLength("search_entity_analyzer_config.yaml"),
+        ((Map<String, Object>) filters.get("v3_max_token_length")).get("max"));
+    assertEquals(MultiEntitySettingsBuilder.maxTokenLength(" "), Integer.MAX_VALUE);
+    assertEquals(MultiEntitySettingsBuilder.maxTokenLength(null), Integer.MAX_VALUE);
+  }
+
   @Test
   public void testGetSettingsConsistency() throws IOException {
     // Test that getSettings returns consistent results
