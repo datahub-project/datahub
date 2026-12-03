@@ -1793,6 +1793,18 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
               .andExpect(
                   MockMvcResultMatchers.jsonPath("$[0].resolved.entityUrn")
                       .value(SNAPSHOT_URN.toString()));
+
+          // A snapshot the caller may not read looks missing, as in single resolve.
+          stubAuthorizer(request -> !names(request, SNAPSHOT_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.post("/openapi/v3/entity/versioning/resolve")
+                      .content(body)
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(MockMvcResultMatchers.jsonPath("$[0].resolved.entityUrn").doesNotExist())
+              .andExpect(MockMvcResultMatchers.jsonPath("$[0].resolved.version").doesNotExist());
         });
   }
 
