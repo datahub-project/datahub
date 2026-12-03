@@ -65,6 +65,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -256,6 +257,49 @@ public class BackfillIngestionSourceRunEventsStepTest {
     assertEquals(execute(), DataHubUpgradeState.FAILED);
 
     verifyMarkerWritten(false);
+  }
+
+  @Test
+  public void testFailedEventWriteFailsWithoutMarkerAndRetryRewritesBoth() {
+    source(SOURCE_A);
+    run(LATEST_RUN, SOURCE_A, 300, "SUCCESS");
+    latestRuns.put(SOURCE_A, new LatestIngestionRuns(LATEST_RUN, LATEST_RUN, null, null));
+    stubScroll(page(null, SOURCE_A));
+    AtomicBoolean failEvents = new AtomicBoolean(true);
+    when(entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), anyBoolean()))
+        .thenAnswer(
+            invocation -> {
+              AspectsBatch batch = invocation.getArgument(1);
+              boolean events =
+                  batch.getMCPItems().stream()
+                      .anyMatch(
+                          item ->
+                              INGESTION_SOURCE_RUN_EVENT_ASPECT_NAME.equals(item.getAspectName()));
+              if (events && failEvents.get()) {
+                throw new RuntimeException("timeseries write failed");
+              }
+              return List.of();
+            });
+
+    assertEquals(execute(), DataHubUpgradeState.FAILED);
+    verifyMarkerWritten(false);
+
+    failEvents.set(false);
+    stubScroll(page(null, SOURCE_A));
+    assertEquals(execute(), DataHubUpgradeState.SUCCEEDED);
+    verifyMarkerWritten(true);
+
+    // Both attempts write the same summary, and the retry writes the event the first one lost.
+    List<MCPItem> items = capturedItems(4);
+    List<DataHubIngestionSourceRunSummary> summaries =
+        items.stream()
+            .filter(item -> INGESTION_SOURCE_RUN_SUMMARY_ASPECT_NAME.equals(item.getAspectName()))
+            .map(item -> aspectOf(item, DataHubIngestionSourceRunSummary.class))
+            .toList();
+    assertEquals(summaries.size(), 2);
+    assertEquals(summaries.get(0), summaries.get(1));
+    assertEquals(eventsOf(items).size(), 2);
   }
 
   @Test

@@ -23,6 +23,7 @@ import static org.testng.Assert.assertThrows;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.ByteString;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
@@ -48,6 +49,7 @@ import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.r2.RemoteInvocationException;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -350,9 +352,13 @@ public class IngestionSourceRunEventHookTest {
 
   @Test
   public void testResultStatusIsReadWithoutTheReport() {
+    // The bytes after status are not valid JSON, so a full deserialization would fail.
     GenericAspect running =
-        GenericRecordUtils.serializeAspect(
-            new ExecutionRequestResult().setStatus("RUNNING").setReport("{\"nested\": [1, 2]}"));
+        new GenericAspect()
+            .setContentType(GenericRecordUtils.JSON)
+            .setValue(
+                ByteString.copyString(
+                    "{\"status\": \"RUNNING\", \"report\": [not json", StandardCharsets.UTF_8));
 
     assertEquals(IngestionSourceRunEventHook.resultStatus(running), "RUNNING");
     assertNull(IngestionSourceRunEventHook.resultStatus(null));

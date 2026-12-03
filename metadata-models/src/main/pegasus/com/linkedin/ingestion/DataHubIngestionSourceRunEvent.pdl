@@ -13,10 +13,11 @@ import com.linkedin.timeseries.TimeseriesAspectBase
  * have no retention, as for assertionRunEvent; there are a few per run.
  *
  * timestampMillis is derived from the run, not from when the status changed: the result's start
- * time plus its duration, its start time while running, or the request time before a result
- * exists. That lets the hook and the backfill write the same document for the same event. A
- * rollback keeps the run's result times, so the SUCCESS, ROLLING_BACK and ROLLED_BACK events of
- * one run share a timestamp; tell them apart by status, not by timestamp order.
+ * time plus its duration, its start time when there is no duration, or the request time when
+ * there is no result or the result has no start time. That lets the hook and the backfill write
+ * the same document for the same event. The events of a rollback take whatever times their result
+ * holds, so they can share the original run's timestamp or fall back to the request time; tell a
+ * run's events apart by status, not by timestamp order.
  */
 @Aspect = {
   "name": "dataHubIngestionSourceRunEvent",
