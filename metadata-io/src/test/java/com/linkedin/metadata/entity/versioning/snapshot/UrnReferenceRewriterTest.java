@@ -1,7 +1,6 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.Ownership;
 import com.linkedin.data.DataList;
@@ -101,6 +100,20 @@ public class UrnReferenceRewriterTest {
   }
 
   @Test
+  public void testRewritingADuplicateTheAspectAlreadyHadKeepsBothCopies() throws Exception {
+    final DataList domains = new DataList();
+    domains.addAll(List.of("urn:li:domain:a", "urn:li:domain:a"));
+    final DataMap data = new DataMap();
+    data.put("domains", domains);
+
+    UrnReferenceRewriter.rewrite(
+        data, schema(Domains.class), Map.of("urn:li:domain:a", "urn:li:domain:b"));
+
+    assertEquals(
+        data.getDataList("domains"), new DataList(List.of("urn:li:domain:b", "urn:li:domain:b")));
+  }
+
+  @Test
   public void testOwnerUrnsAreFollowedThroughRecordsInArrays() throws Exception {
     final DataMap owner = new DataMap();
     owner.put("owner", "urn:li:corpuser:a");
@@ -109,7 +122,7 @@ public class UrnReferenceRewriterTest {
     owners.add(owner);
     final DataMap audit = new DataMap();
     audit.put("time", 0L);
-    audit.put("actor", "urn:li:corpuser:a");
+    audit.put("actor", "urn:li:corpuser:auditor");
     final DataMap data = new DataMap();
     data.put("owners", owners);
     data.put("lastModified", audit);
@@ -117,6 +130,6 @@ public class UrnReferenceRewriterTest {
     final Set<String> found = new HashSet<>();
     UrnReferenceRewriter.collect(data, schema(Ownership.class), found);
 
-    assertTrue(found.contains("urn:li:corpuser:a"));
+    assertEquals(found, Set.of("urn:li:corpuser:a", "urn:li:corpuser:auditor"));
   }
 }
