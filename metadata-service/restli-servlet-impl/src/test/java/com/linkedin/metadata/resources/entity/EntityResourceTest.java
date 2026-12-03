@@ -123,7 +123,8 @@ public class EntityResourceTest {
             new ReliableHardDelete(entityService, false),
             null,
             5000,
-            GraphReferenceOverLimit.SKIP));
+            GraphReferenceOverLimit.SKIP,
+            List::of));
     entityResource.setAuthorizer(authorizer);
     entityResource.setSystemOperationContext(systemOperationContext);
 

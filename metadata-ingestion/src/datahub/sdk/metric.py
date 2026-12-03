@@ -1,17 +1,32 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple, Type, Union
+from typing import (
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    Union,
+)
 
 from typing_extensions import Self, TypeAlias
 
+from datahub.emitter.aspect import JSON_PATCH_CONTENT_TYPE
 from datahub.emitter.mce_builder import parse_ts_millis
-from datahub.errors import InvalidUpstreamUrnError
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.errors import InvalidUpstreamUrnError, SdkUsageError
 from datahub.metadata.schema_classes import (
     AiContextClass,
+    ChangeTypeClass,
     DerivedMetricInputClass,
     DialectClass,
     EdgeClass,
+    GenericAspectClass,
+    MetadataChangeProposalClass,
     MetricExpressionClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -36,6 +51,7 @@ from datahub.sdk._semantic_shared import (
     validate_semantic_model_urn,
 )
 from datahub.sdk._shared import (
+    BrowsePathInputType,
     DomainInputType,
     HasBrowsePath,
     HasDomain,
@@ -48,12 +64,12 @@ from datahub.sdk._shared import (
     HasTerms,
     LinksInputType,
     OwnersInputType,
-    ParentContainerInputType,
     StructuredPropertyInputType,
     TagsInputType,
     TermsInputType,
     parse_dataset_urn_input,
 )
+from datahub.sdk._utils import replace_edges, replace_edges_with
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.urns.error import InvalidUrnError
 
@@ -62,6 +78,7 @@ __all__ = [
     "DialectExpressionInput",
     "DerivedFromInputType",
     "Metric",
+    "MetricInputType",
     "MetricExpressionInputType",
     "SemanticModelInputType",
     "UpstreamDatasetInputType",
@@ -69,7 +86,8 @@ __all__ = [
 ]
 
 SemanticModelInputType: TypeAlias = Union[str, SemanticModelUrn]
-DerivedFromInputType: TypeAlias = Union[str, MetricUrn]
+MetricInputType: TypeAlias = Union[str, MetricUrn, "Metric"]
+DerivedFromInputType: TypeAlias = MetricInputType
 UpstreamDatasetInputType: TypeAlias = Union[str, DatasetUrn]
 UpstreamFieldInputType: TypeAlias = Union[str, SchemaFieldUrn]
 
@@ -80,6 +98,12 @@ _UPSTREAM_DATASETS_HINT = "For metric-to-dataset lineage, use upstream_datasets.
 
 
 def _parse_derived_from(value: DerivedFromInputType) -> str:
+    return _parse_metric(value, input_name="derived_from")
+
+
+def _parse_metric(value: MetricInputType, *, input_name: str) -> str:
+    if isinstance(value, Metric):
+        return str(value.urn)
     if isinstance(value, MetricUrn):
         return str(value)
     try:
@@ -92,7 +116,7 @@ def _parse_derived_from(value: DerivedFromInputType) -> str:
         except InvalidUrnError:
             pass
         raise InvalidUpstreamUrnError(
-            f"derived_from entry is not a metric URN: {str(value)!r}.{hint}"
+            f"{input_name} entry is not a metric URN: {str(value)!r}.{hint}"
         ) from e
 
 
@@ -174,11 +198,22 @@ class Metric(
     server requires. The logical-to-physical column mapping does not belong
     here: it lives on the logical dataset's ``upstreamLineage``.
 
-    ``metricRelationships`` is always emitted (even with empty ``derivedFrom``)
-    so ``hasParentMetric`` indexes as false. ``metricUpstreams`` is likewise
-    always emitted with both lists (possibly empty), because it is a snapshot:
-    re-emits clear stale dataset and column edges. ``metricInfo.expression``
-    is optional and is omitted when not provided.
+    Lineage arguments follow the SDK convention: ``None`` (the default) leaves
+    what DataHub has alone, and a list, including ``[]``, replaces it. So
+    ``Metric(..., description=...)`` can update a metric's metadata without
+    clearing its lineage.
+
+    - ``derived_from``, ``parent_metric`` and ``related_metrics`` share the
+      ``metricRelationships`` aspect, which is written whole when any of them
+      is set. Setting one on a new ``Metric`` therefore clears the other two in
+      DataHub: the producer that owns a metric's relationships should pass all
+      three. Updating a metric read with ``client.entities.get()`` keeps them.
+    - ``upstream_datasets`` and ``upstream_fields`` share ``metricUpstreams``,
+      which is also written whole when either is set. A re-emit with only
+      ``upstream_datasets`` clears column edges; one with only
+      ``upstream_fields`` replaces the upstream datasets with the columns'
+      parents (so ``upstream_fields=[]`` clears both). Pass both to keep both.
+    ``metricInfo.expression`` is optional and is omitted when not provided.
 
     Semantic models and metrics cannot have a ``container`` aspect; use
     ``browse_path`` to place the metric in the browse tree.
@@ -210,11 +245,13 @@ class Metric(
         last_modified: Optional[datetime] = None,
         expression: Optional[MetricExpressionInputType] = None,
         derived_from: Optional[Sequence[DerivedFromInputType]] = None,
+        parent_metric: Optional[MetricInputType] = None,
+        related_metrics: Optional[Sequence[MetricInputType]] = None,
         upstream_datasets: Optional[Sequence[UpstreamDatasetInputType]] = None,
         upstream_fields: Optional[Sequence[UpstreamFieldInputType]] = None,
         ai_context: Optional[AiContextInput] = None,
         subtype: Optional[str] = None,
-        browse_path: Optional[ParentContainerInputType] = None,
+        browse_path: Optional[BrowsePathInputType] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -247,13 +284,21 @@ class Metric(
             self.set_expression(expression)
         if ai_context is not None:
             self.set_ai_context(ai_context)
-        # Always emit metricRelationships so hasParentMetric indexes as false.
-        self.set_derived_from(derived_from or [])
-        # Always emit metricUpstreams with both lists so re-emits clear stale
-        # dataset and column edges.
-        self.set_upstream_datasets(
-            upstream_datasets or [], upstream_fields=upstream_fields or []
-        )
+        # Unset lineage arguments leave DataHub's values alone; _extra_mcps still
+        # makes sure metricRelationships exists (see _ensure_relationships_patch).
+        if derived_from is not None:
+            self.set_derived_from(derived_from)
+        if parent_metric is not None:
+            self.set_parent_metric(parent_metric)
+        if related_metrics is not None:
+            self.set_related_metrics(related_metrics)
+        if upstream_datasets is not None or upstream_fields is not None:
+            # fieldUpstreams is written only when given or non-empty; the
+            # aspect is replaced whole on upsert, so leaving it out also
+            # clears column edges.
+            self.set_upstream_datasets(
+                upstream_datasets or [], upstream_fields=upstream_fields
+            )
         if subtype is not None:
             self.set_subtype(subtype)
         if browse_path is not None:
@@ -374,9 +419,8 @@ class Metric(
         return list(rels.derivedFrom)
 
     def _ensure_metric_relationships(self) -> MetricRelationshipsClass:
-        # Always present so hasParentMetric indexes as false; on a graph-hydrated
-        # metric this preserves server-set parentMetric/relatedMetrics instead of
-        # clobbering them when only derivedFrom changes.
+        # On a graph-hydrated metric this keeps the server's other fields when
+        # only one of derivedFrom, parentMetric or relatedMetrics changes.
         rels = self._get_aspect(MetricRelationshipsClass)
         if rels is None:
             rels = MetricRelationshipsClass()
@@ -386,21 +430,155 @@ class Metric(
     def set_derived_from(self, derived_from: Sequence[DerivedFromInputType]) -> None:
         # Mutate only derivedFrom; leave parentMetric/relatedMetrics untouched.
         # Normalize so a bare URN string isn't iterated character-by-character.
-        self._ensure_metric_relationships().derivedFrom = [
-            DerivedMetricInputClass(destinationUrn=_parse_derived_from(d))
-            for d in as_input_list(derived_from)
-        ]
+        # Parse every input before touching the aspect, so a rejected input
+        # leaves the metric unchanged.
+        urns = [_parse_derived_from(d) for d in as_input_list(derived_from)]
+        rels = self._ensure_metric_relationships()
+        rels.derivedFrom = replace_edges_with(
+            rels.derivedFrom,
+            urns,
+            lambda urn: DerivedMetricInputClass(destinationUrn=urn),
+        )
 
     def add_derived_from(self, metric: DerivedFromInputType) -> None:
-        rels = self._ensure_metric_relationships()
         dest = _parse_derived_from(metric)
+        rels = self._ensure_metric_relationships()
         if all(d.destinationUrn != dest for d in rels.derivedFrom):
             rels.derivedFrom.append(DerivedMetricInputClass(destinationUrn=dest))
 
     def remove_derived_from(self, metric: DerivedFromInputType) -> None:
-        rels = self._ensure_metric_relationships()
         dest = _parse_derived_from(metric)
+        rels = self._get_aspect(MetricRelationshipsClass)
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear the server's relationships.
+        if rels is None:
+            return
         rels.derivedFrom = [d for d in rels.derivedFrom if d.destinationUrn != dest]
+
+    @property
+    def parent_metric(self) -> Optional[str]:
+        """The metric this one is a component of, used for the metric hierarchy."""
+        rels = self._get_aspect(MetricRelationshipsClass)
+        return None if rels is None else rels.parentMetric
+
+    def set_parent_metric(self, parent_metric: Optional[MetricInputType]) -> None:
+        """Set the parent metric. ``None`` clears it, making this a top-level metric."""
+        parent = (
+            None
+            if parent_metric is None
+            else _parse_metric(parent_metric, input_name="parent_metric")
+        )
+        if parent is not None and parent == str(self.urn):
+            raise SdkUsageError("parent_metric cannot be the metric itself.")
+        self._ensure_metric_relationships().parentMetric = parent
+
+    @property
+    def related_metrics(self) -> List[str]:
+        """Metrics related to this one without lineage, such as ones sharing a dimension."""
+        rels = self._get_aspect(MetricRelationshipsClass)
+        if rels is None or rels.relatedMetrics is None:
+            return []
+        return [edge.destinationUrn for edge in rels.relatedMetrics]
+
+    def set_related_metrics(self, related_metrics: Sequence[MetricInputType]) -> None:
+        urns = [
+            _parse_metric(m, input_name="related_metrics")
+            for m in as_input_list(related_metrics)
+        ]
+        rels = self._ensure_metric_relationships()
+        rels.relatedMetrics = replace_edges(rels.relatedMetrics, urns)
+
+    def add_related_metric(self, metric: MetricInputType) -> None:
+        dest = _parse_metric(metric, input_name="related_metrics")
+        rels = self._ensure_metric_relationships()
+        if all(e.destinationUrn != dest for e in rels.relatedMetrics):
+            rels.relatedMetrics.append(EdgeClass(destinationUrn=dest))
+
+    def remove_related_metric(self, metric: MetricInputType) -> None:
+        dest = _parse_metric(metric, input_name="related_metrics")
+        rels = self._get_aspect(MetricRelationshipsClass)
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear the server's relationships.
+        if rels is None:
+            return
+        rels.relatedMetrics = [
+            e for e in rels.relatedMetrics if e.destinationUrn != dest
+        ]
+
+    def _ensure_relationships_patch(self) -> MetadataChangeProposalClass:
+        # Why a patch, and why an empty one:
+        #
+        # The UI lists a model's top-level metrics, and the metrics sidebar
+        # its roots, by searching hasParentMetric=false. That field is indexed
+        # from metricRelationships, so on some search index versions a metric
+        # without the aspect is never found as top-level.
+        #
+        # Writing a default MetricRelationships whenever the caller set none of
+        # derived_from, parent_metric or related_metrics would fix that, but an
+        # upsert replaces the whole aspect: updating only a metric's
+        # description would wipe its derivedFrom, parentMetric and
+        # relatedMetrics. So we send a generic JSON patch with no operations
+        # instead. On a metric without the aspect the server applies it to the
+        # aspect's defaults and stores them; on a metric that has one, it
+        # changes nothing. Generic patching works for every aspect since
+        # v1.4.0, before the metric aspects existed, and naming the arrays in
+        # arrayPrimaryKeys is what makes the server materialize them.
+        return MetadataChangeProposalClass(
+            entityType=MetricUrn.ENTITY_TYPE,
+            entityUrn=str(self.urn),
+            changeType=ChangeTypeClass.PATCH,
+            aspectName=MetricRelationshipsClass.ASPECT_NAME,
+            aspect=GenericAspectClass(
+                contentType=JSON_PATCH_CONTENT_TYPE,
+                value=json.dumps(
+                    {
+                        "arrayPrimaryKeys": {
+                            "derivedFrom": ["destinationUrn"],
+                            "relatedMetrics": ["destinationUrn"],
+                        },
+                        "patch": [],
+                    }
+                ).encode(),
+            ),
+        )
+
+    def as_mcps(
+        self,
+        change_type: Union[str, ChangeTypeClass] = ChangeTypeClass.UPSERT,
+    ) -> List[MetadataChangeProposalWrapper]:
+        mcps = super().as_mcps(change_type=change_type)
+        # A CREATE is for a new metric, so the default aspect is written
+        # directly instead of through the patch in _extra_mcps.
+        if (
+            change_type == ChangeTypeClass.CREATE
+            and self._get_aspect(MetricRelationshipsClass) is None
+        ):
+            mcps.append(
+                MetadataChangeProposalWrapper(
+                    entityUrn=str(self.urn),
+                    aspect=MetricRelationshipsClass(),
+                    changeType=change_type,
+                )
+            )
+        return mcps
+
+    def _extra_mcps(
+        self,
+        change_type: Union[str, ChangeTypeClass] = ChangeTypeClass.UPSERT,
+    ) -> List[MetadataChangeProposalClass]:
+        """When ``metricRelationships`` is not set, a patch that makes sure it exists.
+
+        It creates the aspect with defaults if DataHub has none and changes
+        nothing otherwise, so the metric is listed as top-level in its model.
+        ``as_workunits`` and the entity client send it; ``as_mcps`` does not,
+        so emit ``as_workunits()`` rather than ``as_mcps()``.
+        """
+        if (
+            change_type == ChangeTypeClass.CREATE
+            or self._get_aspect(MetricRelationshipsClass) is not None
+        ):
+            return []
+        return [self._ensure_relationships_patch()]
 
     def _ensure_metric_upstreams(self) -> MetricUpstreamsClass:
         upstreams = self._get_aspect(MetricUpstreamsClass)
@@ -410,38 +588,43 @@ class Metric(
         return upstreams
 
     @property
-    def upstream_datasets(self) -> List[str]:
+    def upstream_datasets(self) -> Optional[List[str]]:
+        """The dataset URNs this metric reads.
+
+        ``None`` when ``metricUpstreams`` (or its ``datasetUpstreams``) is
+        unset, and a list, possibly empty, when it is set.
+        """
         upstreams = self._get_aspect(MetricUpstreamsClass)
         if upstreams is None or upstreams.datasetUpstreams is None:
-            return []
+            return None
         return [edge.destinationUrn for edge in upstreams.datasetUpstreams]
 
     @property
-    def upstream_fields(self) -> List[str]:
+    def upstream_fields(self) -> Optional[List[str]]:
+        """The column (``schemaField``) URNs this metric reads.
+
+        ``None`` when ``fieldUpstreams`` is unset, and a list, possibly empty,
+        when it is set.
+        """
         upstreams = self._get_aspect(MetricUpstreamsClass)
         if upstreams is None or upstreams.fieldUpstreams is None:
-            return []
+            return None
         return [edge.destinationUrn for edge in upstreams.fieldUpstreams]
 
-    def _write_upstreams(self, resolved: _ResolvedUpstreams) -> None:
+    def _write_upstreams(
+        self, resolved: _ResolvedUpstreams, *, fields_given: bool
+    ) -> None:
         upstreams = self._ensure_metric_upstreams()
-        # Keep the existing edge object for an unchanged URN, so a graph-hydrated
-        # metric does not lose the edge's created/properties on re-emit.
-        existing: Dict[str, EdgeClass] = {
-            edge.destinationUrn: edge
-            for edge in [
-                *(upstreams.datasetUpstreams or []),
-                *(upstreams.fieldUpstreams or []),
-            ]
-        }
-        upstreams.datasetUpstreams = [
-            existing.get(urn) or EdgeClass(destinationUrn=urn)
-            for urn in resolved.datasets
-        ]
-        upstreams.fieldUpstreams = [
-            existing.get(urn) or EdgeClass(destinationUrn=urn)
-            for urn in resolved.fields
-        ]
+        upstreams.datasetUpstreams = replace_edges(
+            upstreams.datasetUpstreams, resolved.datasets
+        )
+        # Leave fieldUpstreams unset unless there are columns, the caller set
+        # them (an explicit [] is kept), or it is already set. Upserts replace
+        # the whole aspect, so unset and [] leave the server in the same state.
+        if resolved.fields or fields_given or upstreams.fieldUpstreams is not None:
+            upstreams.fieldUpstreams = replace_edges(
+                upstreams.fieldUpstreams, resolved.fields
+            )
 
     def set_upstream_datasets(
         self,
@@ -462,25 +645,28 @@ class Metric(
                 ``[]``, replaces the column edges; their parent datasets are
                 added to ``upstream_datasets``.
         """
+        fields_given = upstream_fields is not None
         if upstream_fields is None:
             datasets = {
                 _parse_upstream_dataset(ds) for ds in as_input_list(upstream_datasets)
             }
             upstream_fields = [
                 f
-                for f in self.upstream_fields
+                for f in self.upstream_fields or []
                 if SchemaFieldUrn.from_string(f).parent in datasets
             ]
         self._write_upstreams(
-            _resolve_upstreams(datasets=upstream_datasets, fields=upstream_fields)
+            _resolve_upstreams(datasets=upstream_datasets, fields=upstream_fields),
+            fields_given=fields_given,
         )
 
     def add_upstream_dataset(self, upstream_dataset: UpstreamDatasetInputType) -> None:
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=[*self.upstream_datasets, upstream_dataset],
-                fields=self.upstream_fields,
-            )
+                datasets=[*(self.upstream_datasets or []), upstream_dataset],
+                fields=self.upstream_fields or [],
+            ),
+            fields_given=False,
         )
 
     def remove_upstream_dataset(
@@ -488,15 +674,20 @@ class Metric(
     ) -> None:
         """Remove an upstream dataset together with its column edges."""
         dataset = _parse_upstream_dataset(upstream_dataset)
+        # Nothing set locally: don't materialize an empty aspect, which an
+        # upsert would write and so clear the server's upstreams.
+        if self._get_aspect(MetricUpstreamsClass) is None:
+            return
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=[ds for ds in self.upstream_datasets if ds != dataset],
+                datasets=[ds for ds in self.upstream_datasets or [] if ds != dataset],
                 fields=[
                     f
-                    for f in self.upstream_fields
+                    for f in self.upstream_fields or []
                     if SchemaFieldUrn.from_string(f).parent != dataset
                 ],
-            )
+            ),
+            fields_given=False,
         )
 
     def set_upstream_fields(
@@ -507,25 +698,32 @@ class Metric(
         Each field's parent dataset is added to the upstream datasets.
         """
         self._write_upstreams(
-            _resolve_upstreams(datasets=self.upstream_datasets, fields=upstream_fields)
+            _resolve_upstreams(
+                datasets=self.upstream_datasets or [], fields=upstream_fields
+            ),
+            fields_given=True,
         )
 
     def add_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=self.upstream_datasets,
-                fields=[*self.upstream_fields, upstream_field],
-            )
+                datasets=self.upstream_datasets or [],
+                fields=[*(self.upstream_fields or []), upstream_field],
+            ),
+            fields_given=True,
         )
 
     def remove_upstream_field(self, upstream_field: UpstreamFieldInputType) -> None:
         """Remove a column edge. Its parent dataset stays upstream."""
         field = str(_parse_upstream_field(upstream_field))
+        if self._get_aspect(MetricUpstreamsClass) is None:
+            return
         self._write_upstreams(
             _resolve_upstreams(
-                datasets=self.upstream_datasets,
-                fields=[f for f in self.upstream_fields if f != field],
-            )
+                datasets=self.upstream_datasets or [],
+                fields=[f for f in self.upstream_fields or [] if f != field],
+            ),
+            fields_given=True,
         )
 
     @property

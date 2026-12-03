@@ -1638,8 +1638,7 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,project_a.semantic_model.project_a.orders,PROD)"
                 }
-            ],
-            "fieldUpstreams": []
+            ]
         }
     },
     "systemMetadata": {
@@ -3338,8 +3337,7 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,project_b.semantic_model.project_b.customers,PROD)"
                 }
-            ],
-            "fieldUpstreams": []
+            ]
         }
     },
     "systemMetadata": {

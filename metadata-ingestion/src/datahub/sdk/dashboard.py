@@ -33,6 +33,7 @@ from datahub.sdk._shared import (
     parse_dataset_urn_input,
 )
 from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
+from datahub.sdk._utils import replace_edges
 from datahub.sdk.chart import Chart
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.entity import Entity, ExtraAspectsType
@@ -346,12 +347,7 @@ class Dashboard(
             for dataset in input_datasets
         ]
         props = self._ensure_dashboard_props()
-        # Keep the existing edge (and its stamps) for a dataset that stays.
-        existing = {edge.destinationUrn: edge for edge in props.datasetEdges or []}
-        props.datasetEdges = [
-            existing.get(urn) or models.EdgeClass(destinationUrn=urn)
-            for urn in dict.fromkeys(urns)
-        ]
+        props.datasetEdges = replace_edges(props.datasetEdges, urns)
 
     def add_input_dataset(self, input_dataset: Union[DatasetUrnOrStr, Dataset]) -> None:
         """Add an input dataset to the dashboard."""
@@ -377,7 +373,9 @@ class Dashboard(
         if isinstance(input_dataset, Dataset):
             input_dataset_urn = input_dataset.urn
         else:
-            input_dataset_urn = DatasetUrn.from_string(input_dataset)
+            input_dataset_urn = parse_dataset_urn_input(
+                input_dataset, input_name="input_datasets"
+            )
         props = self._ensure_dashboard_props()
         props.datasetEdges = [
             edge
@@ -394,16 +392,15 @@ class Dashboard(
         return [ChartUrn.from_string(edge.destinationUrn) for edge in chart_edges]
 
     def set_charts(self, charts: Sequence[Union[ChartUrnOrStr, Chart]]) -> None:
-        """Set the charts of the dashboard."""
+        """Set the charts of the dashboard, replacing any existing ones."""
+        # Parse every input before touching the aspect, so a rejected input
+        # leaves the dashboard unchanged.
+        urns = [
+            str(chart.urn if isinstance(chart, Chart) else ChartUrn.from_string(chart))
+            for chart in charts
+        ]
         props = self._ensure_dashboard_props()
-        chart_edges = props.chartEdges or []
-        for chart in charts:
-            if isinstance(chart, Chart):
-                chart_urn = chart.urn
-            else:
-                chart_urn = ChartUrn.from_string(chart)
-            chart_edges.append(models.EdgeClass(destinationUrn=str(chart_urn)))
-        props.chartEdges = chart_edges
+        props.chartEdges = replace_edges(props.chartEdges, urns)
 
     def add_chart(self, chart: Union[ChartUrnOrStr, Chart]) -> None:
         """Add a chart to the dashboard."""
@@ -447,14 +444,17 @@ class Dashboard(
     def set_dashboards(
         self, dashboards: Sequence[Union[DashboardUrnOrStr, Dashboard]]
     ) -> None:
-        """Set the dashboards of the dashboard."""
+        """Set the dashboards of the dashboard, replacing any existing ones."""
+        urns = [
+            str(
+                dashboard.urn
+                if isinstance(dashboard, Dashboard)
+                else DashboardUrn.from_string(dashboard)
+            )
+            for dashboard in dashboards
+        ]
         props = self._ensure_dashboard_props()
-        for dashboard in dashboards:
-            if isinstance(dashboard, Dashboard):
-                dashboard_urn = dashboard.urn
-            else:
-                dashboard_urn = DashboardUrn.from_string(dashboard)
-            props.dashboards.append(models.EdgeClass(destinationUrn=str(dashboard_urn)))
+        props.dashboards = replace_edges(props.dashboards, urns)
 
     def add_dashboard(self, dashboard: Union[DashboardUrnOrStr, Dashboard]) -> None:
         """Add a dashboard to the dashboard."""

@@ -44,7 +44,9 @@ from datahub.metadata.urns import (
     DatasetUrn,
     DomainUrn,
     GlossaryTermUrn,
+    MetricUrn,
     OwnershipTypeUrn,
+    SchemaFieldUrn,
     StructuredPropertyUrn,
     TagUrn,
     Urn,
@@ -62,6 +64,8 @@ DatasetUrnOrStr: TypeAlias = Union[str, DatasetUrn]
 DatajobUrnOrStr: TypeAlias = Union[str, DataJobUrn]
 DataflowUrnOrStr: TypeAlias = Union[str, DataFlowUrn]
 DashboardUrnOrStr: TypeAlias = Union[str, DashboardUrn]
+MetricUrnOrStr: TypeAlias = Union[str, MetricUrn]
+SchemaFieldUrnOrStr: TypeAlias = Union[str, SchemaFieldUrn]
 DataPlatformInstanceUrnOrStr: TypeAlias = Union[str, DataPlatformInstanceUrn]
 DataPlatformUrnOrStr: TypeAlias = Union[str, DataPlatformUrn]
 
@@ -448,6 +452,8 @@ class HasOwnership(Entity):
 ParentContainerInputType: TypeAlias = Union[
     "Container", ContainerKey, Sequence[UrnOrStr]
 ]
+# browse_path also takes a single urn or raw id as a one-entry path.
+BrowsePathInputType: TypeAlias = Union[ParentContainerInputType, UrnOrStr]
 
 
 def _resolve_parent_path(
@@ -555,7 +561,26 @@ class HasBrowsePath(Entity):
 
     __slots__ = ()
 
-    def set_browse_path(self, parent: ParentContainerInputType) -> None:
+    def set_browse_path(self, parent: Optional[BrowsePathInputType]) -> None:
+        """Set the browse path from a parent, a list of urns or ids, or one.
+
+        ``None`` writes an empty browse path. Any other type raises
+        ``SdkUsageError`` rather than silently writing an empty path.
+        """
+        # A single urn/string or a tuple is a one-entry or fixed path, not a
+        # container; normalize to a list so it is not taken as "no parent".
+        if isinstance(parent, (str, Urn)):
+            parent = [parent]
+        elif isinstance(parent, tuple):
+            parent = list(parent)
+        elif parent is not None:
+            from datahub.sdk.container import Container
+
+            if not isinstance(parent, (Container, ContainerKey, list)):
+                raise SdkUsageError(
+                    f"Unsupported browse_path type {type(parent).__name__}: "
+                    "expected a Container, a ContainerKey, or a list of urns or ids."
+                )
         _, path = _resolve_parent_path(parent)
         self._set_aspect(models.BrowsePathsV2Class(path=path))
 

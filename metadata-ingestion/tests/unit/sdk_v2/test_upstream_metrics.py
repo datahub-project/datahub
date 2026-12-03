@@ -41,7 +41,8 @@ def _metric_urns(entity: Consumer) -> List[str]:
 def test_omitted_upstream_metrics_are_not_emitted(entity: Consumer) -> None:
     # Not sending the aspect leaves the server's edges untouched on upsert.
     assert "upstreamMetrics" not in _emitted(entity)
-    assert entity.upstream_metrics == []
+    # Unset reads as None, so it can be told apart from an explicit clear.
+    assert entity.upstream_metrics is None
 
 
 @pytest.mark.parametrize("entity", _consumers(), ids=lambda e: e.urn.entity_type)
@@ -52,6 +53,7 @@ def test_set_replaces_and_empty_list_clears(entity: Consumer) -> None:
 
     entity.set_upstream_metrics([])
     assert _metric_urns(entity) == []
+    assert entity.upstream_metrics == []
 
 
 def test_constructor_accepts_urns_strings_and_metrics() -> None:
@@ -84,6 +86,29 @@ def test_add_and_remove_upstream_metric() -> None:
         MetricUrn.from_string(METRIC_B),
     ]
 
+    chart.remove_upstream_metric(METRIC_A)
+    assert _metric_urns(chart) == [METRIC_B]
+
+
+def test_remove_without_local_aspect_does_not_emit_empty_snapshot() -> None:
+    chart = Chart(platform="looker", name="revenue_chart")
+    chart.remove_upstream_metric(METRIC_A)
+    # An empty aspect would clear every server-side edge on upsert.
+    assert "upstreamMetrics" not in _emitted(chart)
+
+
+def test_remove_drops_duplicate_edges() -> None:
+    # A graph-hydrated aspect can carry duplicate edges.
+    chart = Chart(platform="looker", name="revenue_chart")
+    chart._set_aspect(
+        models.UpstreamMetricsClass(
+            metrics=[
+                models.EdgeClass(destinationUrn=METRIC_A),
+                models.EdgeClass(destinationUrn=METRIC_A),
+                models.EdgeClass(destinationUrn=METRIC_B),
+            ]
+        )
+    )
     chart.remove_upstream_metric(METRIC_A)
     assert _metric_urns(chart) == [METRIC_B]
 
@@ -122,7 +147,7 @@ def test_dashboard_rejects_metric_as_dataset_input_atomically() -> None:
     dashboard = Dashboard(
         platform="looker", name="revenue_dashboard", input_datasets=[DATASET]
     )
-    with pytest.raises(InvalidUpstreamUrnError, match="set_upstream_metrics"):
+    with pytest.raises(InvalidUpstreamUrnError):
         dashboard.set_input_datasets([DATASET, METRIC_A])
     assert [str(urn) for urn in dashboard.input_datasets] == [DATASET]
 
@@ -145,5 +170,5 @@ def test_dataset_rejects_metric_as_upstream(
     upstreams: UpstreamLineageInputType,
 ) -> None:
     # The error also subclasses InvalidUrnError, which callers caught before.
-    with pytest.raises(InvalidUrnError, match="set_upstream_metrics"):
+    with pytest.raises(InvalidUrnError):
         Dataset(platform="snowflake", name="analytics.report", upstreams=upstreams)

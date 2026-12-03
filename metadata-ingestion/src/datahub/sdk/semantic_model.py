@@ -47,6 +47,7 @@ from datahub.sdk._semantic_shared import (
     validate_semantic_model_urn,
 )
 from datahub.sdk._shared import (
+    BrowsePathInputType,
     DomainInputType,
     HasBrowsePath,
     HasDomain,
@@ -108,8 +109,8 @@ class SemanticFieldInput:
     references its own logical dataset by alias.
 
     ``terms`` are stored on the schema field. ``structured_properties`` are
-    emitted on the field's ``schemaField`` entity and, like the annotation,
-    are create-only (see :class:`SemanticModelDataset`).
+    emitted on the field's ``schemaField`` entity and, like the annotation and
+    ``ai_context``, are create-only (see :class:`SemanticModelDataset`).
     """
 
     field_path: str
@@ -199,7 +200,7 @@ class SemanticModel(
         relationships: Optional[Sequence[SemanticModelRelationshipInput]] = None,
         ai_context: Optional[AiContextInput] = None,
         subtype: Optional[str] = None,
-        browse_path: Optional[ParentContainerInputType] = None,
+        browse_path: Optional[BrowsePathInputType] = None,
         owners: Optional[OwnersInputType] = None,
         links: Optional[LinksInputType] = None,
         tags: Optional[TagsInputType] = None,
@@ -360,6 +361,14 @@ class SemanticModel(
         self._attached_logical_datasets.append(dataset)
 
     def set_datasets(self, datasets: Sequence[SemanticModelDatasetInputType]) -> None:
+        """Replace the logical datasets attached to this model in this session.
+
+        Membership is stored on each logical dataset, not on the model, so
+        leaving a dataset out of this list does not detach it in DataHub, and
+        the SDK has no call to detach one. To remove a logical dataset from a
+        model, soft-delete it with ``client.entities.delete(dataset_urn)``.
+        That hides the dataset from the whole catalog, not only from the model.
+        """
         self._attached_logical_datasets = []
         for dataset in as_input_list(datasets):
             self.add_dataset(dataset)
@@ -573,11 +582,12 @@ class SemanticModelDataset(Dataset):
     The dataset ``name`` should encode ``<sm_path>.<sm_id>.<view_name>`` so
     logical datasets stay unique across semantic models.
 
-    Per-field ``semanticFieldAnnotation`` and field-level ``aiContext`` are
-    **create-only**: they are field-anchored (on ``schemaField`` URNs), not part
-    of the dataset aspect bag. A logical dataset shares the ``dataset`` entity
-    type, so ``client.entities.get(...)`` hydrates it as a base :class:`Dataset`
-    and the annotations are not carried back on a read. To update one, rebuild a
+    Per-field ``semanticFieldAnnotation``, field-level ``aiContext`` and
+    field-level ``structuredProperties`` are **create-only**: they are
+    field-anchored (on ``schemaField`` URNs), not part of the dataset aspect
+    bag. A logical dataset shares the ``dataset`` entity type, so
+    ``client.entities.get(...)`` hydrates it as a base :class:`Dataset` and
+    these field aspects are not carried back on a read. To update one, rebuild a
     fresh ``SemanticModelDataset`` and re-attach its fields via the ``schema``
     constructor kwarg rather than read-modify-writing the fetched ``Dataset``.
 
@@ -750,11 +760,15 @@ class SemanticModelDataset(Dataset):
     ) -> Optional[StructuredPropertiesClass]:
         if not structured_properties:
             return None
+        # Same audit stamps as HasStructuredProperties.set_structured_property.
+        stamp = make_audit_stamp(datetime.now())
         return StructuredPropertiesClass(
             properties=[
                 StructuredPropertyValueAssignmentClass(
                     propertyUrn=str(StructuredPropertyUrn.from_string(str(key))),
                     values=list(values),
+                    created=stamp,
+                    lastModified=stamp,
                 )
                 for key, values in structured_properties.items()
             ]

@@ -12,27 +12,37 @@
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_1,PROD)",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_1,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "containers_v2_table_1",
+        "description": "Test dataset 1 for container",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_1,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
           {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "containers_v2_table_1",
-              "description": "Test dataset 1 for container"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:datahub",
-                  "type": "DATAOWNER"
-                }
-              ]
-            }
+            "owner": "urn:li:corpuser:datahub",
+            "type": "DATAOWNER"
           }
-        ]
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 0,
+          "actor": "urn:li:corpuser:unknown"
+        }
       }
     }
   },
@@ -48,27 +58,37 @@
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_2,PROD)",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_2,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "containers_v2_table_2",
+        "description": "Test dataset 2 for container",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_2,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
           {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "containers_v2_table_2",
-              "description": "Test dataset 2 for container"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:datahub",
-                  "type": "DATAOWNER"
-                }
-              ]
-            }
+            "owner": "urn:li:corpuser:datahub",
+            "type": "DATAOWNER"
           }
-        ]
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 0,
+          "actor": "urn:li:corpuser:unknown"
+        }
       }
     }
   },
@@ -84,27 +104,37 @@
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_3,PROD)",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_3,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "containers_v2_table_3",
+        "description": "Test dataset 3 for container",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_3,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
           {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "containers_v2_table_3",
-              "description": "Test dataset 3 for container"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:datahub",
-                  "type": "DATAOWNER"
-                }
-              ]
-            }
+            "owner": "urn:li:corpuser:datahub",
+            "type": "DATAOWNER"
           }
-        ]
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 0,
+          "actor": "urn:li:corpuser:unknown"
+        }
       }
     }
   },
@@ -120,27 +150,37 @@
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_4,PROD)",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_4,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "containers_v2_table_4",
+        "description": "Test dataset 4 for container",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_4,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
           {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "containers_v2_table_4",
-              "description": "Test dataset 4 for container"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:datahub",
-                  "type": "DATAOWNER"
-                }
-              ]
-            }
+            "owner": "urn:li:corpuser:datahub",
+            "type": "DATAOWNER"
           }
-        ]
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 0,
+          "actor": "urn:li:corpuser:unknown"
+        }
       }
     }
   },
@@ -156,27 +196,37 @@
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_5,PROD)",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_5,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "containers_v2_table_5",
+        "description": "Test dataset 5 for container",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,containers_v2_table_5,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+      "json": {
+        "owners": [
           {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "containers_v2_table_5",
-              "description": "Test dataset 5 for container"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Ownership": {
-              "owners": [
-                {
-                  "owner": "urn:li:corpuser:datahub",
-                  "type": "DATAOWNER"
-                }
-              ]
-            }
+            "owner": "urn:li:corpuser:datahub",
+            "type": "DATAOWNER"
           }
-        ]
+        ],
+        "ownerTypes": {},
+        "lastModified": {
+          "time": 0,
+          "actor": "urn:li:corpuser:unknown"
+        }
       }
     }
   },

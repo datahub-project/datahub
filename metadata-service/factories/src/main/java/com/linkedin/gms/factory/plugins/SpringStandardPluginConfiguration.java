@@ -42,6 +42,7 @@ import com.linkedin.metadata.aspect.validation.LifecycleStageValidator;
 import com.linkedin.metadata.aspect.validation.LogicalParentAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.LogicalParentFieldPathValidator;
 import com.linkedin.metadata.aspect.validation.LogicalParentPlatformValidator;
+import com.linkedin.metadata.aspect.validation.McpSettingsValidator;
 import com.linkedin.metadata.aspect.validation.MetricUpstreamsValidator;
 import com.linkedin.metadata.aspect.validation.PolicyFieldTypeValidator;
 import com.linkedin.metadata.aspect.validation.PrivilegeGrantAuthorizationValidator;
@@ -78,7 +79,9 @@ import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValid
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
+import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
 import com.linkedin.metadata.ingestion.validation.ExecuteIngestionAuthValidator;
+import com.linkedin.metadata.ingestion.validation.IngestionSourceRunEventValidator;
 import com.linkedin.metadata.ingestion.validation.ModifyIngestionSourceAuthValidator;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.roles.sideeffects.RoleReferenceDetachSideEffect;
@@ -370,6 +373,20 @@ public class SpringStandardPluginConfiguration {
     return new DomainReferenceDetachSideEffect()
         .setMaxFanoutPerCommit(Math.max(1, maxFanoutPerCommit))
         .setConfig(config);
+  }
+
+  @Bean
+  public AspectPayloadValidator ingestionSourceRunEventValidator() {
+    log.info("Initialized {}", IngestionSourceRunEventValidator.class.getName());
+    return new IngestionSourceRunEventValidator()
+        .setConfig(IngestionSourceRunEventValidator.pluginConfig());
+  }
+
+  @Bean
+  public MutationHook ingestionSourceRunSummaryMutator() {
+    log.info("Initialized {}", IngestionSourceRunSummaryMutator.class.getName());
+    return new IngestionSourceRunSummaryMutator()
+        .setConfig(IngestionSourceRunSummaryMutator.pluginConfig());
   }
 
   @Bean
@@ -1638,6 +1655,23 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(POLICY_ENTITY_NAME)
                             .aspectName(DATAHUB_POLICY_INFO_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator mcpSettingsValidator() {
+    return new McpSettingsValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(McpSettingsValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE, PATCH, RESTATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(GLOBAL_SETTINGS_ENTITY_NAME)
+                            .aspectName(GLOBAL_SETTINGS_INFO_ASPECT_NAME)
                             .build()))
                 .build());
   }

@@ -960,8 +960,9 @@ test.describe('lineage v3 — lineage graph', () => {
     // ── Show more: reveal all 6 upstream children ───────────────────────────
     await lineagePage.contractControlShowMore(FILTERING_NODE7_URN, 'up');
     await lineagePage.checkChildrenShown(FILTERING_NODE7_URN, 'up', '6/6');
-    await lineagePage.checkNodeExists(FILTERING_NODE1_URN);
-    await lineagePage.checkNodeExists(FILTERING_NODE2_URN);
+    // Newly revealed nodes are the settle signal after upstream show-more.
+    await lineagePage.checkNodeExists(FILTERING_NODE5_URN);
+    await lineagePage.checkNodeExists(FILTERING_NODE6_URN);
 
     // ── Downstream: show more / less / all (13 children) ────────────────────
     await lineagePage.checkContractControlExists(FILTERING_NODE7_URN, 'down');
@@ -969,8 +970,7 @@ test.describe('lineage v3 — lineage graph', () => {
     // node8 is now among the first `limit` children shown (priority order node8-11).
     await lineagePage.checkNodeExists(FILTERING_NODE8_URN);
 
-    await lineagePage.contractControlShowMore(FILTERING_NODE7_URN, 'down');
-    await lineagePage.checkChildrenShown(FILTERING_NODE7_URN, 'down', '8/13');
+    await lineagePage.contractControlShowMoreUntil(FILTERING_NODE7_URN, 'down', '4/13', '8/13');
 
     // show less and show all are only reachable by hovering the show-more button
     await lineagePage.contractControlShowLess(FILTERING_NODE7_URN, 'down');

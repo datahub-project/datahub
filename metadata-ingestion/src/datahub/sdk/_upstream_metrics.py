@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import List, Sequence, Union
+from typing import List, Optional, Sequence, Union
 
 from typing_extensions import TypeAlias
 
@@ -8,7 +8,7 @@ from datahub.errors import InvalidUpstreamUrnError
 from datahub.metadata.schema_classes import EdgeClass, UpstreamMetricsClass
 from datahub.metadata.urns import MetricUrn
 from datahub.sdk._semantic_shared import as_input_list
-from datahub.sdk._utils import add_list_unique, remove_list_unique
+from datahub.sdk._utils import replace_edges
 from datahub.sdk.entity import Entity
 from datahub.sdk.metric import Metric
 from datahub.utilities.urns.error import InvalidUrnError
@@ -30,10 +30,6 @@ def _metric_urn_from_input(value: MetricInputType) -> MetricUrn:
         ) from e
 
 
-def _edge_key(edge: EdgeClass) -> str:
-    return edge.destinationUrn
-
-
 class HasUpstreamMetrics(Entity):
     """Metrics this entity reads, written on its ``upstreamMetrics`` aspect.
 
@@ -48,29 +44,28 @@ class HasUpstreamMetrics(Entity):
     __slots__ = ()
 
     @property
-    def upstream_metrics(self) -> List[MetricUrn]:
+    def upstream_metrics(self) -> Optional[List[MetricUrn]]:
+        """The metrics this entity reads.
+
+        ``None`` when ``upstreamMetrics`` is unset, so the server's copy is
+        left alone on upsert, and a list, possibly empty, when it is set.
+        """
         aspect = self._get_aspect(UpstreamMetricsClass)
         if aspect is None:
-            return []
+            return None
         return [MetricUrn.from_string(edge.destinationUrn) for edge in aspect.metrics]
 
     def _ensure_upstream_metrics(self) -> List[EdgeClass]:
         return self._setdefault_aspect(UpstreamMetricsClass(metrics=[])).metrics
 
     def set_upstream_metrics(self, metrics: UpstreamMetricsInputType) -> None:
-        # Reuse the existing edge for a metric that stays, so a graph-hydrated
-        # entity does not lose the edge's created/properties on re-emit.
+        urns = [str(_metric_urn_from_input(m)) for m in as_input_list(metrics)]
         current = self._get_aspect(UpstreamMetricsClass)
-        existing = {e.destinationUrn: e for e in (current.metrics if current else [])}
-        edges: List[EdgeClass] = []
-        for metric in as_input_list(metrics):
-            urn = str(_metric_urn_from_input(metric))
-            add_list_unique(
-                edges,
-                key=_edge_key,
-                item=existing.get(urn) or EdgeClass(destinationUrn=urn),
+        self._set_aspect(
+            UpstreamMetricsClass(
+                metrics=replace_edges(current.metrics if current else None, urns)
             )
-        self._set_aspect(UpstreamMetricsClass(metrics=edges))
+        )
 
     def add_upstream_metric(self, metric: MetricInputType) -> None:
         urn = str(_metric_urn_from_input(metric))
@@ -80,8 +75,10 @@ class HasUpstreamMetrics(Entity):
             edges.append(EdgeClass(destinationUrn=urn))
 
     def remove_upstream_metric(self, metric: MetricInputType) -> None:
-        remove_list_unique(
-            self._ensure_upstream_metrics(),
-            key=_edge_key,
-            item=EdgeClass(destinationUrn=str(_metric_urn_from_input(metric))),
-        )
+        urn = str(_metric_urn_from_input(metric))
+        aspect = self._get_aspect(UpstreamMetricsClass)
+        # Nothing set locally: don't materialize an empty snapshot, which an
+        # upsert would write and so clear every server-side edge.
+        if aspect is None:
+            return
+        aspect.metrics = [edge for edge in aspect.metrics if edge.destinationUrn != urn]
