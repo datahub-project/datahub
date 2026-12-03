@@ -56,7 +56,7 @@ def _dpi(urn: str) -> MetadataWorkUnit:
 def _run(stream: List[MetadataWorkUnit]) -> List[str]:
     processor = AutoPlatformInstanceFirstProcessor.create(MagicMock())
     return [
-        f"{wu.get_urn()}:mce"
+        f"{wu.get_urn()}:{wu.id}"
         if isinstance(wu.metadata, MetadataChangeEventClass)
         else f"{wu.get_urn()}:{wu.metadata.aspectName}"
         for wu in processor.process(stream)
@@ -170,19 +170,30 @@ def test_entity_that_never_gets_an_instance_is_released_after_a_few_workunits() 
     ]
 
 
-def test_mce_carrying_the_instance_releases_its_entity() -> None:
-    mce = MetadataWorkUnit(
-        id="model-mce",
+def _model_mce(*aspects: object) -> MetadataWorkUnit:
+    return MetadataWorkUnit(
+        id=f"model-mce-{len(aspects)}",
         mce=MetadataChangeEventClass(
             proposedSnapshot=MLModelSnapshotClass(
                 urn=_MODEL,
-                aspects=[MLModelPropertiesClass(name="m"), _instance()],
+                aspects=[MLModelPropertiesClass(name="m"), *aspects],  # type: ignore[list-item]
             )
         ),
     )
-    stream = [_wu(_MODEL, StatusClass(removed=False)), mce]
 
-    assert _run(stream) == [f"{_MODEL}:mce", f"{_MODEL}:status"]
+
+def test_mce_carrying_the_instance_releases_its_entity() -> None:
+    stream = [
+        _wu(_MODEL, StatusClass(removed=False)),
+        _model_mce(),  # held like any other workunit: it carries no instance
+        _model_mce(_instance()),
+    ]
+
+    assert _run(stream) == [
+        f"{_MODEL}:model-mce-1",
+        f"{_MODEL}:status",
+        f"{_MODEL}:model-mce-0",
+    ]
 
 
 class _ContainerSource(Source):
