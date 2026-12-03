@@ -710,7 +710,8 @@ public class EntityController
       summary = "Page through live entities of a type that have snapshots, with their latest",
       description =
           "Needs read rights on the entity type (403 otherwise). Entities, or latest versions,"
-              + " the caller may not view are left out.")
+              + " the caller may not view are left out, so a page can hold fewer than count"
+              + " results, or none; keep paging until scrollId is absent.")
   @ApiResponse(responseCode = "200", description = "A page of results; count is capped at 1000")
   @ApiResponse(responseCode = "403", description = "Missing read rights on the entity type")
   public ResponseEntity<ListCurrentVersionsResponse> listCurrentVersions(

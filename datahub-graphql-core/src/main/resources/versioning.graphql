@@ -354,7 +354,16 @@ type BatchResolveVersionResult {
 A page of versioned live entities with their latest versions
 """
 type ListCurrentVersionsResult {
+  """
+  The page's entities the caller may view. Others are left out, so a page can hold fewer
+  than count results, or none.
+  """
   results: [ResolvedVersion!]!
+
+  """
+  Where the next page starts; null when there are no more pages. Keep paging until it is
+  null, even after an empty page.
+  """
   nextScrollId: String
 }
 

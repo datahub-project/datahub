@@ -184,7 +184,18 @@ public final class VersionSnapshotResolvers {
               },
               this.getClass().getSimpleName(),
               "get")
-          .thenCompose(entity -> new EntityTypeResolver(entityTypes, e -> entity).get(env));
+          .thenCompose(
+              entity -> {
+                if (entity == null) {
+                  return CompletableFuture.completedFuture(null);
+                }
+                final CompletableFuture<Entity> loaded =
+                    new EntityTypeResolver(entityTypes, e -> entity).get(env);
+                // This load is queued after the query level has dispatched its data loaders, so
+                // nothing else would dispatch it.
+                env.getDataLoaderRegistry().dispatchAll();
+                return loaded;
+              });
     }
   }
 
