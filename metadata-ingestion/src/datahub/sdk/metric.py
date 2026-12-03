@@ -18,8 +18,7 @@ from typing_extensions import Self, TypeAlias
 from datahub.emitter.aspect import JSON_PATCH_CONTENT_TYPE
 from datahub.emitter.mce_builder import parse_ts_millis
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.errors import InvalidUpstreamUrnError
-from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.errors import InvalidUpstreamUrnError, SdkUsageError
 from datahub.metadata.schema_classes import (
     AiContextClass,
     ChangeTypeClass,
@@ -210,8 +209,10 @@ class Metric(
       DataHub: the producer that owns a metric's relationships should pass all
       three. Updating a metric read with ``client.entities.get()`` keeps them.
     - ``upstream_datasets`` and ``upstream_fields`` share ``metricUpstreams``,
-      which is also written whole: a re-emit with ``upstream_datasets`` set
-      clears column edges unless ``upstream_fields`` is passed too.
+      which is also written whole when either is set. A re-emit with only
+      ``upstream_datasets`` clears column edges; one with only
+      ``upstream_fields`` replaces the upstream datasets with the columns'
+      parents (so ``upstream_fields=[]`` clears both). Pass both to keep both.
     ``metricInfo.expression`` is optional and is omitted when not provided.
 
     Semantic models and metrics cannot have a ``container`` aspect; use
@@ -440,8 +441,8 @@ class Metric(
         )
 
     def add_derived_from(self, metric: DerivedFromInputType) -> None:
-        rels = self._ensure_metric_relationships()
         dest = _parse_derived_from(metric)
+        rels = self._ensure_metric_relationships()
         if all(d.destinationUrn != dest for d in rels.derivedFrom):
             rels.derivedFrom.append(DerivedMetricInputClass(destinationUrn=dest))
 
@@ -468,7 +469,7 @@ class Metric(
             else _parse_metric(parent_metric, input_name="parent_metric")
         )
         if parent is not None and parent == str(self.urn):
-            raise InvalidUpstreamUrnError("parent_metric cannot be the metric itself.")
+            raise SdkUsageError("parent_metric cannot be the metric itself.")
         self._ensure_metric_relationships().parentMetric = parent
 
     @property
@@ -541,46 +542,43 @@ class Metric(
             ),
         )
 
-    def as_mcps(  # type: ignore[override]
+    def as_mcps(
         self,
         change_type: Union[str, ChangeTypeClass] = ChangeTypeClass.UPSERT,
-    ) -> List[Union[MetadataChangeProposalWrapper, MetadataChangeProposalClass]]:
-        """Convert the metric to MetadataChangeProposals.
-
-        When ``metricRelationships`` is not set, this also returns a patch that
-        creates it with defaults if DataHub has none and changes nothing
-        otherwise, so the metric is listed as top-level in its model. A
-        ``CREATE`` writes the default aspect directly, since the metric is new.
-        """
-        mcps: List[
-            Union[MetadataChangeProposalWrapper, MetadataChangeProposalClass]
-        ] = list(super().as_mcps(change_type=change_type))
-        if self._get_aspect(MetricRelationshipsClass) is None:
-            if change_type == ChangeTypeClass.CREATE:
-                mcps.append(
-                    MetadataChangeProposalWrapper(
-                        entityUrn=str(self.urn),
-                        aspect=MetricRelationshipsClass(),
-                        changeType=change_type,
-                    )
+    ) -> List[MetadataChangeProposalWrapper]:
+        mcps = super().as_mcps(change_type=change_type)
+        # A CREATE is for a new metric, so the default aspect is written
+        # directly instead of through the patch in _extra_mcps.
+        if (
+            change_type == ChangeTypeClass.CREATE
+            and self._get_aspect(MetricRelationshipsClass) is None
+        ):
+            mcps.append(
+                MetadataChangeProposalWrapper(
+                    entityUrn=str(self.urn),
+                    aspect=MetricRelationshipsClass(),
+                    changeType=change_type,
                 )
-            else:
-                mcps.append(self._ensure_relationships_patch())
+            )
         return mcps
 
-    def as_workunits(self) -> List[MetadataWorkUnit]:
-        workunits = []
-        for mcp in self.as_mcps():
-            if isinstance(mcp, MetadataChangeProposalWrapper):
-                workunits.append(mcp.as_workunit())
-            else:
-                workunits.append(
-                    MetadataWorkUnit(
-                        id=f"{mcp.entityUrn}-{mcp.aspectName}-ensure",
-                        mcp_raw=mcp,
-                    )
-                )
-        return workunits
+    def _extra_mcps(
+        self,
+        change_type: Union[str, ChangeTypeClass] = ChangeTypeClass.UPSERT,
+    ) -> List[MetadataChangeProposalClass]:
+        """When ``metricRelationships`` is not set, a patch that makes sure it exists.
+
+        It creates the aspect with defaults if DataHub has none and changes
+        nothing otherwise, so the metric is listed as top-level in its model.
+        ``as_workunits`` and the entity client send it. If you emit
+        ``as_mcps()`` yourself, emit this too.
+        """
+        if (
+            change_type == ChangeTypeClass.CREATE
+            or self._get_aspect(MetricRelationshipsClass) is not None
+        ):
+            return []
+        return [self._ensure_relationships_patch()]
 
     def _ensure_metric_upstreams(self) -> MetricUpstreamsClass:
         upstreams = self._get_aspect(MetricUpstreamsClass)

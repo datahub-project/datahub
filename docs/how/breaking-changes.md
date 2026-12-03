@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Python SDK: stricter lineage inputs on charts, dashboards and datasets ([PR #21764](https://github.com/datahub-project/datahub/pull/21764))
+### Python SDK: stricter lineage inputs on charts, dashboards and datasets, and Metric lineage changes ([PR #21764](https://github.com/datahub-project/datahub/pull/21764))
 
 These changes affect scripts that use the Python SDK (`datahub.sdk`):
 
