@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### LookML: views joined only by an extending explore are ingested ([#21860](https://github.com/datahub-project/datahub/pull/21860))
+
+**Affected config:** LookML recipes with `emit_reachable_views_only` on (the default) whose models define an
+explore that `extends` another explore.
+
+**Before:** a view that an extending explore joined or named through `from` / `view_name`, but that the base
+explore did not reference, was treated as unreachable and dropped, so it was not ingested and had no lineage
+in DataHub.
+
+**Now:** those views are reachable from the extending explore and are ingested like any other joined view.
+
+**Action:** none. Re-run ingestion and expect new Looker view datasets for views that were previously dropped.
+
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 
 **Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.

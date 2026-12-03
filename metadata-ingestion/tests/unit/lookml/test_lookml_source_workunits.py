@@ -111,6 +111,28 @@ explore: orders {
 }
 """
 
+REGIONS_VIEW = """
+view: regions {
+  sql_table_name: analytics.regions ;;
+  dimension: id {
+    primary_key: yes
+    type: number
+    sql: ${TABLE}.id ;;
+  }
+}
+"""
+
+EXTENDING_EXPLORE = """
+explore: orders_with_regions {
+  extends: [orders]
+  view_name: orders
+  join: regions {
+    sql_on: ${customers.region_id} = ${regions.id} ;;
+    relationship: many_to_one
+  }
+}
+"""
+
 MANIFEST = """
 project_name: "my_project"
 constant: schema_name {
@@ -210,6 +232,21 @@ class TestLookMLSourceEmission:
         assert isinstance(container, ContainerPropertiesClass)
         assert container.name == "my_project"
         assert run.source.processed_projects == ["my_project"]
+
+    def test_view_joined_only_by_extending_explore_is_reachable(
+        self, project: pathlib.Path
+    ) -> None:
+        write_lkml(project / "views" / "regions.view.lkml", REGIONS_VIEW)
+        write_lkml(
+            project / "models" / "sales.model.lkml", SALES_MODEL + EXTENDING_EXPLORE
+        )
+
+        run = run_source(base_config(project))
+
+        assert dataset_urn("my_project.view.regions") in run.urns_with(
+            ViewPropertiesClass
+        )
+        assert "regions" not in run.source.get_report().views_dropped_unreachable
 
     def test_manifest_constant_resolves_sql_table_name(
         self, project: pathlib.Path
