@@ -167,7 +167,7 @@ test.describe('ingestion sources', () => {
     await ingestionPage.sourcesTab.expectSourceVisible(SEARCH_SOURCE_1);
   });
 
-  test('sort ingestion sources by last run', async () => {
+  test('sort ingestion sources by last run', { tag: [DomainTag.Ingestion] }, async () => {
     await ingestionPage.sourcesTab.waitForLastRunsIndexed(LAST_RUN_SOURCE_URNS);
     await ingestionPage.goto();
     await ingestionPage.sourcesTab.typeSearchQuery(LAST_RUN_SEARCH);
@@ -181,7 +181,7 @@ test.describe('ingestion sources', () => {
     await ingestionPage.sourcesTab.expectSourceOrder([LAST_RUN_NEWER_SOURCE, LAST_RUN_OLDER_SOURCE]);
   });
 
-  test('filter ingestion sources by last run status', async () => {
+  test('filter ingestion sources by last run status', { tag: [DomainTag.Ingestion] }, async () => {
     await ingestionPage.sourcesTab.waitForLastRunsIndexed(LAST_RUN_SOURCE_URNS);
     await ingestionPage.goto();
     await ingestionPage.sourcesTab.typeSearchQuery(LAST_RUN_SEARCH);
@@ -193,7 +193,7 @@ test.describe('ingestion sources', () => {
     await ingestionPage.sourcesTab.expectSourceNotVisible(LAST_RUN_OLDER_SOURCE);
   });
 
-  test('show when a pending run was requested', async () => {
+  test('show when a pending run was requested', { tag: [DomainTag.Ingestion] }, async () => {
     await ingestionPage.sourcesTab.waitForLastRunsIndexed([PENDING_RUN_SOURCE_URN]);
     await ingestionPage.goto();
     await ingestionPage.sourcesTab.typeSearchQuery(PENDING_RUN_SOURCE);
