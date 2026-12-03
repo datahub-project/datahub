@@ -10,6 +10,7 @@ import com.linkedin.data.schema.DataSchema;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.versioning.PinnedReference;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
 import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
@@ -189,6 +190,7 @@ final class ReferencePinner {
                 primary,
                 new HashSet<>(setOfHead.values()),
                 Set.of(VERSION_SET_PROPERTIES_ASPECT_NAME));
+    final Map<Urn, Urn> latestOfHead = new HashMap<>();
     setOfHead.forEach(
         (head, set) -> {
           final Aspect aspect =
@@ -196,6 +198,29 @@ final class ReferencePinner {
           final Urn latest =
               aspect == null ? null : new VersionSetProperties(aspect.data()).getLatest();
           if (latest != null && !latest.equals(head)) {
+            latestOfHead.put(head, latest);
+          } else {
+            live.add(head);
+          }
+        });
+    if (latestOfHead.isEmpty()) {
+      return;
+    }
+    // Only a snapshot is pinned to, as when resolving "latest": a regular version that is the
+    // set's latest can still change, so HEAD stays live.
+    final Map<Urn, Map<String, Aspect>> latestProps =
+        primary
+            .getAspectRetriever()
+            .getLatestAspectObjects(
+                primary,
+                new HashSet<>(latestOfHead.values()),
+                Set.of(VERSION_PROPERTIES_ASPECT_NAME));
+    latestOfHead.forEach(
+        (head, latest) -> {
+          final Aspect aspect =
+              latestProps.getOrDefault(latest, Map.of()).get(VERSION_PROPERTIES_ASPECT_NAME);
+          if (aspect != null
+              && VersioningSideEffectSupport.isSnapshot(new VersionProperties(aspect.data()))) {
             pinned.put(head, latest);
           } else {
             live.add(head);

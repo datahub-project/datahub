@@ -17,6 +17,7 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException.Code;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.EntityKeyUtils;
@@ -159,7 +160,8 @@ public final class VersionSnapshotSupport {
 
   /**
    * The set's latest member when it is a snapshot. Latest names HEAD itself while the set has no
-   * snapshot; that is not a snapshot, so the result is null.
+   * snapshot, and can name a regular (non-snapshot) version in a mixed set; neither is a snapshot,
+   * so the result is null, the same rule resolving "latest" applies.
    *
    * @param primary context reading primary storage
    * @param headUrn HEAD of the set
@@ -172,7 +174,7 @@ public final class VersionSnapshotSupport {
       return null;
     }
     final VersionProperties vp = versionProperties(primary, set.getLatest());
-    return vp == null ? null : new Snapshot(set.getLatest(), vp);
+    return VersioningSideEffectSupport.isSnapshot(vp) ? new Snapshot(set.getLatest(), vp) : null;
   }
 
   /**
