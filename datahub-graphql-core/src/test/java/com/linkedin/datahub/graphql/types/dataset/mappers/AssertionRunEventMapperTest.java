@@ -11,6 +11,8 @@ import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
+import com.linkedin.timeseries.PartitionSpec;
+import com.linkedin.timeseries.PartitionType;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -25,6 +27,8 @@ public class AssertionRunEventMapperTest {
       newerResultType.setResult(new AssertionResult().setType(AssertionResultType.SUCCESS));
       newerResultType.getResult().data().put("type", "RESULT_TYPE_FROM_NEWER_BUILD");
       Assert.assertNull(map(newerResultType).getResult());
+
+      Assert.assertNull(map(newerPartitionType()).getPartitionSpec());
 
       AssertionRunEvent newerStatus = baseRunEvent();
       newerStatus.data().put("status", "STATUS_FROM_NEWER_BUILD");
@@ -42,6 +46,9 @@ public class AssertionRunEventMapperTest {
       newerResultType.setResult(new AssertionResult().setType(AssertionResultType.SUCCESS));
       newerResultType.getResult().data().put("type", "RESULT_TYPE_FROM_NEWER_BUILD");
       Assert.assertThrows(IllegalArgumentException.class, () -> map(newerResultType));
+
+      AssertionRunEvent newerPartitionType = newerPartitionType();
+      Assert.assertThrows(IllegalArgumentException.class, () -> map(newerPartitionType));
     } finally {
       UnknownDataHandlingsForTests.reset();
     }
@@ -51,6 +58,14 @@ public class AssertionRunEventMapperTest {
       AssertionRunEvent input) {
     return AssertionRunEventMapper.map(
         null, new EnvelopedAspect().setAspect(GenericRecordUtils.serializeAspect(input)));
+  }
+
+  private AssertionRunEvent newerPartitionType() {
+    AssertionRunEvent runEvent = baseRunEvent();
+    runEvent.setPartitionSpec(
+        new PartitionSpec().setPartition("2024-01-01").setType(PartitionType.PARTITION));
+    runEvent.getPartitionSpec().data().put("type", "PARTITION_TYPE_FROM_NEWER_BUILD");
+    return runEvent;
   }
 
   private AssertionRunEvent baseRunEvent() {
