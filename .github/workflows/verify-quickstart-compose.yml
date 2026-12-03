@@ -20,6 +20,9 @@ on:
       - ".github/workflows/docker-unified.yml"
       - ".github/workflows/zdu-e2e-daily.yml"
       - "smoke-test/run-quickstart.sh"
+      # Env files the AI scenario and the Spark Gradle task point compose at.
+      - "smoke-test/test_resources/actions/actions.env"
+      - "metadata-integration/java/acryl-spark-lineage/spark-smoke-test/**/*.env"
 jobs:
   verify-quickstart-compose-updated:
     name: Verify quickstart compose file is up-to-date

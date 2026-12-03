@@ -33,3 +33,15 @@ def test_diff_reports_changed_added_removed_and_render_failures() -> None:
         "bare/debug | <render error>": (None, "failed"),
     }
     assert snapshot.diff(base, base) == []
+
+
+def test_known_broken_counts_only_with_its_recorded_error() -> None:
+    result: snapshot.Snapshot = {
+        "bare/debug-frontend": {
+            "error": 'service "x" depends on undefined service "system-update-debug"'
+        },
+        "shell/debug-frontend": {"error": "some other failure"},
+        "bare/quickstart": {"gms": {"environment": {}}},
+    }
+
+    assert snapshot.unexpected_failures(result) == ["shell/debug-frontend"]

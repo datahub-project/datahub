@@ -352,6 +352,26 @@ def _md_value(value: str | None) -> str:
     return "`" + value[:200].replace("|", "\\|").replace("`", "'") + "`"
 
 
+def unexpected_failures(result: Snapshot) -> list[str]:
+    """Prints every render failure; returns those not in KNOWN_BROKEN with their recorded error."""
+    failed = [name for name, r in result.items() if "error" in r]
+    unexpected = []
+    for name in failed:
+        expected = KNOWN_BROKEN.get(name.split("/", 1)[1])
+        known = expected is not None and expected in result[name]["error"]
+        if not known:
+            unexpected.append(name)
+        print(
+            f"{'KNOWN BROKEN' if known else 'FAILED'} {name}: {result[name]['error']}",
+            file=sys.stderr,
+        )
+    print(
+        f"{len(result)} scenarios, {len(failed)} failed to render ({len(unexpected)} unexpected)",
+        file=sys.stderr,
+    )
+    return unexpected
+
+
 def format_changes(changes: list[Change], markdown: bool, limit: int = 500) -> str:
     if not changes:
         return "No differences in the rendered compose model.\n"
@@ -402,22 +422,7 @@ def main(argv: list[str] | None = None) -> int:
     root = args.root.resolve()
     result = snapshot(root, args.only)
     args.output.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
-    failed = [name for name, r in result.items() if "error" in r]
-    unexpected = []
-    for name in failed:
-        expected = KNOWN_BROKEN.get(name.split("/", 1)[1])
-        known = expected is not None and expected in result[name]["error"]
-        if not known:
-            unexpected.append(name)
-        print(
-            f"{'KNOWN BROKEN' if known else 'FAILED'} {name}: {result[name]['error']}",
-            file=sys.stderr,
-        )
-    print(
-        f"{len(result)} scenarios, {len(failed)} failed to render ({len(unexpected)} unexpected)",
-        file=sys.stderr,
-    )
-    return 1 if unexpected else 0
+    return 1 if unexpected_failures(result) else 0
 
 
 if __name__ == "__main__":
