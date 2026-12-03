@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 
 import com.datahub.context.OperationFingerprint;
 import com.google.common.collect.ImmutableList;
@@ -12,6 +13,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
@@ -19,6 +21,7 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
+import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
@@ -156,7 +159,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
     // One read of the stored set serves the sibling walk and the set update.
-    final VersionSetProperties storedSet =
+    final SystemAspect storedSet =
         fetchVersionSet(operationContext, vp.getVersionSet(), retrieverContext);
 
     boolean newIsHidden = isHiddenStage(operationContext, newStageUrn, retrieverContext);
@@ -188,7 +191,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       @Nonnull OperationFingerprint operationContext,
       @Nonnull ChangeMCP item,
       @Nonnull VersionProperties vp,
-      @Nullable VersionSetProperties storedSet,
+      @Nullable SystemAspect storedSet,
       @Nonnull RetrieverContext retrieverContext) {
 
     Urn entityUrn = item.getUrn();
@@ -261,7 +264,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       @Nonnull OperationFingerprint operationContext,
       @Nonnull ChangeMCP item,
       @Nonnull VersionProperties vp,
-      @Nullable VersionSetProperties storedSet,
+      @Nullable SystemAspect storedSet,
       @Nonnull RetrieverContext retrieverContext) {
 
     Urn entityUrn = item.getUrn();
@@ -276,7 +279,12 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
 
     List<VersionedSibling> siblings =
         fetchVersionsIncludingSelfSortedDesc(
-            operationContext, entityUrn, vp, versionSetUrn, storedSet, retrieverContext);
+            operationContext,
+            entityUrn,
+            vp,
+            versionSetUrn,
+            storedSet == null ? null : versionSetPropertiesOf(storedSet),
+            retrieverContext);
 
     // Walk siblings (sortId DESC) to find: (a) best visible, (b) current effective-latest
     Urn bestVisibleUrn = null;
@@ -402,19 +410,21 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
   }
 
   @Nullable
-  private static VersionSetProperties fetchVersionSet(
+  private static SystemAspect fetchVersionSet(
       @Nonnull OperationFingerprint operationContext,
       @Nullable Urn versionSetUrn,
       @Nonnull RetrieverContext retrieverContext) {
     if (versionSetUrn == null) {
       return null;
     }
-    final Aspect vspAspect =
-        retrieverContext
-            .getAspectRetriever()
-            .getLatestAspectObject(
-                operationContext, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
-    return vspAspect == null ? null : new VersionSetProperties(vspAspect.data());
+    return retrieverContext
+        .getAspectRetriever()
+        .getLatestSystemAspect(operationContext, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
+  }
+
+  @Nonnull
+  private static VersionSetProperties versionSetPropertiesOf(@Nonnull SystemAspect storedSet) {
+    return new VersionSetProperties(storedSet.getRecordTemplate().data());
   }
 
   private List<SearchEntity> fetchAllVersionsSortedDesc(
@@ -537,15 +547,27 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
    * Emits an UPSERT that updates {@code VersionSetProperties.latest} to the promoted entity. This
    * ensures that when a new version is created while the original latest is hidden, {@link
    * VersionPropertiesSideEffect} compares sortIds against the correct effective-latest.
+   *
+   * <p>A set with a HEAD is written only if it is still the row this was computed from, as the
+   * snapshot create does: otherwise a snapshot created meanwhile could be overwritten, moving
+   * latest back and lowering the label counter. The loser gets a retryable precondition failure.
    */
   private ChangeMCP buildUpdateVersionSetLatest(
       @Nonnull Urn versionSetUrn,
-      @Nullable VersionSetProperties storedSet,
+      @Nullable SystemAspect storedSetAspect,
       @Nonnull Urn newLatestUrn,
       @Nonnull VersionProperties newLatestVp,
       @Nonnull ChangeMCP item,
       @Nonnull RetrieverContext retrieverContext) {
     // Keep head, naming rule, label counter and custom properties of the stored set.
+    final VersionSetProperties storedSet =
+        storedSetAspect == null ? null : versionSetPropertiesOf(storedSetAspect);
+    final Map<String, String> precondition =
+        storedSet != null && storedSet.hasHead()
+            ? Map.of(
+                HTTP_HEADER_IF_VERSION_MATCH,
+                String.valueOf(ConditionalWriteValidator.resolveAspectVersion(storedSetAspect)))
+            : Map.of();
     VersionSetProperties updatedVsp =
         storedSet != null
             ? VersioningSideEffectSupport.copyOf(storedSet).setLatest(newLatestUrn)
@@ -553,6 +575,7 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
                 .setVersioningScheme(newLatestVp.getVersioningScheme())
                 .setLatest(newLatestUrn);
     return ChangeItemImpl.builder()
+        .headers(precondition)
         .urn(versionSetUrn)
         .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
         .changeType(ChangeType.UPSERT)
