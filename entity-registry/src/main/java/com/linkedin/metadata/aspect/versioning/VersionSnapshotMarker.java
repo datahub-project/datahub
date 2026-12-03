@@ -1,5 +1,6 @@
 package com.linkedin.metadata.aspect.versioning;
 
+import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.batch.BatchItem;
@@ -33,7 +34,10 @@ public final class VersionSnapshotMarker {
    */
   public static final String HEAD_KEY = "versionSnapshotHead";
 
-  /** Label carried by the live entity (HEAD) of a snapshot-style version set. */
+  /**
+   * Label carried by the live entity (HEAD) of a snapshot-style version set. Only the snapshot
+   * create call writes it; the versionProperties validator rejects it from every other writer.
+   */
   public static final String HEAD_LABEL = "HEAD";
 
   /** Lookup label for the newest snapshot; reserved like {@link #HEAD_LABEL}. */
@@ -48,6 +52,28 @@ public final class VersionSnapshotMarker {
   public static final String NAMING_HINT_KEY = "versionSnapshotNaming";
 
   private VersionSnapshotMarker() {}
+
+  /**
+   * True when {@code properties} belong to the live entity (HEAD) of a snapshot-style set: its
+   * label is {@link #HEAD_LABEL}. No other writer can set that label, so the label alone decides.
+   *
+   * @param properties versionProperties of the entity, or null when it has none
+   */
+  public static boolean isHead(@Nullable VersionProperties properties) {
+    return properties != null
+        && properties.hasVersion()
+        && HEAD_LABEL.equals(properties.getVersion().getVersionTag());
+  }
+
+  /**
+   * True when {@code label} is reserved for the server: {@link #HEAD_LABEL} or {@link
+   * #LATEST_LABEL}, in any case.
+   *
+   * @param label a version label proposed by a caller
+   */
+  public static boolean isReservedLabel(@Nullable String label) {
+    return HEAD_LABEL.equalsIgnoreCase(label) || LATEST_LABEL.equalsIgnoreCase(label);
+  }
 
   /** True when this write was made by createVersionSnapshot for {@code urn} itself. */
   public static boolean isSnapshotWrite(@Nonnull Urn urn, @Nullable SystemMetadata systemMetadata) {
