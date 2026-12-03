@@ -39,9 +39,8 @@ public final class VersionSnapshotPolicy {
     if (policy.hasColumns()) {
       final Set<String> columns = new HashSet<>(IMPLICIT_COLUMN_EXCLUDED_ASPECTS);
       columns.addAll(policy.getColumns().getExcludedAspects());
-      columnExcluded = Set.copyOf(columns);
+      columnExcluded = columns;
     }
-    return new SnapshotRule(
-        policy.getUrnKeyField(), Set.copyOf(excluded), columnExcluded, Set.copyOf(writable));
+    return new SnapshotRule(policy.getUrnKeyField(), excluded, columnExcluded, writable);
   }
 }
