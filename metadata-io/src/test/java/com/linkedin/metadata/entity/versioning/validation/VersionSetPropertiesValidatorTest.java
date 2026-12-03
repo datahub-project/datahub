@@ -80,6 +80,28 @@ public class VersionSetPropertiesValidatorTest {
   }
 
   @Test
+  public void testEachServerFieldIsGuardedOnItsOwn() {
+    VersionSetProperties stored =
+        set().setHead(HEAD_URN).setUrnKeyField("name").setLastServerLabel(3L);
+    OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+
+    for (VersionSetProperties proposed :
+        List.of(
+            set().setHead(HEAD_URN).setUrnKeyField("other").setLastServerLabel(3L),
+            set().setHead(HEAD_URN).setUrnKeyField("name").setLastServerLabel(2L),
+            set().setHead(HEAD_URN).setLastServerLabel(3L),
+            set().setHead(HEAD_URN).setUrnKeyField("name"))) {
+      Assert.assertTrue(
+          validate(OperationFingerprint.EMPTY, stored, proposed).findAny().isPresent(),
+          proposed.toString());
+      Assert.assertTrue(
+          validate(exempt, stored, proposed).findAny().isEmpty(), proposed.toString());
+    }
+  }
+
+  @Test
   public void testClientMayResendStoredServerFields() {
     VersionSetProperties stored =
         set().setHead(HEAD_URN).setUrnKeyField("name").setLastServerLabel(3L);
