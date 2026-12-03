@@ -245,8 +245,10 @@ class MicroStrategySemanticModelMapper:
             # under the project container through browsePathsV2 instead.
             browse_path=project_container_key,
         )
+        model_browse_path = model.browse_path
+        assert model_browse_path is not None
         datasets, alias_to_dataset = self._logical_datasets(
-            project_id, model_urn, tables, model.browse_path or []
+            project_id, model_urn, tables, model_browse_path
         )
         model.set_datasets(datasets)
 
