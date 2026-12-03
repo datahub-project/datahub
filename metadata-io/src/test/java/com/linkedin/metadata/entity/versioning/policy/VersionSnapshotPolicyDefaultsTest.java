@@ -25,8 +25,9 @@ public class VersionSnapshotPolicyDefaultsTest {
   public void testShippedDefaultsLoadWithTheRightUnionMember() {
     VersionSnapshotPolicyDefaults defaults = load("");
 
-    assertTrue(defaults.get("global").get().getPolicy().isGlobalPolicy());
-    EntitySnapshotPolicy dataset = defaults.get("dataset").get().getPolicy().getEntityPolicy();
+    assertTrue(defaults.get("global").get().getPolicy().isGlobalSnapshotPolicy());
+    EntitySnapshotPolicy dataset =
+        defaults.get("dataset").get().getPolicy().getEntitySnapshotPolicy();
     assertEquals(dataset.getUrnKeyField(), "name");
     assertTrue(dataset.getExcludedAspects().contains("siblings"));
     assertEquals(dataset.getColumns().getExcludedAspects(), List.of("forms", "testResults"));
@@ -52,7 +53,7 @@ public class VersionSnapshotPolicyDefaultsTest {
 
     VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
 
-    EntitySnapshotPolicy api = defaults.get("api").get().getPolicy().getEntityPolicy();
+    EntitySnapshotPolicy api = defaults.get("api").get().getPolicy().getEntitySnapshotPolicy();
     assertEquals(api.getWritableAspects(), List.of("globalTags"));
     assertTrue(api.getExcludedAspects().isEmpty(), "the entry is replaced, not merged");
     assertTrue(defaults.get("dataset").isPresent(), "other entries are kept");
@@ -68,7 +69,7 @@ public class VersionSnapshotPolicyDefaultsTest {
     VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
 
     assertEquals(
-        defaults.get("api").get().getPolicy().getEntityPolicy().getExcludedAspects(),
+        defaults.get("api").get().getPolicy().getEntitySnapshotPolicy().getExcludedAspects(),
         List.of("dataProducts", "semanticContent"));
   }
 
@@ -84,10 +85,16 @@ public class VersionSnapshotPolicyDefaultsTest {
     VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
 
     assertEquals(
-        defaults.get("api").get().getPolicy().getEntityPolicy().getExcludedAspects(),
+        defaults.get("api").get().getPolicy().getEntitySnapshotPolicy().getExcludedAspects(),
         List.of("dataProducts", "semanticContent"),
         "the bad entry is skipped, so the shipped api default stays");
     assertTrue(
-        defaults.get("mlModel").get().getPolicy().getEntityPolicy().getExcludedAspects().isEmpty());
+        defaults
+            .get("mlModel")
+            .get()
+            .getPolicy()
+            .getEntitySnapshotPolicy()
+            .getExcludedAspects()
+            .isEmpty());
   }
 }

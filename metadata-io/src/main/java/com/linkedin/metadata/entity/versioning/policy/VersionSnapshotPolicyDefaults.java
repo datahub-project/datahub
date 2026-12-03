@@ -177,9 +177,8 @@ public class VersionSnapshotPolicyDefaults {
     }
     final VersionSnapshotPolicyInfo.Policy union =
         policy instanceof GlobalSnapshotPolicy
-            ? VersionSnapshotPolicyInfo.Policy.createWithGlobalPolicy((GlobalSnapshotPolicy) policy)
-            : VersionSnapshotPolicyInfo.Policy.createWithEntityPolicy(
-                (EntitySnapshotPolicy) policy);
+            ? VersionSnapshotPolicyInfo.Policy.create((GlobalSnapshotPolicy) policy)
+            : VersionSnapshotPolicyInfo.Policy.create((EntitySnapshotPolicy) policy);
     return new VersionSnapshotPolicyInfo().setPolicy(union);
   }
 }
