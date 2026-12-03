@@ -8,6 +8,8 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 <FeatureAvailability saasOnly />
 
+> **Note**: The Microsoft Teams App is currently in **Private Beta**. To enable this feature, please reach out to the DataHub team.
+
 ## Required Permissions
 
 The DataHub Teams app requires the following permissions. Your Teams or Azure administrator may
