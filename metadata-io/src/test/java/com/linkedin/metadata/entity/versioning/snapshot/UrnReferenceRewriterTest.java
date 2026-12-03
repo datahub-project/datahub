@@ -114,6 +114,22 @@ public class UrnReferenceRewriterTest {
   }
 
   @Test
+  public void testRewritesFromDifferentOriginalsToOneTargetAreCollapsed() throws Exception {
+    // An aspect can reference both HEAD and its snapshot, and both are rewritten to one URN.
+    final DataList domains = new DataList();
+    domains.addAll(List.of("urn:li:domain:a", "urn:li:domain:c"));
+    final DataMap data = new DataMap();
+    data.put("domains", domains);
+
+    UrnReferenceRewriter.rewrite(
+        data,
+        schema(Domains.class),
+        Map.of("urn:li:domain:a", "urn:li:domain:b", "urn:li:domain:c", "urn:li:domain:b"));
+
+    assertEquals(data.getDataList("domains"), new DataList(List.of("urn:li:domain:b")));
+  }
+
+  @Test
   public void testOwnerUrnsAreFollowedThroughRecordsInArrays() throws Exception {
     final DataMap owner = new DataMap();
     owner.put("owner", "urn:li:corpuser:a");
