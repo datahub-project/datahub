@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -46,7 +47,7 @@ public final class SearchTemplateRequestApplier {
   private final List<EntitySpec> entitySpecs;
   @Nullable private final SearchFieldResolver v3SearchFieldResolver;
   private final int v3MinWordLength;
-  private final int v3MaxWordLength;
+  private final IntSupplier v3MaxWordLength;
   @Nullable private final V3SearchQueryBuilder v3SearchQueryBuilder;
 
   public SearchTemplateRequestApplier(
@@ -55,7 +56,7 @@ public final class SearchTemplateRequestApplier {
       @Nonnull List<EntitySpec> entitySpecs,
       @Nullable SearchFieldResolver v3SearchFieldResolver,
       int v3MinWordLength,
-      int v3MaxWordLength,
+      @Nonnull IntSupplier v3MaxWordLength,
       @Nullable V3SearchQueryBuilder v3SearchQueryBuilder) {
     this.aggregationQueryBuilder = aggregationQueryBuilder;
     this.maxTermBucketSize = maxTermBucketSize;
@@ -213,7 +214,7 @@ public final class SearchTemplateRequestApplier {
         new MatchedFields(
             query,
             v3MinWordLength,
-            v3MaxWordLength,
+            v3MaxWordLength.getAsInt(),
             template.synonyms(),
             RenderedQueryFields.keywordRoots(template.query()));
     // A query with no words, such as *, matches no field value
@@ -448,7 +449,8 @@ public final class SearchTemplateRequestApplier {
     // part match is reported.
     String query = template.originalQuery() == null ? "" : template.originalQuery();
     // Only whether the query has words matters here, not which fields a keyword clause searched
-    if (!new MatchedFields(query, v3MinWordLength, v3MaxWordLength, template.synonyms(), Set.of())
+    if (!new MatchedFields(
+            query, v3MinWordLength, v3MaxWordLength.getAsInt(), template.synonyms(), Set.of())
         .hasQueryWords()) {
       return List.of();
     }

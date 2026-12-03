@@ -83,6 +83,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.config.SearchCommonTestConfiguration;
+import java.io.UncheckedIOException;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1765,10 +1766,6 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
   }
 
   /**
-   * On V3 the fields a hit matched on come from its fetched values and the search input; a
-   * structured query or a missing input reports none.
-   */
-  /**
    * The matched-field scan drops the words this cluster's analyzers drop, as the analyzer settings
    * named in its configuration set them: a word longer than their v3_max_token_length matches no
    * field, while the shipped settings keep it.
@@ -1836,6 +1833,60 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     assertEquals(matched.get("matched_fields_short_words_analyzer_config.yaml"), List.of());
   }
 
+  /**
+   * A handler reads its analyzer settings on its first matched-field scan, so one that never scans,
+   * such as a count, needs no readable analyzer file. The scan itself does not fall back.
+   */
+  @Test
+  public void testV3HandlerReadsTheAnalyzerSettingsOnlyToScanMatchedFields() {
+    ElasticSearchConfiguration config =
+        testQueryConfig.toBuilder()
+            .entityIndex(
+                EntityIndexConfiguration.builder()
+                    .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
+                    .v3(
+                        EntityIndexVersionConfiguration.builder()
+                            .enabled(true)
+                            .analyzerConfig("no_such_analyzer_config.yaml")
+                            .build())
+                    .build())
+            .build();
+    SearchRequestHandler handler =
+        SearchRequestHandler.getBuilder(
+            operationContext,
+            operationContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME),
+            config,
+            null,
+            QueryFilterRewriteChain.EMPTY,
+            TEST_SEARCH_SERVICE_CONFIG);
+    OperationContext fulltext = operationContext.withSearchFlags(flags -> flags.setFulltext(true));
+
+    SearchRequest count =
+        handler.getSearchRequest(fulltext, "orders warehouses", null, null, 0, 0, List.of());
+
+    assertEquals(count.source().size(), 0);
+    SearchResponse response = mock(SearchResponse.class);
+    SearchHits hits = mock(SearchHits.class);
+    when(response.getHits()).thenReturn(hits);
+    when(hits.getTotalHits()).thenReturn(new TotalHits(1L, TotalHits.Relation.EQUAL_TO));
+    SearchHit hit = mock(SearchHit.class);
+    when(hit.getSourceAsMap())
+        .thenReturn(
+            Map.of(
+                "urn",
+                "urn:li:dataset:(urn:li:dataPlatform:hive,db.revenue,PROD)",
+                "name",
+                "warehouses table"));
+    when(hits.getHits()).thenReturn(new SearchHit[] {hit});
+    assertThrows(
+        UncheckedIOException.class,
+        () -> handler.extractResult(fulltext, response, null, 0, 10, "orders warehouses"));
+  }
+
+  /**
+   * On V3 the fields a hit matched on come from its fetched values and the search input; a
+   * structured query or a missing input reports none.
+   */
   @Test
   public void testV3ExtractResultFindsMatchedFieldsFromSource() {
     SearchRequestHandler handler =

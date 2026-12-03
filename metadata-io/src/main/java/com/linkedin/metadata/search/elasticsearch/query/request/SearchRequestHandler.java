@@ -7,6 +7,7 @@ import com.datahub.util.exception.ESQueryException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.linkedin.common.urn.Urn;
@@ -82,6 +83,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -129,9 +132,9 @@ public class SearchRequestHandler extends BaseRequestHandler {
   // Words shorter than this are dropped by the analyzers, so they never match on V3
   private final int v3MinWordLength;
   // The longest word the V3 analyzers keep, from the analyzer settings this cluster's index is
-  // built
-  // with
-  private final int v3MaxWordLength;
+  // built with. Read on the first matched-field scan, so a handler that never scans, such as one
+  // for a count or a browse, reads no analyzer file.
+  private final IntSupplier v3MaxWordLength;
   private final AggregationQueryBuilder aggregationQueryBuilder;
   private final Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes;
   private final CustomizedQueryHandler customizedQueryHandler;
@@ -189,11 +192,11 @@ public class SearchRequestHandler extends BaseRequestHandler {
             : new SearchQueryBuilder(configs.getSearch(), customSearchConfiguration);
     v3MinWordLength =
         configs.getIndex() != null ? configs.getIndex().getMinSearchFilterLength() : 0;
-    v3MaxWordLength =
-        readV3
-            ? MultiEntitySettingsBuilder.maxTokenLength(
-                configs.getEntityIndex().getV3().getAnalyzerConfig())
-            : Integer.MAX_VALUE;
+    final String v3AnalyzerConfig =
+        readV3 ? configs.getEntityIndex().getV3().getAnalyzerConfig() : null;
+    final Supplier<Integer> v3MaxTokenLength =
+        Suppliers.memoize(() -> MultiEntitySettingsBuilder.maxTokenLength(v3AnalyzerConfig));
+    v3MaxWordLength = v3MaxTokenLength::get;
     aggregationQueryBuilder =
         readV3
             ? new V3AggregationQueryBuilder(
@@ -813,7 +816,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
         || !Boolean.TRUE.equals(searchFlags.isFulltext())
         || input == null
         || input.startsWith(SearchQueryBuilder.STRUCTURED_QUERY_PREFIX)
-        || !new MatchedFields(input, v3MinWordLength, v3MaxWordLength, List.of(), Set.of())
+        || !new MatchedFields(
+                input, v3MinWordLength, v3MaxWordLength.getAsInt(), List.of(), Set.of())
             .hasQueryWords()) {
       return List.of();
     }
@@ -1153,7 +1157,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
     }
     // No template body searched synonyms of its own: only the analyzers' synonym graph applies
     final MatchedFields wordMatcher =
-        new MatchedFields(input, v3MinWordLength, v3MaxWordLength, List.of(), Set.of());
+        new MatchedFields(input, v3MinWordLength, v3MaxWordLength.getAsInt(), List.of(), Set.of());
     // A query too short for the analyzers matched only on keyword clauses, so the fields those
     // clauses compared, in the query this search built, are the ones that can hold an exact match.
     // A search reaches this path only when the template rollout does not serve it, so the Java
@@ -1164,7 +1168,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
             ? new MatchedFields(
                 input,
                 v3MinWordLength,
-                v3MaxWordLength,
+                v3MaxWordLength.getAsInt(),
                 List.of(),
                 RenderedQueryFields.keywordRoots(getQuery(opContext, input, true, false)))
             : wordMatcher;
