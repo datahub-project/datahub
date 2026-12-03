@@ -301,12 +301,12 @@ def _decision(**overrides: object) -> ResolvedEmitDecision:
 def test_server_veto_of_requested_semantic_model_emission_warns_and_falls_back() -> (
     None
 ):
-    """Every reason the server could not confirm support is surfaced, and the
+    """The reason the server could not confirm support is surfaced once, and the
     recipe's request is forced off rather than emitting entities GMS may reject."""
     source = make_source(
         semantic_views={"enabled": True, "emit_semantic_model_entities": True}
     )
-    decision = _decision(version_unparseable=True, metrics_probe_failed=True)
+    decision = _decision(metrics_probe_failed=True)
 
     with patch(
         f"{GATE}.resolve_emit_semantic_model_entities",
@@ -317,11 +317,7 @@ def test_server_veto_of_requested_semantic_model_emission_warns_and_falls_back()
 
     assert source.config.semantic_views.emit_semantic_model_entities is False
     assert not source.report.semantic_model_emission_effective
-    assert {
-        "Could not parse DataHub server version",
-        "Could not verify Metrics kill-switch",
-        "semantic_views.emit_semantic_model_entities forced off",
-    } <= log_keys(source.report.warnings)
+    assert log_keys(source.report.warnings) == {"Could not verify Metrics kill-switch"}
 
 
 def test_auto_enabled_semantic_model_emission_warns_about_ignored_settings() -> None:

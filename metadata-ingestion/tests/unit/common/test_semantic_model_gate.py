@@ -1,6 +1,9 @@
+import logging
 from dataclasses import dataclass
 from typing import List, Optional
 from unittest.mock import MagicMock
+
+import pytest
 
 from datahub.configuration.common import GraphError
 from datahub.ingestion.api.source import SourceReport
@@ -246,22 +249,42 @@ def test_resolve_and_report_emission_enabled_has_no_warning():
     assert not report.warnings
 
 
-def test_each_gate_fallback_logs_one_warning(caplog):
-    import logging
+_UNPARSEABLE_VERSION = {
+    "version": "nightly-abc123",
+    "metrics_flags": {"metricsEnabled": True},
+}
+_PROBE_FAILS = {
+    "version": "2.1.0",
+    "metrics_error": GraphError("Unauthorized: token expired"),
+}
+_KILL_SWITCH_OFF = {"version": "2.1.0", "metrics_flags": {"metricsEnabled": False}}
 
-    for graph in (
-        _make_graph(
-            is_cloud=True,
-            version="nightly-abc123",
-            metrics_flags={"metricsEnabled": True},
-        ),
-        _make_graph(
-            is_cloud=True,
-            version="2.1.0",
-            metrics_error=GraphError("Unauthorized: token expired"),
-        ),
-    ):
-        caplog.clear()
-        with caplog.at_level(logging.WARNING):
-            _resolve_and_report(graph, None)
-        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+@pytest.mark.parametrize(
+    "recipe_value, server",
+    [
+        (None, _UNPARSEABLE_VERSION),
+        (None, _PROBE_FAILS),
+        # With the recipe set to true, the refused-request warning must not
+        # repeat a fallback warning that already says why.
+        (True, _UNPARSEABLE_VERSION),
+        (True, _PROBE_FAILS),
+        (True, _KILL_SWITCH_OFF),
+    ],
+)
+def test_each_gate_fallback_logs_one_warning(caplog, recipe_value, server):
+    with caplog.at_level(logging.WARNING):
+        report = _resolve_and_report(_make_graph(is_cloud=True, **server), recipe_value)
+    assert len(report.warnings) == 1
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+def test_probe_failure_cause_is_in_the_reason():
+    graph = _make_graph(
+        is_cloud=True,
+        version="2.1.0",
+        metrics_error=GraphError("Unauthorized: token expired"),
+    )
+    report = _resolve_and_report(graph, None)
+    assert report.semantic_model_emission_reason is not None
+    assert "token expired" in report.semantic_model_emission_reason
