@@ -682,6 +682,15 @@ public class VersionPropertiesSideEffectTest {
     return systemMetadata;
   }
 
+  /** What the snapshot create call puts on the first snapshot's versionProperties item. */
+  private static SystemMetadata firstSnapshotOf(Urn snapshot) {
+    final SystemMetadata systemMetadata = markedFor(snapshot);
+    final StringMap properties = new StringMap(systemMetadata.getProperties());
+    properties.put(VersionSnapshotMarker.HEAD_KEY, HEAD_URN.toString());
+    systemMetadata.setProperties(properties);
+    return systemMetadata;
+  }
+
   private List<MCPItem> applyTo(
       Map<Urn, List<RecordTemplate>> data, List<ChangeItemImpl> triggers) {
     final MockAspectRetriever aspectRetriever = new MockAspectRetriever(data);
@@ -827,16 +836,16 @@ public class VersionPropertiesSideEffectTest {
 
   @Test
   public void testFirstSnapshotCreatesSetWithHeadAndNamingRuleOnSetRowsOnly() {
+    // The snapshot item alone, as when side effects run per item: HEAD comes from its metadata.
     final Map<Urn, List<RecordTemplate>> data = new HashMap<>();
     final List<MCPItem> results =
         applyTo(
             data,
             List.of(
-                versionPropertiesItem(HEAD_URN, headProperties(), null),
                 versionPropertiesItem(
                     SNAPSHOT_1_URN,
                     snapshotProperties("1", "AAAAAAAA"),
-                    markedFor(SNAPSHOT_1_URN))));
+                    firstSnapshotOf(SNAPSHOT_1_URN))));
 
     final VersionSetProperties created =
         results.stream()
@@ -851,26 +860,11 @@ public class VersionPropertiesSideEffectTest {
     assertEquals(created.getLastServerLabel(), Long.valueOf(1L));
     results.stream()
         .filter(i -> i.getUrn().equals(SNAPSHOT_SET_URN))
-        .forEach(i -> assertFalse(VersionSnapshotMarker.hasMarker(i.getSystemMetadata())));
-  }
-
-  private Map<Urn, List<RecordTemplate>> mockAspectRetrieverData() {
-    Map<Urn, List<RecordTemplate>> data = new HashMap<>();
-    data.put(
-        PREVIOUS_LATEST_URN,
-        List.of(
-            new VersionProperties()
-                .setVersionSet(HAS_SET_PROPERTIES_VERSION_SET_URN)
-                .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
-                .setVersion(new VersionTag().setVersionTag("v1"))
-                .setSortId("abc")));
-    data.put(
-        HAS_SET_PROPERTIES_VERSION_SET_URN,
-        List.of(
-            new VersionSetProperties()
-                .setLatest(PREVIOUS_LATEST_URN)
-                .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)));
-    return data;
+        .forEach(
+            i -> {
+              assertFalse(VersionSnapshotMarker.hasMarker(i.getSystemMetadata()));
+              assertNull(VersionSnapshotMarker.headOf(i.getSystemMetadata()));
+            });
   }
 
   @Test
@@ -913,11 +907,10 @@ public class VersionPropertiesSideEffectTest {
         applyTo(
                 new HashMap<>(),
                 List.of(
-                    versionPropertiesItem(HEAD_URN, headProperties(), null),
                     versionPropertiesItem(
                         SNAPSHOT_1_URN,
                         snapshotProperties("1", "AAAAAAAA"),
-                        markedFor(SNAPSHOT_1_URN))))
+                        firstSnapshotOf(SNAPSHOT_1_URN))))
             .stream()
             .filter(i -> VERSION_SET_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
             .findFirst()

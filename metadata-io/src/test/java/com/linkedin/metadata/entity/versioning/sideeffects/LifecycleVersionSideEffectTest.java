@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -220,6 +221,7 @@ public class LifecycleVersionSideEffectTest {
     assertEquals(vspUpdate.getUrn(), VERSION_SET_URN);
     assertEquals(vspUpdate.getAspectName(), VERSION_SET_PROPERTIES_ASPECT_NAME);
     assertEquals(vspUpdate.getAspect(VersionSetProperties.class).getLatest(), ENTITY_V1_URN);
+    assertTrue(vspUpdate.getHeader(HTTP_HEADER_IF_VERSION_MATCH).isEmpty());
   }
 
   @Test
@@ -293,9 +295,14 @@ public class LifecycleVersionSideEffectTest {
 
   @Test
   public void testHeadSet_stageChangeOnHeadIsNoOp() {
+    // HEAD carries a stray isLatest=true and V2 is visible, so without the HEAD guard hiding HEAD
+    // would demote it and promote V2.
+    Map.Entry<Urn, VersionProperties> head = v1Head();
+    head.getValue().setIsLatest(true);
     MockAspectRetriever aspectRetriever =
-        buildAspectRetriever(v2IsLatest(), v1Head(), setWithHead(ENTITY_V1_URN));
-    RetrieverContext ctx = buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V1_URN)));
+        buildAspectRetriever(v2IsLatest(), head, setWithHead(ENTITY_V1_URN));
+    RetrieverContext ctx =
+        buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
 
     assertEquals(runSideEffect(goesHidden(ENTITY_V1_URN, aspectRetriever), ctx).size(), 0);
   }
@@ -337,6 +344,14 @@ public class LifecycleVersionSideEffectTest {
             .get()
             .getAspect(VersionSetProperties.class);
     assertEquals(written.getLatest(), ENTITY_V1_URN);
+    assertTrue(
+        results.stream()
+            .filter(r -> r.getUrn().equals(VERSION_SET_URN))
+            .findFirst()
+            .get()
+            .getHeader(HTTP_HEADER_IF_VERSION_MATCH)
+            .isPresent(),
+        "a set with a HEAD is written only if it is still the row the update was computed from");
     assertEquals(written.getHead(), head);
     assertEquals(written.getUrnKeyField(), "name");
     assertEquals(written.getLastServerLabel(), Long.valueOf(2L));
