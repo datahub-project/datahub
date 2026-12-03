@@ -428,6 +428,16 @@ public class VersionSnapshotManagerTest {
         new VersionProperties(headWrite.getRecordTemplate().data()).getVersion().getVersionTag(),
         "HEAD");
     assertFalse(VersionSnapshotMarker.hasMarker(headWrite.getSystemMetadata()));
+    // The side effects create the set from the snapshot's own item, so it must name HEAD.
+    final MCPItem snapshotWrite =
+        items.stream()
+            .filter(
+                i ->
+                    i.getUrn().equals(snapshotUrn("1"))
+                        && i.getAspectName().equals(VERSION_PROPERTIES_ASPECT_NAME))
+            .findFirst()
+            .orElseThrow();
+    assertEquals(VersionSnapshotMarker.headOf(snapshotWrite.getSystemMetadata()), HEAD);
     // Every row of the snapshot carries the marker.
     items.stream()
         .filter(i -> i.getUrn().equals(result.snapshotUrn()))
