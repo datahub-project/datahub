@@ -555,8 +555,7 @@ public class GraphQLEngineFactoryTest extends AbstractTestNGSpringContextTests {
           "Mutation.removeBusinessAttribute",
           "Mutation.linkAssetVersion",
           "Mutation.unlinkAssetVersion",
-          "Mutation.createGlossaryTermVersion",
-          "Mutation.createVersionSnapshot");
+          "Mutation.createGlossaryTermVersion");
 
   /**
    * Every Query and Mutation field of the engine the production factory builds, and every field
