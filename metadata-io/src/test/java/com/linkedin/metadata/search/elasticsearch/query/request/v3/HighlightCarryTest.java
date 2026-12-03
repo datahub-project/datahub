@@ -132,7 +132,7 @@ public class HighlightCarryTest {
       StageMatchedFields.stash(
           "urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)",
           Map.of("name", "orders"),
-          new MatchedFields("orders", 3, List.of(), Set.of()),
+          new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
           Map.of());
       StageMatchedFields.fill(
           List.of(
@@ -154,7 +154,7 @@ public class HighlightCarryTest {
       StageMatchedFields.stash(
           urn,
           Map.of("name", "orders"),
-          new MatchedFields("orders", 3, List.of(), Set.of()),
+          new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
           Map.of());
       HighlightCarry.begin();
       SearchEntity hit = new SearchEntity().setEntity(UrnUtils.getUrn(urn));

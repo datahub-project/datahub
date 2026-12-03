@@ -74,12 +74,10 @@ public final class MatchedFields {
   private static final Map<String, String> STEM_OVERRIDES = stemOverrides();
   // A phrase word the analyzers drop: its position still separates the words around it
   private static final String GAP = "";
-  // The analyzers' v3_max_token_length: they drop a longer word whole, before splitting it, and it
-  // keeps its position
-  private static final int MAX_TOKEN_LENGTH = 10922;
 
   private final String query;
   private final int minWordLength;
+  private final int maxWordLength;
   private final EnglishStemmer stemmer = new EnglishStemmer();
   private final Set<String> queryStems;
   // Stems of one-word synonyms of the query's words and phrases, matched after the typed words
@@ -100,6 +98,8 @@ public final class MatchedFields {
   /**
    * @param minWordLength words shorter than this are dropped, as the analyzers' {@code min_length}
    *     filter drops them
+   * @param maxWordLength words longer than this are dropped whole, before they are split, and keep
+   *     their position, as the analyzers' {@code v3_max_token_length} filter drops them
    * @param searchedSynonyms synonyms the query also searched besides those of the analyzers'
    *     synonym graph, such as the {@code synonyms} list a template body loops over, which holds
    *     each word's own synonyms; a multi-word one is left out, since the clauses that loop over
@@ -111,10 +111,12 @@ public final class MatchedFields {
   public MatchedFields(
       @Nonnull final String query,
       final int minWordLength,
+      final int maxWordLength,
       @Nonnull final List<String> searchedSynonyms,
       @Nonnull final Set<String> keywordFields) {
     this.query = query;
     this.minWordLength = minWordLength;
+    this.maxWordLength = maxWordLength;
     this.keywordFields = Set.copyOf(keywordFields);
     final List<List<String>> queryWords = new ArrayList<>();
     final List<String> tokens = new ArrayList<>();
@@ -127,7 +129,7 @@ public final class MatchedFields {
       // The search analyzers drop a word as long as the index analyzers do, so only a keyword
       // clause, which compares the whole value, can match it
       final List<String> wordForms =
-          matcher.group().length() > MAX_TOKEN_LENGTH ? List.of() : forms(matcher.group());
+          matcher.group().length() > maxWordLength ? List.of() : forms(matcher.group());
       if (!wordForms.isEmpty()) {
         queryWords.add(wordForms);
         tokens.add(matcher.group());
@@ -500,7 +502,7 @@ public final class MatchedFields {
     final Matcher matcher = WORD.matcher(text);
     while (limit > top && matcher.find()) {
       final String word = matcher.group();
-      final boolean indexed = word.length() <= MAX_TOKEN_LENGTH;
+      final boolean indexed = word.length() <= maxWordLength;
       final Level level = indexed ? wordLevel(word, limit) : null;
       if (level != null) {
         found = new WordMatch(level, matcher.start());

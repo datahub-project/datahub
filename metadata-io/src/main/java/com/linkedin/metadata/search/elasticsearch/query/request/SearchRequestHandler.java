@@ -43,6 +43,7 @@ import com.linkedin.metadata.search.SearchSuggestion;
 import com.linkedin.metadata.search.SearchSuggestionArray;
 import com.linkedin.metadata.search.api.SearchDocFieldFetchConfig;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntitySearchIndexResolver;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MultiEntitySettingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldModel;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
@@ -127,6 +128,10 @@ public class SearchRequestHandler extends BaseRequestHandler {
   @Getter @Nullable private final SearchFieldResolver v3SearchFieldResolver;
   // Words shorter than this are dropped by the analyzers, so they never match on V3
   private final int v3MinWordLength;
+  // The longest word the V3 analyzers keep, from the analyzer settings this cluster's index is
+  // built
+  // with
+  private final int v3MaxWordLength;
   private final AggregationQueryBuilder aggregationQueryBuilder;
   private final Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes;
   private final CustomizedQueryHandler customizedQueryHandler;
@@ -184,6 +189,11 @@ public class SearchRequestHandler extends BaseRequestHandler {
             : new SearchQueryBuilder(configs.getSearch(), customSearchConfiguration);
     v3MinWordLength =
         configs.getIndex() != null ? configs.getIndex().getMinSearchFilterLength() : 0;
+    v3MaxWordLength =
+        readV3
+            ? MultiEntitySettingsBuilder.maxTokenLength(
+                configs.getEntityIndex().getV3().getAnalyzerConfig())
+            : Integer.MAX_VALUE;
     aggregationQueryBuilder =
         readV3
             ? new V3AggregationQueryBuilder(
@@ -205,6 +215,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
             entitySpecs,
             v3SearchFieldResolver,
             v3MinWordLength,
+            v3MaxWordLength,
             v3SearchQueryBuilder);
   }
 
@@ -802,7 +813,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
         || !Boolean.TRUE.equals(searchFlags.isFulltext())
         || input == null
         || input.startsWith(SearchQueryBuilder.STRUCTURED_QUERY_PREFIX)
-        || !new MatchedFields(input, v3MinWordLength, List.of(), Set.of()).hasQueryWords()) {
+        || !new MatchedFields(input, v3MinWordLength, v3MaxWordLength, List.of(), Set.of())
+            .hasQueryWords()) {
       return List.of();
     }
     List<String> selected =
@@ -1141,7 +1153,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
     }
     // No template body searched synonyms of its own: only the analyzers' synonym graph applies
     final MatchedFields wordMatcher =
-        new MatchedFields(input, v3MinWordLength, List.of(), Set.of());
+        new MatchedFields(input, v3MinWordLength, v3MaxWordLength, List.of(), Set.of());
     // A query too short for the analyzers matched only on keyword clauses, so the fields those
     // clauses compared, in the query this search built, are the ones that can hold an exact match.
     // A search reaches this path only when the template rollout does not serve it, so the Java
@@ -1152,6 +1164,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
             ? new MatchedFields(
                 input,
                 v3MinWordLength,
+                v3MaxWordLength,
                 List.of(),
                 RenderedQueryFields.keywordRoots(getQuery(opContext, input, true, false)))
             : wordMatcher;

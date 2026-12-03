@@ -22,7 +22,7 @@ public class MatchedFieldsTest {
         Map.of(
             "structuredProperties", Map.of("businessName", List.of("Orders", "Customer Orders")));
     List<MatchedField> matched =
-        new MatchedFields("customer orders", 0, List.of(), Set.of())
+        new MatchedFields("customer orders", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(nested, List.of("structuredProperties.businessName", "name"));
 
     assertEquals(names(matched), List.of("structuredProperties.businessName"));
@@ -31,7 +31,7 @@ public class MatchedFieldsTest {
     Map<String, Object> flat =
         Map.of("structuredProperties.businessName", List.of("Customer Orders Daily", "Orders"));
     assertEquals(
-        new MatchedFields("orders", 0, List.of(), Set.of())
+        new MatchedFields("orders", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(flat, List.of("structuredProperties.businessName"))
             .get(0)
             .getValue(),
@@ -48,7 +48,7 @@ public class MatchedFieldsTest {
             "platform", "urn:li:dataPlatform:hive");
 
     List<MatchedField> matched =
-        new MatchedFields("order", 0, List.of(), Set.of())
+        new MatchedFields("order", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(source, List.of("name", "platform", "fieldPaths", "description"));
 
     assertEquals(names(matched), List.of("name", "fieldPaths", "description"));
@@ -60,11 +60,15 @@ public class MatchedFieldsTest {
     Map<String, Object> source = Map.of("name", "Café Revenue");
 
     assertEquals(
-        names(new MatchedFields("CAFE rev", 0, List.of(), Set.of()).find(source, List.of("name"))),
+        names(
+            new MatchedFields("CAFE rev", 0, Integer.MAX_VALUE, List.of(), Set.of())
+                .find(source, List.of("name"))),
         List.of("name"));
     // Only the start of a word matches
     assertTrue(
-        new MatchedFields("venue", 0, List.of(), Set.of()).find(source, List.of("name")).isEmpty());
+        new MatchedFields("venue", 0, Integer.MAX_VALUE, List.of(), Set.of())
+            .find(source, List.of("name"))
+            .isEmpty());
   }
 
   @Test
@@ -73,15 +77,21 @@ public class MatchedFieldsTest {
         Map.of("urn", "urn:li:corpuser:jdoe", "description", "the table of contents");
 
     assertTrue(
-        new MatchedFields("li", 0, List.of(), Set.of()).find(source, List.of("urn")).isEmpty());
+        new MatchedFields("li", 0, Integer.MAX_VALUE, List.of(), Set.of())
+            .find(source, List.of("urn"))
+            .isEmpty());
     assertTrue(
-        new MatchedFields("ur", 0, List.of(), Set.of()).find(source, List.of("urn")).isEmpty());
+        new MatchedFields("ur", 0, Integer.MAX_VALUE, List.of(), Set.of())
+            .find(source, List.of("urn"))
+            .isEmpty());
     assertTrue(
-        new MatchedFields("th", 0, List.of(), Set.of())
+        new MatchedFields("th", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(source, List.of("description"))
             .isEmpty());
     assertEquals(
-        names(new MatchedFields("jdo", 0, List.of(), Set.of()).find(source, List.of("urn"))),
+        names(
+            new MatchedFields("jdo", 0, Integer.MAX_VALUE, List.of(), Set.of())
+                .find(source, List.of("urn"))),
         List.of("urn"));
   }
 
@@ -89,16 +99,16 @@ public class MatchedFieldsTest {
   public void testQueryWordFindsWordsWithTheSameStem() {
     assertEquals(
         names(
-            new MatchedFields("tables", 0, List.of(), Set.of())
+            new MatchedFields("tables", 0, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(Map.of("name", "sales table"), List.of("name"))),
         List.of("name"));
     // Words that only share a prefix with the query word do not stem alike
     assertTrue(
-        new MatchedFields("dbs", 0, List.of(), Set.of())
+        new MatchedFields("dbs", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("name", "db"), List.of("name"))
             .isEmpty());
     assertTrue(
-        new MatchedFields("card", 0, List.of(), Set.of())
+        new MatchedFields("card", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("name", "car rental"), List.of("name"))
             .isEmpty());
   }
@@ -110,15 +120,17 @@ public class MatchedFieldsTest {
     // stg and staging are one equivalence line in the synonym file; neither is a prefix or stem
     // of the other
     assertEquals(
-        names(new MatchedFields("staging", 0, List.of(), Set.of()).find(source, List.of("name"))),
+        names(
+            new MatchedFields("staging", 0, Integer.MAX_VALUE, List.of(), Set.of())
+                .find(source, List.of("name"))),
         List.of("name"));
     assertEquals(
         names(
-            new MatchedFields("staging events", 0, List.of(), Set.of())
+            new MatchedFields("staging events", 0, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(source, List.of("name"))),
         List.of("name"));
     assertTrue(
-        new MatchedFields("development", 0, List.of(), Set.of())
+        new MatchedFields("development", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(source, List.of("name"))
             .isEmpty());
   }
@@ -130,10 +142,10 @@ public class MatchedFieldsTest {
   @Test
   public void testSynonymsOfShortAndQuotedWordsMatch() {
     // s3 and s_3 are one equivalence line; s3 is shorter than the minimum word length
-    MatchedFields shortWord = new MatchedFields("s3", 3, List.of(), Set.of());
+    MatchedFields shortWord = new MatchedFields("s3", 3, Integer.MAX_VALUE, List.of(), Set.of());
     assertTrue(shortWord.hasQueryWords());
     assertEquals(names(shortWord.find(Map.of("name", "s_3"), List.of("name"))), List.of("name"));
-    MatchedFields quoted = new MatchedFields("\"STG\"", 0, List.of(), Set.of());
+    MatchedFields quoted = new MatchedFields("\"STG\"", 0, Integer.MAX_VALUE, List.of(), Set.of());
     List<MatchEvidence> evidence =
         quoted.explain(Map.of("name", "staging"), List.of("name"), Map.of());
     assertEquals(evidence.size(), 1);
@@ -149,7 +161,8 @@ public class MatchedFieldsTest {
   @Test
   public void testMultiWordSynonymMatchesOnlyAsAPhrase() {
     // "dataplatform" and "data platform" are one equivalence line in the synonym file
-    MatchedFields dataplatform = new MatchedFields("dataplatform", 3, List.of(), Set.of());
+    MatchedFields dataplatform =
+        new MatchedFields("dataplatform", 3, Integer.MAX_VALUE, List.of(), Set.of());
     List<MatchEvidence> phrase =
         dataplatform.explain(Map.of("name", "Data Platform Handbook"), List.of("name"), Map.of());
     assertEquals(phrase.size(), 1);
@@ -204,7 +217,8 @@ public class MatchedFieldsTest {
    */
   @Test
   public void testValuePositionsFollowTheIndexAnalyzers() {
-    MatchedFields matcher = new MatchedFields("dataplatform", 3, List.of(), Set.of());
+    MatchedFields matcher =
+        new MatchedFields("dataplatform", 3, Integer.MAX_VALUE, List.of(), Set.of());
     assertEquals(matcher.positions("the"), List.of(new MatchedFields.Position(Map.of())));
     assertEquals(
         matcher.positions("data_platform"),
@@ -228,21 +242,22 @@ public class MatchedFieldsTest {
   }
 
   /**
-   * The index analyzers drop a word longer than 10,922 characters whole, before they split it, so
-   * no word inside it matches; one of exactly that length is kept. The search analyzers drop such a
-   * query word too, so only a keyword clause, which compares the whole value, can match it.
+   * The index analyzers drop a word longer than their v3_max_token_length whole, before they split
+   * it, so no word inside it matches; one of exactly that length is kept. The search analyzers drop
+   * such a query word too, so only a keyword clause, which compares the whole value, can match it.
    */
   @Test
   public void testAWordTheAnalyzersDropMatchesNothing() {
-    MatchedFields dataplatform = new MatchedFields("dataplatform", 3, List.of(), Set.of());
-    MatchedFields prefix = new MatchedFields("xxx", 3, List.of(), Set.of());
-    String dropped = "x".repeat(10_911) + "DataPlatform";
+    int max = 20;
+    MatchedFields dataplatform = new MatchedFields("dataplatform", 3, max, List.of(), Set.of());
+    MatchedFields prefix = new MatchedFields("xxx", 3, max, List.of(), Set.of());
+    String dropped = "x".repeat(max + 1 - "DataPlatform".length()) + "DataPlatform";
     assertTrue(dataplatform.find(Map.of("name", dropped), List.of("name")).isEmpty());
     assertTrue(prefix.find(Map.of("name", dropped), List.of("name")).isEmpty());
     String kept = dropped.substring(1);
     assertEquals(names(dataplatform.find(Map.of("name", kept), List.of("name"))), List.of("name"));
     assertEquals(names(prefix.find(Map.of("name", kept), List.of("name"))), List.of("name"));
-    MatchedFields droppedQuery = new MatchedFields(dropped, 3, List.of(), Set.of("tags"));
+    MatchedFields droppedQuery = new MatchedFields(dropped, 3, max, List.of(), Set.of("tags"));
     assertEquals(
         names(droppedQuery.find(Map.of("tags", dropped, "name", dropped), List.of("name", "tags"))),
         List.of("tags"));
@@ -256,11 +271,11 @@ public class MatchedFieldsTest {
   public void testSynonymsOfAPhraseInsideTheQueryMatch() {
     assertEquals(
         names(
-            new MatchedFields("data platform team", 3, List.of(), Set.of())
+            new MatchedFields("data platform team", 3, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(Map.of("name", "dataplatform"), List.of("name"))),
         List.of("name"));
     assertTrue(
-        new MatchedFields("dataplatform team", 3, List.of(), Set.of())
+        new MatchedFields("dataplatform team", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("name", "data"), List.of("name"))
             .isEmpty());
   }
@@ -275,23 +290,24 @@ public class MatchedFieldsTest {
     // acquisition cost => cac, customer, acquisition, cost
     assertEquals(
         names(
-            new MatchedFields("big query", 3, List.of(), Set.of())
+            new MatchedFields("big query", 3, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(Map.of("name", "bigquery"), List.of("name"))),
         List.of("name"));
     assertEquals(
         names(
-            new MatchedFields("customer acquisition cost", 3, List.of(), Set.of())
+            new MatchedFields(
+                    "customer acquisition cost", 3, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(Map.of("name", "cac"), List.of("name"))),
         List.of("name"));
     for (String name : List.of("query_logs", "QueryHistory", "big_table")) {
       assertTrue(
-          new MatchedFields("bigquery", 3, List.of(), Set.of())
+          new MatchedFields("bigquery", 3, Integer.MAX_VALUE, List.of(), Set.of())
               .find(Map.of("name", name), List.of("name"))
               .isEmpty(),
           name);
     }
     assertTrue(
-        new MatchedFields("cac", 3, List.of(), Set.of())
+        new MatchedFields("cac", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("name", "customer_ltv"), List.of("name"))
             .isEmpty());
   }
@@ -308,11 +324,12 @@ public class MatchedFieldsTest {
     List<String> paths = List.of("name", "editedName");
     Map<String, String> names = Map.of("editedName", "name");
     List<MatchedField> perPath =
-        new MatchedFields("staging", 0, List.of(), Set.of()).find(source, paths, names);
+        new MatchedFields("staging", 0, Integer.MAX_VALUE, List.of(), Set.of())
+            .find(source, paths, names);
     assertEquals(perPath.size(), 1);
     assertEquals(perPath.get(0).getValue(), "Staging Orders");
     List<MatchedField> perName =
-        new MatchedFields("staging", 0, List.of(), Set.of())
+        new MatchedFields("staging", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .firstPerName(source, Map.of("name", paths), false)
             .matched();
     assertEquals(perName.size(), 1);
@@ -320,7 +337,10 @@ public class MatchedFieldsTest {
     assertEquals(perName.get(0).getValue(), "Staging Orders");
     source.put("name", "staging_orders");
     assertEquals(
-        new MatchedFields("staging", 0, List.of(), Set.of()).find(source, paths, names).size(), 2);
+        new MatchedFields("staging", 0, Integer.MAX_VALUE, List.of(), Set.of())
+            .find(source, paths, names)
+            .size(),
+        2);
   }
 
   /**
@@ -335,7 +355,7 @@ public class MatchedFieldsTest {
     source.put("displayName", "Production Support");
     assertEquals(
         names(
-            new MatchedFields("production support", 0, List.of(), Set.of())
+            new MatchedFields("production support", 0, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(source, List.of("name", "displayName"))),
         List.of("displayName", "name"));
   }
@@ -347,7 +367,7 @@ public class MatchedFieldsTest {
     pathsByName.put("name", List.of("name", "alias"));
     pathsByName.put("alias", List.of("alias"));
     List<MatchedField> matched =
-        new MatchedFields("orders", 0, List.of(), Set.of())
+        new MatchedFields("orders", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .firstPerName(Map.of("name", "unrelated", "alias", "orders_term"), pathsByName, false)
             .matched();
     assertEquals(names(matched), List.of("name", "alias"));
@@ -358,7 +378,7 @@ public class MatchedFieldsTest {
   @Test
   public void testTypedWordsWinOverSynonyms() {
     List<MatchedField> tags =
-        new MatchedFields("staging", 0, List.of(), Set.of())
+        new MatchedFields("staging", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("tags", List.of("stg", "staging")), List.of("tags"));
     assertEquals(tags.size(), 1);
     assertEquals(tags.get(0).getValue(), "staging");
@@ -374,20 +394,22 @@ public class MatchedFieldsTest {
     Map<String, Object> source = Map.of("name", "datasets");
 
     assertTrue(
-        new MatchedFields("data platform", 0, List.of(), Set.of())
+        new MatchedFields("data platform", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(source, List.of("name"))
             .isEmpty());
     assertEquals(
         names(
-            new MatchedFields("platform data", 0, List.of(), Set.of())
+            new MatchedFields("platform data", 0, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(source, List.of("name"))),
         List.of("name"));
     assertTrue(
-        new MatchedFields("da", 3, List.of(), Set.of()).find(source, List.of("name")).isEmpty());
+        new MatchedFields("da", 3, Integer.MAX_VALUE, List.of(), Set.of())
+            .find(source, List.of("name"))
+            .isEmpty());
     // A minus is plain text, as in the query, so the word after it matches too
     assertEquals(
         names(
-            new MatchedFields("orders -datasets", 0, List.of(), Set.of())
+            new MatchedFields("orders -datasets", 0, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(source, List.of("name"))),
         List.of("name"));
   }
@@ -401,10 +423,11 @@ public class MatchedFieldsTest {
     Map<String, Object> source = Map.of("fieldPaths", List.of("db_name", "db_id", "customer_id"));
 
     List<MatchedField> whole =
-        new MatchedFields("db_id", 3, List.of(), Set.of()).find(source, List.of("fieldPaths"));
+        new MatchedFields("db_id", 3, Integer.MAX_VALUE, List.of(), Set.of())
+            .find(source, List.of("fieldPaths"));
     assertEquals(whole.get(0).getValue(), "db_id");
     List<MatchedField> part =
-        new MatchedFields("customers report", 3, List.of(), Set.of())
+        new MatchedFields("customers report", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .find(source, List.of("fieldPaths"));
     assertEquals(part.get(0).getValue(), "customer_id");
   }
@@ -418,26 +441,30 @@ public class MatchedFieldsTest {
   public void testStoredCamelCaseWordsMatchByTheirParts() {
     Map<String, Object> source = Map.of("name", "stgOrders");
     assertEquals(
-        names(new MatchedFields("orders", 0, List.of(), Set.of()).find(source, List.of("name"))),
+        names(
+            new MatchedFields("orders", 0, Integer.MAX_VALUE, List.of(), Set.of())
+                .find(source, List.of("name"))),
         List.of("name"));
     // stg and staging are one equivalence line in the synonym file
     assertEquals(
-        names(new MatchedFields("staging", 0, List.of(), Set.of()).find(source, List.of("name"))),
+        names(
+            new MatchedFields("staging", 0, Integer.MAX_VALUE, List.of(), Set.of())
+                .find(source, List.of("name"))),
         List.of("name"));
     List<MatchEvidence> evidence =
-        new MatchedFields("daily orders", 0, List.of(), Set.of())
+        new MatchedFields("daily orders", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .explain(source, List.of("name"), Map.of());
     assertEquals(evidence.get(0).query(), "orders");
     assertTrue(
-        new MatchedFields("ample", 0, List.of(), Set.of())
+        new MatchedFields("ample", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("name", "Sample"), List.of("name"))
             .isEmpty());
     assertTrue(
-        new MatchedFields("parser", 0, List.of(), Set.of())
+        new MatchedFields("parser", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("name", "XMLParser"), List.of("name"))
             .isEmpty());
     assertTrue(
-        new MatchedFields("stgOrders", 0, List.of(), Set.of())
+        new MatchedFields("stgOrders", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("name", "orders"), List.of("name"))
             .isEmpty());
   }
@@ -453,7 +480,7 @@ public class MatchedFieldsTest {
     group.put("name", "DataEngineering");
     group.put("displayName", "Data Engineering");
     List<MatchedField> perName =
-        new MatchedFields("data engineering", 3, List.of(), Set.of())
+        new MatchedFields("data engineering", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .firstPerName(group, Map.of("name", List.of("name", "displayName")), false)
             .matched();
     assertEquals(perName.size(), 1);
@@ -463,7 +490,7 @@ public class MatchedFieldsTest {
     source.put("name", "salesOrders");
     source.put("displayName", "Orders");
     List<String> paths = List.of("name", "displayName");
-    MatchedFields orders = new MatchedFields("orders", 3, List.of(), Set.of());
+    MatchedFields orders = new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of());
     List<MatchedField> perPath = orders.find(source, paths, Map.of("displayName", "name"));
     assertEquals(perPath.size(), 1);
     assertEquals(perPath.get(0).getValue(), "Orders");
@@ -482,14 +509,14 @@ public class MatchedFieldsTest {
     group.put("displayName", "Data Engineering");
     Map<String, List<String>> paths = Map.of("name", List.of("name", "displayName"));
     assertEquals(
-        new MatchedFields("data", 3, List.of(), Set.of())
+        new MatchedFields("data", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .firstPerName(group, paths, false)
             .matched()
             .get(0)
             .getValue(),
         "Data Engineering");
     assertEquals(
-        new MatchedFields("dataengineering", 3, List.of(), Set.of())
+        new MatchedFields("dataengineering", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .firstPerName(group, paths, false)
             .matched()
             .get(0)
@@ -497,7 +524,7 @@ public class MatchedFieldsTest {
         "DataEngineering");
     assertEquals(
         names(
-            new MatchedFields("dataeng", 3, List.of(), Set.of())
+            new MatchedFields("dataeng", 3, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(Map.of("name", "DataEngineering"), List.of("name"))),
         List.of("name"));
   }
@@ -515,13 +542,17 @@ public class MatchedFieldsTest {
     List<String> fields = List.of("name", "description");
     for (String query : List.of("orders daily", "orders dail")) {
       assertEquals(
-          names(new MatchedFields(query, 3, List.of(), Set.of()).find(source, fields)),
+          names(
+              new MatchedFields(query, 3, Integer.MAX_VALUE, List.of(), Set.of())
+                  .find(source, fields)),
           fields,
           query);
     }
     source.put("description", "stg tables");
     assertEquals(
-        names(new MatchedFields("stg", 3, List.of(), Set.of()).find(source, fields)),
+        names(
+            new MatchedFields("stg", 3, Integer.MAX_VALUE, List.of(), Set.of())
+                .find(source, fields)),
         List.of("description", "name"));
   }
 
@@ -540,7 +571,12 @@ public class MatchedFieldsTest {
     source.put("description", "copied from s3");
     assertEquals(
         names(
-            new MatchedFields("s3", 3, List.of(), Set.of("name", "displayName", "qualifiedName"))
+            new MatchedFields(
+                    "s3",
+                    3,
+                    Integer.MAX_VALUE,
+                    List.of(),
+                    Set.of("name", "displayName", "qualifiedName"))
                 .find(source, List.of("name", "displayName", "qualifiedName", "description"))),
         List.of("displayName", "name"));
   }
@@ -554,13 +590,13 @@ public class MatchedFieldsTest {
   public void testAShortQueryExplainsAKeywordMatchAsExact() {
     // s3 is shorter than the minimum word length; s3 and s_3 are one equivalence line
     List<MatchEvidence> exact =
-        new MatchedFields("\"s3\"", 3, List.of(), Set.of("displayName"))
+        new MatchedFields("\"s3\"", 3, Integer.MAX_VALUE, List.of(), Set.of("displayName"))
             .explain(Map.of("displayName", "S3"), List.of("displayName"), Map.of());
     assertEquals(exact.size(), 1);
     assertEquals(exact.get(0).mode(), MatchEvidence.EXACT);
     assertEquals(exact.get(0).subfield(), "displayName");
     List<MatchEvidence> synonym =
-        new MatchedFields("s3", 3, List.of(), Set.of())
+        new MatchedFields("s3", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .explain(Map.of("name", "S3 s_3"), List.of("name"), Map.of());
     assertEquals(synonym.size(), 1);
     assertEquals(synonym.get(0).mode(), MatchEvidence.WORD);
@@ -573,7 +609,7 @@ public class MatchedFieldsTest {
    */
   @Test
   public void testAShortQueryComparesOnlyValuesThatCanFoldToIt() {
-    MatchedFields ss = new MatchedFields("ss", 3, List.of(), Set.of("name"));
+    MatchedFields ss = new MatchedFields("ss", 3, Integer.MAX_VALUE, List.of(), Set.of("name"));
     assertEquals(names(ss.find(Map.of("name", "ß"), List.of("name"))), List.of("name"));
     assertTrue(ss.find(Map.of("name", "ss ".repeat(70_000)), List.of("name")).isEmpty());
   }
@@ -584,17 +620,17 @@ public class MatchedFieldsTest {
    */
   @Test
   public void testWordsFoldAsTheAnalyzersFoldThem() {
-    MatchedFields indic = new MatchedFields("नाम", 3, List.of(), Set.of());
+    MatchedFields indic = new MatchedFields("नाम", 3, Integer.MAX_VALUE, List.of(), Set.of());
     assertTrue(indic.hasQueryWords());
     assertEquals(names(indic.find(Map.of("name", "ग्राहक नाम"), List.of("name"))), List.of("name"));
     assertEquals(
         names(
-            new MatchedFields("strasse", 0, List.of(), Set.of())
+            new MatchedFields("strasse", 0, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(Map.of("name", "Straße"), List.of("name"))),
         List.of("name"));
     assertEquals(
         names(
-            new MatchedFields("Straße", 0, List.of(), Set.of())
+            new MatchedFields("Straße", 0, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(Map.of("name", "strasse"), List.of("name"))),
         List.of("name"));
   }
@@ -606,12 +642,12 @@ public class MatchedFieldsTest {
   @Test
   public void testStemOverridesApplyBeforeStemming() {
     assertTrue(
-        new MatchedFields("customer", 0, List.of(), Set.of())
+        new MatchedFields("customer", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("name", "Custom fields"), List.of("name"))
             .isEmpty());
     assertEquals(
         names(
-            new MatchedFields("customers", 0, List.of(), Set.of())
+            new MatchedFields("customers", 0, Integer.MAX_VALUE, List.of(), Set.of())
                 .find(Map.of("name", "customer"), List.of("name"))),
         List.of("name"));
   }
@@ -622,12 +658,15 @@ public class MatchedFieldsTest {
    */
   @Test
   public void testQueryWithoutWordsHasNothingToMatch() {
-    assertFalse(new MatchedFields("*", 3, List.of(), Set.of()).hasQueryWords());
-    assertFalse(new MatchedFields("  ", 3, List.of(), Set.of()).hasQueryWords());
-    assertFalse(new MatchedFields("\"\"", 3, List.of(), Set.of()).hasQueryWords());
-    assertTrue(new MatchedFields("the of", 0, List.of(), Set.of()).hasQueryWords());
-    assertTrue(new MatchedFields("id", 3, List.of(), Set.of()).hasQueryWords());
-    assertTrue(new MatchedFields("orders", 3, List.of(), Set.of()).hasQueryWords());
+    assertFalse(new MatchedFields("*", 3, Integer.MAX_VALUE, List.of(), Set.of()).hasQueryWords());
+    assertFalse(new MatchedFields("  ", 3, Integer.MAX_VALUE, List.of(), Set.of()).hasQueryWords());
+    assertFalse(
+        new MatchedFields("\"\"", 3, Integer.MAX_VALUE, List.of(), Set.of()).hasQueryWords());
+    assertTrue(
+        new MatchedFields("the of", 0, Integer.MAX_VALUE, List.of(), Set.of()).hasQueryWords());
+    assertTrue(new MatchedFields("id", 3, Integer.MAX_VALUE, List.of(), Set.of()).hasQueryWords());
+    assertTrue(
+        new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()).hasQueryWords());
   }
 
   /**
@@ -637,7 +676,7 @@ public class MatchedFieldsTest {
   @Test
   public void testAShortQueryWithoutSynonymsReportsAnEqualValue() {
     assertTrue(SearchTemplateSynonyms.matchExpansions("id").isEmpty());
-    MatchedFields id = new MatchedFields("id", 3, List.of(), Set.of("name"));
+    MatchedFields id = new MatchedFields("id", 3, Integer.MAX_VALUE, List.of(), Set.of("name"));
     Map<String, Object> source = new HashMap<>();
     source.put("name", "ID");
     source.put("description", "the id of the order");
@@ -658,23 +697,24 @@ public class MatchedFieldsTest {
     source.put("name", "id");
     source.put("description", "id");
     List<String> fields = List.of("description", "name");
-    MatchedFields keywordOnName = new MatchedFields("id", 3, List.of(), Set.of("name"));
+    MatchedFields keywordOnName =
+        new MatchedFields("id", 3, Integer.MAX_VALUE, List.of(), Set.of("name"));
     assertEquals(names(keywordOnName.find(source, fields)), List.of("name"));
     assertEquals(keywordOnName.explain(source, fields, Map.of()).size(), 1);
     assertTrue(
-        new MatchedFields("id", 3, List.of(), Set.of())
+        new MatchedFields("id", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("description", "id"), List.of("description"))
             .isEmpty());
 
     Map<String, Object> stopWord = new HashMap<>();
     stopWord.put("name", "The");
     stopWord.put("description", "the");
-    MatchedFields the = new MatchedFields("the", 4, List.of(), Set.of("name"));
+    MatchedFields the = new MatchedFields("the", 4, Integer.MAX_VALUE, List.of(), Set.of("name"));
     assertEquals(names(the.find(stopWord, fields)), List.of("name"));
     // A stored path is checked as well as its label
     assertEquals(
         names(
-            new MatchedFields("id", 3, List.of(), Set.of("_aspects.doc.title"))
+            new MatchedFields("id", 3, Integer.MAX_VALUE, List.of(), Set.of("_aspects.doc.title"))
                 .find(
                     Map.of("_aspects", Map.of("doc", Map.of("title", "ID"))),
                     List.of("_aspects.doc.title"),
@@ -687,7 +727,7 @@ public class MatchedFieldsTest {
     String value = "x".repeat(300) + " revenue " + "y".repeat(300);
 
     String matched =
-        new MatchedFields("revenue", 0, List.of(), Set.of())
+        new MatchedFields("revenue", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("description", value), List.of("description"))
             .get(0)
             .getValue();
@@ -701,7 +741,7 @@ public class MatchedFieldsTest {
     // An accented word matches its folded query word
     String accented = "x".repeat(300) + " café " + "y".repeat(300);
     assertTrue(
-        new MatchedFields("cafe", 0, List.of(), Set.of())
+        new MatchedFields("cafe", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("description", accented), List.of("description"))
             .get(0)
             .getValue()
@@ -709,7 +749,7 @@ public class MatchedFieldsTest {
     // The query word inside a longer word that does not match is not the anchor
     String embedded = "metadata " + "x".repeat(300) + " data " + "y".repeat(300);
     assertTrue(
-        new MatchedFields("data", 0, List.of(), Set.of())
+        new MatchedFields("data", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(Map.of("description", embedded), List.of("description"))
             .get(0)
             .getValue()
@@ -723,11 +763,11 @@ public class MatchedFieldsTest {
     source.put("_aspects", Map.of("globalTags", Map.of("tags__urn_name", List.of("Confidential"))));
 
     assertTrue(
-        new MatchedFields("confidential", 0, List.of(), Set.of())
+        new MatchedFields("confidential", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(source, List.of("tags"))
             .isEmpty());
     List<MatchedField> matched =
-        new MatchedFields("confidential", 0, List.of(), Set.of())
+        new MatchedFields("confidential", 0, Integer.MAX_VALUE, List.of(), Set.of())
             .find(
                 source,
                 List.of("_aspects.globalTags.tags__urn_name"),

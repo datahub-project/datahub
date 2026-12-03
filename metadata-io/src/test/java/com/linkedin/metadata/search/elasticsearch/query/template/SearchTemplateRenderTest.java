@@ -1966,7 +1966,7 @@ public class SearchTemplateRenderTest {
     assertTrue(unset.stream().anyMatch(field -> path.equals(field.getName())));
     assertTrue(SearchTemplateMatchReport.explain(again, Map.of(), "Gold", namedClauses).isEmpty());
 
-    MatchedFields ordinary = new MatchedFields("orders", 3, List.of(), Set.of());
+    MatchedFields ordinary = new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of());
     List<MatchEvidence> word =
         ordinary.explain(Map.of("name", "customer orders"), List.of("name"), Map.of());
     assertEquals(word.size(), 1);
@@ -1976,13 +1976,13 @@ public class SearchTemplateRenderTest {
     assertEquals(word.get(0).mode(), MatchEvidence.WORD);
     assertEquals(word.get(0).query(), "orders");
     List<MatchEvidence> exactName =
-        new MatchedFields("Gold", 3, List.of(), Set.of())
+        new MatchedFields("Gold", 3, Integer.MAX_VALUE, List.of(), Set.of())
             .explain(Map.of("name", "Gold"), List.of("name"), Map.of());
     assertEquals(exactName.get(0).mode(), MatchEvidence.EXACT);
     assertEquals(exactName.get(0).subfield(), "name");
     assertEquals(exactName.get(0).query(), "Gold");
     List<MatchEvidence> prefix =
-        new MatchedFields("Go", 2, List.of(), Set.of())
+        new MatchedFields("Go", 2, Integer.MAX_VALUE, List.of(), Set.of())
             .explain(Map.of("name", "Gold"), List.of("name"), Map.of());
     assertEquals(prefix.get(0).mode(), MatchEvidence.PREFIX);
     assertEquals(prefix.get(0).subfield(), "name");

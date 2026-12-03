@@ -1385,6 +1385,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             List.of(TestEntitySpecBuilder.getSpec()),
             null,
             3,
+            Integer.MAX_VALUE,
             null);
     RenderedSearchTemplate template =
         new RenderedSearchTemplate(
@@ -1420,6 +1421,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
             List.of(opContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME)),
             null,
             3,
+            Integer.MAX_VALUE,
             new V3SearchQueryBuilder(v3Config().getSearch(), null));
     SearchHit hit = new SearchHit(1);
     hit.sourceRef(
@@ -2408,6 +2410,7 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         List.of(opContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME)),
         null,
         3,
+        Integer.MAX_VALUE,
         new V3SearchQueryBuilder(v3Config().getSearch(), null));
   }
 

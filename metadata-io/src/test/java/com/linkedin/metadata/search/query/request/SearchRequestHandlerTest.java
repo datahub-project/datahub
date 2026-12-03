@@ -1768,6 +1768,74 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
    * On V3 the fields a hit matched on come from its fetched values and the search input; a
    * structured query or a missing input reports none.
    */
+  /**
+   * The matched-field scan drops the words this cluster's analyzers drop, as the analyzer settings
+   * named in its configuration set them: a word longer than their v3_max_token_length matches no
+   * field, while the shipped settings keep it.
+   */
+  @Test
+  public void testV3MatchedFieldsFollowTheConfiguredAnalyzerSettings() {
+    SearchResponse response = mock(SearchResponse.class);
+    SearchHits hits = mock(SearchHits.class);
+    when(response.getHits()).thenReturn(hits);
+    when(hits.getTotalHits()).thenReturn(new TotalHits(1L, TotalHits.Relation.EQUAL_TO));
+    SearchHit hit = mock(SearchHit.class);
+    when(hit.getSourceAsMap())
+        .thenReturn(
+            Map.of(
+                "urn",
+                "urn:li:dataset:(urn:li:dataPlatform:hive,db.revenue,PROD)",
+                "name",
+                "warehouses table"));
+    when(hits.getHits()).thenReturn(new SearchHit[] {hit});
+    OperationContext highlighting =
+        operationContext.withSearchFlags(
+            flags ->
+                flags
+                    .setFulltext(true)
+                    .setSkipHighlighting(false)
+                    .setCustomHighlightingFields(new StringArray(List.of("name"))));
+    Map<String, List<String>> matched = new HashMap<>();
+    for (String settings :
+        List.of(
+            "search_entity_analyzer_config.yaml",
+            "matched_fields_short_words_analyzer_config.yaml")) {
+      ElasticSearchConfiguration config =
+          testQueryConfig.toBuilder()
+              .entityIndex(
+                  EntityIndexConfiguration.builder()
+                      .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
+                      .v3(
+                          EntityIndexVersionConfiguration.builder()
+                              .enabled(true)
+                              .analyzerConfig(settings)
+                              .build())
+                      .build())
+              .build();
+      SearchRequestHandler handler =
+          SearchRequestHandler.getBuilder(
+              operationContext,
+              operationContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME),
+              config,
+              null,
+              QueryFilterRewriteChain.EMPTY,
+              TEST_SEARCH_SERVICE_CONFIG);
+      matched.put(
+          settings,
+          handler
+              .extractResult(highlighting, response, null, 0, 10, "orders warehouses")
+              .getEntities()
+              .get(0)
+              .getMatchedFields()
+              .stream()
+              .map(MatchedField::getName)
+              .collect(Collectors.toList()));
+    }
+    assertEquals(matched.get("search_entity_analyzer_config.yaml"), List.of("name"));
+    // These analyzers drop "warehouses", and the name does not hold "orders"
+    assertEquals(matched.get("matched_fields_short_words_analyzer_config.yaml"), List.of());
+  }
+
   @Test
   public void testV3ExtractResultFindsMatchedFieldsFromSource() {
     SearchRequestHandler handler =
