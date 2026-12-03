@@ -1,5 +1,7 @@
 package com.linkedin.datahub.upgrade.restorebackup;
 
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
+
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableBiMap;
 import com.linkedin.common.AuditStamp;
@@ -19,10 +21,10 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityUtils;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
-import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.UnknownSchemaValues;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import com.linkedin.util.Pair;
 import java.lang.reflect.InvocationTargetException;
@@ -268,6 +270,16 @@ public class RestoreStorageStep implements UpgradeStep {
         continue;
       }
 
+      if (isFromNewerVersion
+          && handling().toleratesUnknownEnum()
+          && UnknownSchemaValues.failsOnlyOnUnknownValues(aspectRecord)) {
+        // Enum symbols or union members only the newer version defines: this version's write
+        // validation rejects them, so the row can't be restored. Without enum tolerance the write
+        // is attempted and fails the restore, as before.
+        notRestoredFromNewerVersion.add(aspectName, aspectName + " of " + urn);
+        continue;
+      }
+
       // 5. Write the row back using the EntityService
       final long version = aspect.getKey().getVersion();
       final AuditStamp auditStamp = toAuditStamp(aspect);
@@ -288,13 +300,13 @@ public class RestoreStorageStep implements UpgradeStep {
                           .get(0)
                           .getNewValue())));
       if (numRows % REPORT_BATCH_SIZE == 0) {
-        awaitWrites(pendingWrites, restoredFromNewerVersion, notRestoredFromNewerVersion, context);
+        awaitWrites(pendingWrites, restoredFromNewerVersion, context);
         context.report().addLine(String.format("Successfully inserted %d rows", numRows));
       }
     }
     // The rows after the last full batch: without this wait the step can finish, and the process
     // exit, before they are written.
-    awaitWrites(pendingWrites, restoredFromNewerVersion, notRestoredFromNewerVersion, context);
+    awaitWrites(pendingWrites, restoredFromNewerVersion, context);
     if (!restoredFromNewerVersion.isEmpty()) {
       context
           .report()
@@ -322,14 +334,12 @@ public class RestoreStorageStep implements UpgradeStep {
   }
 
   /**
-   * Waits for every pending write, so a failed one doesn't leave the others unwritten. A row from a
-   * newer version that this version's validation rejects is counted as not restored; any other
-   * failed write fails the reader, as before, once the batch is done.
+   * Waits for every pending write, so a failed one doesn't leave the others unwritten. A failed
+   * write fails the reader, as before, once the batch is done.
    */
   private static void awaitWrites(
       final List<PendingWrite> pendingWrites,
       final NewerVersionRows restoredFromNewerVersion,
-      final NewerVersionRows notRestoredFromNewerVersion,
       final UpgradeContext context) {
     ExecutionException firstFailure = null;
     int failed = 0;
@@ -347,22 +357,16 @@ public class RestoreStorageStep implements UpgradeStep {
         context.report().addLine("Reading interrupted, not able to finish processing.");
         throw new RuntimeException(e);
       } catch (ExecutionException e) {
-        if (write.isFromNewerVersion() && e.getCause() instanceof ValidationException) {
-          // This version's write validation rejects values only the newer version defines.
-          notRestoredFromNewerVersion.add(
-              write.aspectName(), write.aspectName() + " of " + write.urn());
-        } else {
-          failed++;
-          if (firstFailure == null) {
-            firstFailure = e;
-          }
-          context
-              .report()
-              .addLine(
-                  String.format(
-                      "Failed to restore aspect %s of %s: %s",
-                      write.aspectName(), write.urn(), e.getCause()));
+        failed++;
+        if (firstFailure == null) {
+          firstFailure = e;
         }
+        context
+            .report()
+            .addLine(
+                String.format(
+                    "Failed to restore aspect %s of %s: %s",
+                    write.aspectName(), write.urn(), e.getCause()));
       }
     }
     pendingWrites.clear();
