@@ -6,9 +6,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Microsoft Teams App Setup
 
-<FeatureAvailability saasOnly />
-
-> **Note**: The Microsoft Teams App is currently in **Private Beta**. To enable this feature, please reach out to the DataHub team.
+<FeatureAvailability saasOnly stage="private-beta" />
 
 ## Required Permissions
 
