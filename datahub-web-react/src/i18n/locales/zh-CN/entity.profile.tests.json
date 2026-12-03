@@ -1,0 +1,5 @@
+{
+    "resultText.failing": "未通过",
+    "resultText.passing": "已通过",
+    "summary.noTestsRun": "尚未运行任何测试"
+}

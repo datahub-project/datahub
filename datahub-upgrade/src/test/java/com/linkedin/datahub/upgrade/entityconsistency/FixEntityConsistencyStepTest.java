@@ -18,6 +18,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.assertion.AssertionInfo;
@@ -54,6 +55,7 @@ import com.linkedin.metadata.models.UrnValidationFieldSpec;
 import com.linkedin.metadata.models.annotation.UrnValidationAnnotation;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
@@ -63,6 +65,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.annotation.Nonnull;
 import org.apache.lucene.search.TotalHits;
 import org.mockito.ArgumentCaptor;
@@ -118,13 +121,18 @@ public class FixEntityConsistencyStepTest {
 
     // Create fixes for registry
     List<ConsistencyFix> fixes =
-        List.of(new BatchItemsFix(mockEntityService), new HardDeleteEntityFix(mockEntityService));
+        List.of(
+            new BatchItemsFix(mockEntityService),
+            new HardDeleteEntityFix(mockEntityService, mock(TimeseriesAspectService.class)));
 
     ConsistencyFixRegistry fixRegistry = new ConsistencyFixRegistry(fixes);
 
     consistencyService =
         new ConsistencyService(
             mockEntityService, mockEsSystemMetadataDAO, null, checkRegistry, fixRegistry);
+
+    // Soft-fail count for ETA (scan runner calls countMatching once per entity type)
+    when(mockEsSystemMetadataDAO.count(any(), any(), anyBoolean())).thenReturn(Optional.empty());
   }
 
   /** Helper method to create a mock ConsistencyCheck for testing. */
@@ -937,6 +945,81 @@ public class FixEntityConsistencyStepTest {
             any(Map.class));
   }
 
+  /** Interrupt during inter-batch delay preserves IN_PROGRESS and does not mark SUCCEEDED. */
+  @Test
+  public void testInterruptDuringDelayPreservesInProgress() throws Exception {
+    FixEntityConsistencyStep step =
+        new FixEntityConsistencyStep(
+            mockOpContext,
+            mockEntityService,
+            consistencyService,
+            createTestConfig(false, 10, 60_000, 0, false, List.of(ASSERTION_ENTITY_NAME), null));
+
+    UpgradeContext mockContext = mock(UpgradeContext.class);
+    Upgrade mockUpgrade = mock(Upgrade.class);
+    UpgradeReport mockReport = mock(UpgradeReport.class);
+    when(mockContext.upgrade()).thenReturn(mockUpgrade);
+    when(mockContext.report()).thenReturn(mockReport);
+    when(mockContext.opContext()).thenReturn(mockOpContext);
+    when(mockUpgrade.getUpgradeResult(any(), any(Urn.class), any())).thenReturn(Optional.empty());
+
+    when(mockEsSystemMetadataDAO.count(any(), any(BoolQueryBuilder.class), anyBoolean()))
+        .thenReturn(Optional.of(1L));
+
+    Urn assertionUrn = UrnUtils.getUrn("urn:li:assertion:test-assertion");
+    Urn validEntityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:test,test,PROD)");
+    SearchResponse assertionSearchResponse = createSearchResponseWithUrns(assertionUrn.toString());
+    when(mockEsSystemMetadataDAO.scroll(
+            any(OperationContext.class),
+            any(BoolQueryBuilder.class),
+            anyBoolean(),
+            any(),
+            any(),
+            anyString(),
+            anyInt()))
+        .thenReturn(assertionSearchResponse);
+
+    AssertionInfo assertionInfo = new AssertionInfo();
+    EnvelopedAspectMap aspects = new EnvelopedAspectMap();
+    aspects.put(
+        ASSERTION_INFO_ASPECT_NAME,
+        new EnvelopedAspect().setValue(new Aspect(assertionInfo.data())));
+    EntityResponse assertionResponse = new EntityResponse();
+    assertionResponse.setUrn(assertionUrn);
+    assertionResponse.setEntityName(ASSERTION_ENTITY_NAME);
+    assertionResponse.setAspects(aspects);
+
+    when(mockEntityService.getEntitiesV2(
+            any(OperationContext.class),
+            eq(ASSERTION_ENTITY_NAME),
+            any(Set.class),
+            any(Set.class),
+            anyBoolean()))
+        .thenReturn(Map.of(assertionUrn, assertionResponse));
+    when(mockEntityService.exists(any(OperationContext.class), any(Set.class), anyBoolean()))
+        .thenReturn(Set.of(validEntityUrn));
+    when(mockEntityService.exists(any(OperationContext.class), any(Urn.class), anyBoolean()))
+        .thenReturn(true);
+
+    AtomicReference<UpgradeStepResult> resultHolder = new AtomicReference<>();
+    Thread runnerThread = new Thread(() -> resultHolder.set(step.executable().apply(mockContext)));
+    runnerThread.start();
+    Thread.sleep(300);
+    runnerThread.interrupt();
+    runnerThread.join(10_000);
+
+    assertFalse(runnerThread.isAlive());
+    assertEquals(resultHolder.get().result(), DataHubUpgradeState.IN_PROGRESS);
+    assertEquals(resultHolder.get().action(), UpgradeStepResult.Action.ABORT);
+    verify(mockUpgrade, never())
+        .setUpgradeResult(
+            any(OperationContext.class),
+            any(Urn.class),
+            any(EntityService.class),
+            eq(DataHubUpgradeState.SUCCEEDED),
+            any(Map.class));
+  }
+
   // ============================================================================
   // Resume from IN_PROGRESS State Tests
   // ============================================================================
@@ -1440,7 +1523,8 @@ public class FixEntityConsistencyStepTest {
     ConsistencyFixRegistry fixRegistry =
         new ConsistencyFixRegistry(
             List.of(
-                new BatchItemsFix(mockEntityService), new HardDeleteEntityFix(mockEntityService)));
+                new BatchItemsFix(mockEntityService),
+                new HardDeleteEntityFix(mockEntityService, mock(TimeseriesAspectService.class))));
     ConsistencyService multiTypeService =
         spy(
             new ConsistencyService(
@@ -1597,5 +1681,63 @@ public class FixEntityConsistencyStepTest {
     // Non-orphan pass ignores SM filter entityTypes and uses default checks' types
     Set<String> defaultTypes = step.resolveEntityTypes(false);
     assertFalse(defaultTypes.contains("dataProcessInstance"));
+  }
+
+  /**
+   * Reprocess after a completed run still scans assertions with no incremental lower bound. Catches
+   * a regression where reprocess keeps the "modified since last run" filter (or stops using the
+   * system-metadata entity list), so assertions orphaned before the upgrade are never rechecked.
+   * The monthly orphan scan already ran this month, so only reprocess can make it due: a reprocess
+   * that stops forcing it leaves the incremental lower bound in place and fails this test.
+   */
+  @Test
+  public void testReprocessFullScansAssertionsAfterSucceededRun() throws Exception {
+    ConsistencyService spyService = spy(consistencyService);
+    CheckResult emptyResult =
+        CheckResult.builder().entitiesScanned(0).issuesFound(0).issues(List.of()).build();
+    doReturn(emptyResult).when(spyService).checkBatch(any(), any(CheckBatchRequest.class), any());
+
+    EntityConsistencyConfiguration config = createTestConfig(false, 10, 0, 0, true);
+    EntityConsistencyConfiguration.CheckRunConfig orphan =
+        new EntityConsistencyConfiguration.CheckRunConfig();
+    orphan.setMode("active");
+    orphan.setSchedule("monthly");
+    config.setChecks(Map.of("orphan-index-document", orphan));
+    EntityConsistencyConfiguration.SystemMetadataFilterConfig filterConfig =
+        new EntityConsistencyConfiguration.SystemMetadataFilterConfig();
+    filterConfig.setEntityTypes(List.of(ASSERTION_ENTITY_NAME));
+    config.setSystemMetadataFilterConfig(filterConfig);
+
+    java.time.Clock fixed =
+        java.time.Clock.fixed(
+            java.time.Instant.parse("2026-07-15T12:00:00Z"), java.time.ZoneOffset.UTC);
+    FixEntityConsistencyStep step =
+        new FixEntityConsistencyStep(mockOpContext, mockEntityService, spyService, config, fixed);
+
+    UpgradeContext mockContext = mock(UpgradeContext.class);
+    Upgrade mockUpgrade = mock(Upgrade.class);
+    UpgradeReport mockReport = mock(UpgradeReport.class);
+    when(mockContext.upgrade()).thenReturn(mockUpgrade);
+    when(mockContext.report()).thenReturn(mockReport);
+    when(mockContext.opContext()).thenReturn(mockOpContext);
+    DataHubUpgradeResult prevResult = mock(DataHubUpgradeResult.class);
+    when(prevResult.getState()).thenReturn(DataHubUpgradeState.SUCCEEDED);
+    StringMap savedState = new StringMap();
+    // This month: answers both the run's own result and the orphan cadence, so the monthly scan
+    // is not due on its own.
+    savedState.put(
+        "lastCompletedTime",
+        String.valueOf(java.time.Instant.parse("2026-07-05T00:00:00Z").toEpochMilli()));
+    when(prevResult.getResult()).thenReturn(savedState);
+    when(mockUpgrade.getUpgradeResult(any(), any(Urn.class), any()))
+        .thenReturn(Optional.of(prevResult));
+
+    assertEquals(step.executable().apply(mockContext).result(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<CheckBatchRequest> requestCaptor =
+        ArgumentCaptor.forClass(CheckBatchRequest.class);
+    verify(spyService).checkBatch(any(), requestCaptor.capture(), any());
+    assertEquals(requestCaptor.getValue().getEntityType(), ASSERTION_ENTITY_NAME);
+    assertNull(requestCaptor.getValue().getFilter().getGePitEpochMs());
   }
 }

@@ -1,9 +1,13 @@
+from typing import Optional
+from unittest.mock import MagicMock, patch
+
 import pytest
 
 from datahub.configuration.source_common import PlatformDetail
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.powerbi.config import (
     AthenaPlatformOverride,
+    DataPlatformPair,
     OraclePlatformDetail,
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -12,13 +16,18 @@ from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     ResolvePlatformInstanceFromDatasetTypeMapping,
     ResolvePlatformInstanceFromServerToPlatformInstance,
 )
+from datahub.ingestion.source.powerbi.m_query import parser as mquery_parser
+from datahub.ingestion.source.powerbi.m_query._bridge import MQueryParseError
 from datahub.ingestion.source.powerbi.m_query.data_classes import (
     DataAccessFunctionDetail,
+    DataPlatformTable,
     IdentifierAccessor,
+    Lineage,
 )
 from datahub.ingestion.source.powerbi.m_query.pattern_handler import (
     AmazonAthenaLineage,
     MSSqlLineage,
+    OdbcLineage,
     OracleLineage,
     _remap_column_lineage_to_pbi_fields,
 )
@@ -594,7 +603,9 @@ def test_odbc_strip_athena_catalog_from_upstreams(odbc_lineage):
         column_lineage=[],
     )
 
-    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(original_lineage)
+    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(
+        original_lineage, platform_instance=None
+    )
 
     assert len(stripped_lineage.upstreams) == 1
     # Catalog should be stripped
@@ -604,6 +615,72 @@ def test_odbc_strip_athena_catalog_from_upstreams(odbc_lineage):
     )
     # Original prefix should not be present
     assert "awsdatacatalog" not in stripped_lineage.upstreams[0].urn
+
+
+# sqlglot lowercases the whole URN (instance included) for Athena, so a
+# mixed-case configured instance must still match its lowercased prefix, and the
+# rebuilt URN carries the configured casing.
+@pytest.mark.parametrize("platform_instance", ["my_instance", "My_Instance"])
+def test_odbc_strip_athena_catalog_preserves_platform_instance(
+    odbc_lineage: OdbcLineage, platform_instance: str
+) -> None:
+    """Catalog stripping must not eat the platform_instance prefix that
+    make_dataset_urn_with_platform_instance embeds as the leading name segment."""
+
+    platform_pair = DataPlatformPair(
+        datahub_data_platform_name="athena",
+        powerbi_data_platform_name="Amazon Athena",
+    )
+
+    # URN name is instance.catalog.database.table
+    original_lineage = Lineage(
+        upstreams=[
+            DataPlatformTable(
+                data_platform_pair=platform_pair,
+                urn="urn:li:dataset:(urn:li:dataPlatform:athena,my_instance.awsdatacatalog.mydb.mytable,PROD)",
+            )
+        ],
+        column_lineage=[],
+    )
+
+    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(
+        original_lineage, platform_instance=platform_instance
+    )
+
+    # Catalog stripped, instance preserved -> instance.database.table
+    assert (
+        stripped_lineage.upstreams[0].urn
+        == f"urn:li:dataset:(urn:li:dataPlatform:athena,{platform_instance}.mydb.mytable,PROD)"
+    )
+
+
+def test_odbc_strip_athena_catalog_instance_only_two_part_unchanged(odbc_lineage):
+    """With an instance prefix and an already-2-part table name, there is no
+    catalog to strip; the URN (including instance) must stay intact."""
+
+    platform_pair = DataPlatformPair(
+        datahub_data_platform_name="athena",
+        powerbi_data_platform_name="Amazon Athena",
+    )
+
+    original_lineage = Lineage(
+        upstreams=[
+            DataPlatformTable(
+                data_platform_pair=platform_pair,
+                urn="urn:li:dataset:(urn:li:dataPlatform:athena,my_instance.mydb.mytable,PROD)",
+            )
+        ],
+        column_lineage=[],
+    )
+
+    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(
+        original_lineage, platform_instance="my_instance"
+    )
+
+    assert (
+        stripped_lineage.upstreams[0].urn
+        == "urn:li:dataset:(urn:li:dataPlatform:athena,my_instance.mydb.mytable,PROD)"
+    )
 
 
 def test_odbc_strip_athena_catalog_from_column_lineage(odbc_lineage):
@@ -654,7 +731,9 @@ def test_odbc_strip_athena_catalog_from_column_lineage(odbc_lineage):
         ],
     )
 
-    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(original_lineage)
+    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(
+        original_lineage, platform_instance=None
+    )
 
     # Check upstream URN is stripped
     assert (
@@ -697,7 +776,9 @@ def test_odbc_strip_athena_catalog_preserves_non_catalog_urns(odbc_lineage):
         column_lineage=[],
     )
 
-    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(original_lineage)
+    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(
+        original_lineage, platform_instance=None
+    )
 
     # URN should remain unchanged
     assert (
@@ -730,7 +811,9 @@ def test_odbc_strip_athena_3part_catalog_from_upstreams(odbc_lineage):
         column_lineage=[],
     )
 
-    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(original_lineage)
+    stripped_lineage = odbc_lineage._strip_athena_catalog_from_lineage(
+        original_lineage, platform_instance=None
+    )
 
     assert len(stripped_lineage.upstreams) == 1
     # First part should be stripped, leaving database.table format
@@ -797,7 +880,7 @@ def test_athena_table_platform_override():
     )
 
     overridden_lineage = odbc._apply_table_platform_override(
-        original_lineage, dsn="TestDSN"
+        original_lineage, dsn="TestDSN", platform_instance=None
     )
 
     assert len(overridden_lineage.upstreams) == 1
@@ -805,6 +888,74 @@ def test_athena_table_platform_override():
     assert (
         overridden_lineage.upstreams[0].urn
         == "urn:li:dataset:(urn:li:dataPlatform:mysql,my_schema.my_table,PROD)"
+    )
+
+
+@pytest.mark.parametrize("athena_platform_instance", ["my_instance", "My_Instance"])
+@pytest.mark.parametrize(
+    "target_platform_instance, expected_name",
+    [
+        (None, "my_schema.my_table"),
+        ("mysql_prod", "mysql_prod.my_schema.my_table"),
+    ],
+)
+def test_athena_table_platform_override_replaces_platform_instance(
+    target_platform_instance: Optional[str],
+    expected_name: str,
+    athena_platform_instance: str,
+) -> None:
+    """Override matching must skip the embedded Athena platform_instance prefix so
+    the 3-part name passes the 2-part check, then drop it from the rewritten URN:
+    a platform change (athena -> mysql) hands the entity to the source connector,
+    which uses its own instance (the override's platform_instance, or none) —
+    never Athena's."""
+
+    config = PowerBiDashboardSourceConfig(
+        tenant_id="test-tenant-id",
+        client_id="test-client-id",
+        client_secret="test-client-secret",
+        athena_table_platform_override=[
+            AthenaPlatformOverride(
+                database="my_schema",
+                table="my_table",
+                platform="mysql",
+                platform_instance=target_platform_instance,
+            ),
+        ],
+    )
+
+    odbc = OdbcLineage(
+        ctx=PipelineContext(run_id="test-run-id"),
+        table=Table(name="test_table", full_name="test_table"),
+        reporter=PowerBiDashboardSourceReport(),
+        config=config,
+        platform_instance_resolver=ResolvePlatformInstanceFromDatasetTypeMapping(
+            config
+        ),
+    )
+
+    platform_pair = DataPlatformPair(
+        datahub_data_platform_name="athena",
+        powerbi_data_platform_name="Amazon Athena",
+    )
+
+    original_lineage = Lineage(
+        upstreams=[
+            DataPlatformTable(
+                data_platform_pair=platform_pair,
+                urn="urn:li:dataset:(urn:li:dataPlatform:athena,my_instance.my_schema.my_table,PROD)",
+            )
+        ],
+        column_lineage=[],
+    )
+
+    overridden_lineage = odbc._apply_table_platform_override(
+        original_lineage, dsn="TestDSN", platform_instance=athena_platform_instance
+    )
+
+    assert (
+        overridden_lineage.upstreams[0].urn
+        == f"urn:li:dataset:(urn:li:dataPlatform:mysql,{expected_name},PROD)"
     )
 
 
@@ -865,7 +1016,7 @@ def test_athena_table_platform_override_no_match():
     )
 
     overridden_lineage = odbc._apply_table_platform_override(
-        original_lineage, dsn="TestDSN"
+        original_lineage, dsn="TestDSN", platform_instance=None
     )
 
     assert len(overridden_lineage.upstreams) == 1
@@ -942,7 +1093,7 @@ def test_athena_table_platform_override_dsn_scoped():
 
     # Test DSN-scoped key for ProdDSN -> mysql
     overridden_lineage = odbc._apply_table_platform_override(
-        original_lineage, dsn="ProdDSN"
+        original_lineage, dsn="ProdDSN", platform_instance=None
     )
     assert (
         overridden_lineage.upstreams[0].urn
@@ -951,7 +1102,7 @@ def test_athena_table_platform_override_dsn_scoped():
 
     # Test DSN-scoped key for DevDSN -> postgres
     overridden_lineage = odbc._apply_table_platform_override(
-        original_lineage, dsn="DevDSN"
+        original_lineage, dsn="DevDSN", platform_instance=None
     )
     assert (
         overridden_lineage.upstreams[0].urn
@@ -960,7 +1111,7 @@ def test_athena_table_platform_override_dsn_scoped():
 
     # Test fallback to global key for unknown DSN -> oracle
     overridden_lineage = odbc._apply_table_platform_override(
-        original_lineage, dsn="UnknownDSN"
+        original_lineage, dsn="UnknownDSN", platform_instance=None
     )
     assert (
         overridden_lineage.upstreams[0].urn
@@ -1047,7 +1198,7 @@ def test_athena_table_platform_override_column_lineage():
     )
 
     overridden_lineage = odbc._apply_table_platform_override(
-        original_lineage, dsn="TestDSN"
+        original_lineage, dsn="TestDSN", platform_instance=None
     )
 
     # Upstream URN should be overridden
@@ -1123,7 +1274,7 @@ def test_athena_table_platform_override_dsn_with_special_chars():
 
     # DSN with space should match
     overridden_lineage = odbc._apply_table_platform_override(
-        original_lineage, dsn="RDS MYSQL"
+        original_lineage, dsn="RDS MYSQL", platform_instance=None
     )
     assert (
         overridden_lineage.upstreams[0].urn
@@ -1624,3 +1775,99 @@ def test_remap_preserves_columns_absent_from_pbi_schema():
 
     assert result[0].downstream.column == "calculated_col"
     assert result[1].downstream.column == "ADEP"
+
+
+# Classification of parse failures: genuine (but unparseable) M-Query is a
+# warning; a non-M expression such as a DAX computed table is only an INFO.
+
+
+def _parse_unparseable(expression: str) -> PowerBiDashboardSourceReport:
+    """Run get_upstream_tables with a bridge that always raises a parse error,
+    so only the warning-vs-info classification is under test."""
+    config = PowerBiDashboardSourceConfig(
+        tenant_id="test-tenant-id",
+        client_id="test-client-id",
+        client_secret="test-client-secret",
+    )
+    reporter = PowerBiDashboardSourceReport()
+    table = Table(name="t", full_name="db.schema.t", expression=expression)
+
+    bridge = MagicMock()
+    bridge.parse.side_effect = MQueryParseError(
+        "Parse: Error: Expected to find a right parenthesis <')'>, "
+        "but a identifier was found instead"
+    )
+    with patch.object(mquery_parser, "get_bridge", return_value=bridge):
+        result = mquery_parser.get_upstream_tables(
+            table=table,
+            reporter=reporter,
+            platform_instance_resolver=ResolvePlatformInstanceFromDatasetTypeMapping(
+                config
+            ),
+            ctx=PipelineContext(run_id="test-run-id"),
+            config=config,
+        )
+    assert result == []
+    return reporter
+
+
+def test_dax_expression_with_let_substring_column_is_info_not_warning():
+    # DAX computed table whose only "let" is inside the column name `filetype` —
+    # must not be mistaken for the M-Query `let` keyword, so it stays an INFO.
+    reporter = _parse_unparseable(
+        "SELECTCOLUMNS(CALCULATETABLE(file_validator, "
+        "(file_validator[file_flag] = 2)), "
+        '"filetype_big", [filetype_big], "filetype_fine", [filetype_fine])'
+    )
+    assert reporter.m_query_non_mquery_expressions == 1
+    assert reporter.m_query_parse_unknown_errors == 0
+    assert len(reporter.warnings) == 0
+
+
+def test_dax_var_return_with_let_substring_is_info_via_real_parser():
+    # Parser-backed companion to the isolated classification test above. Unlike
+    # `_parse_unparseable`, this drives the real M parser end to end: `VAR ...
+    # RETURN` is DAX-only syntax the parser genuinely rejects, so it proves the
+    # production parse-error -> classifier path actually fires. The only `let`
+    # substring lives inside the `filetype` identifier, so the word-boundary
+    # check must keep this an INFO rather than a warning.
+    config = PowerBiDashboardSourceConfig(
+        tenant_id="test-tenant-id",
+        client_id="test-client-id",
+        client_secret="test-client-secret",
+    )
+    reporter = PowerBiDashboardSourceReport()
+    table = Table(
+        name="t",
+        full_name="db.schema.t",
+        expression=(
+            "VAR filetype_max = MAX(files[filetype]) "
+            'RETURN SELECTCOLUMNS(files, "t", filetype_max)'
+        ),
+    )
+
+    result = mquery_parser.get_upstream_tables(
+        table=table,
+        reporter=reporter,
+        platform_instance_resolver=ResolvePlatformInstanceFromDatasetTypeMapping(
+            config
+        ),
+        ctx=PipelineContext(run_id="test-run-id"),
+        config=config,
+    )
+
+    assert result == []
+    assert reporter.m_query_non_mquery_expressions == 1
+    assert reporter.m_query_parse_unknown_errors == 0
+    assert len(reporter.warnings) == 0
+
+
+def test_genuine_mquery_parse_failure_is_warning():
+    # A real M-Query (starts with the `let` keyword) that fails to parse should
+    # still surface as a warning so lineage gaps are visible to operators.
+    reporter = _parse_unparseable(
+        'let Source = Sql.Database("server", "db") in Source[[[broken'
+    )
+    assert reporter.m_query_parse_unknown_errors == 1
+    assert reporter.m_query_non_mquery_expressions == 0
+    assert len(reporter.warnings) == 1

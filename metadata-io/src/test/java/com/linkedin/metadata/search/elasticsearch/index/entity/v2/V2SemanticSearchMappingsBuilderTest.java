@@ -8,8 +8,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
-import com.linkedin.metadata.search.elasticsearch.client.shim.impl.OpenSearch2SearchClientShim;
+import com.linkedin.metadata.search.elasticsearch.client.shim.impl.OpenSearchSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.index.MappingsBuilder.IndexMapping;
+import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
@@ -19,6 +20,7 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class V2SemanticSearchMappingsBuilderTest {
@@ -64,6 +66,46 @@ public class V2SemanticSearchMappingsBuilderTest {
     return semanticConfig;
   }
 
+  @DataProvider
+  public Object[][] embeddingEngines() {
+    return new Object[][] {
+      {SearchClientShim.SearchEngineType.OPENSEARCH_2},
+      {SearchClientShim.SearchEngineType.ELASTICSEARCH_8}
+    };
+  }
+
+  @Test(dataProvider = "embeddingEngines")
+  @SuppressWarnings("unchecked")
+  public void testEmbeddingMetadataDoesNotCreateDynamicMappings(
+      SearchClientShim.SearchEngineType engine) {
+    SearchClientShim<?> client = mock(SearchClientShim.class);
+    when(client.getEngineType()).thenReturn(engine);
+    Map<String, Object> mapping =
+        com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings
+            .buildEmbeddingFieldConfig(buildTestSemanticConfig(), client);
+    Map<String, Object> models = (Map<String, Object>) mapping.get("properties");
+    for (Object value : models.values()) {
+      Map<String, Object> model = (Map<String, Object>) value;
+      assertEquals(model.get("dynamic"), false);
+      Map<String, Object> fields = (Map<String, Object>) model.get("properties");
+      assertEquals(
+          fields.keySet(),
+          Set.of(
+              "chunks",
+              "sourceTextSha256",
+              "vectorState",
+              "workState",
+              "stateReason",
+              "policyVersion",
+              "contentHash",
+              "current",
+              "partial",
+              "dirty",
+              "generatedAt",
+              "refreshMarker"));
+    }
+  }
+
   @BeforeMethod
   public void setUp() {
     EntityIndexConfiguration entityIndexConfiguration = mock(EntityIndexConfiguration.class);
@@ -72,7 +114,9 @@ public class V2SemanticSearchMappingsBuilderTest {
 
     V2MappingsBuilder v2MappingsBuilder =
         new V2MappingsBuilder(
-            entityIndexConfiguration, OpenSearch2SearchClientShim.PARTIAL_NGRAM_CONFIG);
+            entityIndexConfiguration,
+            OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+            ESUtils.KEYWORD_MAXLENGTH);
 
     SemanticSearchConfiguration semanticConfig = buildTestSemanticConfig();
 
@@ -140,6 +184,9 @@ public class V2SemanticSearchMappingsBuilderTest {
       Map<String, Object> cohereModelProperties =
           (Map<String, Object>) cohereModel.get("properties");
 
+      // Model entries are closed: undeclared profile fields stay in _source and are not indexed.
+      assertEquals(cohereModel.get("dynamic"), false, "V2 model entry must not be dynamic");
+
       // Verify chunks field
       assertTrue(cohereModelProperties.containsKey("chunks"), "Should have chunks field");
       @SuppressWarnings("unchecked")
@@ -188,10 +235,28 @@ public class V2SemanticSearchMappingsBuilderTest {
       assertEquals(method.get("engine"), "faiss", "Should use FAISS engine");
       assertEquals(method.get("space_type"), "cosinesimil", "Should use cosine similarity");
 
-      // Verify model entry only has chunks (metadata fields like totalChunks removed — not
-      // populated)
-      assertEquals(cohereModelProperties.keySet().size(), 1, "Model should only contain chunks");
-      assertTrue(cohereModelProperties.containsKey("chunks"), "Should have chunks field");
+      // chunks, the staleness digest, and profile control fields. totalChunks and modelVersion
+      // stay unmapped because they are not queried.
+      assertEquals(
+          cohereModelProperties.keySet(),
+          Set.of(
+              "chunks",
+              "sourceTextSha256",
+              "vectorState",
+              "workState",
+              "stateReason",
+              "policyVersion",
+              "contentHash",
+              "current",
+              "partial",
+              "dirty",
+              "generatedAt",
+              "refreshMarker"),
+          "Model mapping should contain chunks, the staleness digest, and profile control fields");
+      @SuppressWarnings("unchecked")
+      Map<String, Object> sourceTextSha256 =
+          (Map<String, Object>) cohereModelProperties.get("sourceTextSha256");
+      assertEquals(sourceTextSha256.get("type"), "keyword");
 
       // Verify OpenAI model has different dimension
       @SuppressWarnings("unchecked")
@@ -236,7 +301,9 @@ public class V2SemanticSearchMappingsBuilderTest {
     when(entityIndexConfiguration.getV2()).thenReturn(v2Config);
     V2MappingsBuilder v2MappingsBuilder =
         new V2MappingsBuilder(
-            entityIndexConfiguration, OpenSearch2SearchClientShim.PARTIAL_NGRAM_CONFIG);
+            entityIndexConfiguration,
+            OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+            ESUtils.KEYWORD_MAXLENGTH);
 
     // Use real IndexConventionImpl instead of mocking
     com.linkedin.metadata.config.search.EntityIndexConfiguration entityIndexConfig =
@@ -273,7 +340,9 @@ public class V2SemanticSearchMappingsBuilderTest {
     when(entityIndexConfiguration.getV2()).thenReturn(v2Config);
     V2MappingsBuilder v2MappingsBuilder =
         new V2MappingsBuilder(
-            entityIndexConfiguration, OpenSearch2SearchClientShim.PARTIAL_NGRAM_CONFIG);
+            entityIndexConfiguration,
+            OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+            ESUtils.KEYWORD_MAXLENGTH);
 
     SemanticSearchConfiguration semanticConfig = buildTestSemanticConfig();
 
@@ -440,7 +509,9 @@ public class V2SemanticSearchMappingsBuilderTest {
     when(entityIndexConfiguration.getV2()).thenReturn(v2Config);
     V2MappingsBuilder v2MappingsBuilder =
         new V2MappingsBuilder(
-            entityIndexConfiguration, OpenSearch2SearchClientShim.PARTIAL_NGRAM_CONFIG);
+            entityIndexConfiguration,
+            OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+            ESUtils.KEYWORD_MAXLENGTH);
 
     com.linkedin.metadata.config.search.EntityIndexConfiguration entityIndexConfig =
         new com.linkedin.metadata.config.search.EntityIndexConfiguration();
@@ -509,7 +580,9 @@ public class V2SemanticSearchMappingsBuilderTest {
     when(entityIndexConfiguration.getV2()).thenReturn(v2Config);
     V2MappingsBuilder v2MappingsBuilder =
         new V2MappingsBuilder(
-            entityIndexConfiguration, OpenSearch2SearchClientShim.PARTIAL_NGRAM_CONFIG);
+            entityIndexConfiguration,
+            OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG,
+            ESUtils.KEYWORD_MAXLENGTH);
 
     com.linkedin.metadata.config.search.EntityIndexConfiguration entityIndexConfig =
         new com.linkedin.metadata.config.search.EntityIndexConfiguration();
@@ -553,6 +626,25 @@ public class V2SemanticSearchMappingsBuilderTest {
                 + modelKey);
       }
     }
+  }
+
+  @Test
+  public void testMixedCaseMetricMapsCanonicallyForOpenSearch() throws JsonProcessingException {
+    SemanticSearchConfiguration config = new SemanticSearchConfiguration();
+    config.setEnabled(true);
+    config.setEnabledEntities(Set.of("dataset"));
+
+    com.linkedin.metadata.config.search.ModelEmbeddingConfig model =
+        new com.linkedin.metadata.config.search.ModelEmbeddingConfig();
+    model.setVectorDimension(768);
+    model.setKnnEngine("lucene");
+    model.setSpaceType("CoSiNe");
+    model.setEfConstruction(128);
+    model.setM(16);
+    config.setModels(Map.of("test_model", model));
+
+    // Known metrics are canonicalized case-insensitively, then translated for the engine.
+    assertSpaceTypeForOpenSearch(config, "cosinesimil");
   }
 
   @Test

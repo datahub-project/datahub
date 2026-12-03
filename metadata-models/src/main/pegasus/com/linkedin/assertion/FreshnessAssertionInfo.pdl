@@ -31,7 +31,8 @@ record FreshnessAssertionInfo {
     */
     @Relationship = {
       "name": "Asserts",
-      "entityTypes": [ "dataset", "dataJob" ]
+      "entityTypes": [ "dataset", "dataJob" ],
+      "deleteWithDestination": true
     }
     @UrnValidation = {
       "exist": false,
@@ -45,6 +46,9 @@ record FreshnessAssertionInfo {
     */
     @Searchable = {
       "/type": {
+        "v3": {
+          "queryByDefault": true
+        },
         "fieldName": "scheduleType"
       }
     }

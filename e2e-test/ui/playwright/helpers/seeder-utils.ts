@@ -3,21 +3,94 @@
  *
  * extractUrn and waitForSync were duplicated across cli-seeder, graphql-seeder,
  * and rest-seeder. This module is the single canonical source.
- *
- * extractComplexAspects / ingestComplexAspects compensate for aspects that the
- * legacy /entities?action=ingest endpoint silently drops (Avro union types, null
- * optional fields, enum union formats). They are called from ingestMcps as a
- * second pass over the same parsed data, so no separate lineage-seeder file is
- * needed.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import type { APIRequestContext } from '@playwright/test';
-import { gmsUrl } from '../utils/constants';
-import type { DataHubLogger } from '../utils/logger';
 
 export type Urn = string;
+
+// ── Waiting for seeded writes to settle ─────────────────────────────────────
+
+const LAG_ENDPOINTS = ['mcp', 'mcl', 'mcl-timeseries'] as const;
+
+/**
+ * Sum of committed-offset lag across the MCP, MCL and timeseries-MCL consumers,
+ * or null when the lag is unknown: an endpoint cannot be read (missing privilege,
+ * older GMS), or it answers without lag figures. GMS catches offset-read failures
+ * and still returns 200, with no consumer groups or no topics, or with a topic
+ * whose totalLag is missing, so none of those count as zero lag.
+ * Same endpoints and envelope as smoke-test/utilities/consistency_utils.py.
+ */
+export async function totalConsumerLag(api: APIRequestContext, gmsBaseUrl: string): Promise<number | null> {
+  let total = 0;
+  for (const endpoint of LAG_ENDPOINTS) {
+    const resp = await api
+      .get(`${gmsBaseUrl}/openapi/operations/messaging/${endpoint}/consumer/lag?skipCache=true`, {
+        failOnStatusCode: false,
+        timeout: 5_000,
+      })
+      .catch(() => null);
+    if (!resp?.ok()) return null;
+    const body = (await resp.json().catch(() => null)) as {
+      consumerGroups?: Record<string, Record<string, { metrics?: { totalLag?: number | null } | null }>>;
+    } | null;
+    const groups = Object.values(body?.consumerGroups ?? {});
+    if (groups.length === 0) return null;
+    for (const topics of groups) {
+      const infos = Object.values(topics ?? {});
+      if (infos.length === 0) return null;
+      for (const info of infos) {
+        const lag = info?.metrics?.totalLag;
+        if (typeof lag !== 'number') return null;
+        total += lag;
+      }
+    }
+  }
+  return total;
+}
+
+/**
+ * Wait until the writes just sent to GMS have been consumed by every hook.
+ *
+ * The search index writes and the other async MCL hooks (siblings, lineage features, …)
+ * run in the consumers, which consumer lag tracks. Zero must be read twice in a row: an
+ * MCP can be committed a moment before the MCL it produced shows up as lag.
+ *
+ * Zero lag means the bulk writes were acknowledged, not that they are searchable: the
+ * index refresh (1s) can still be pending, so `refreshMs` is waited after lag settles.
+ *
+ * Falls back to the old fixed wait when lag cannot be read, e.g. on a deployed
+ * environment where the token lacks the system-status privilege.
+ */
+export async function waitForSeededWritesToSettle(
+  api: APIRequestContext,
+  gmsBaseUrl: string,
+  { minMs = 1_500, timeoutMs = 30_000, fallbackMs = 15_000, pollMs = 500, refreshMs = 1_500 } = {},
+): Promise<{ waitedMs: number; usedFallback: boolean; settled: boolean }> {
+  const start = Date.now();
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  await sleep(minMs);
+  let zeroReads = 0;
+  while (Date.now() - start < timeoutMs) {
+    const lag = await totalConsumerLag(api, gmsBaseUrl);
+    if (lag === null) {
+      await sleep(Math.max(0, fallbackMs - (Date.now() - start)));
+      return { waitedMs: Date.now() - start, usedFallback: true, settled: false };
+    }
+    zeroReads = lag === 0 ? zeroReads + 1 : 0;
+    if (zeroReads >= 2) {
+      await sleep(refreshMs);
+      return { waitedMs: Date.now() - start, usedFallback: false, settled: true };
+    }
+    await sleep(pollMs);
+  }
+  // Timed out with lag still present (other shards keep writing); seeding goes on, but the
+  // last acknowledged writes still need the index refresh before they are searchable.
+  await sleep(refreshMs);
+  return { waitedMs: Date.now() - start, usedFallback: false, settled: false };
+}
 
 // ── Cross-worker artifact locking ────────────────────────────────────────────
 
@@ -149,14 +222,7 @@ export interface Mcp {
   [key: string]: unknown;
 }
 
-export interface ComplexAspect {
-  urn: string;
-  entityType: string;
-  aspectName: string;
-  value: unknown;
-}
-
-// ── Complex-aspect extraction ─────────────────────────────────────────────────
+// ── MCP normalisation ─────────────────────────────────────────────────────────
 
 /** Recursively remove keys whose value is null or undefined. */
 export function stripNulls(obj: unknown): unknown {
@@ -200,214 +266,6 @@ export function normalizeMcp(mcp: Mcp): Mcp {
   }
 
   return stripped;
-}
-
-/**
- * Extract aspects from parsed data.json entries that the legacy
- * /entities?action=ingest endpoint silently drops. Called with the already-parsed
- * MCP array (namespace replacement already applied by the caller).
- *
- * Transformations applied per entity type:
- *   dataset  siblings         — posted as-is (ensures merging is properly persisted)
- *   dataset  upstreamLineage  — posted as-is (the legacy endpoint fails on union types)
- *   dataset  schemaMetadata   — strip nulls; replace platformSchema with OtherSchema
- *   chart    chartInfo        — strip nulls; normalise inputs to [{"string":"urn"}]
- *   dashboard dashboardInfo   — strip nulls
- *   dataJob  dataJobInfo      — strip nulls; wrap type enum as {"string": "VALUE"}
- *   dataJob  dataJobInputOutput — strip nulls
- *   dataFlow dataFlowInfo     — strip nulls
- *   mlFeature mlFeatureProperties       — strip nulls
- *   mlPrimaryKey mlPrimaryKeyProperties — strip nulls
- *   mlModel  mlModelProperties          — strip nulls
- *   mlModelGroup mlModelGroupProperties — strip nulls
- */
-export function extractComplexAspects(mcps: Mcp[]): ComplexAspect[] {
-  const results: ComplexAspect[] = [];
-
-  for (const mcp of mcps) {
-    if (!mcp.proposedSnapshot) continue;
-    const snapshot = mcp.proposedSnapshot as Record<string, { urn: string; aspects: Record<string, unknown>[] }>;
-
-    for (const snapVal of Object.values(snapshot)) {
-      const urn = snapVal.urn;
-      if (!urn || !Array.isArray(snapVal.aspects)) continue;
-
-      for (const aspect of snapVal.aspects) {
-        const keys = Object.keys(aspect);
-
-        if (urn.startsWith('urn:li:dataset:')) {
-          const siblingsKey = keys.find((k) => k.includes('Siblings'));
-          if (siblingsKey) {
-            results.push({ urn, entityType: 'dataset', aspectName: 'siblings', value: aspect[siblingsKey] });
-            continue;
-          }
-          const lineageKey = keys.find((k) => k.includes('UpstreamLineage'));
-          if (lineageKey) {
-            results.push({ urn, entityType: 'dataset', aspectName: 'upstreamLineage', value: aspect[lineageKey] });
-            continue;
-          }
-          const schemaKey = keys.find((k) => k === 'com.linkedin.schema.SchemaMetadata');
-          if (schemaKey) {
-            const schema = stripNulls(aspect[schemaKey]) as Record<string, unknown>;
-            if (!schema || !Array.isArray(schema.fields) || schema.fields.length === 0) continue;
-            // Replace KafkaSchema/SqlSchema (Avro union types rejected by MCP) with OtherSchema.
-            schema.platformSchema = { 'com.linkedin.schema.OtherSchema': { rawSchema: 'schema' } };
-            results.push({ urn, entityType: 'dataset', aspectName: 'schemaMetadata', value: schema });
-          }
-        } else if (urn.startsWith('urn:li:chart:')) {
-          const chartKey = keys.find((k) => k.includes('ChartInfo'));
-          if (chartKey) {
-            const rawInfo = aspect[chartKey] as Record<string, unknown>;
-            const info = stripNulls(rawInfo) as Record<string, unknown>;
-            const rawInputs = rawInfo.inputs;
-            if (rawInputs !== null && rawInputs !== undefined) {
-              let inputArr: unknown[];
-              if (Array.isArray(rawInputs)) {
-                inputArr = rawInputs;
-              } else if (typeof rawInputs === 'object' && Array.isArray((rawInputs as Record<string, unknown>).array)) {
-                inputArr = (rawInputs as Record<string, unknown>).array as unknown[];
-              } else {
-                inputArr = [];
-              }
-              // MCP endpoint requires Avro union format: [{"string": "urn"}]
-              info.inputs = inputArr
-                .filter((v) => v !== null && v !== undefined)
-                .map((v) => (typeof v === 'string' ? { string: v } : v));
-            }
-            results.push({ urn, entityType: 'chart', aspectName: 'chartInfo', value: info });
-          }
-        } else if (urn.startsWith('urn:li:dashboard:')) {
-          const dashKey = keys.find((k) => k.includes('DashboardInfo'));
-          if (dashKey) {
-            results.push({
-              urn,
-              entityType: 'dashboard',
-              aspectName: 'dashboardInfo',
-              value: stripNulls(aspect[dashKey]),
-            });
-          }
-        } else if (urn.startsWith('urn:li:dataJob:')) {
-          const infoKey = keys.find((k) => k.includes('DataJobInfo'));
-          if (infoKey) {
-            const info = stripNulls(aspect[infoKey]) as Record<string, unknown>;
-            // type is an Avro union enum — plain strings are rejected; must be {"string": "VALUE"}
-            if (info.type !== null && info.type !== undefined && typeof info.type === 'string') {
-              info.type = { string: info.type };
-            }
-            results.push({ urn, entityType: 'dataJob', aspectName: 'dataJobInfo', value: info });
-          }
-          const ioKey = keys.find((k) => k.includes('DataJobInputOutput'));
-          if (ioKey) {
-            results.push({
-              urn,
-              entityType: 'dataJob',
-              aspectName: 'dataJobInputOutput',
-              value: stripNulls(aspect[ioKey]),
-            });
-          }
-        } else if (urn.startsWith('urn:li:dataFlow:')) {
-          const flowKey = keys.find((k) => k.includes('DataFlowInfo'));
-          if (flowKey) {
-            results.push({
-              urn,
-              entityType: 'dataFlow',
-              aspectName: 'dataFlowInfo',
-              value: stripNulls(aspect[flowKey]),
-            });
-          }
-        } else if (urn.startsWith('urn:li:mlFeature:')) {
-          const propsKey = keys.find((k) => k.includes('MLFeatureProperties'));
-          if (propsKey) {
-            results.push({
-              urn,
-              entityType: 'mlFeature',
-              aspectName: 'mlFeatureProperties',
-              value: stripNulls(aspect[propsKey]),
-            });
-          }
-        } else if (urn.startsWith('urn:li:mlPrimaryKey:')) {
-          const propsKey = keys.find((k) => k.includes('MLPrimaryKeyProperties'));
-          if (propsKey) {
-            results.push({
-              urn,
-              entityType: 'mlPrimaryKey',
-              aspectName: 'mlPrimaryKeyProperties',
-              value: stripNulls(aspect[propsKey]),
-            });
-          }
-        } else if (urn.startsWith('urn:li:mlModel:')) {
-          const propsKey = keys.find((k) => k.includes('MLModelProperties'));
-          if (propsKey) {
-            results.push({
-              urn,
-              entityType: 'mlModel',
-              aspectName: 'mlModelProperties',
-              value: stripNulls(aspect[propsKey]),
-            });
-          }
-        } else if (urn.startsWith('urn:li:mlModelGroup:')) {
-          const propsKey = keys.find((k) => k.includes('MLModelGroupProperties'));
-          if (propsKey) {
-            results.push({
-              urn,
-              entityType: 'mlModelGroup',
-              aspectName: 'mlModelGroupProperties',
-              value: stripNulls(aspect[propsKey]),
-            });
-          }
-        }
-      }
-    }
-  }
-
-  return results;
-}
-
-/**
- * Post complex aspects extracted from a data.json parse to the GMS
- * /aspects?action=ingestProposal endpoint. Failures are logged but do not throw.
- */
-export async function ingestComplexAspects(
-  apiContext: APIRequestContext,
-  gmsToken: string,
-  aspects: ComplexAspect[],
-  logger?: DataHubLogger,
-): Promise<void> {
-  const url = `${gmsUrl()}/aspects?action=ingestProposal`;
-
-  for (const { urn, entityType, aspectName, value } of aspects) {
-    const response = await apiContext.post(url, {
-      data: {
-        proposal: {
-          entityType,
-          entityUrn: urn,
-          changeType: 'UPSERT',
-          aspectName,
-          aspect: {
-            contentType: 'application/json',
-            value: JSON.stringify(value),
-          },
-        },
-      },
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${gmsToken}`,
-      },
-      failOnStatusCode: false,
-    });
-
-    if (!response.ok()) {
-      const body = await response.text();
-      logger?.warn('ingestComplexAspects: failed', {
-        urn,
-        aspectName,
-        status: response.status(),
-        body: body.slice(0, 200),
-      });
-    } else {
-      logger?.info('ingestComplexAspects: ingested', { urn, aspectName });
-    }
-  }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

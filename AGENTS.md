@@ -20,7 +20,9 @@ See [docs/lsp-setup.md](docs/lsp-setup.md) for installation and configuration.
 
 ```bash
 ./gradlew build           # Build entire project
-./gradlew check           # Run all tests and linting
+./gradlew check           # Run all tests (Python/JS lint lives in lint-jobs.yml / :module:lint)
+./gradlew lintCheck       # Run all lint checks (Python, JS, GraphQL, markdown, Java)
+./gradlew lintFix         # Auto-fix all lint issues
 ./gradlew format          # Format all code (Java, Markdown, GraphQL, YAML)
 
 # Note that each directory typically has a build.gradle file, but the available tasks follow similar conventions.
@@ -39,23 +41,25 @@ See [docs/lsp-setup.md](docs/lsp-setup.md) for installation and configuration.
 ./gradlew :datahub-web-react:githubActionsPrettierWrite # Format GitHub Actions
 ```
 
-**IMPORTANT: Verifying Python code changes:**
+**Verifying Python code changes:**
 
-- **ALWAYS use `./gradlew :metadata-ingestion:lintFix`** to verify Python code changes
-- **NEVER use `python3 -m py_compile`** - it doesn't catch style issues or type errors
-- **NEVER use `ruff` or `mypy` commands directly** - use the Gradle task instead
-- lintFix runs ruff formatting and fixing automatically, ensuring code quality
-- For smoke-test changes, the lintFix command will also check those files
+- `./gradlew :metadata-ingestion:lintFix` auto-fixes what ruff can (`check --fix` + `format`). It is not validation.
+- `./gradlew :metadata-ingestion:lint` validates: `ruff check`, `ruff format --check` and mypy, as CI runs them. Run it before calling a change done; `lintFix` alone catches neither type errors nor what ruff cannot fix.
+- Not `python3 -m py_compile`: it misses style issues and type errors.
+- Not `ruff` or `mypy` directly: the Gradle tasks use the project's venv and config.
+- Other Python modules have their own `lint`/`lintFix` tasks; `./gradlew lintCheck` runs them all.
 
 ## Code Formatting and Linting
 
-**CRITICAL: Always use Gradle tasks for formatting and linting. Never use npm/yarn/npx commands directly.**
+Format and lint through the Gradle tasks below, not by calling prettier or eslint via npm, yarn or npx: the tasks carry the project's config and match CI.
 
 ### Available Formatting Tasks
 
 **Format everything:**
 
 ```bash
+./gradlew lintCheck           # Run all lint checks (Python, JS, GraphQL, markdown, Java)
+./gradlew lintFix             # Auto-fix all lint issues
 ./gradlew format              # Format all code (Java, Markdown, GraphQL, YAML)
 ./gradlew formatChanged       # Format only changed files (faster)
 ```
@@ -79,8 +83,8 @@ See [docs/lsp-setup.md](docs/lsp-setup.md) for installation and configuration.
 ./gradlew spotlessApply       # Format Java code
 
 # Python code
-./gradlew :metadata-ingestion:lintFix      # Format and fix Python code
-./gradlew :metadata-ingestion:lint         # Check Python formatting
+./gradlew :metadata-ingestion:lintFix      # Auto-fix Python (ruff)
+./gradlew :metadata-ingestion:lint         # Validate Python (ruff + mypy)
 ```
 
 ### When CI Formatting Checks Fail
@@ -89,8 +93,8 @@ If you see CI failures like:
 
 - `markdown_format / markdown_format_check (pull_request)` - Use `./gradlew :datahub-web-react:mdPrettierWrite`
 - `graphql_prettier_check` - Use `./gradlew :datahub-web-react:graphqlPrettierWrite`
-- `spotlessJavaCheck` - Use `./gradlew spotlessApply`
-- Python linting failures - Use `./gradlew :metadata-ingestion:lintFix`
+- `spotless-check` - Use `./gradlew spotlessApply`
+- Python linting failures - Use `./gradlew :metadata-ingestion:lintFix`, then `./gradlew :metadata-ingestion:lint` to confirm (mypy errors need a manual fix)
 
 **Never do this:**
 
@@ -116,7 +120,7 @@ npm run format                          # WRONG - bypasses Gradle
 
 **Java SDK v2 integration tests:**
 
-See [metadata-integration/java/datahub-client/CLAUDE.md](metadata-integration/java/datahub-client/CLAUDE.md) for detailed integration test documentation.
+See [metadata-integration/java/datahub-client/AGENTS.md](metadata-integration/java/datahub-client/AGENTS.md) for detailed integration test documentation.
 
 ## Architecture Overview
 
@@ -158,7 +162,7 @@ Each Python module has a gradle setup similar to `metadata-ingestion/` (document
 
 ### Validation Architecture
 
-**IMPORTANT**: Validation must work across all APIs (GraphQL, OpenAPI, RestLI).
+Validation must work across all APIs (GraphQL, OpenAPI, RestLI).
 
 - **Never add validation in API-specific layers** (GraphQL resolvers, REST controllers) - this only protects one API
 - **Always implement AspectPayloadValidators** in `metadata-io/src/main/java/com/linkedin/metadata/aspect/validation/`
@@ -166,6 +170,31 @@ Each Python module has a gradle setup similar to `metadata-ingestion/` (document
 - **Follow existing patterns**: See `SystemPolicyValidator.java` and `PolicyFieldTypeValidator.java` as examples
 
 ### Authorization Architecture
+
+A metadata policy has three parts, and policies are OR'd. One matching policy grants the
+operation. See [Policies](docs/authorization/policies.md).
+
+- **Resource filter** (`resources.filter`): which assets. A tag or domain criterion selects assets
+  that have that tag or domain. It is not a list of sub-resources the actor may edit.
+- **Privilege**: the operation. An entity update is **Edit Entity**, or **Manage Documents** on
+  documents. **Edit Entity Properties** covers every structured property. **Edit Entity Tags**
+  covers tags. A column is authorized on the parent dataset or on the schema field itself with
+  **Edit Entity** or **Edit Dataset Column Properties**. Create uses **Create Entity** when the
+  asset does not exist yet. Delete uses **Delete Entity**.
+- **Sub-resource list** (`privilegeConstraints`): which tags or structured properties that policy
+  may change when the action names them. No list means the privilege applies in full. An action
+  that names no sub-resource is not filtered by the list. A list of tag URNs allows only those
+  tags. A list of property URNs allows only those properties. `TYPE` equals `structuredProperty`
+  matches every structured property. A second policy with no list still grants in full.
+
+The validator sees the real diff and is the precise check. The ingest gate and GraphQL resolvers
+are coarse: they accept the same privilege set and must not deny a write the validator would
+allow. For aspects that carry tags or structured properties they pass a wildcard sub-resource so a
+list is decided by the validator, and both pick create, update or delete with
+`AuthUtil.subResourceWriteOperation`. A form prompt checks that the answer matches the prompt. An
+assigned user can answer without the property privilege: the value is written as the system actor
+and the audit stamp stays the caller. A user who is not assigned is authorized as the caller.
+Authorization failures are authorization results (403), not validation errors.
 
 When adding an entity or API:
 
@@ -199,15 +228,8 @@ Or via Gradle directly: `./gradlew :docs-website:yarnStart` (always does a full 
 
 ### How the docs site is assembled
 
-The final site is served from `docs-website/genDocs/` (gitignored). It is assembled at build time
-from multiple hand-authored sources plus several generation steps:
-
-1. **Gradle generation tasks** produce `docs/generated/` (connector docs, entity reference, schemas)
-2. **`generateDocsDir.ts`** discovers all markdown in the repo, applies transformations (frontmatter,
-   link rewriting, `{{ inline }}` directives), and writes the result to `genDocs/`
-3. **Docusaurus** serves from `genDocs/`, additionally generating GraphQL API docs and Python SDK docs
-
-See `docs-website/AGENTS.md` for full pipeline details.
+The final site is assembled at build time into `docs-website/genDocs/` (gitignored) —
+see `docs-website/AGENTS.md` for the full pipeline.
 
 ### Where docs live
 
@@ -223,24 +245,9 @@ See `docs-website/AGENTS.md` for full pipeline details.
 | `docs/generated/`                              | **Never edit** — auto-generated                 |                                             |
 | `docs-website/genDocs/`                        | **Never edit** — assembled output               |                                             |
 
-### Adding or editing a hand-authored doc
-
-1. Create/edit the markdown file in `docs/`
-2. Add an entry in `docs-website/sidebars.js` (the doc ID is the file path minus `.md`)
-3. Run `scripts/dev/datahub-dev.sh docs` to preview
-
-If `sidebars.js` is missing the entry, the build will warn about an unaccounted file.
-
-### Adding a DataHub Cloud release note
-
-Release notes live in `docs/managed-datahub/release-notes/` and follow the naming convention `v_0_3_<N>.md`.
-
-**CRITICAL**: Adding the markdown file alone is not enough — you must also add it to `sidebars.js`:
-
-1. Create `docs/managed-datahub/release-notes/v_0_3_<N>.md`
-2. Add `"docs/managed-datahub/release-notes/v_0_3_<N>"` as the **first entry** under `"DataHub Cloud Release History"` in `docs-website/sidebars.js` (newer releases go at the top)
-
-Forgetting step 2 means the release note is published but never appears in the sidebar navigation.
+Adding a hand-authored doc or a DataHub Cloud release note: the file alone is not enough, it
+must also be registered in `docs-website/sidebars.js` (the build only warns). Steps:
+`docs-website/AGENTS.md`.
 
 ## Code Standards
 
@@ -255,43 +262,15 @@ Forgetting step 2 means the release note is published but never appears in the s
 
 - **Java**: Use Spotless formatting, Spring Boot patterns, TestNG/JUnit Jupiter for tests
 - **Python**: Use ruff for linting/formatting, pytest for testing, pydantic for configs
-  - **Type Safety**: Everything must have type annotations, avoid `Any` type, use specific types (`Dict[str, int]`, `TypedDict`)
+  - **Type Safety**: Everything must have type annotations, avoid `Any` type, use specific types (`Dict[str, int]`, `TypedDict`). Narrow with `isinstance` checks, not `hasattr`; prefer `assert isinstance(...)` over `cast`
   - **Data Structures**: Prefer dataclasses/pydantic for internal data, return dataclasses over tuples
   - **Code Quality**: Avoid global state, use named arguments, don't re-export in `__init__.py`, refactor repetitive code
   - **Error Handling**: Robust error handling with layers of protection for known failure points
-  - **Security**: Never pass credentials to third-party SDKs via `os.environ`. Use the SDK's programmatic injection mechanism (a settings object, client constructor argument, or credential provider). Writing secrets to the process environment exposes them via `/proc/<pid>/environ` and to any code in the same process. See [`looker_lib_wrapper.py`](metadata-ingestion/src/datahub/ingestion/source/looker/looker_lib_wrapper.py) (`_DataHubLookerApiSettings`) for the canonical pattern.
+  - **Security**: Never write secrets into the process environment to feed a third-party SDK; inject them programmatically. Rationale and the canonical pattern: `metadata-ingestion/src/datahub/ingestion/source/AGENTS.md`
+  - **Ingestion**: Module guide `metadata-ingestion/AGENTS.md`; connector conventions (layout, config, reporting, lineage, stale-entity safety, PR scope) in `metadata-ingestion/src/datahub/ingestion/source/AGENTS.md`
+  - **Smoke tests**: Authoring conventions live in [`smoke-test/AGENTS.md`](smoke-test/AGENTS.md)
 - **TypeScript**: Use Prettier formatting, strict types (no `any`), React Testing Library
-
-### Frontend Theming (Colors)
-
-**Always use semantic color tokens** from `datahub-web-react/src/conf/theme/colorThemes/types.ts`. Never use hardcoded hex values, `REDESIGN_COLORS`, `ANTD_GRAY`, or direct alchemy `colors.gray[X]` imports.
-
-**In styled-components** (no import needed — `theme` is available via props):
-
-```typescript
-background: ${(props) => props.theme.colors.bg};
-color: ${(props) => props.theme.colors.text};
-border: 1px solid ${(props) => props.theme.colors.border};
-```
-
-**In React component bodies:**
-
-```typescript
-import { useTheme } from 'styled-components';
-const theme = useTheme();
-<Icon color={theme.colors.icon} />
-```
-
-**For alchemy components** (`<Text>`, `<Icon>`, etc.) — do not pass `color`/`colorLevel` props. Let them inherit from themed parent styled-components.
-
-**Do not import from:**
-
-- `datahub-web-react/src/alchemy-components/theme/foundations/colors.ts` (raw palette, only used internally by the theme)
-- `REDESIGN_COLORS` or `ANTD_GRAY` from `entityV2/shared/constants.ts`
-
-### Frontend Components
-
-Prefer alchemy (`@components`) over `antd` for UI. ESLint `rulesdir/no-antd-imports` is the enforcement — do not add new `antd` imports in app code. Files that already imported antd on the PR base (`origin/master`) are grandfathered.
+  - **Frontend**: Component conventions, theming/color tokens, file layout, and the frontend CI checklist live in `datahub-web-react/AGENTS.md`
 
 ### Code Comments
 
@@ -328,14 +307,14 @@ connection_timeout = 30
 
 ### Testing Strategy
 
-- Python: Tests go in the `tests/` directory alongside `src/`, use `assert` statements
-- Java: Tests alongside source in `src/test/`
+- Python: Tests go in the `tests/` directory alongside `src/`, use `assert` statements. Ingestion test conventions: `metadata-ingestion/tests/AGENTS.md`
+- Java: Tests alongside source in `src/test`
 - Frontend: Tests in `__tests__/` or `.test.tsx` files
-- Smoke tests go in the `smoke-test/` directory
+- Smoke tests go in the `smoke-test/` directory. How to write them: [`smoke-test/AGENTS.md`](smoke-test/AGENTS.md). How to run them: [`smoke-test/README.md`](smoke-test/README.md)
 
 #### Testing Principles: Focus on Value Over Coverage
 
-**IMPORTANT**: Quality over quantity. Avoid AI-generated test anti-patterns that create maintenance burden without providing real value.
+Quality over quantity. Avoid AI-generated test anti-patterns that create maintenance burden without providing real value.
 
 **Focus on behavior, not implementation**:
 
@@ -444,7 +423,7 @@ This is a mandatory security guardrail - never disable or skip this test.
 ### Commits
 
 - Follow Conventional Commits format for commit messages
-- Breaking Changes: Always update `docs/how/updating-datahub.md` for breaking changes. Write entries for non-technical audiences, reference the PR number, and focus on what users need to change rather than internal implementation details
+- Breaking Changes: Always update `docs/how/breaking-changes.md` for breaking changes. Write entries for non-technical audiences, reference the PR number, and focus on what users need to change rather than internal implementation details
 - **Never bypass git hook failures with `--no-verify`** (or any equivalent skip flag) on commit or push. A failing hook is a signal that something needs attention — stop, report the failure to the user, and confirm how to proceed. Only use `--no-verify` if the user explicitly tells you to for that specific action.
 
 ### Pull Requests
@@ -467,7 +446,7 @@ Example: `feat(parser): add ability to parse arrays`
 - [ ] Links to related issues (if applicable)
 - [ ] Tests added/updated (if applicable)
 - [ ] Docs added/updated (if applicable)
-- [ ] Breaking changes documented in `docs/how/updating-datahub.md`
+- [ ] Breaking changes documented in `docs/how/breaking-changes.md`
 
 ### Confidentiality in Committed Code
 
@@ -483,7 +462,6 @@ messages, or PRs:
   being tested, not the customer's actual identifiers.
 - Vendor/system built-ins (e.g. a platform's standard system tables) are fine,
   but prefer generic names when in doubt.
-- **Never bypass git hook failures with `--no-verify`** (or any equivalent skip flag) on commit or push. A failing hook is a signal that something needs attention — stop, report the failure to the user, and confirm how to proceed. Only use `--no-verify` if the user explicitly tells you to for that specific action.
 
 ## Starting / Operating DataHub
 
@@ -502,7 +480,12 @@ scripts/dev/datahub-dev.sh <command>
 
 Run `scripts/dev/datahub-dev.sh --help` to see all available subcommands (`start`, `stop`, `suspend`,
 `setup`, `frontend`, `docs`, `status`, `wait`, `rebuild`, `test`, `flag list/get`, `env`,
-`sync-flags`, `reset`, `nuke`, `instances list/clean`, `shell-env`).
+`sync-flags`, `reset`, `nuke`, `instances list/clean/repair`, `indices list/drop/prune`, `shell-env`).
+
+### Local mode, remote runners, recovery
+
+Docker-free `start --local`, remote runners, recovery escalation and `AGENT_MODE=1` test
+output: `scripts/dev/AGENTS.md`.
 
 ### End-to-End Workflow
 
@@ -517,15 +500,17 @@ Run `scripts/dev/datahub-dev.sh --help` to see all available subcommands (`start
 
 ### Module-to-Container Mapping
 
-| Source directory                  | Container                                     |
-| --------------------------------- | --------------------------------------------- |
-| `metadata-service/`               | `datahub-gms`                                 |
-| `datahub-graphql-core/`           | `datahub-gms`                                 |
-| `metadata-io/`                    | `datahub-gms`                                 |
-| `datahub-frontend/`               | `datahub-frontend-react`                      |
-| `metadata-jobs/mce-consumer-job/` | `datahub-mce-consumer`                        |
-| `metadata-jobs/mae-consumer-job/` | `datahub-mae-consumer`                        |
-| `metadata-models/`                | All (triggers full rebuild + code generation) |
+| Source directory                   | Container                                     |
+| ---------------------------------- | --------------------------------------------- |
+| `metadata-service/`                | `datahub-gms`                                 |
+| `datahub-graphql-core/`            | `datahub-gms`                                 |
+| `metadata-io/`                     | `datahub-gms`                                 |
+| `datahub-frontend/`                | `datahub-frontend-react`                      |
+| `packages/datahub-ai-service/`     | `datahub-ai-service`                          |
+| `packages/datahub-core-mcp-tools/` | `datahub-ai-service`                          |
+| `metadata-jobs/mce-consumer-job/`  | `datahub-mce-consumer`                        |
+| `metadata-jobs/mae-consumer-job/`  | `datahub-mae-consumer`                        |
+| `metadata-models/`                 | All (triggers full rebuild + code generation) |
 
 ### Environment Variables
 
@@ -567,161 +552,18 @@ or after a fresh clone.
 When starting, `datahub-dev start` automatically detects and stops conflicting DataHub instances
 from other worktrees/compose projects that occupy the same ports.
 
-### Remote Runners
+## DataHub CLI against any instance
 
-`datahub-dev.sh` supports a **runner plugin** that proxies operations to a remote machine
-(EC2, Kubernetes pod, or any SSH-accessible host) instead of running Docker locally.
+Init, connection profiles, GraphQL discovery and recipes: `.claude/skills/datahub-cli/SKILL.md`,
+or `datahub init --agent-context` and `datahub graphql --agent-context` from the CLI itself.
 
-**Configure a runner** in `~/.datahub/dev/config.json`:
+### DataHub CLI connection profiles
 
-```json
-{
-  "max_local_instances": 2,
-  "max_remote_instances": 10,
-  "runner": "/path/to/your-runner.sh"
-}
-```
-
-Or export `DATAHUB_RUNNER=/path/to/runner.sh` in your shell for a one-off session.
-
-**Remote lifecycle** (all commands work identically to local once a runner is set):
-
-```bash
-# One-time bootstrap — provisions the remote environment
-scripts/dev/datahub-dev.sh setup --remote
-
-# Start — syncs changed local files, runs quickstartDebug on the remote,
-#          then sets up port tunnels so local ports reach the remote instance
-scripts/dev/datahub-dev.sh start
-
-# Stop containers only (remote compute keeps running)
-scripts/dev/datahub-dev.sh stop
-
-# Stop containers AND halt the remote compute (no billing while suspended).
-# 'start' will automatically resume the instance when needed.
-scripts/dev/datahub-dev.sh suspend
-
-# All other commands (status, wait, rebuild, test, flag, env, nuke, …)
-# proxy through the runner transparently — use them exactly as you would locally.
-scripts/dev/datahub-dev.sh status
-```
-
-**Multi-instance management** — each git worktree gets its own isolated instance
-(separate Docker project, volumes, and port assignment):
-
-```bash
-# List all registered instances (local and remote) with their ports and status
-scripts/dev/datahub-dev.sh instances list
-
-# Remove stale entries for worktrees that no longer exist
-scripts/dev/datahub-dev.sh instances clean
-
-# Print export statements for the current instance's CLI environment
-eval $(scripts/dev/datahub-dev.sh shell-env)
-# → sets DATAHUB_GMS_URL to the correct local port (tunnel or direct)
-```
-
-**Port assignment** — each instance gets a slot; ports = base + slot × 1000:
-
-| Slot | GMS   | Frontend | Notes                     |
-| ---- | ----- | -------- | ------------------------- |
-| 0    | 8080  | 9002     | First local instance      |
-| 1    | 9080  | 10002    | Second local instance     |
-| 2    | 10080 | 11002    | First remote instance     |
-| …    | …     | …        | Each worktree is isolated |
-
-**Backwards compatibility / opting out of isolation** — if the new per-worktree
-project names cause problems (lost data in old volumes, tooling that expects
-`datahub-*` container names, CI environments that don't need isolation), set
-`compose_project` in `~/.datahub/dev/config.json`:
-
-```json
-{ "compose_project": "datahub" }
-```
-
-This reverts to the old single-instance behaviour: one `datahub` Docker project,
-same container names, existing volumes fully accessible. The env var
-`COMPOSE_PROJECT_NAME=datahub` has the same effect without touching the config file.
-
-**Runner interface** — a runner is any executable that speaks four verbs:
-
-```bash
-runner init                        # one-time environment bootstrap
-runner sync                        # push changed local files to the remote
-runner exec -- <cmd> [args...]     # execute a command in the remote workspace
-runner tunnel <local:remote> ...   # set up port forwarding
-runner resume                      # start compute if stopped (no-op if running)
-runner suspend                     # stop containers + halt compute
-```
-
-A reference Kubernetes runner is at `scripts/dev/runners/k8s.sh`.
-
-### Recovery Escalation
-
-**When to use each:**
-
-- `stop`: Just shut down DataHub — no restart, no data loss
-- `reset`: GMS returns 503 and doesn't recover, frontend shows "Unable to connect", tests fail
-  with connection errors
-- `nuke --keep-data`: Containers in restart loops, port conflicts, `reset` didn't fix it
-- `nuke`: ES index corruption, MySQL schema issues after model changes, PDL model changes needing
-  clean slate, `nuke --keep-data` didn't fix it
-
-### Structured Test Output
-
-Set `AGENT_MODE=1` to get machine-readable JSON test reports at `smoke-test/build/test-report.json`:
-
-```bash
-AGENT_MODE=1 scripts/dev/datahub-dev.sh test tests/test_system_info.py
-```
-
-## Common Operations
-
-These commands work against **any** DataHub instance — local dev, staging, or production.
-Provide connection details via environment variables:
-
-```bash
-export DATAHUB_GMS_URL=http://localhost:8080  # or your instance URL
-export DATAHUB_GMS_TOKEN=<your-token>         # omit if auth is not required
-```
-
-### Init (setup authentication)
-
-`datahub init` writes `~/.datahubenv` with the GMS URL and an access token. Run it once before
-using any other CLI commands that require authentication.
-
-```bash
-# Quickstart: local instance with default credentials
-datahub init --username datahub --password datahub
-
-# Full agent best-practices guide (defaults, env vars, all scenarios)
-datahub init --agent-context
-```
-
-### GraphQL
-
-`datahub graphql` executes queries and mutations against the DataHub GraphQL API and can
-introspect the live schema to discover available operations.
-
-```bash
-# Discover what's available
-datahub graphql --list-operations --format json
-
-# Inspect a specific operation's arguments
-datahub graphql --describe dataset --format json
-
-# Preview a query before executing
-datahub graphql --query "{ me { corpUser { urn } } }" --dry-run
-
-# Execute a query
-datahub graphql --query "{ me { corpUser { urn username } } }" --format json
-```
-
-For full agent best practices (discovery, dry-run, error codes, common recipes):
-
-```bash
-datahub graphql --agent-context
-```
+- Never run `datahub init` without `--profile <name>`. Name the profile after the instance (`acme`, `acme-staging`).
+- Never run `datahub profile use`; it changes the default for the user's other shells.
+- Pass `--profile <name>` on every command, unless the session already sets `DATAHUB_PROFILE`.
+- Before any write (`put`, `delete`, `ingest`, upserts), run `datahub profile current --format json` and confirm the server is the one the user asked for.
+- If a token has expired, re-run `datahub init --profile <same name>` with the same host. Do not create a new profile.
 
 ## Key Documentation
 
@@ -738,67 +580,35 @@ datahub graphql --agent-context
 
 ## Playwright UI E2E Tests
 
-Full reference: [`e2e-test/ui/playwright/README.md`](e2e-test/ui/playwright/README.md).
-
-### Seeding
-
-`test.use({ featureName: 'my-feature' })` at the `describe` level auto-loads
-`tests/my-feature/fixtures/data.json` via `seeding.fixture.ts` — once per worker per
-feature per run. Do **not** set `featureName` for suites that create their own data
-via `apiMock` or direct API calls.
-
-## Frontend CI Checklist
-
-This checklist is for **commit- or PR-ready** frontend work — i.e. when you're about to
-commit, push, or hand off changes that are going into a PR. It is **not** required for
-every intermediate edit: work that is part of a larger task, a work-in-progress branch,
-or scratch experimentation that won't be committed yet can skip it. Run the relevant
-commands when the change is ready to ship:
-
-```bash
-# Full lint (eslint + prettier src + type-check) for datahub-web-react
-./gradlew :datahub-web-react:yarnLint
-
-# Targeted lint-fix on a single file
-./gradlew -x yarnInstall -x yarnGenerate yarnLintFix -Pfile=src/path/to/file.tsx
-
-# Vitest unit tests (requires icon stubs — run once per clone)
-node datahub-web-react/scripts/generate-lazy-icon-stubs.js
-cd datahub-web-react && yarn test src/path/to/file.test.ts --run
-```
-
-`yarn type-check` in CI runs repo-wide and will surface pre-existing errors in
-unrelated files. Focus on errors in files **you touched** — in particular, optional
-prop calls (`prop?.(arg)`) and import aliases.
+Full reference: [`e2e-test/ui/playwright/README.md`](e2e-test/ui/playwright/README.md) —
+including test-data seeding via `test.use({ featureName: ... })`.
 
 ## Python Virtual Environments
 
 Gradle tasks manage all venvs automatically. Never create, activate, or pip-install into them manually. When running smoke tests outside Gradle: `smoke-test/venv/bin/python -m pytest ...`
 
-## Important Notes
+## Maintaining AGENTS.md files
 
-- Entity Registry is defined in YAML, not code (`entity-registry.yml`)
-- All metadata changes flow through the event streaming system
-- GraphQL schema is generated from backend GMS APIs
+Root holds cross-project rules; nested `AGENTS.md` files add module rules (an agent loads the
+whole chain; a nested rule wins only on conflict). Every guide is an `AGENTS.md`; the `CLAUDE.md` beside it is the one-line
+`@AGENTS.md` shim and never carries content of its own.
 
-## Learned User Preferences
-
-- In `metadata-ingestion` connector code, avoid double-quoted string literals: hoist magic strings into module-level constants, and keep all regex in the constants file pre-compiled.
-- Use Pydantic models for structured/internal data; never pass data around as tuples (hard to track).
-- Split connector files by duty (`constants.py`, `models.py`, `config.py`, `client.py`, `source.py`, plus `lineage.py`/`mapper.py`/`usage.py` as needed) and match the quality/patterns of existing connectors (Power BI, Airbyte, Redshift, BigID, Grafana).
-- No "AI slop": no top-of-file docstrings, and keep docstrings/comments only where strictly needed.
-- Never use `TYPE_CHECKING` in connector code since the connector controls its own deps (lazy imports are fine only for opt-in features), and don't use the walrus operator.
-- Prefer `self.report.warning(...)` and report counters over bare `logger` for skips and edge cases — the report also writes to the log and surfaces to operators (e.g. warn when `verify_ssl=False`, or when a referenced object is inaccessible).
-- For SQL lineage, use the central `SqlParsingAggregator` (`create_lineage_from_sql_statements`) with a platform map instead of setting sqlglot dialects per-connector; mirror existing connectors for cross-platform known-URN and platform_instance/env/casing mapping, two- vs three-part names, and temp-table handling.
-- For column-level lineage, don't leave edges coarse: resolve upstream/downstream schemas from the DataHub graph when available (as airbyte/bigid/matillion/informatica do), load known URNs from the platform/platform_instance/env mapping, and match columns case-insensitively. Best-effort is fine, but try everything.
-- In connector code, use explicit type annotations rather than `from typing import Any` (Unions are fine when a value genuinely has multiple types), and prefer `Dict`/`List` from `typing` over the builtin `dict`/`list`.
-- Connectors should surface progress during ingestion and use explicit ingestion stages (as in the dremio and snowflake connectors).
-- Before committing a new connector, run its ingestion locally in debug mode to a local file to capture full logs and catch bugs; when testing against a customer environment, push secrets only to a tmp path (e.g. `/tmp/*.env`).
-- When drafting prose or review comments on the user's behalf (e.g. Notion), write in his own direct, human voice — avoid AI tells like "confirmed these are real gaps".
-
-## Learned Workspace Facts
-
-- The user is a contributor to the public `datahub-project/datahub` repo and can create and push branches directly on `datahub-public-repo`.
-- A new ingestion connector needs more than Python code: a source logo plus an integrations-page logo, UI form pieces, a `datahub.json` update, entry-point registration (`setup.py`/`pyproject.toml`), a refreshed `uv.lock`, and subtypes added to the shared subtypes module rather than defined locally.
-- Avoid Python's stdlib `xml` parser due to a known vulnerability; use a safe XML library (as the HANA-related code does).
-- Keep each connector in its own PR and split shared/framework changes (e.g. sqlglot helpers) into a separate PR; a connector PR's title and description must reference only that connector, not any other connector worked on in the same session.
+- While developing or reviewing a PR, when you make or receive an architectural or
+  strategic decision that is not derivable from the code (a pattern to follow, a trap, a
+  framework-over-connector call), ask the author or reviewer whether to persist it.
+  Persist it as a check (ruff rule, unit test, lint script) when possible; otherwise as
+  one bullet of at most two lines in the nearest `AGENTS.md`, linking the canonical code
+  example.
+- Remove a bullet when tooling now enforces it, or the code it points at is gone. A style
+  opinion the code does not agree on is not written down until the team decides.
+- One owner per fact: signpost root `AGENTS.md`, a module `developing.md` or a dev guide;
+  never copy.
+- Budget what an agent loads, not file size: for any directory, this file plus every nested
+  `AGENTS.md` above it stays under 48,000 characters (about 1,200 lines). Nesting buys
+  locality, not room; to add, cut. `BUGBOT.md` is a separate consumer: 120 lines each.
+- Rules a reviewer should enforce get a mirrored "If ... then" entry in the module's
+  `.cursor/BUGBOT.md`.
+- `./gradlew agentDocsLint` (part of `lintCheck`) fails on an exceeded chain or `BUGBOT.md`
+  budget, a missing or non-shim `CLAUDE.md`, or a backticked path or relative link that no
+  longer exists. Known findings are tolerated via `.github/scripts/check_agent_docs_baseline.txt`,
+  which only shrinks.
