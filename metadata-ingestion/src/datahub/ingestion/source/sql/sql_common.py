@@ -475,9 +475,14 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         url = self.config.get_sql_alchemy_url()
         logger.debug(f"sql_alchemy_url={url}")
         engine = create_engine(url, **self.config.options)
-        with engine.connect() as conn:
-            inspector = inspect(conn)
-            yield inspector
+        try:
+            with engine.connect() as conn:
+                inspector = inspect(conn)
+                yield inspector
+        finally:
+            # Close the pooled connections now; otherwise they stay open against the
+            # database until the engine is garbage-collected.
+            engine.dispose()
 
     def get_db_name(self, inspector: Inspector) -> str:
         engine = inspector.engine
