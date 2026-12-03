@@ -139,7 +139,7 @@ For example, to run the migration named "NoCodeDataMigration", you would do exec
 ./datahub-upgrade.sh -u NoCodeDataMigration
 ```
 
-OR
+OR, from `docker/datahub-upgrade/` (the path is relative to that folder):
 
 ```aidl
 docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file ../../env/docker/system-update.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration
@@ -157,7 +157,7 @@ To specify these, you can use a combination of `-a` arguments and of the form _a
 ./datahub-upgrade.sh -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000 // Small batches with 1 second delay.
 ```
 
-OR
+OR, from `docker/datahub-upgrade/` (the path is relative to that folder):
 
 ```aidl
 docker pull acryldata/datahub-upgrade:quickstart && docker run --env-file ../../env/docker/system-update.env acryldata/datahub-upgrade:quickstart -u NoCodeDataMigration -a batchSize=500 -a batchDelayMs=1000
