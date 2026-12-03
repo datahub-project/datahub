@@ -234,8 +234,14 @@ The Lineage APIs support the following entity combinations:
 | Chart           | Dashboard         |
 | Dashboard       | Dashboard         |
 | Dataset         | Chart             |
+| Dataset         | Metric            |
+| Column          | Metric            |
+| Metric          | Metric            |
+| Metric          | Chart             |
+| Metric          | Dashboard         |
+| Metric          | Dataset           |
 
-> ℹ️ Column-level lineage and creating query node with transformation text are **only supported** for `Dataset → Dataset` lineage.
+> ℹ️ The `column_lineage` options and creating a query node with transformation text are **only supported** for `Dataset → Dataset` lineage. For `Column → Metric`, pass the column's `schemaField` URN as the upstream, or set `upstream_fields` on the `Metric`. See [Semantic Models & Metrics](semantic-models.md#add-metric-lineage-with-the-lineage-client).
 
 ### Column Lineage Options
 

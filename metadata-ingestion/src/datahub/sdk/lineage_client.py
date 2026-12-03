@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import time
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -21,12 +22,21 @@ from typing_extensions import assert_never, deprecated
 import datahub.metadata.schema_classes as models
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import SdkUsageError
-from datahub.metadata.urns import DataJobUrn, DatasetUrn, QueryUrn, SchemaFieldUrn, Urn
+from datahub.metadata.urns import (
+    DataJobUrn,
+    DatasetUrn,
+    MetricUrn,
+    QueryUrn,
+    SchemaFieldUrn,
+    Urn,
+)
 from datahub.sdk._shared import (
     ChartUrnOrStr,
     DashboardUrnOrStr,
     DatajobUrnOrStr,
     DatasetUrnOrStr,
+    MetricUrnOrStr,
+    SchemaFieldUrnOrStr,
 )
 from datahub.sdk._utils import DEFAULT_ACTOR_URN
 from datahub.sdk.dataset import ColumnLineageMapping, parse_cll_mapping
@@ -36,6 +46,7 @@ from datahub.specific.chart import ChartPatchBuilder
 from datahub.specific.dashboard import DashboardPatchBuilder
 from datahub.specific.datajob import DataJobPatchBuilder
 from datahub.specific.dataset import DatasetPatchBuilder
+from datahub.specific.metric import MetricPatchBuilder
 from datahub.sql_parsing.fingerprint_utils import generate_hash
 from datahub.utilities.ordered_set import OrderedSet
 from datahub.utilities.urns.error import InvalidUrnError
@@ -51,6 +62,18 @@ _empty_audit_stamp = models.AuditStampClass(
 
 
 logger = logging.getLogger(__name__)
+
+
+def _new_edge_stamp() -> models.AuditStampClass:
+    # Stamp the edge a metric route adds. The patch keeps the other edges on
+    # the server and their stamps. The column-to-metric route also rewrites
+    # the column's parent dataset edge, which gets this stamp too.
+    return models.AuditStampClass(time=int(time.time() * 1000), actor=DEFAULT_ACTOR_URN)
+
+
+def _new_edge(urn: str) -> models.EdgeClass:
+    stamp = _new_edge_stamp()
+    return models.EdgeClass(destinationUrn=urn, created=stamp, lastModified=stamp)
 
 
 @dataclass
@@ -203,15 +226,42 @@ class LineageClient:
     ) -> None:
         """Add dataset-to-chart lineage."""
 
+    @overload
+    def add_lineage(
+        self,
+        *,
+        upstream: Union[DatasetUrnOrStr, SchemaFieldUrnOrStr, MetricUrnOrStr],
+        downstream: MetricUrnOrStr,
+    ) -> None:
+        """Add dataset-, column- or metric-to-metric lineage."""
+
+    @overload
+    def add_lineage(
+        self,
+        *,
+        upstream: MetricUrnOrStr,
+        downstream: Union[ChartUrnOrStr, DashboardUrnOrStr, DatasetUrnOrStr],
+    ) -> None:
+        """Add metric-to-chart, metric-to-dashboard or metric-to-dataset lineage."""
+
     # The actual implementation that handles all overloaded cases
     def add_lineage(
         self,
         *,
         upstream: Union[
-            DatasetUrnOrStr, DatajobUrnOrStr, DashboardUrnOrStr, ChartUrnOrStr
+            DatasetUrnOrStr,
+            DatajobUrnOrStr,
+            DashboardUrnOrStr,
+            ChartUrnOrStr,
+            SchemaFieldUrnOrStr,
+            MetricUrnOrStr,
         ],
         downstream: Union[
-            DatasetUrnOrStr, DatajobUrnOrStr, DashboardUrnOrStr, ChartUrnOrStr
+            DatasetUrnOrStr,
+            DatajobUrnOrStr,
+            DashboardUrnOrStr,
+            ChartUrnOrStr,
+            MetricUrnOrStr,
         ],
         column_lineage: Union[
             bool, ColumnLineageMapping, Literal["auto_fuzzy", "auto_strict"]
@@ -229,10 +279,21 @@ class LineageClient:
         - dashboard to chart
         - dashboard to dashboard
         - dataset to chart
+        - dataset to metric, and schema field (column) to metric
+        - metric to metric (the downstream is derived from the upstream)
+        - metric to chart, dashboard or dataset (the downstream reads the metric)
+
+        Every route adds lineage with a patch and keeps the existing edges.
+        Most routes add a single edge. Dataset to dataset with
+        ``column_lineage`` also adds a column-level edge per mapped column, and
+        with ``transformation_text`` it also creates a Query entity for the
+        transformation. Adding a column to a metric also adds the column's
+        parent dataset to the metric. Adding an edge that already exists
+        replaces it.
 
         Args:
-            upstream: URN of the upstream entity (dataset or datajob)
-            downstream: URN of the downstream entity (dataset or datajob)
+            upstream: URN of the upstream entity (see the combinations above)
+            downstream: URN of the downstream entity (see the combinations above)
             column_lineage: Optional boolean to indicate if column-level lineage should be added or a lineage mapping type (auto_fuzzy, auto_strict, or a mapping of column-level lineage)
             transformation_text: Optional SQL query text that defines the transformation
                     (only applicable for dataset-to-dataset lineage)
@@ -262,21 +323,26 @@ class LineageClient:
             ("dataJob", "dataJob"): self._add_datajob_lineage,
             ("dataJob", "dataset"): self._add_datajob_output,
             ("dataset", "chart"): self._add_chart_lineage,
+            ("dataset", "metric"): self._add_metric_upstream,
+            ("schemaField", "metric"): self._add_metric_upstream,
+            ("metric", "metric"): self._add_metric_derived_from,
+            ("metric", "chart"): self._add_metric_consumer,
+            ("metric", "dashboard"): self._add_metric_consumer,
+            ("metric", "dataset"): self._add_metric_consumer,
         }
 
-        try:
-            lineage_handler = lineage_handlers[key]
-            lineage_handler(
-                upstream=upstream,
-                downstream=downstream,
-                upstream_type=upstream_entity_type,
-                column_lineage=column_lineage,
-                transformation_text=transformation_text,
-            )
-        except KeyError:
+        lineage_handler = lineage_handlers.get(key)
+        if lineage_handler is None:
             raise SdkUsageError(
                 f"Unsupported entity type combination: {upstream_entity_type} -> {downstream_entity_type}"
-            ) from None
+            )
+        lineage_handler(
+            upstream=upstream,
+            downstream=downstream,
+            upstream_type=upstream_entity_type,
+            column_lineage=column_lineage,
+            transformation_text=transformation_text,
+        )
 
     def _add_dataset_lineage(
         self,
@@ -350,6 +416,47 @@ class LineageClient:
     def _add_chart_lineage(self, *, upstream, downstream, **_):
         patch = ChartPatchBuilder(str(downstream))
         patch.add_input_edge(upstream)
+        self._client.entities.update(patch)
+
+    def _add_metric_upstream(self, *, upstream, downstream, upstream_type, **_):
+        patch = MetricPatchBuilder(str(MetricUrn.from_string(downstream)))
+        if upstream_type == "schemaField":
+            field_urn = SchemaFieldUrn.from_string(upstream)
+            patch.add_upstream_field(
+                _new_edge(str(field_urn)),
+                dataset_edge=_new_edge(str(DatasetUrn.from_string(field_urn.parent))),
+            )
+        else:
+            patch.add_upstream_dataset(_new_edge(str(DatasetUrn.from_string(upstream))))
+        self._client.entities.update(patch)
+
+    def _add_metric_derived_from(self, *, upstream, downstream, **_):
+        patch = MetricPatchBuilder(str(MetricUrn.from_string(downstream)))
+        stamp = _new_edge_stamp()
+        patch.add_derived_from(
+            models.DerivedMetricInputClass(
+                destinationUrn=str(MetricUrn.from_string(upstream)),
+                created=stamp,
+                lastModified=stamp,
+            )
+        )
+        self._client.entities.update(patch)
+
+    def _add_metric_consumer(self, *, upstream, downstream, **_):
+        metric_edge = _new_edge(str(MetricUrn.from_string(upstream)))
+        consumer_type = Urn.from_string(downstream).entity_type
+        patch: Union[ChartPatchBuilder, DashboardPatchBuilder, DatasetPatchBuilder]
+        if consumer_type == "chart":
+            patch = ChartPatchBuilder(str(downstream))
+        elif consumer_type == "dashboard":
+            patch = DashboardPatchBuilder(str(downstream))
+        elif consumer_type == "dataset":
+            patch = DatasetPatchBuilder(str(downstream))
+        else:
+            raise SdkUsageError(
+                f"Unsupported entity type combination: metric -> {consumer_type}"
+            )
+        patch.add_upstream_metric(metric_edge)
         self._client.entities.update(patch)
 
     def _process_column_lineage(self, column_lineage, upstream_urn, downstream_urn):
@@ -860,6 +967,15 @@ class LineageClient:
                                 description
                             }
                         }
+                        ... on Metric {
+                            platform {
+                                name
+                            }
+                            info {
+                                name
+                                description
+                            }
+                        }
                     }
                     paths {
                         path {
@@ -885,7 +1001,22 @@ class LineageClient:
                 variables["input"]["scrollId"] = scroll_id
 
             # Execute GraphQL query
-            response = self._graph.execute_graphql(graphql_query, variables=variables)
+            # Servers older than v1.7.0 have no Metric GraphQL type and reject the
+            # whole document over the `... on Metric` fragment; stripping
+            # unsupported fields drops it there instead of failing every call.
+            # It is on for every server on purpose, so one query works on all of
+            # them. A newer server has nothing to strip, and required_fields
+            # makes the keys this method cannot do without fail loudly instead.
+            response = self._graph.execute_graphql(
+                graphql_query,
+                variables=variables,
+                strip_unsupported_fields=True,
+                required_fields=[
+                    "scrollAcrossLineage.searchResults.entity.urn",
+                    "scrollAcrossLineage.searchResults.entity.type",
+                    "scrollAcrossLineage.searchResults.degree",
+                ],
+            )
             data = response["scrollAcrossLineage"]
             scroll_id = data.get("nextScrollId")
 
@@ -917,7 +1048,8 @@ class LineageClient:
             platform=platform,
         )
 
-        properties = entity.get("properties", {})
+        # Metrics expose their name and description under `info`.
+        properties = entity.get("properties") or entity.get("info") or {}
         if properties:
             result.name = properties.get("name", "")
             result.description = properties.get("description", "")
