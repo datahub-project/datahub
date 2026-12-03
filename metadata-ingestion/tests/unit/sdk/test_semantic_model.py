@@ -582,8 +582,8 @@ def test_end_to_end_semantic_model_with_metrics() -> None:
     )
     assert isinstance(tr_aspects["aiContext"], AiContextClass)
     assert tr_aspects["aiContext"].synonyms == ["revenue"]
-    assert isinstance(tr_aspects["metricRelationships"], MetricRelationshipsClass)
-    assert tr_aspects["metricRelationships"].derivedFrom == []
+    # No derived_from: only the patch that makes sure the aspect exists.
+    assert not isinstance(tr_aspects["metricRelationships"], MetricRelationshipsClass)
     # Metric → SMD lineage via metricUpstreams.
     assert "metricUpstreams" in tr_aspects
     assert [
