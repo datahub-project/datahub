@@ -1284,14 +1284,17 @@ public class StructuredPropertiesValidatorTest {
                                 .setActor(UrnUtils.getUrn("urn:li:corpuser:datahub"))
                                 .setTime(0L))));
 
-    // The builder keys the write on the property urn alone, so the merged aspect keeps one
-    // value assignment for the property.
+    // The builder keys the write on the property urn alone, so the merge replaces the stored
+    // value assignment and the result passes validation.
     GenericJsonPatch builderPatch =
         new StructuredPropertiesPatchBuilder()
             .urn(TEST_DATASET_URN)
             .setStringProperty(propertyUrn, "foo")
             .getJsonPatch();
-    assertEquals(validateMerged(stored, builderPatch, propertyUrn, stringPropertyDef), 0L);
+    StructuredProperties replaced = merge(stored, builderPatch);
+    assertEquals(replaced.getProperties().size(), 1);
+    assertEquals(replaced.getProperties().get(0).getValues().get(0).getString(), "foo");
+    assertEquals(validate(replaced, propertyUrn, stringPropertyDef), 0L);
 
     // A key that also holds the source does not match a value written by another source: the
     // merge adds a second value assignment for the property, which the validator rejects.
@@ -1306,22 +1309,24 @@ public class StructuredPropertiesValidatorTest {
             .arrayPrimaryKeys(
                 Map.of("properties", List.of("propertyUrn", "attribution\u241fsource")))
             .build();
-    Assert.assertTrue(validateMerged(stored, sourceKeyedPatch, propertyUrn, stringPropertyDef) > 0);
+    StructuredProperties duplicated = merge(stored, sourceKeyedPatch);
+    assertEquals(duplicated.getProperties().size(), 2);
+    Assert.assertTrue(validate(duplicated, propertyUrn, stringPropertyDef) > 0);
   }
 
-  private static long validateMerged(
-      StructuredProperties stored,
-      GenericJsonPatch patch,
-      Urn propertyUrn,
-      StructuredPropertyDefinition definition)
+  private static StructuredProperties merge(StructuredProperties stored, GenericJsonPatch patch)
       throws Exception {
-    StructuredProperties merged =
-        GenericPatchTemplate.<StructuredProperties>builder()
-            .genericJsonPatch(patch)
-            .templateType(StructuredProperties.class)
-            .templateDefault(new StructuredPropertiesTemplate().getDefault())
-            .build()
-            .applyPatch(stored.copy());
+    return GenericPatchTemplate.<StructuredProperties>builder()
+        .genericJsonPatch(patch)
+        .templateType(StructuredProperties.class)
+        .templateDefault(new StructuredPropertiesTemplate().getDefault())
+        .build()
+        .applyPatch(stored.copy());
+  }
+
+  private static long validate(
+      StructuredProperties merged, Urn propertyUrn, StructuredPropertyDefinition definition)
+      throws URISyntaxException {
     return StructuredPropertiesValidator.validateProposedUpserts(
             OperationFingerprint.EMPTY,
             TestMCP.ofOneUpsertItemDatasetUrn(merged, TEST_REGISTRY),

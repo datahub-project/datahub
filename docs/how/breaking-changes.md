@@ -17,11 +17,11 @@ the one you are on and the one you are moving to, not just the target.
 
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
-**Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual`, `add_structured_property_manual` and `remove_structured_property` on patch builders, and the Java `StructuredPropertiesPatchBuilder`.
+**Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, and the Java `StructuredPropertiesPatchBuilder` setters.
 
-**Before:** these patches were keyed on the property urn plus the attribution source, so a patch for a property whose value was written by another source, or in the UI, added a second value assignment. The server allows one per property and rejected the patch, including its changes to other properties.
+**Before:** these writes were keyed on the property urn plus the attribution source, so a write to a property whose value was written by another source, or in the UI, added a second value assignment. The server allows one per property and rejected the patch, including its changes to other properties.
 
-**Now:** these patches are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. `remove_structured_property(key, attribution_source=...)` still deletes the value only if that source wrote it, in a separate request, so a builder given both kinds sends two requests. The Java `setStringProperty(urn, value, attributionSource)` overload is deprecated; the source was never stored.
+**Now:** these writes are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. Removes behave as before: `remove_structured_property(key)` deletes the value, and `remove_structured_property(key, attribution_source=...)` deletes it only if that source wrote it. The source-scoped remove keeps the source in its key, so a builder given it along with writes sends them in separate requests: two, or more if the same property alternates between them. The Java `setStringProperty(urn, value, attributionSource)` overload is deprecated; the source was never stored.
 
 **Action:** none for most code. In Java, a builder given a source-scoped `removeProperty` along with other operations needs `buildAll()` instead of `build()`. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
 
