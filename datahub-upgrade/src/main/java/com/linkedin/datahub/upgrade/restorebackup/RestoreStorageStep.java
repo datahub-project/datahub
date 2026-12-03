@@ -19,6 +19,7 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityUtils;
 import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -77,6 +78,12 @@ public class RestoreStorageStep implements UpgradeStep {
   @Override
   public String id() {
     return "RestoreStorageStep";
+  }
+
+  @VisibleForTesting
+  void shutdown() {
+    _fileReaderThreadPool.shutdownNow();
+    _gmsThreadPool.shutdownNow();
   }
 
   @Override
@@ -188,9 +195,9 @@ public class RestoreStorageStep implements UpgradeStep {
   void readerExecutable(ReaderWrapper reader, UpgradeContext context) {
     EbeanAspectV2 aspect;
     int numRows = 0;
-    final ArrayList<Future<RecordTemplate>> futureList = new ArrayList<>();
-    final Map<String, Integer> fromNewerVersion = new TreeMap<>();
-    final List<String> fromNewerVersionExamples = new ArrayList<>();
+    final List<PendingWrite> pendingWrites = new ArrayList<>();
+    final NewerVersionRows restoredFromNewerVersion = new NewerVersionRows();
+    final NewerVersionRows notRestoredFromNewerVersion = new NewerVersionRows();
     while ((aspect = reader.next()) != null) {
       numRows++;
 
@@ -261,44 +268,34 @@ public class RestoreStorageStep implements UpgradeStep {
         continue;
       }
 
-      if (isFromNewerVersion) {
-        // Read for this version (after a rollback), the row drops what only the newer version
-        // knows, and the table was cleared before the restore, so nothing keeps it.
-        fromNewerVersion.merge(aspectName, 1, Integer::sum);
-        if (fromNewerVersionExamples.size() < NEWER_VERSION_EXAMPLES) {
-          fromNewerVersionExamples.add(aspectName + " of " + urn);
-        }
-      }
-
       // 5. Write the row back using the EntityService
       final long version = aspect.getKey().getVersion();
       final AuditStamp auditStamp = toAuditStamp(aspect);
-      futureList.add(
-          _gmsThreadPool.submit(
-              () ->
-                  _entityService
-                      .ingestAspects(
-                          context.opContext(),
-                          urn,
-                          List.of(Pair.of(aspectName, aspectRecord)),
-                          auditStamp,
-                          null)
-                      .get(0)
-                      .getNewValue()));
+      pendingWrites.add(
+          new PendingWrite(
+              urn,
+              aspectName,
+              isFromNewerVersion,
+              _gmsThreadPool.submit(
+                  () ->
+                      _entityService
+                          .ingestAspects(
+                              context.opContext(),
+                              urn,
+                              List.of(Pair.of(aspectName, aspectRecord)),
+                              auditStamp,
+                              null)
+                          .get(0)
+                          .getNewValue())));
       if (numRows % REPORT_BATCH_SIZE == 0) {
-        for (Future<?> future : futureList) {
-          try {
-            future.get();
-          } catch (InterruptedException | ExecutionException e) {
-            context.report().addLine("Reading interrupted, not able to finish processing.");
-            throw new RuntimeException(e);
-          }
-        }
-        futureList.clear();
+        awaitWrites(pendingWrites, restoredFromNewerVersion, notRestoredFromNewerVersion, context);
         context.report().addLine(String.format("Successfully inserted %d rows", numRows));
       }
     }
-    if (!fromNewerVersion.isEmpty()) {
+    // The rows after the last full batch: without this wait the step can finish, and the process
+    // exit, before they are written.
+    awaitWrites(pendingWrites, restoredFromNewerVersion, notRestoredFromNewerVersion, context);
+    if (!restoredFromNewerVersion.isEmpty()) {
       context
           .report()
           .addLine(
@@ -306,7 +303,95 @@ public class RestoreStorageStep implements UpgradeStep {
                   "%s: rows written by a newer version, restored as this version reads them, so"
                       + " values only that version knows (references to entity types, fields), if"
                       + " any, may not be restored. Rows per aspect: %s; for example %s",
-                  reader.getFileName(), fromNewerVersion, fromNewerVersionExamples));
+                  reader.getFileName(),
+                  restoredFromNewerVersion.countsByAspect,
+                  restoredFromNewerVersion.examples));
+    }
+    if (!notRestoredFromNewerVersion.isEmpty()) {
+      context
+          .report()
+          .addLine(
+              String.format(
+                  "%s: rows written by a newer version that this version can't write (values only"
+                      + " that version defines, such as enum symbols), not restored. Rows per"
+                      + " aspect: %s; for example %s",
+                  reader.getFileName(),
+                  notRestoredFromNewerVersion.countsByAspect,
+                  notRestoredFromNewerVersion.examples));
+    }
+  }
+
+  /**
+   * Waits for every pending write, so a failed one doesn't leave the others unwritten. A row from a
+   * newer version that this version's validation rejects is counted as not restored; any other
+   * failed write fails the reader, as before, once the batch is done.
+   */
+  private static void awaitWrites(
+      final List<PendingWrite> pendingWrites,
+      final NewerVersionRows restoredFromNewerVersion,
+      final NewerVersionRows notRestoredFromNewerVersion,
+      final UpgradeContext context) {
+    ExecutionException firstFailure = null;
+    int failed = 0;
+    for (PendingWrite write : pendingWrites) {
+      try {
+        write.future().get();
+        if (write.isFromNewerVersion()) {
+          // Read for this version (after a rollback), the row drops what only the newer version
+          // knows, and the table was cleared before the restore, so nothing keeps it.
+          restoredFromNewerVersion.add(
+              write.aspectName(), write.aspectName() + " of " + write.urn());
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        context.report().addLine("Reading interrupted, not able to finish processing.");
+        throw new RuntimeException(e);
+      } catch (ExecutionException e) {
+        if (write.isFromNewerVersion() && e.getCause() instanceof ValidationException) {
+          // This version's write validation rejects values only the newer version defines.
+          notRestoredFromNewerVersion.add(
+              write.aspectName(), write.aspectName() + " of " + write.urn());
+        } else {
+          failed++;
+          if (firstFailure == null) {
+            firstFailure = e;
+          }
+          context
+              .report()
+              .addLine(
+                  String.format(
+                      "Failed to restore aspect %s of %s: %s",
+                      write.aspectName(), write.urn(), e.getCause()));
+        }
+      }
+    }
+    pendingWrites.clear();
+    if (firstFailure != null) {
+      context
+          .report()
+          .addLine(
+              String.format("%d rows failed to restore, not able to finish processing.", failed));
+      throw new RuntimeException(firstFailure);
+    }
+  }
+
+  private record PendingWrite(
+      Urn urn, String aspectName, boolean isFromNewerVersion, Future<RecordTemplate> future) {}
+
+  /** Rows of one backup file that a newer version wrote: counts per aspect, and examples. */
+  private static final class NewerVersionRows {
+    private final Map<String, Integer> countsByAspect = new TreeMap<>();
+    private final List<String> examples = new ArrayList<>();
+
+    private void add(final String aspectName, final String example) {
+      countsByAspect.merge(aspectName, 1, Integer::sum);
+      if (examples.size() < NEWER_VERSION_EXAMPLES) {
+        examples.add(example);
+      }
+    }
+
+    private boolean isEmpty() {
+      return countsByAspect.isEmpty();
     }
   }
 
