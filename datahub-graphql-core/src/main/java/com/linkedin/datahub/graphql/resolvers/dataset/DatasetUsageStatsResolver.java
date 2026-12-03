@@ -25,6 +25,9 @@ public class DatasetUsageStatsResolver implements DataFetcher<CompletableFuture<
 
   private static final String TOP_SQL_QUERIES_FIELD = "topSqlQueries";
 
+  /** Selection-set glob matching the topSqlQueries field anywhere under usageStats. */
+  private static final String TOP_SQL_QUERIES_FIELD_GLOB = "**/" + TOP_SQL_QUERIES_FIELD;
+
   private final UsageClient usageClient;
 
   public DatasetUsageStatsResolver(final UsageClient usageClient) {
@@ -41,10 +44,14 @@ public class DatasetUsageStatsResolver implements DataFetcher<CompletableFuture<
     final Long startTimeMillis =
         environment.getArgumentOrDefault(Constants.START_TIME_MILLIS_INPUT_FIELD, null);
     final String timeZone = environment.getArgument(Constants.TIME_ZONE_INPUT_FIELD);
-    // Read the query AST rather than environment.getSelectionSet(): the latter normalizes the
-    // whole operation, which on a large entity-page query costs far more than this field itself.
+    // environment.getSelectionSet() normalizes the whole operation, which on a large entity-page
+    // query costs far more than this field itself. Check the AST first so that cost is only paid
+    // when topSqlQueries appears in the document at all; the exact selection set then honors
+    // @skip/@include, so a field that will not be resolved does not trigger the denial below.
     final boolean requestsSqlQueries =
-        SelectionSetUtils.selectsFieldAtAnyDepth(environment, TOP_SQL_QUERIES_FIELD);
+        SelectionSetUtils.selectsFieldAtAnyDepth(environment, TOP_SQL_QUERIES_FIELD)
+            && environment.getSelectionSet() != null
+            && environment.getSelectionSet().contains(TOP_SQL_QUERIES_FIELD_GLOB);
 
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
@@ -77,7 +84,7 @@ public class DatasetUsageStatsResolver implements DataFetcher<CompletableFuture<
                     timeZone);
             UsageQueryResult mapped = UsageQueryResultMapper.map(context, usageQueryResult);
             if (sqlQueriesRestricted) {
-              // Safety net for selections the AST check did not detect: never return the SQL.
+              // Safety net for selections the check above did not detect: never return the SQL.
               removeTopSqlQueries(mapped);
             }
             return mapped;

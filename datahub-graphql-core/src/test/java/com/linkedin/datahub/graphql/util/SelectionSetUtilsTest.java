@@ -50,7 +50,8 @@ public class SelectionSetUtilsTest {
         SelectionSetUtils.selectedSubFieldNames(env), ImmutableSet.of("total", "searchResults"));
   }
 
-  @Test
+  // Fails fast instead of hanging the suite if fragments stop being expanded once.
+  @Test(timeOut = 10_000)
   public void testRepeatedFragmentSpreadsAreExpandedOnce() {
     // Each fragment spreads the next one twice, so a walk that re-expands every occurrence costs
     // 2^DEPTH. The document itself is tiny and cycle-free, so it passes validation and reaches the
@@ -348,7 +349,8 @@ public class SelectionSetUtilsTest {
             env(ImmutableList.of(aliasOnly), Collections.emptyMap()), "topSqlQueries"));
   }
 
-  @Test
+  // Fails fast instead of hanging the suite if fragments stop being expanded once.
+  @Test(timeOut = 10_000)
   public void testSelectsFieldAtAnyDepthExpandsRepeatedFragmentsOnce() {
     // Same 2^depth document as testRepeatedFragmentSpreadsAreExpandedOnce, with the target absent
     // so the walk has to visit everything: it must still return immediately.
