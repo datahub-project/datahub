@@ -1,4 +1,4 @@
-from typing import Annotated, Dict, Literal, Optional, Union
+from typing import Annotated, Dict, List, Literal, Optional, Union
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 
@@ -125,8 +125,10 @@ class MicroStrategyConfig(
         ge=0,
         description="Maximum retry attempts for transient API failures.",
     )
+    # Search pages are fetched by offset and the server re-scans every skipped
+    # row, so large libraries get slower per page; fewer, bigger pages avoid that.
     page_size: int = Field(
-        default=100,
+        default=1000,
         gt=0,
         description="Number of objects requested per paginated metadata search call.",
     )
@@ -415,6 +417,27 @@ class MicroStrategyConfig(
             "prompts may start the report's execution against the warehouse."
         ),
     )
+    answer_dashboard_prompts: bool = Field(
+        default=True,
+        description=(
+            "Answer a dashboard's prompts when its visualizations are refused "
+            "(HTTP 406) for unanswered prompts, so their details can be read. "
+            "Each prompt gets its `dashboard_prompt_answers` entry, else its "
+            "default, else (for a required element prompt) the first element "
+            "MicroStrategy lists; other prompts are left unanswered. Reading the "
+            "visualizations afterwards runs the dashboard against the warehouse, "
+            "bounded by `warehouse_lineage_sql_timeout_seconds` and "
+            "`max_consecutive_execution_timeouts`."
+        ),
+    )
+    dashboard_prompt_answers: Dict[str, List[str]] = Field(
+        default_factory=dict,
+        description=(
+            "Element names to answer dashboard element prompts with, keyed by "
+            "prompt name or ID. Applies to element prompts only; a name that is "
+            "not listed leaves the prompt unanswered."
+        ),
+    )
     dashboard_instance_resolve_only: bool = Field(
         default=False,
         description=(
@@ -457,7 +480,9 @@ class MicroStrategyConfig(
             "visualizations for a document (its definition lists layouts as "
             "chapters without pages), so unlike a dossier it has no charts to "
             "carry dataset lineage; without these edges the document is an "
-            "empty page. Independent of `emit_dashboard_dataset_edges`, which "
+            "empty page. When charts and lineage are extracted, a dataset that "
+            "one of the document's charts already reads gets no direct edge, so "
+            "lineage reads dataset -> chart -> document once. Independent of `emit_dashboard_dataset_edges`, which "
             "keeps governing dossiers."
         ),
     )
@@ -599,6 +624,17 @@ class MicroStrategyConfig(
         ),
     )
 
+    cube_platform_mapping: Dict[str, ConnectionPlatformConfig] = Field(
+        default_factory=dict,
+        description=(
+            "Optional mapping from cube name or object ID to the warehouse its "
+            "published SQL reads, for super cubes of imported data, whose "
+            "connection Strategy does not expose. Intelligent cubes resolve it from "
+            "the project schema unless mapped here. `platform` is required. "
+            "Live-connect cubes have no published SQL."
+        ),
+    )
+
     metric_glossary_term_mapping: Dict[str, str] = Field(
         default_factory=dict,
         description=(
@@ -682,6 +718,27 @@ class MicroStrategyConfig(
                 "extract_document_dataset_sql_lineage requires "
                 "extract_warehouse_lineage: document dataset SQL lineage is "
                 "emitted through the dashboard warehouse lineage path."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _cube_mapping_is_usable(self) -> "MicroStrategyConfig":
+        if not self.cube_platform_mapping:
+            return self
+        if not (self.extract_lineage and self.extract_warehouse_lineage):
+            raise ValueError(
+                "cube_platform_mapping requires extract_lineage and "
+                "extract_warehouse_lineage: cube warehouse lineage is emitted "
+                "through the dataset lineage path."
+            )
+        missing = sorted(
+            key
+            for key, detail in self.cube_platform_mapping.items()
+            if not (detail.platform or "").strip()
+        )
+        if missing:
+            raise ValueError(
+                f"cube_platform_mapping entries need a platform: {', '.join(missing)}"
             )
         return self
 

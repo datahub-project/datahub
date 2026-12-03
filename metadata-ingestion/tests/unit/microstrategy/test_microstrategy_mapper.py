@@ -1,5 +1,6 @@
 import json
-from typing import Dict, Iterable, List, Optional, Tuple, Type, TypeVar
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, Type, TypeVar
+from unittest.mock import patch
 
 import pytest
 
@@ -874,7 +875,17 @@ def test_dataset_upstreams_restricted_to_field_lineage_tables_when_available() -
     assert mapper.report.warehouse_lineage_edges == 1
 
 
-def test_report_source_dataset_warehouse_lineage_is_opt_in() -> None:
+@pytest.mark.parametrize(
+    "enabled_mapper",
+    [
+        lambda: _mapper(extract_report_sql_lineage=True),
+        lambda: _mapper(extract_warehouse_lineage=True),
+    ],
+    ids=["report_sql", "warehouse"],
+)
+def test_report_source_dataset_warehouse_lineage_is_opt_in(
+    enabled_mapper: Callable[[], MicroStrategyMapper],
+) -> None:
     report_object = MicroStrategyObject.model_validate(
         {"id": "report-1", "name": "Sales Report", "type": "3"}
     )
@@ -895,7 +906,7 @@ def test_report_source_dataset_warehouse_lineage_is_opt_in() -> None:
         )
     )
     enabled_workunits = list(
-        _mapper(extract_report_sql_lineage=True).gen_report_source_dataset_workunits(
+        enabled_mapper().gen_report_source_dataset_workunits(
             "project-1",
             report_object,
             source_dataset,
@@ -3221,6 +3232,65 @@ def test_per_report_dashboard_dataset_edges_point_at_the_shared_dataset() -> Non
     assert [edge.destinationUrn for edge in dashboard_info.datasetEdges] == [
         mapper.lineage.report_dataset_urn("project-1", dashboard.datasets[0])
     ]
+
+
+@pytest.mark.parametrize("dataset_identity", ["per_report", "per_dashboard"])
+@pytest.mark.parametrize("charted", [True, False])
+def test_document_drops_the_dataset_edge_its_chart_already_reads(
+    charted: bool, dataset_identity: str
+) -> None:
+    mapper = _mapper(dataset_identity=dataset_identity)
+    dashboard = _definition()
+    if not charted:
+        dashboard.visualizations = []
+    document = MicroStrategyObject.model_validate(
+        {"id": dashboard.id, "name": dashboard.name, "subtype": "14081"}
+    )
+    dataset_urn = mapper.lineage.dataset_urn(
+        "project-1", dashboard.id, dashboard.datasets[0]
+    )
+
+    workunits = list(
+        mapper.gen_dashboard_workunits(
+            "project-1", document, dashboard, mapper.project_key("project-1")
+        )
+    )
+    dashboard_info = _aspect(workunits, DashboardInfoClass)
+
+    edges = [edge.destinationUrn for edge in dashboard_info.datasetEdges or []]
+    # Lineage then reads dataset -> chart -> document, not both ways.
+    assert edges == ([] if charted else [dataset_urn])
+    assert mapper.report.dashboard_dataset_edges_covered_by_charts == int(charted)
+
+
+def test_document_uses_the_chart_inputs_it_is_given() -> None:
+    mapper = _mapper()
+    dashboard = _definition()
+    document = MicroStrategyObject.model_validate(
+        {"id": dashboard.id, "name": dashboard.name, "subtype": "14081"}
+    )
+    dataset_urn = mapper.lineage.dataset_urn(
+        "project-1", dashboard.id, dashboard.datasets[0]
+    )
+
+    with patch.object(
+        mapper.lineage, "visualization_inputs", side_effect=AssertionError
+    ):
+        workunits = list(
+            mapper.gen_dashboard_workunits(
+                "project-1",
+                document,
+                dashboard,
+                mapper.project_key("project-1"),
+                chart_inputs={
+                    visualization.key: [dataset_urn]
+                    for visualization in dashboard.visualizations
+                },
+            )
+        )
+
+    dashboard_info = _aspect(workunits, DashboardInfoClass)
+    assert not dashboard_info.datasetEdges
 
 
 @pytest.mark.parametrize("semantic_model", [True, False])

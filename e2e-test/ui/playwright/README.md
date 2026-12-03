@@ -303,8 +303,17 @@ test.describe('Search', () => {
 ### Data file convention
 
 ```
-tests/{featureName}/fixtures/data.json   ← MCP array (proposedSnapshot format)
+test-data/data.json                      ← global data, seeded before every suite's own data
+tests/{featureName}/fixtures/data.json   ← MCP array (entityUrn / aspectName / aspect.json)
 .seeded/{featureName}.json               ← auto-generated state file (gitignored)
+```
+
+Fixtures are MCP-only: legacy `proposedSnapshot` (MCE) entries are rejected. Seeding fails, listing the URN of
+every record GMS rejects, for the global data and for feature data alike. To convert an old MCE fixture, run from
+`e2e-test/ui/playwright` with a venv that has the `datahub` library:
+
+```bash
+../../../metadata-ingestion/venv/bin/python scripts/mce_to_mcp.py tests/{featureName}/fixtures/data.json
 ```
 
 ### Skip seeding (pre-seeded local stack)
