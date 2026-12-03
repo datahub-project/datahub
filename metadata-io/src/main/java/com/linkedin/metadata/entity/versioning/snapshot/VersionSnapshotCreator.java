@@ -466,8 +466,9 @@ final class VersionSnapshotCreator {
     }
     writes.add(keyMcp(target.snapshotUrn(), spec, liveUrn));
     final AuditStamp sourceChanged =
-        copyAspects(target.snapshotUrn(), spec, head.entity(), liveUrn, plan, writes, pins);
-    copyColumns(target.snapshotUrn(), head.columns(), liveUrn, plan, writes, pins);
+        newer(
+            copyAspects(target.snapshotUrn(), spec, head.entity(), liveUrn, plan, writes, pins),
+            copyColumns(target.snapshotUrn(), head.columns(), liveUrn, plan, writes, pins));
     writes.add(snapshotVersionPropertiesMcp(target, liveUrn, userStamp, sourceChanged));
     return new Prepared(writes, List.copyOf(head.columns().keySet()), pins);
   }
@@ -600,15 +601,26 @@ final class VersionSnapshotCreator {
       UrnReferenceRewriter.rewrite(copy, schema, plan.rewrites());
       writes.add(snapshotMcp(targetUrn, aspectName, copy, ChangeType.UPSERT));
       final AuditStamp created = entry.getValue().getCreated();
-      if (created != null && (newest == null || created.getTime() > newest.getTime())) {
-        newest = created;
-      }
+      newest = newer(newest, entry.getValue().getCreated());
     }
     return newest;
   }
 
-  /** Column copies: a key naming the live column, the copied aspects, and the snapshot flags. */
-  private void copyColumns(
+  @Nullable
+  private static AuditStamp newer(@Nullable AuditStamp a, @Nullable AuditStamp b) {
+    if (a == null) {
+      return b;
+    }
+    return b != null && b.getTime() > a.getTime() ? b : a;
+  }
+
+  /**
+   * Column copies: a key naming the live column, the copied aspects, and the snapshot flags.
+   *
+   * @return the newest created stamp among the copied column aspects, or null when none has one
+   */
+  @Nullable
+  private AuditStamp copyColumns(
       @Nonnull Urn snapshotUrn,
       @Nonnull Map<Urn, EntityResponse> columns,
       @Nonnull Urn liveUrn,
@@ -616,10 +628,14 @@ final class VersionSnapshotCreator {
       @Nonnull SnapshotWrites writes,
       @Nonnull Set<PinnedReference> pins) {
     final EntitySpec columnSpec = SnapshotColumns.spec(support);
+    AuditStamp newest = null;
     for (Map.Entry<Urn, EntityResponse> column : columns.entrySet()) {
       final Urn copyUrn = SnapshotColumns.copyUrn(snapshotUrn, column.getKey());
       writes.add(keyMcp(copyUrn, columnSpec, column.getKey()));
-      copyAspects(copyUrn, columnSpec, column.getValue(), liveUrn, plan, writes, pins);
+      newest =
+          newer(
+              newest,
+              copyAspects(copyUrn, columnSpec, column.getValue(), liveUrn, plan, writes, pins));
       writes.add(
           snapshotMcp(
               copyUrn,
@@ -627,6 +643,7 @@ final class VersionSnapshotCreator {
               SnapshotColumns.flags(column.getKey()).data(),
               ChangeType.UPSERT));
     }
+    return newest;
   }
 
   /**

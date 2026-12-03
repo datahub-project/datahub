@@ -562,6 +562,36 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testSourceCreatedTimestampIncludesColumnEdits() {
+    final Urn column = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",id)");
+    entityResponses.put(
+        HEAD, response(HEAD, "dataset", Map.of("schemaMetadata", schemaMetadata("id"))));
+    final DataMap documentation = new DataMap();
+    documentation.put("documentations", new DataList());
+    final EntityResponse columnResponse =
+        response(column, "schemaField", Map.of("documentation", documentation));
+    columnResponse.getAspects().get("documentation").getCreated().setTime(NOW + 1000);
+    entityResponses.put(column, columnResponse);
+    existing.add(column);
+
+    final VersionSnapshotResult result = create(server("HEAD"));
+
+    final MCPItem snapshotProperties =
+        batchCaptor.getValue().getMCPItems().stream()
+            .filter(
+                i ->
+                    i.getUrn().equals(result.snapshotUrn())
+                        && i.getAspectName().equals(VERSION_PROPERTIES_ASPECT_NAME))
+            .findFirst()
+            .orElseThrow();
+    assertEquals(
+        new VersionProperties(snapshotProperties.getRecordTemplate().data())
+            .getSourceCreatedTimestamp()
+            .getTime(),
+        NOW + 1000);
+  }
+
+  @Test
   public void testEverySchemaMetadataColumnIsCopiedWithOrWithoutAnEntity() {
     final Urn withEntity = UrnUtils.getUrn("urn:li:schemaField:(" + HEAD + ",id)");
     entityResponses.put(
