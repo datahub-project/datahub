@@ -1126,6 +1126,9 @@ class LookerExplore:
         model_explores_map: Dict[str, dict],
     ) -> "LookerExplore":
         view_names: Set[str] = set()
+        # Views this explore names itself (an explicit base view and its joins),
+        # which an extending explore adds on top of what it inherits.
+        own_view_names: Set[str] = set()
         joins = None
         join_definitions: List[LookerExploreJoin] = []
         assert "name" in dict, "Explore doesn't have a name field, this isn't allowed"
@@ -1134,7 +1137,10 @@ class LookerExplore:
         # 1. view_name: https://cloud.google.com/looker/docs/reference/param-explore-view-name
         # 2. from: https://cloud.google.com/looker/docs/reference/param-explore-from
         # 3. default to the name of the explore
-        view_names.add(dict.get("view_name") or dict.get("from") or dict["name"])
+        explicit_base_view = dict.get("view_name") or dict.get("from")
+        if explicit_base_view:
+            own_view_names.add(explicit_base_view)
+        view_names.add(explicit_base_view or dict["name"])
 
         if dict.get("joins", {}) != {}:
             # additionally for join-based explores, pull in the linked views
@@ -1142,6 +1148,7 @@ class LookerExplore:
             for join in dict["joins"]:
                 join_from = join.get("from")
                 view_names.add(join_from or join["name"])
+                own_view_names.add(join_from or join["name"])
                 sql_on = join.get("sql_on", None)
                 if sql_on is not None:
                     fields = cls._get_fields_from_sql_equality(sql_on)
@@ -1173,27 +1180,31 @@ class LookerExplore:
                     logger.warning(
                         f"Could not find extended explore {extended_explore} for explore {dict['name']} in model {model_name}"
                     )
+            # The implicit base (the explore's own name) is skipped: an extending
+            # explore without from/view_name usually has no view of that name.
+            names_to_resolve = own_view_names
         else:
-            # we only fallback to the view_names list if this is not an extended explore
-            for view_name in view_names:
-                info = find_view_from_resolved_includes(
-                    None,
-                    resolved_includes,
-                    looker_viewfile_loader,
-                    view_name,
-                    reporter,
+            names_to_resolve = view_names
+
+        for view_name in names_to_resolve:
+            info = find_view_from_resolved_includes(
+                None,
+                resolved_includes,
+                looker_viewfile_loader,
+                view_name,
+                reporter,
+            )
+            if not info:
+                logger.warning(
+                    f"Could not resolve view {view_name} for explore {dict['name']} in model {model_name}"
                 )
-                if not info:
-                    logger.warning(
-                        f"Could not resolve view {view_name} for explore {dict['name']} in model {model_name}"
-                    )
-                else:
-                    logger.debug(
-                        f"LookerExplore.from_dict adding upstream view for explore '{dict['name']}' (model='{model_name}'): view_name='{view_name}', info[0].project='{info[0].project}'"
-                    )
-                    upstream_views.append(
-                        ProjectInclude(project=info[0].project, include=view_name)
-                    )
+                continue
+            logger.debug(
+                f"LookerExplore.from_dict adding upstream view for explore '{dict['name']}' (model='{model_name}'): view_name='{view_name}', info[0].project='{info[0].project}'"
+            )
+            include = ProjectInclude(project=info[0].project, include=view_name)
+            if include not in upstream_views:
+                upstream_views.append(include)
 
         return LookerExplore(
             model_name=model_name,
