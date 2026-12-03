@@ -633,7 +633,7 @@ public class GlobalControllerExceptionHandlerTest {
             new VersionSnapshotException(
                 VersionSnapshotException.Code.CREATE_LIMIT_REACHED, "busy"));
 
-    assertNotNull(response.getHeaders().getFirst("Retry-After"));
+    assertEquals(response.getHeaders().getFirst("Retry-After"), "1");
     assertEquals(response.getBody().retryable(), true);
   }
 }

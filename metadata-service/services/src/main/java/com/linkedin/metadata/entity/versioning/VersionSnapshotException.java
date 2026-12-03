@@ -19,11 +19,15 @@ public class VersionSnapshotException extends RuntimeException {
     STALE_LATEST(409),
     /** Server-assigned labels need expectedLatest. */
     EXPECTED_LATEST_REQUIRED(400),
-    /** HEAD (or a column) was modified after the caller's ifUnmodifiedSince. */
+    /**
+     * HEAD (or a column) was modified after the caller's ifUnmodifiedSince, or HEAD's version set
+     * changed after the create was authorized.
+     */
     HEAD_MODIFIED(409),
     /**
-     * The stored snapshot policy of the type no longer fits the entity registry, or can't be read;
-     * a server error.
+     * The snapshot policy in effect can't be used: the stored policy of the type no longer fits the
+     * entity registry or can't be read, the default policy failed to load, or the entity key can't
+     * name a snapshot; a server error.
      */
     INVALID_SNAPSHOT_POLICY(500),
     /**
@@ -34,9 +38,9 @@ public class VersionSnapshotException extends RuntimeException {
     /** The snapshot would exceed the configured column or aspect caps; not retryable. */
     SNAPSHOT_TOO_LARGE(413),
     /**
-     * The snapshot's rows waited too long for write permits: too many snapshot rows are being
-     * written on this server (per-pod limit). Retryable after a short backoff (HTTP 429 / 503
-     * equivalent).
+     * The snapshot's rows could not get write permits: too many snapshot rows are being written on
+     * this server (per-pod limit) and the wait timed out or was interrupted. Retryable after a
+     * short backoff (HTTP 429 / 503 equivalent).
      */
     CREATE_LIMIT_REACHED(503),
     /** The snapshot URN or its longest column-copy URN would exceed the URN length limit. */
@@ -50,7 +54,10 @@ public class VersionSnapshotException extends RuntimeException {
     /** Version snapshots are turned off (ENTITY_SNAPSHOTTING_ENABLED is false); not retryable. */
     FEATURE_DISABLED(501);
 
-    /** The HTTP status both the REST and GraphQL APIs report for this code. */
+    /**
+     * The HTTP status the REST API reports for this code. GraphQL maps it to its own error codes
+     * (for example 413 and 501 both become BAD_REQUEST).
+     */
     private final int httpStatus;
 
     Code(final int httpStatus) {

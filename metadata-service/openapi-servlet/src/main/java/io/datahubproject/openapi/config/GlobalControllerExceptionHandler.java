@@ -90,7 +90,12 @@ public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionRes
   @ExceptionHandler(VersionSnapshotException.class)
   public static ResponseEntity<VersionSnapshotErrorResponses.ErrorBody>
       handleVersionSnapshotException(VersionSnapshotException e) {
-    return VersionSnapshotErrorResponses.of(e);
+    final HttpStatus status = VersionSnapshotErrorResponses.statusOf(e);
+    if (status.is5xxServerError()) {
+      log.error("Version snapshot call failed with {}", e.getCode(), e);
+      recordErrorOnSpan(e, status.value());
+    }
+    return VersionSnapshotErrorResponses.of(e, sanitizeExceptionMessage(e.getMessage()));
   }
 
   @ExceptionHandler({IllegalArgumentException.class, InvalidUrnException.class})

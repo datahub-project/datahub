@@ -342,7 +342,8 @@ type BatchResolveVersionResult {
   resolved: ResolvedVersion
 
   """
-  Why the item failed (a VersionSnapshotException code such as NOT_SNAPSHOTTABLE); null on success
+  Why the item failed: INVALID_URN for a urn that does not parse, otherwise a
+  VersionSnapshotException code such as NOT_SNAPSHOTTABLE; null on success
   """
   errorCode: String
 
