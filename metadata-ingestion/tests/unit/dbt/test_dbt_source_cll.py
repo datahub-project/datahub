@@ -534,6 +534,7 @@ def test_restore_downstream_column_casing_skips_ambiguous_names() -> None:
         "unknown",
     ]
 
+
 def test_bigquery_cll_downstream_column_follows_catalog_over_graph() -> None:
     upstream_dbt_name = "source.mypackage.mydb.stg_utm_campaigns"
     model_dbt_name = "model.mypackage.my_model"
