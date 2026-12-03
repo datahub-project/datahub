@@ -313,6 +313,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         # so a notebook that copies a table can be given column lineage.
         self._notebook_table_columns: dict[str, list[str]] = {}
         self._pending_notebooks: list[PendingNotebook] = []
+        # (workspace id, lower-cased item name) -> item id, so a notebook's SQL can
+        # name a lakehouse and resolve to the one ingested.
+        self._notebook_item_ids: dict[tuple[str, str], str] = {}
         self.report.sql_aggregator = self.aggregator.report
 
         # Stateful skip-handler for the usage time window. None when stateful
@@ -606,6 +609,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         continue
 
                     self.report.report_lakehouse_scanned()
+                    self._notebook_item_ids[(workspace.id, lakehouse.name.lower())] = (
+                        lakehouse.id
+                    )
                     logger.info(
                         f"Processing lakehouse: {lakehouse.name} ({lakehouse.id})"
                     )
@@ -1378,6 +1384,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             client=self.client,
             known_table_urns=self._notebook_known_table_urns,
             table_columns=self._notebook_table_columns,
+            item_ids=self._notebook_item_ids,
             normalize_name=self._norm,
             owners_fn=self._owners,
         )

@@ -497,3 +497,91 @@ def test_executions_without_a_cell_description_are_kept() -> None:
         f"{LH}.gold.gold_final",
     }
     assert report.notebook_spark_executions_skipped == 0
+
+
+_SILVER_LH = "44444444-4444-4444-4444-444444444444"
+_MLV_NOTEBOOK = f"""-- Fabric notebook source
+
+-- METADATA ********************
+
+-- META {{
+-- META   "dependencies": {{
+-- META     "lakehouse": {{
+-- META       "default_lakehouse": "{LH}",
+-- META       "default_lakehouse_name": "LH_GOLD",
+-- META       "default_lakehouse_workspace_id": "{WS}"
+-- META     }}
+-- META   }}
+-- META }}
+
+-- CELL ********************
+
+CREATE MATERIALIZED LAKE VIEW IF NOT EXISTS `fact`.`orders`
+AS
+SELECT customer_id, order_date_full AS order_date
+FROM LH_SILVER.dbo.orders;
+
+-- METADATA ********************
+
+-- META {{
+-- META   "language": "sparksql"
+-- META }}
+"""
+
+
+def test_materialized_lake_view_definition_gives_the_notebook_a_job() -> None:
+    # The notebook ran nothing that writes a table (the view is filled by a
+    # separate Fabric refresh), so the plans carry no write. The definition in
+    # the source still names the output, its input and the column mapping.
+    gold = SparkTableRef(workspace_id=WS, item_id=LH, table="orders", schema="fact")
+    silver = SparkTableRef(
+        workspace_id=WS, item_id=_SILVER_LH, table="orders", schema="dbo"
+    )
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = []
+    client.get_notebook_runs.return_value = []
+
+    emitter = NotebookProcessEmitter(
+        platform_instance=None,
+        env="PROD",
+        execution_history_days=7,
+        reconcile_code=True,
+        report=FabricOneLakeSourceReport(),
+        client=client,
+        known_table_urns={gold.to_urn("PROD", None), silver.to_urn("PROD", None)},
+        table_columns={
+            silver.to_urn("PROD", None): ["customer_id", "order_date_full"],
+            gold.to_urn("PROD", None): ["customer_id", "order_date"],
+        },
+        item_ids={(WS, "lh_silver"): _SILVER_LH},
+        normalize_name=lambda name: name.lower(),
+        owners_fn=lambda _upn: None,
+    )
+    nb = PendingNotebook(
+        workspace_id=WS,
+        workspace_name="analytics",
+        notebook_id=NB,
+        display_name="NB_GOLD_ORDERS",
+        description=None,
+        owner_user_principal_name=None,
+        content=_MLV_NOTEBOOK,
+        language="sql",
+    )
+
+    jobs = [e for e in emitter.emit([nb]) if isinstance(e, DataJob)]
+
+    assert [job.urn.job_id for job in jobs] == [f"{LH}.fact.orders"]
+    io = jobs[0]._get_aspect(DataJobInputOutputClass)
+    assert io is not None
+    assert io.inputDatasets == [silver.to_urn("PROD", None)]
+    assert io.outputDatasets == [gold.to_urn("PROD", None)]
+    mapped = {
+        (up.rsplit(",", 1)[-1], down.rsplit(",", 1)[-1])
+        for fg in io.fineGrainedLineages or []
+        for up in fg.upstreams or []
+        for down in fg.downstreams or []
+    }
+    assert mapped == {
+        ("customer_id)", "customer_id)"),
+        ("order_date_full)", "order_date)"),
+    }

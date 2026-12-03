@@ -66,6 +66,12 @@ from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     SparkTableRef,
     extract_spark_lineage,
 )
+from datahub.ingestion.source.fabric.onelake.notebook_sql_lineage import (
+    DefaultLakehouse,
+    SqlTableName,
+    analyze_notebook_sql,
+    parse_notebook_sql_source,
+)
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.metadata.schema_classes import (
     DataJobInputOutputClass,
@@ -166,6 +172,7 @@ class NotebookProcessEmitter:
         normalize_name: Callable[[str], str],
         owners_fn: OwnersFn,
         table_columns: Optional[Dict[str, List[str]]] = None,
+        item_ids: Optional[Dict[Tuple[str, str], str]] = None,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
@@ -177,6 +184,9 @@ class NotebookProcessEmitter:
         self._client = client
         self._known_table_urns = known_table_urns
         self._table_columns = table_columns or {}
+        # (workspace id, lower-cased lakehouse name) -> lakehouse id, to resolve
+        # the lakehouse a SQL statement names.
+        self._item_ids = item_ids or {}
         # Same name normalization the source applied when registering ingested
         # tables, so Spark-plan URNs match the known set regardless of case.
         self._normalize_name = normalize_name
@@ -436,7 +446,7 @@ class NotebookProcessEmitter:
                 exc=e,
                 log=False,
             )
-            return {}
+            sessions = []
 
         # Accumulate output->inputs across every run in the window; each run may
         # execute only some cells, so lineage is the union over all of them.
@@ -507,6 +517,9 @@ class NotebookProcessEmitter:
                         code.passthrough, raw, self._normalize_name
                     )
 
+        if self._reconcile_code and nb.content:
+            self._apply_sql_lineage(nb, raw, code_columns)
+
         known = self._known_table_urns
         # Case/space variants of one output table normalize to a single URN and
         # job id, so merge their input sets by that URN. Otherwise each variant
@@ -561,6 +574,107 @@ class NotebookProcessEmitter:
                 },
             )
         return lineage
+
+    def _apply_sql_lineage(
+        self,
+        nb: PendingNotebook,
+        raw: Dict[SparkTableRef, Set[SparkTableRef]],
+        code_columns: Dict[SparkTableRef, Dict[str, Set[Tuple[SparkTableRef, str]]]],
+    ) -> None:
+        """Add lineage for tables the notebook's SQL defines or fills.
+
+        The statement text names the exact inputs and column mapping, so it
+        replaces anything the Spark plans reported for the same table. Names
+        that do not resolve to an ingested lakehouse are left for the known-table
+        filter to drop.
+        """
+        assert nb.content is not None
+        source = parse_notebook_sql_source(nb.content)
+        if not source.statements:
+            return
+        default = source.default_lakehouse
+
+        def to_ref(table: SqlTableName) -> Optional[SparkTableRef]:
+            return self._sql_table_ref(nb, default, table)
+
+        def columns_of(table: SqlTableName) -> Optional[List[str]]:
+            ref = to_ref(table)
+            if ref is None:
+                return None
+            return self._table_columns.get(
+                ref.to_urn(self._env, self._platform_instance, self._normalize_name)
+            )
+
+        def on_parse_error(error: Exception) -> None:
+            self._report.warning(
+                title="Failed to Parse Notebook SQL",
+                message=(
+                    "Could not parse a SQL statement in the notebook source for "
+                    "lineage. Skipping it."
+                ),
+                context=f"notebook={nb.display_name}",
+                exc=error,
+                log=False,
+            )
+
+        for write in analyze_notebook_sql(
+            source, columns_of=columns_of, on_parse_error=on_parse_error
+        ):
+            output = to_ref(write.output)
+            if output is None:
+                continue
+            output_urn = output.to_urn(
+                self._env, self._platform_instance, self._normalize_name
+            )
+            for existing in [
+                ref
+                for ref in raw
+                if ref.to_urn(self._env, self._platform_instance, self._normalize_name)
+                == output_urn
+            ]:
+                del raw[existing]
+                code_columns.pop(existing, None)
+            raw[output] = {ref for t in write.inputs if (ref := to_ref(t)) is not None}
+            columns: Dict[str, Set[Tuple[SparkTableRef, str]]] = {}
+            for column, upstreams in write.columns.items():
+                refs = {
+                    (ref, up_column)
+                    for table, up_column in upstreams
+                    if (ref := to_ref(table)) is not None
+                }
+                if refs:
+                    columns[column] = refs
+            if columns:
+                code_columns[output] = columns
+
+    def _sql_table_ref(
+        self,
+        nb: PendingNotebook,
+        default: Optional[DefaultLakehouse],
+        table: SqlTableName,
+    ) -> Optional[SparkTableRef]:
+        workspace_id = (
+            default.workspace_id
+            if default and default.workspace_id
+            else nb.workspace_id
+        )
+        if (
+            default
+            and default.id
+            and default.name
+            and default.name.lower() == table.lakehouse
+        ):
+            item_id: Optional[str] = default.id
+        else:
+            item_id = self._item_ids.get((workspace_id, table.lakehouse))
+        if item_id is None:
+            return None
+        return SparkTableRef(
+            workspace_id=workspace_id,
+            item_id=item_id,
+            table=table.table,
+            schema=table.schema,
+        )
 
     def _emit_runs(
         self,

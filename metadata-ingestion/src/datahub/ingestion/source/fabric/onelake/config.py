@@ -111,7 +111,14 @@ class NotebookExecutionConfig(ConfigModel):
             "that dataframe (`col(src).alias(dst)`, a `{source: target}` mapping, "
             '`alias.*`, and `df["column"]`) are emitted as column-level lineage '
             "on the job, as is a table copied without a select, for the columns "
-            "both tables share. The plans still supply the resolved OneLake path. Off "
+            "both tables share. The plans still supply the resolved OneLake path. "
+            "Also reads the SQL in the notebook (SQL and `%%sql` cells) for "
+            "`CREATE [OR REPLACE] [MATERIALIZED LAKE] VIEW|TABLE ... AS SELECT` and "
+            "`INSERT ... SELECT`, giving the table and column lineage of tables the "
+            "notebook defines even when a run writes nothing - for example a "
+            "materialized lake view that Fabric fills in a separate refresh. That "
+            "lineage replaces what the plans reported for the same table, and a "
+            "lakehouse the statement names must be ingested in the same run. Off "
             "by default, so plan lineage is emitted unchanged. Requires "
             "`enabled=True`."
         ),
