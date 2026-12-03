@@ -131,7 +131,6 @@ skills-lock.json
 # Checked-in service env layers for the local stacks (no secrets; see env/README.md).
 !/env/**/*.env
 !/smoke-test/env/**/*.env
-!/smoke-test/test_resources/semantic/env/**/*.env
 !/e2e-test/ui/playwright/env/**/*.env
 !/metadata-integration/java/acryl-spark-lineage/spark-smoke-test/env/**/*.env
 
