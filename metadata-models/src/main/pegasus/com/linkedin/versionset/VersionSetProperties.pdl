@@ -31,9 +31,9 @@ record VersionSetProperties includes CustomProperties {
   head: optional Urn
 
   /**
-   * Name of the key-aspect field that gets "~<label>" appended to name a snapshot, copied from the
-   * snapshot policy when the first snapshot is created so a later policy change cannot orphan old
-   * snapshots.
+   * Name of the key-aspect field that gets "~" and the label appended to name a snapshot, copied
+   * from the snapshot policy when the first snapshot is created so a later policy change cannot
+   * orphan old snapshots.
    */
   urnKeyField: optional string
 
