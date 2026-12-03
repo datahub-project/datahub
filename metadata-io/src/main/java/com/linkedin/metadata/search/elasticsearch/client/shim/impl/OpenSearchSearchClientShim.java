@@ -928,8 +928,8 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     final int minimumMinor = faissCosineConfigured ? 19 : 17;
     final String requirement =
         faissCosineConfigured
-            ? "OpenSearch 2.19 or newer for faiss cosine similarity (or switch the model's"
-                + " knnEngine/spaceType, e.g. to the lucene engine)"
+            ? "OpenSearch 2.19 or newer for faiss cosine similarity (or switch the models'"
+                + " knnEngine/spaceType, e.g. ELASTICSEARCH_SEMANTIC_KNN_ENGINE=lucene)"
             : "OpenSearch 2.17 or newer";
     final Matcher matcher = version != null ? SEMANTIC_VERSION_PATTERN.matcher(version) : null;
     if (matcher == null || !matcher.matches()) {
