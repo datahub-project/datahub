@@ -1413,7 +1413,7 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             mirror_lineage = self._build_catalog_lineage(topic)
             if mirror_lineage is not None:
                 extra_aspects.append(mirror_lineage)
-            # A Schema Registry subject is not addressable under a broker's topic path.
+            # Only topics have a page under external_url_base.
             if self.source_config.external_url_base:
                 base_url = self.source_config.external_url_base.rstrip("/")
                 external_url = f"{base_url}/{dataset_name}"
