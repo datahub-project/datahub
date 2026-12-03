@@ -95,16 +95,15 @@ from utilities.backends import Capability
 pytestmark = pytest.mark.requires(Capability.KAFKA)
 ```
 
-| Capability                  | Needed when the test                                                   |
-| --------------------------- | ---------------------------------------------------------------------- |
-| `kafka`                     | Produces to or consumes from Kafka, or asserts Kafka-only behavior.    |
-| `sql_db`                    | Connects to the MySQL/Postgres metadata store (e.g. the pgQueue sink). |
-| `docker`                    | Shells out to the `docker` CLI.                                        |
-| `play_frontend`             | Asserts behavior of the Play frontend server (encodings, gzip).        |
-| `executor_image`            | Relies on plugins bundled in the Docker executor image.                |
-| `object_storage`            | Reads or writes the object-storage archive.                            |
-| `integrations`              | Needs the integrations service (available on both stacks).             |
-| `docker_free_investigation` | Fails on the Docker-free stack for a reason still under investigation. |
+| Capability       | Needed when the test                                                   |
+| ---------------- | ---------------------------------------------------------------------- |
+| `kafka`          | Produces to or consumes from Kafka, or asserts Kafka-only behavior.    |
+| `sql_db`         | Connects to the MySQL/Postgres metadata store (e.g. the pgQueue sink). |
+| `docker`         | Shells out to the `docker` CLI.                                        |
+| `play_frontend`  | Asserts behavior of the Play frontend server (encodings, gzip).        |
+| `executor_image` | Relies on plugins bundled in the Docker executor image.                |
+| `object_storage` | Reads or writes the object-storage archive.                            |
+| `integrations`   | Needs the integrations service (available on both stacks).             |
 
 `SMOKE_BACKEND` (`docker` by default, or `local`) selects the stack;
 `utilities/backends.py` lists what `local` provides. `SMOKE_BACKEND_MODE=canary`

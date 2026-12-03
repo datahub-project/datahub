@@ -34,6 +34,13 @@ const SetupContainer = styled.div`
     color: ${(props) => props.theme.colors.text};
 `;
 
+// Seven clients don't fit on one line in a narrow container (the home page module's setup
+// dialog), so the tabs wrap instead of cutting off the last ones.
+const ClientTabs = styled(TabButtons)`
+    flex-wrap: wrap;
+    max-width: 100%;
+`;
+
 const Header = styled.div`
     display: flex;
     flex-direction: column;
@@ -66,7 +73,7 @@ export function McpConnectSetup({ initialClient = McpClient.ClaudeCode }: McpCon
         <SetupContainer>
             <McpAuthNotice tokenAuth={tokenAuth} />
 
-            <TabButtons
+            <ClientTabs
                 tabs={setups.map((setup) => ({
                     key: setup.client,
                     label: setup.client === McpClient.Other ? t('platform.ai.mcpConnect.otherClient') : setup.label,
