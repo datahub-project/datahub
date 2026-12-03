@@ -1110,6 +1110,8 @@ elasticsearch:
       #     spaceType: cosinesimil
       #     efConstruction: 128
       #     m: 16
+      # Every model follows ELASTICSEARCH_SEMANTIC_KNN_ENGINE: faiss with cosinesimil needs
+      # OpenSearch 2.19+, and every model gets a field in each semantic index, used or not.
       models:
         text_embedding_3_large:
           vectorDimension: ${ELASTICSEARCH_SEMANTIC_VECTOR_DIMENSION:3072}
@@ -1120,35 +1122,35 @@ elasticsearch:
         # nomic-embed-text (Ollama default, 768 dimensions)
         nomic_embed_text:
           vectorDimension: ${LOCAL_EMBEDDING_VECTOR_DIMENSION:768}
-          knnEngine: faiss
+          knnEngine: ${ELASTICSEARCH_SEMANTIC_KNN_ENGINE:faiss}
           spaceType: cosinesimil
           efConstruction: 128
           m: 16
         # Vertex AI gemini-embedding-001 (3072 dimensions, the model's native output)
         gemini_embedding_001:
           vectorDimension: ${VERTEX_AI_EMBEDDING_OUTPUT_DIMENSIONALITY:3072}
-          knnEngine: faiss
+          knnEngine: ${ELASTICSEARCH_SEMANTIC_KNN_ENGINE:faiss}
           spaceType: cosinesimil
           efConstruction: 128
           m: 16
         # Snowflake Arctic-embed-s (ONNX in-process default, 384 dimensions)
         snowflake_arctic_embed_s:
           vectorDimension: ${ELASTICSEARCH_ENTITY_INDEX_SEMANTIC_SEARCH_MODELS_SNOWFLAKE_ARCTIC_EMBED_S_VECTORDIMENSION:384}
-          knnEngine: faiss
+          knnEngine: ${ELASTICSEARCH_SEMANTIC_KNN_ENGINE:faiss}
           spaceType: cosinesimil
           efConstruction: 128
           m: 16
         # Snowflake Arctic-embed-l (ONNX in-process, 1024 dimensions)
         snowflake_arctic_embed_l:
           vectorDimension: ${ELASTICSEARCH_ENTITY_INDEX_SEMANTIC_SEARCH_MODELS_SNOWFLAKE_ARCTIC_EMBED_L_VECTORDIMENSION:1024}
-          knnEngine: faiss
+          knnEngine: ${ELASTICSEARCH_SEMANTIC_KNN_ENGINE:faiss}
           spaceType: cosinesimil
           efConstruction: 128
           m: 16
         # BGE-base-en-v1.5 (ONNX in-process, 768 dimensions)
         bge_base_en_v1_5:
           vectorDimension: ${ELASTICSEARCH_ENTITY_INDEX_SEMANTIC_SEARCH_MODELS_BGE_BASE_EN_V1_5_VECTORDIMENSION:768}
-          knnEngine: faiss
+          knnEngine: ${ELASTICSEARCH_SEMANTIC_KNN_ENGINE:faiss}
           spaceType: cosinesimil
           efConstruction: 128
           m: 16
@@ -1156,7 +1158,7 @@ elasticsearch:
         # name and the vectors are unnormalized counts, so keep vectorDimension and a cosine space type.
         hash_v1_2048:
           vectorDimension: 2048
-          knnEngine: faiss
+          knnEngine: ${ELASTICSEARCH_SEMANTIC_KNN_ENGINE:faiss}
           spaceType: cosinesimil
           efConstruction: 128
           m: 16

@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Semantic search: `ELASTICSEARCH_SEMANTIC_KNN_ENGINE` applies to every model ([#21865](https://github.com/datahub-project/datahub/pull/21865))
+
+**Affected config:** deployments with semantic search on that set `ELASTICSEARCH_SEMANTIC_KNN_ENGINE`.
+
+**Before:** the variable only set the k-NN engine of `text_embedding_3_large`. The other models in `semanticSearch.models` (`nomic_embed_text`, `gemini_embedding_001`, the `onnx` models and `hash_v1_2048`) always used faiss. Every model gets a field in each semantic index, so on OpenSearch 2.17 and 2.18, where faiss does not support cosine similarity, system-update failed to create or reindex the semantic indices unless each model was overridden.
+
+**Now:** every model uses the engine the variable sets. faiss remains the default when it is unset.
+
+**Action:** none when the variable is unset or set to `faiss`. Otherwise the next system-update gives the other models' fields that engine and reindexes the semantic indices. Models whose `knnEngine` your own configuration sets keep it.
+
 ### Ingestion sources record their run history ([#20668](https://github.com/datahub-project/datahub/pull/20668))
 
 Ingestion sources can now be sorted and filtered by their last run. A new MAE consumer hook

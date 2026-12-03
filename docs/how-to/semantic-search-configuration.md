@@ -15,7 +15,7 @@ Adding a type to `ELASTICSEARCH_SEMANTIC_SEARCH_ENTITIES` changes no index mappi
 
 ## Prerequisites
 
-1. **OpenSearch 2.17+** with the k-NN plugin, or **2.19+** when a model uses faiss cosine, or **Elasticsearch 8.18+**. Semantic search reads the same index family as keyword search. An install that still has V2 entity indices is held on V2 by the [Search V3 read hold](../how/upgrading-datahub.md#moving-search-to-v3), so semantic search keeps reading the V2 semantic indices until that hold lifts. After the cutover it reads the V3 document index on that same engine floor.
+1. **OpenSearch 2.17+** with the k-NN plugin, or **2.19+** when a model uses faiss cosine, or **Elasticsearch 8.18+**. Every model in `semanticSearch.models` uses faiss cosine by default, so on OpenSearch 2.17 and 2.18 set `ELASTICSEARCH_SEMANTIC_KNN_ENGINE=lucene`, on GMS, system-update and the MAE consumer. Semantic search reads the same index family as keyword search. An install that still has V2 entity indices is held on V2 by the [Search V3 read hold](../how/upgrading-datahub.md#moving-search-to-v3), so semantic search keeps reading the V2 semantic indices until that hold lifts. After the cutover it reads the V3 document index on that same engine floor.
 2. **An API key** for your chosen embedding provider (see table below). The in-process `onnx` provider needs a local model download instead of a key. The `classical` provider below needs neither, but it is a CI and smoke-test provider, not semantic search.
 
 ## How to Configure Semantic Search

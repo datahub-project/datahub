@@ -17,6 +17,10 @@ ELASTICSEARCH_SEMANTIC_SEARCH_ENTITIES=document
 
 # Vector dimensions (must match embedding model)
 ELASTICSEARCH_SEMANTIC_VECTOR_DIMENSION=3072
+
+# k-NN engine of every model in semanticSearch.models (default faiss).
+# faiss with cosinesimil needs OpenSearch 2.19+; use lucene on OpenSearch 2.17 and 2.18.
+ELASTICSEARCH_SEMANTIC_KNN_ENGINE=faiss
 ```
 
 ### Application Configuration
