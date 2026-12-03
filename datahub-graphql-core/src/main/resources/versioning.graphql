@@ -54,8 +54,8 @@ type VersionProperties {
   isLatest: Boolean!
 
   """
-  Whether this entity is the live entity (HEAD) of a snapshot-style version set: labelled HEAD in a
-  version set that has a head. In an ordinary version set, HEAD is just a label
+  Whether this entity is the live entity (HEAD) of its version set: the version labelled HEAD.
+  Clients can't write the label HEAD, so only snapshotting sets have one
   """
   isHead: Boolean!
 
