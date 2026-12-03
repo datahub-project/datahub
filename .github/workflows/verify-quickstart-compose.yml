@@ -6,7 +6,7 @@ on:
     branches:
       - master
   pull_request:
-    # labeled/unlabeled: the "no env change" label decides whether a snapshot diff fails.
+    # labeled/unlabeled: adding or removing the "env-change-intended" label re-runs the snapshot diff.
     types: [opened, synchronize, reopened, labeled, unlabeled]
     branches:
       - master
@@ -155,7 +155,7 @@ jobs:
 
   # Renders every compose stack (profiles, Gradle quickstart tasks, smoke, AI leg, ZDU) and,
   # on a PR, diffs the rendered model of the base branch against the PR. The diff is a job
-  # summary; it fails the job only when the PR carries the "no env change" label.
+  # summary; any difference fails the job unless the PR carries the "env-change-intended" label.
   compose-env-snapshot:
     name: Compose env snapshot
     runs-on: ubuntu-24.04
@@ -187,14 +187,15 @@ jobs:
       - name: Diff base against PR
         if: github.event_name == 'pull_request' && !cancelled()
         env:
-          NO_ENV_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'no env change') }}
+          ENV_CHANGE_INTENDED: ${{ contains(github.event.pull_request.labels.*.name, 'env-change-intended') }}
         run: |
           status=0
           python3 .github/scripts/compose_env_snapshot.py diff --markdown \
             "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/diff.md" || status=$?
           { echo "## Compose env snapshot: base vs PR"; echo; cat "$RUNNER_TEMP/diff.md"; } >> "$GITHUB_STEP_SUMMARY"
           head -n 40 "$RUNNER_TEMP/diff.md"
-          if [ "$status" -ne 0 ] && [ "$NO_ENV_CHANGE" = "true" ]; then
-            echo "The PR has the 'no env change' label, but the rendered compose model changed."
+          if [ "$status" -ne 0 ] && [ "$ENV_CHANGE_INTENDED" != "true" ]; then
+            echo "::error::The rendered compose model changed. Read the diff in the job summary." \
+              "If the change is intended, add the 'env-change-intended' label; otherwise fix the PR."
             exit 1
           fi
