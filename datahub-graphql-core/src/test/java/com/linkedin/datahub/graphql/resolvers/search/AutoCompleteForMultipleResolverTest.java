@@ -52,7 +52,8 @@ public class AutoCompleteForMultipleResolverTest {
       Filter filter)
       throws Exception {
     final AutoCompleteForMultipleResolver resolver =
-        new AutoCompleteForMultipleResolver(ImmutableList.of(entity), viewService);
+        new AutoCompleteForMultipleResolver(
+            ImmutableList.of(entity), viewService, Mockito.mock(EntityClient.class));
 
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     QueryContext mockContext = getMockAllowContext();
@@ -209,7 +210,7 @@ public class AutoCompleteForMultipleResolverTest {
 
     final AutoCompleteForMultipleResolver resolver =
         new AutoCompleteForMultipleResolver(
-            ImmutableList.of(new DatasetType(mockClient)), viewService);
+            ImmutableList.of(new DatasetType(mockClient)), viewService, mockClient);
 
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
     QueryContext mockContext = getMockAllowContext();

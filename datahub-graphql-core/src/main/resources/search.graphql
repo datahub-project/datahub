@@ -412,6 +412,12 @@ input SearchAcrossEntitiesInput {
   types: [EntityType!]
 
   """
+  Entity type names from the entity registry, including types GraphQL has no enum value for.
+  Searched together with types.
+  """
+  entityTypeNames: [String!]
+
+  """
   The query string
   """
   query: String!
@@ -499,6 +505,12 @@ input ScrollAcrossEntitiesInput {
   Entity types to be searched. If this is not provided, all entities will be searched.
   """
   types: [EntityType!]
+
+  """
+  Entity type names from the entity registry, including types GraphQL has no enum value for.
+  Searched together with types.
+  """
+  entityTypeNames: [String!]
 
   """
   The query string
@@ -1273,6 +1285,12 @@ input AutoCompleteMultipleInput {
   Optional, if none supplied, all searchable types will be autocompleted against
   """
   types: [EntityType!]
+
+  """
+  Entity type names from the entity registry, including types GraphQL has no enum value for.
+  Searched together with types.
+  """
+  entityTypeNames: [String!]
 
   """
   The raw query string

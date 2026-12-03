@@ -2,11 +2,15 @@ package com.linkedin.datahub.graphql.resolvers.search;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
+import com.linkedin.datahub.graphql.exception.ValidationException;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SearchContext;
 import java.util.List;
+import java.util.Optional;
 import org.mockito.Mockito;
 import org.testng.Assert;
 import org.testng.annotations.Test;
@@ -30,7 +34,8 @@ public class SearchUtilsTest {
 
   @Test
   public void testGetSearchEntityNamesExplicitTypesBypassConfig() {
-    List<String> explicit = SearchUtils.getSearchEntityNames(null, List.of(EntityType.DATASET));
+    List<String> explicit =
+        SearchUtils.getSearchEntityNames(null, List.of(EntityType.DATASET), null);
     Assert.assertEquals(explicit, List.of("dataset"));
   }
 
@@ -41,8 +46,33 @@ public class SearchUtilsTest {
     OperationContext opContext = Mockito.mock(OperationContext.class);
     Mockito.when(opContext.getSearchContext()).thenReturn(searchContext);
 
-    Assert.assertEquals(SearchUtils.getSearchEntityNames(opContext, null), List.of());
-    Assert.assertEquals(SearchUtils.getSearchEntityNames(opContext, List.of()), List.of());
+    Assert.assertEquals(SearchUtils.getSearchEntityNames(opContext, null, null), List.of());
+    Assert.assertEquals(SearchUtils.getSearchEntityNames(opContext, List.of(), null), List.of());
+  }
+
+  @Test
+  public void testGetSearchEntityNamesAddsRegistryNamesToTypes() {
+    EntityRegistry registry = Mockito.mock(EntityRegistry.class);
+    EntitySpec pluginSpec = Mockito.mock(EntitySpec.class);
+    Mockito.when(pluginSpec.getName()).thenReturn("pluginThing");
+    EntitySpec datasetSpec = Mockito.mock(EntitySpec.class);
+    Mockito.when(datasetSpec.getName()).thenReturn("dataset");
+    Mockito.when(registry.findEntitySpec(Mockito.anyString())).thenReturn(Optional.empty());
+    Mockito.when(registry.findEntitySpec("pluginThing")).thenReturn(Optional.of(pluginSpec));
+    Mockito.when(registry.findEntitySpec("dataset")).thenReturn(Optional.of(datasetSpec));
+    OperationContext opContext = Mockito.mock(OperationContext.class);
+    Mockito.when(opContext.getEntityRegistry()).thenReturn(registry);
+
+    Assert.assertEquals(
+        SearchUtils.getSearchEntityNames(
+            opContext, List.of(EntityType.DATASET), List.of("pluginThing", "dataset")),
+        List.of("dataset", "pluginThing"));
+    Assert.assertEquals(
+        SearchUtils.getSearchEntityNames(opContext, null, List.of("pluginThing")),
+        List.of("pluginThing"));
+    Assert.assertThrows(
+        ValidationException.class,
+        () -> SearchUtils.getSearchEntityNames(opContext, null, List.of("noSuchType")));
   }
 
   @Test

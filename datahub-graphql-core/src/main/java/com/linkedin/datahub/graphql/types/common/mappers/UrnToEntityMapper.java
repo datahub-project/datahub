@@ -31,6 +31,7 @@ import com.linkedin.datahub.graphql.generated.ERModelRelationship;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.Form;
+import com.linkedin.datahub.graphql.generated.GenericEntity;
 import com.linkedin.datahub.graphql.generated.GlossaryNode;
 import com.linkedin.datahub.graphql.generated.GlossaryTerm;
 import com.linkedin.datahub.graphql.generated.MLFeature;
@@ -53,6 +54,8 @@ import com.linkedin.datahub.graphql.generated.Tag;
 import com.linkedin.datahub.graphql.generated.Test;
 import com.linkedin.datahub.graphql.generated.VersionSet;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
+import com.linkedin.metadata.models.PartialEntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -297,6 +300,34 @@ public class UrnToEntityMapper implements ModelMapper<com.linkedin.common.urn.Ur
       ((SemanticModel) partialEntity).setUrn(input.toString());
       ((SemanticModel) partialEntity).setType(EntityType.SEMANTIC_MODEL);
     }
+    if (partialEntity == null && isPluginDefined(context, input.getEntityType())) {
+      // An entity type a model plugin defines has no typed GraphQL schema. Stock types GraphQL
+      // doesn't model still map to null.
+      partialEntity =
+          GenericEntity.builder()
+              .setUrn(input.toString())
+              .setType(EntityType.OTHER)
+              .setEntityName(input.getEntityType())
+              .build();
+    }
     return partialEntity;
+  }
+
+  /**
+   * Whether a model plugin defines this entity type. A plugin's new entity types stay {@link
+   * PartialEntitySpec}s in the merged registry; stock types, including ones a plugin extends with
+   * aspects, are full specs.
+   */
+  private static boolean isPluginDefined(
+      @Nullable final QueryContext context, @Nonnull final String entityName) {
+    final EntityRegistry registry =
+        context == null || context.getOperationContext() == null
+            ? null
+            : context.getOperationContext().getEntityRegistry();
+    return registry != null
+        && registry
+            .findEntitySpec(entityName)
+            .filter(PartialEntitySpec.class::isInstance)
+            .isPresent();
   }
 }
