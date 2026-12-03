@@ -8,6 +8,7 @@ import static org.testng.Assert.assertEquals;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
+import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.Status;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
@@ -15,6 +16,9 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
+import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
+import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
@@ -1257,5 +1261,71 @@ public class StructuredPropertiesValidatorTest {
             .count(),
         0,
         "Non-positive keywordMaxLength should resolve to ESUtils.KEYWORD_MAXLENGTH");
+  }
+
+  @Test
+  public void testPatchOverAnotherSourcesValuePassesOnlyWhenKeyedOnTheProperty() throws Exception {
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:this_already_exists");
+    StructuredPropertyDefinition stringPropertyDef =
+        new StructuredPropertyDefinition()
+            .setValueType(Urn.createFromString("urn:li:type:datahub.string"));
+    StructuredProperties stored =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(propertyUrn)
+                        .setValues(
+                            new PrimitivePropertyValueArray(
+                                PrimitivePropertyValue.create("set-earlier")))
+                        .setAttribution(
+                            new MetadataAttribution()
+                                .setSource(UrnUtils.getUrn("urn:li:dataHubAction:classifier"))
+                                .setActor(UrnUtils.getUrn("urn:li:corpuser:datahub"))
+                                .setTime(0L))));
+
+    // The builder keys the write on the property urn alone, so the merged aspect keeps one
+    // value assignment for the property.
+    GenericJsonPatch builderPatch =
+        new StructuredPropertiesPatchBuilder()
+            .urn(TEST_DATASET_URN)
+            .setStringProperty(propertyUrn, "foo")
+            .getJsonPatch();
+    assertEquals(validateMerged(stored, builderPatch, propertyUrn, stringPropertyDef), 0L);
+
+    // A key that also holds the source does not match a value written by another source: the
+    // merge adds a second value assignment for the property, which the validator rejects.
+    GenericJsonPatch.PatchOp addOp = new GenericJsonPatch.PatchOp();
+    addOp.setOp("add");
+    addOp.setPath("/properties/" + propertyUrn + "/");
+    addOp.setValue(
+        Map.of("propertyUrn", propertyUrn.toString(), "values", List.of(Map.of("string", "foo"))));
+    GenericJsonPatch sourceKeyedPatch =
+        GenericJsonPatch.builder()
+            .patch(List.of(addOp))
+            .arrayPrimaryKeys(
+                Map.of("properties", List.of("propertyUrn", "attribution\u241fsource")))
+            .build();
+    Assert.assertTrue(validateMerged(stored, sourceKeyedPatch, propertyUrn, stringPropertyDef) > 0);
+  }
+
+  private static long validateMerged(
+      StructuredProperties stored,
+      GenericJsonPatch patch,
+      Urn propertyUrn,
+      StructuredPropertyDefinition definition)
+      throws Exception {
+    StructuredProperties merged =
+        GenericPatchTemplate.<StructuredProperties>builder()
+            .genericJsonPatch(patch)
+            .templateType(StructuredProperties.class)
+            .templateDefault(new StructuredPropertiesTemplate().getDefault())
+            .build()
+            .applyPatch(stored.copy());
+    return StructuredPropertiesValidator.validateProposedUpserts(
+            OperationFingerprint.EMPTY,
+            TestMCP.ofOneUpsertItemDatasetUrn(merged, TEST_REGISTRY),
+            new MockAspectRetriever(propertyUrn, definition))
+        .count();
   }
 }
