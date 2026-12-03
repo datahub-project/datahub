@@ -11,7 +11,7 @@ ext {
   uv_constraints = '--constraint constraints.txt'
 }
 
-ext.venv_activate_command = "set +x && source ${venv_name}/bin/activate && set -x && "
+ext.venv_activate_command = "set +x && source ${venv_name}/bin/activate && ${uv_retry_on_crash}set -x && "
 
 if (!project.hasProperty("extra_pip_requirements")) {
     ext.extra_pip_requirements = ""
