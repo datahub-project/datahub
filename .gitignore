@@ -132,7 +132,6 @@ skills-lock.json
 !/env/**/*.env
 !/smoke-test/env/**/*.env
 !/smoke-test/test_resources/semantic/env/**/*.env
-!/smoke-test/test_resources/zdu/env/**/*.env
 !/e2e-test/ui/playwright/env/**/*.env
 !/metadata-integration/java/acryl-spark-lineage/spark-smoke-test/env/**/*.env
 

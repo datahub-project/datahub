@@ -30,9 +30,7 @@ REPO_ROOT: pathlib.Path = pathlib.Path(__file__).parents[4]
 
 # Compose job layer (env/README.md) holding the ZDU authz bypass and test
 # flags. Absolute: compose resolves a relative job dir from docker/profiles.
-ZDU_ENV_JOB_DIR: pathlib.Path = (
-    REPO_ROOT / "smoke-test" / "test_resources" / "zdu" / "env"
-)
+ZDU_ENV_JOB_DIR: pathlib.Path = REPO_ROOT / "smoke-test" / "env" / "zdu"
 
 
 @dataclasses.dataclass(frozen=True)

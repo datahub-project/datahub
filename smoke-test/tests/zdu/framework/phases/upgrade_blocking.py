@@ -325,7 +325,7 @@ class UpgradeBlockingPhase(Phase):
         # ${ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED} at boot).
         # They are per-run flags, not in the ZDU job layer: the initial
         # system-update at stack startup must not see them (see
-        # smoke-test/test_resources/zdu/env/all.env) — so pass via -e flags.
+        # smoke-test/env/zdu/all.env) — so pass via -e flags.
         # Selects BuildIndicesIncrementalStep (which persists state) over the
         # legacy Pre/Step/Post path (which doesn't).
         env_overrides = {
