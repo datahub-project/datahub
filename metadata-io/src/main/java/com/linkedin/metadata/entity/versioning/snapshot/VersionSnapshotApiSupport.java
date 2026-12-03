@@ -106,7 +106,7 @@ public final class VersionSnapshotApiSupport {
             || target.equals(liveUrn)
             || VersionSnapshotVisibility.canView(opContext, target)
         ? resolved
-        : VersionSnapshotVisibility.absent(liveUrn);
+        : VersionSnapshotVisibility.hiddenVersion(liveUrn, version);
   }
 
   /**
@@ -172,7 +172,8 @@ public final class VersionSnapshotApiSupport {
               ? resolved(
                   liveUrn,
                   r.item().version(),
-                  VersionSnapshotVisibility.visibleOrAbsent(opContext, r.resolved()))
+                  VersionSnapshotVisibility.visibleOrAbsent(
+                      opContext, r.resolved(), r.item().version()))
               : new BatchItemResult(
                   liveUrn.toString(),
                   r.item().version(),

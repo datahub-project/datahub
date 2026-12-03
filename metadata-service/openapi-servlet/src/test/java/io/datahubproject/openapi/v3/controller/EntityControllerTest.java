@@ -1794,7 +1794,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                   MockMvcResultMatchers.jsonPath("$[0].resolved.entityUrn")
                       .value(SNAPSHOT_URN.toString()));
 
-          // A snapshot the caller may not read looks missing, as in single resolve.
+          // A snapshot the caller may not read looks like a label that does not exist.
           stubAuthorizer(request -> !names(request, SNAPSHOT_URN));
           mockMvc
               .perform(
@@ -1804,7 +1804,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                       .accept(MediaType.APPLICATION_JSON))
               .andExpect(status().isOk())
               .andExpect(MockMvcResultMatchers.jsonPath("$[0].resolved.entityUrn").doesNotExist())
-              .andExpect(MockMvcResultMatchers.jsonPath("$[0].resolved.version").doesNotExist());
+              .andExpect(MockMvcResultMatchers.jsonPath("$[0].resolved.version").value("1"));
         });
   }
 
@@ -1855,6 +1855,15 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
               .andExpect(
                   MockMvcResultMatchers.jsonPath("$.results[0].urn")
                       .value(SNAPSHOT_LIVE_URN.toString()));
+
+          // An entity whose latest snapshot the caller may not read is left out of the page.
+          stubAuthorizer(request -> !names(request, SNAPSHOT_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/dataset")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(MockMvcResultMatchers.jsonPath("$.results").isEmpty());
         });
   }
 

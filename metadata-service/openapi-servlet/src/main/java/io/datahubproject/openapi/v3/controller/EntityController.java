@@ -104,6 +104,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -707,7 +708,9 @@ public class EntityController
                           target ->
                               EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
                                   opContext, READ, ImmutableSet.of(target)))) {
-                    resolved = VersionSnapshotVisibility.absent(resolved.liveUrn());
+                    resolved =
+                        VersionSnapshotVisibility.hiddenVersion(
+                            resolved.liveUrn(), r.requestedVersion());
                   }
                   return new BatchResolveItemResponse(
                       r.urn(),
@@ -727,8 +730,8 @@ public class EntityController
       summary = "Page through live entities of a type that have snapshots, with their latest",
       description =
           "Needs read rights on the entity type (403 otherwise). Entities, or latest versions,"
-              + " the caller may not view are left out, so a page can hold fewer than count"
-              + " results, or none; keep paging until scrollId is absent.")
+              + " the caller may not view or read are left out, so a page can hold fewer than"
+              + " count results, or none; keep paging until scrollId is absent.")
   @ApiResponse(responseCode = "200", description = "A page of results; count is capped at 1000")
   @ApiResponse(responseCode = "403", description = "Missing read rights on the entity type")
   public ResponseEntity<ListCurrentVersionsResponse> listCurrentVersions(
@@ -758,9 +761,26 @@ public class EntityController
     CurrentVersionsPage page =
         VersionSnapshotApiSupport.listCurrentVersions(
             opContext, entityVersioningService, entityType, count, scrollId);
+    // As in resolveVersion: an entity or latest snapshot the caller may not read is left out.
+    Map<Urn, Boolean> readable = new HashMap<>();
+    Predicate<Urn> canRead =
+        urn ->
+            readable.computeIfAbsent(
+                urn,
+                u ->
+                    EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                        opContext, READ, ImmutableSet.of(u)));
     return ResponseEntity.ok(
         new ListCurrentVersionsResponse(
-            page.results().stream().map(EntityController::toResponse).collect(Collectors.toList()),
+            page.results().stream()
+                .filter(
+                    r ->
+                        canRead.test(r.liveUrn())
+                            && (r.entityUrn() == null
+                                || r.entityUrn().equals(r.liveUrn())
+                                || canRead.test(r.entityUrn())))
+                .map(EntityController::toResponse)
+                .collect(Collectors.toList()),
             page.nextScrollId()));
   }
 

@@ -3,6 +3,7 @@ package com.linkedin.metadata.entity.versioning.snapshot;
 import static com.datahub.authorization.AuthUtil.isViewRestrictedEntityType;
 
 import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import io.datahubproject.metadata.context.OperationContext;
@@ -42,12 +43,34 @@ public final class VersionSnapshotVisibility {
     return new ResolvedVersion(liveUrn, null, null);
   }
 
-  /** The resolution itself when the caller may see it, otherwise the same as a missing URN. */
+  /**
+   * What the service reports when the live entity exists but the requested version does not: a
+   * requested label is echoed with no entity. Used for a version the caller may not see, so it
+   * looks the same as a label that was never created.
+   */
+  @Nonnull
+  public static ResolvedVersion hiddenVersion(
+      @Nonnull Urn liveUrn, @Nonnull String requestedVersion) {
+    return new ResolvedVersion(
+        liveUrn,
+        VersionSnapshotMarker.isReservedLabel(requestedVersion) ? null : requestedVersion,
+        null);
+  }
+
+  /**
+   * The resolution itself when the caller may see it; otherwise what a missing live URN, or a
+   * missing version of a visible one, would have returned.
+   */
   @Nonnull
   public static ResolvedVersion visibleOrAbsent(
-      @Nonnull OperationContext opContext, @Nonnull ResolvedVersion resolved) {
+      @Nonnull OperationContext opContext,
+      @Nonnull ResolvedVersion resolved,
+      @Nonnull String requestedVersion) {
+    if (!canView(opContext, resolved.liveUrn())) {
+      return absent(resolved.liveUrn());
+    }
     return canSee(opContext, resolved.liveUrn(), resolved.entityUrn())
         ? resolved
-        : absent(resolved.liveUrn());
+        : hiddenVersion(resolved.liveUrn(), requestedVersion);
   }
 }
