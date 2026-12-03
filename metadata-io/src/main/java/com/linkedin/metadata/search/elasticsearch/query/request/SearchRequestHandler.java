@@ -1141,7 +1141,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
   /**
    * How the hits of one response find their matched fields: from the highlights on V2, and on V3
    * from the fetched values of the fields the query searched, which are worked out once for the
-   * response.
+   * response, on its first hit. A response with no hits, such as a count's, works out nothing and
+   * reads no analyzer settings.
    */
   @Nonnull
   private Function<SearchHit, SearchHitMatches> matchedFieldsOf(
@@ -1149,6 +1150,14 @@ public class SearchRequestHandler extends BaseRequestHandler {
     if (v3SearchQueryBuilder == null) {
       return this::extractMatchedFields;
     }
+    final Supplier<Function<SearchHit, SearchHitMatches>> v3MatchedFields =
+        Suppliers.memoize(() -> v3MatchedFieldsOf(opContext, input));
+    return hit -> v3MatchedFields.get().apply(hit);
+  }
+
+  @Nonnull
+  private Function<SearchHit, SearchHitMatches> v3MatchedFieldsOf(
+      @Nonnull OperationContext opContext, @Nullable String input) {
     final List<String> fields =
         getV3MatchedFieldSources(
             opContext, opContext.getSearchContext().getSearchFlags(), input, null);

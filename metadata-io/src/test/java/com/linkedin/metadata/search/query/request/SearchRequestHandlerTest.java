@@ -1834,8 +1834,9 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
   }
 
   /**
-   * A handler reads its analyzer settings on its first matched-field scan, so one that never scans,
-   * such as a count, needs no readable analyzer file. The scan itself does not fall back.
+   * A handler reads its analyzer settings only once it has a hit to find matched fields for, so a
+   * count, which fetches nothing to scan and gets no hits back, needs no readable analyzer file.
+   * The scan itself does not fall back.
    */
   @Test
   public void testV3HandlerReadsTheAnalyzerSettingsOnlyToScanMatchedFields() {
@@ -1859,7 +1860,13 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
             null,
             QueryFilterRewriteChain.EMPTY,
             TEST_SEARCH_SERVICE_CONFIG);
-    OperationContext fulltext = operationContext.withSearchFlags(flags -> flags.setFulltext(true));
+    OperationContext fulltext =
+        operationContext.withSearchFlags(
+            flags ->
+                flags
+                    .setFulltext(true)
+                    .setSkipHighlighting(false)
+                    .setCustomHighlightingFields(new StringArray(List.of("name"))));
 
     SearchRequest count =
         handler.getSearchRequest(fulltext, "orders warehouses", null, null, 0, 0, List.of());
@@ -1869,6 +1876,13 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     SearchHits hits = mock(SearchHits.class);
     when(response.getHits()).thenReturn(hits);
     when(hits.getTotalHits()).thenReturn(new TotalHits(1L, TotalHits.Relation.EQUAL_TO));
+    when(hits.getHits()).thenReturn(new SearchHit[0]);
+    assertEquals(
+        handler
+            .extractResult(fulltext, response, null, 0, 0, "orders warehouses")
+            .getNumEntities()
+            .intValue(),
+        1);
     SearchHit hit = mock(SearchHit.class);
     when(hit.getSourceAsMap())
         .thenReturn(

@@ -106,6 +106,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
@@ -1439,6 +1440,40 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
         words.apply(hit).toString());
     assertTrue(matchAll.apply(hit).matched().isEmpty(), matchAll.apply(hit).toString());
     assertTrue(matchAll.apply(hit).explain().isEmpty(), matchAll.apply(hit).toString());
+  }
+
+  /**
+   * The matched fields of a response are worked out on its first hit, so a response with none, such
+   * as a count's, reads no analyzer settings.
+   */
+  @Test
+  public void testRequestApplierReadsTheMaxWordLengthOnTheFirstHit() {
+    AtomicInteger reads = new AtomicInteger();
+    SearchTemplateRequestApplier applier =
+        new SearchTemplateRequestApplier(
+            mock(AggregationQueryBuilder.class),
+            25,
+            List.of(opContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME)),
+            null,
+            3,
+            () -> {
+              reads.incrementAndGet();
+              return Integer.MAX_VALUE;
+            },
+            new V3SearchQueryBuilder(v3Config().getSearch(), null));
+
+    Function<SearchHit, SearchHitMatches> matched =
+        applier.matchedFieldsOf(opContext, queriedNameTemplate("orders"));
+
+    assertEquals(reads.get(), 0);
+    SearchHit hit =
+        sourceHit(
+            "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)\","
+                + "\"name\":\"orders\"}");
+    assertTrue(
+        matched.apply(hit).matched().stream().anyMatch(field -> "name".equals(field.getName())));
+    matched.apply(hit);
+    assertEquals(reads.get(), 1);
   }
 
   /**

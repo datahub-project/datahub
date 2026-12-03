@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.query.request;
 
+import com.google.common.base.Suppliers;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -201,7 +203,8 @@ public final class SearchTemplateRequestApplier {
 
   /**
    * Matched fields of each hit of one response. The fetched paths and their labels depend only on
-   * the request, so they are resolved once rather than for every hit.
+   * the request, so they are resolved once, on the response's first hit, rather than for every hit.
+   * A response with no hits, such as a count's, resolves nothing and reads no analyzer settings.
    */
   @Nonnull
   public Function<SearchHit, SearchHitMatches> matchedFieldsOf(
@@ -209,6 +212,14 @@ public final class SearchTemplateRequestApplier {
     if (template == null) {
       return hit -> SearchHitMatches.EMPTY;
     }
+    Supplier<Function<SearchHit, SearchHitMatches>> resolved =
+        Suppliers.memoize(() -> resolvedMatchedFieldsOf(opContext, template));
+    return hit -> resolved.get().apply(hit);
+  }
+
+  @Nonnull
+  private Function<SearchHit, SearchHitMatches> resolvedMatchedFieldsOf(
+      @Nonnull OperationContext opContext, @Nonnull RenderedSearchTemplate template) {
     String query = template.originalQuery() == null ? "" : template.originalQuery();
     MatchedFields matcher =
         new MatchedFields(
