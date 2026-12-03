@@ -16,6 +16,7 @@ the one you are on and the one you are moving to, not just the target.
 ## Next
 
 ### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
+
 **(Ingestion / dbt)** On target platforms with case-insensitive column names (such as BigQuery
 or Snowflake), dbt column-level lineage now restores known, unambiguous downstream column names to match the
 schema instead of being lowercased. Before, those edges pointed at fields that don't exist in the schema,
