@@ -3942,12 +3942,19 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:looker,lkml_semantic_model_samples.shop.orders.orders,total_revenue)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "derivedFrom": [],
-            "relatedMetrics": []
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
         }
     },
     "systemMetadata": {
@@ -4036,12 +4043,19 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:looker,lkml_semantic_model_samples.shop.orders.orders,completed_orders)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "derivedFrom": [],
-            "relatedMetrics": []
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
         }
     },
     "systemMetadata": {
@@ -4130,12 +4144,19 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:looker,lkml_semantic_model_samples.shop.orders.orders,average_order_value)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "derivedFrom": [],
-            "relatedMetrics": []
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
         }
     },
     "systemMetadata": {
@@ -4224,12 +4245,19 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:looker,lkml_semantic_model_samples.shop.orders.order_items,total_quantity)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "derivedFrom": [],
-            "relatedMetrics": []
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
         }
     },
     "systemMetadata": {
@@ -6699,12 +6727,19 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:looker,lkml_semantic_model_samples.shop.orders_with_regions.orders,total_revenue)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "derivedFrom": [],
-            "relatedMetrics": []
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
         }
     },
     "systemMetadata": {
@@ -6793,12 +6828,19 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:looker,lkml_semantic_model_samples.shop.orders_with_regions.orders,completed_orders)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "derivedFrom": [],
-            "relatedMetrics": []
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
         }
     },
     "systemMetadata": {
@@ -6887,12 +6929,19 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:looker,lkml_semantic_model_samples.shop.orders_with_regions.orders,average_order_value)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "derivedFrom": [],
-            "relatedMetrics": []
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
         }
     },
     "systemMetadata": {
@@ -6981,12 +7030,19 @@
 {
     "entityType": "metric",
     "entityUrn": "urn:li:metric:(urn:li:dataPlatform:looker,lkml_semantic_model_samples.shop.orders_with_regions.order_items,total_quantity)",
-    "changeType": "UPSERT",
+    "changeType": "PATCH",
     "aspectName": "metricRelationships",
     "aspect": {
         "json": {
-            "derivedFrom": [],
-            "relatedMetrics": []
+            "arrayPrimaryKeys": {
+                "derivedFrom": [
+                    "destinationUrn"
+                ],
+                "relatedMetrics": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": []
         }
     },
     "systemMetadata": {
