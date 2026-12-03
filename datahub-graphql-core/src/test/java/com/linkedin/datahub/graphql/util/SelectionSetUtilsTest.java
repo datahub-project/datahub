@@ -328,6 +328,26 @@ public class SelectionSetUtilsTest {
   }
 
   @Test
+  public void testSelectsFieldAtAnyDepthKeepsLookingPastNonMatchingFragments() {
+    // An inline fragment without the field and a spread of an unknown fragment must not end the
+    // walk early: the field selected after them still has to be found.
+    final List<Selection<?>> selections =
+        ImmutableList.of(
+            InlineFragment.newInlineFragment()
+                .selectionSet(selectionSet(ImmutableList.of(field("totalSqlQueries"))))
+                .build(),
+            new FragmentSpread("missing"),
+            field("topSqlQueries"));
+
+    assertTrue(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(selections, Collections.emptyMap()), "topSqlQueries"));
+    assertFalse(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(selections.subList(0, 2), Collections.emptyMap()), "topSqlQueries"));
+  }
+
+  @Test
   public void testSelectsFieldAtAnyDepthMatchesAliasedAndSkippedFields() {
     // Over-approximation, in the safe direction for an authorization check: an alias does not hide
     // the field, and a @skip that may not apply at runtime is ignored.
