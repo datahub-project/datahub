@@ -96,6 +96,8 @@ class TestHappyPath:
         assert compose_env["DATAHUB_GMS_VERSION"] == "zdu-old-abc12345"
         assert compose_env["DATAHUB_TOKEN_SERVICE_SIGNING_KEY"] == "captured-key"
         assert compose_env["DATAHUB_TOKEN_SERVICE_SALT"] == "captured-salt"
+        # The auth bypass comes from the ZDU job layer, not the ad-hoc file.
+        assert "DATAHUB_LOCAL_COMMON_ENV" not in compose_env
         # G20a — reindex flags do NOT go through compose_env; they are
         # one-shot -e flags on the explicit system-update runs. Asserting
         # absence here keeps the contract honest.

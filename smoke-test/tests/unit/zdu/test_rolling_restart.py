@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import os
 import time
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.zdu.framework.constants import MAE_SERVICE, MCE_SERVICE
+from tests.zdu.framework.config import ZDUTestConfig
+from tests.zdu.framework.constants import MAE_SERVICE, MCE_SERVICE, ZDU_ENV_JOB_DIR
 from tests.zdu.framework.context import TestContext
 from tests.zdu.framework.phases.rolling_restart import (
     RollingRestartPhase,
     _compose_env_for_service,
 )
+from tests.zdu.framework.runner import ZDUTestRunner
 from utilities.domains import Domain
 
 pytestmark = pytest.mark.domain(Domain.PLATFORM)
@@ -354,3 +357,28 @@ class TestRollingRestartPhaseFailures:
         result = phase.run(ctx)
         assert result.status == "failed"
         assert "not healthy" in (result.error or "")
+
+
+class TestAuthBypassReachesRecreatedServices:
+    """The bypass no longer rides in compose_env; it must come from the job layer."""
+
+    def test_runner_selects_job_layer_that_holds_bypass(self, monkeypatch) -> None:
+        # Registers the var with monkeypatch so the runner's write is undone.
+        monkeypatch.setenv("DATAHUB_ENV_JOB_DIR", "elsewhere")
+        with (
+            patch("tests.zdu.framework.runner.ensure_upgrade_jar_fresh"),
+            patch(
+                "tests.zdu.framework.runner.DockerComposeClient",
+                side_effect=RuntimeError("stop"),
+            ),
+            pytest.raises(RuntimeError, match="stop"),
+        ):
+            ZDUTestRunner(ZDUTestConfig())
+        assert os.environ["DATAHUB_ENV_JOB_DIR"] == str(ZDU_ENV_JOB_DIR)
+        lines = (ZDU_ENV_JOB_DIR / "all.env").read_text().splitlines()
+        for key in (
+            "AUTH_POLICIES_ENABLED",
+            "REST_API_AUTHORIZATION_ENABLED",
+            "METADATA_SERVICE_AUTH_ENABLED",
+        ):
+            assert f"{key}=false" in lines

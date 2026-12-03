@@ -136,6 +136,14 @@ class TestAdHocEnvFile:
         monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "bad.env")
         assert "METADATA_SERVICE_AUTH_ENABLED" in (_run_with_adhoc(phase) or "")
 
+    def test_fails_when_file_has_bare_bypass_key(
+        self, phase: PreflightPhase, tmp_path: Path, monkeypatch
+    ) -> None:
+        # A bare key unsets the variable, dropping the job layer's false.
+        (tmp_path / "bare.env").write_text("AUTH_POLICIES_ENABLED\n")
+        monkeypatch.setenv("DATAHUB_LOCAL_COMMON_ENV", "bare.env")
+        assert "AUTH_POLICIES_ENABLED" in (_run_with_adhoc(phase) or "")
+
 
 class TestMultipleFailuresReportedTogether:
     def test_all_failures_collected_in_single_run(

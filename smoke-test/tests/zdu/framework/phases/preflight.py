@@ -136,7 +136,8 @@ class PreflightPhase(ConfiguredPhase):
         overridden = []
         for line in file_path.read_text().splitlines():
             key, sep, value = line.strip().partition("=")
-            if sep and key in _BYPASS_KEYS and value.strip() != "false":
+            # A bare `KEY` line (no `=`) also overrides: compose unsets it.
+            if key in _BYPASS_KEYS and (not sep or value.strip() != "false"):
                 overridden.append(line.strip())
         if overridden:
             return (
