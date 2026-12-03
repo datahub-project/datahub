@@ -72,11 +72,11 @@ import com.linkedin.metadata.dataproducts.sideeffects.DataProductAssetsSideEffec
 import com.linkedin.metadata.dataproducts.sideeffects.DataProductUnsetSideEffect;
 import com.linkedin.metadata.domains.sideeffects.DomainReferenceDetachSideEffect;
 import com.linkedin.metadata.entity.AspectSizePayloadValidator;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
 import com.linkedin.metadata.entity.versioning.validation.SnapshotPropertiesValidator;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotPolicyProvider;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotMarkerMutator;
@@ -594,10 +594,10 @@ public class SpringStandardPluginConfiguration {
 
   @Bean
   public AspectPayloadValidator versionSnapshotWriteValidator(
-      ObjectProvider<VersionSnapshotPolicyProvider> snapshotPolicyProvider) {
-    // Resolved on first use: the provider reads through the entity service, built after plugins.
+      ObjectProvider<VersionSnapshotRules> snapshotRules) {
+    // Resolved on first use: the rules read through the entity client, built after plugins.
     return new VersionSnapshotWriteValidator(
-            new VersionSnapshotPolicyWritableAspects(snapshotPolicyProvider::getObject))
+            new VersionSnapshotPolicyWritableAspects(snapshotRules::getObject))
         .setConfig(
             AspectPluginConfig.builder()
                 .className(VersionSnapshotWriteValidator.class.getName())
