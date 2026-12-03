@@ -1107,6 +1107,8 @@ def _dev_env() -> Dict[str, str]:
     env["DATAHUB_ENV_MODE"] = mode
     if job_dir is not None:
         env["DATAHUB_ENV_JOB_DIR"] = str(job_dir)
+    else:
+        env.pop("DATAHUB_ENV_JOB_DIR", None)
     return env
 
 
@@ -1864,11 +1866,15 @@ def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
         REPO_ROOT / "env/docker",
         REPO_ROOT / "env/docker" / mode,
     ]
+    extension_dir = os.environ.get("DATAHUB_ENV_EXTENSION_DIR")
+    if extension_dir:
+        # Relative paths resolve from docker/profiles/, as in compose.
+        folders.append(DOCKER_DIR / "profiles" / extension_dir / "docker")
     if job_dir is not None:
         folders += [job_dir, job_dir / mode, job_dir / "docker"]
     files = [f / f"{name}.env" for f in folders for name in ("all", "gms")]
     files.append(DEV_ENV_FILE)
-    return [str(f.relative_to(REPO_ROOT)) for f in files if f.exists()]
+    return [os.path.relpath(f, REPO_ROOT) for f in files if f.exists()]
 
 
 def cmd_env_restart(args: argparse.Namespace) -> int:
@@ -2604,6 +2610,10 @@ def _cmd_start_remote(args: argparse.Namespace) -> int:
     em = getattr(args, "embeddings_model", None)
     if em:
         start_argv += ["--embeddings-model", em]
+    for key in ("job", "mode"):
+        value = getattr(args, key, None)
+        if value is not None:
+            start_argv += [f"--{key}", value]
     start_argv += ["--timeout", str(getattr(args, "timeout", DEFAULT_TIMEOUT))]
 
     start_rc = _run(
@@ -3313,8 +3323,8 @@ def build_parser() -> argparse.ArgumentParser:
     start_p = subparsers.add_parser(
         "start", help="Start DataHub (quickstartDebug) and wait for readiness"
     )
-    start_p.add_argument("--job", choices=("smoke-test", "playwright"))
-    start_p.add_argument("--mode", choices=("local", "ci"))
+    start_p.add_argument("--job", choices=tuple(_launcher().JOB_DIRS))
+    start_p.add_argument("--mode", choices=tuple(_launcher().MODES))
     start_p.add_argument("--opensearch", choices=("2", "3"))
     start_p.add_argument("--skip-build", action="store_true")
     start_p.add_argument(
