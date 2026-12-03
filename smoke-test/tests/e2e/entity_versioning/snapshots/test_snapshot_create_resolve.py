@@ -227,11 +227,15 @@ def test_graphql_create_and_head_flags(
     body = sh.graphql(
         auth_session,
         """mutation($i: CreateVersionSnapshotInput!){
-          createVersionSnapshot(input:$i){ snapshot { urn } version alreadyExisted } }""",
+          createVersionSnapshot(input:$i){ snapshot { urn } version alreadyExisted
+            versionSet { latestVersion { urn } } } }""",
         {"i": {"urn": orders, "expectedLatest": "HEAD"}},
     )
     created = body["data"]["createVersionSnapshot"]
     assert created["snapshot"]["urn"] == _snapshot_urn(orders, "1"), body
+    assert (
+        created["versionSet"]["latestVersion"]["urn"] == created["snapshot"]["urn"]
+    ), body
     sh.record_snapshot(orders, created["snapshot"]["urn"])
 
     flags = sh.graphql(

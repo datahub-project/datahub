@@ -4598,14 +4598,22 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "versionsSearch",
                     new VersionsSearchResolver(this.entityClient, this.viewService)));
+    // Both fields hold URN-only stubs; load them so nested fields such as
+    // versionSet.latestVersion are populated.
     builder.type(
         "CreateVersionSnapshotResult",
         typeWiring ->
-            typeWiring.dataFetcher(
-                "snapshot",
-                new EntityTypeResolver(
-                    entityTypes,
-                    (env) -> ((CreateVersionSnapshotResult) env.getSource()).getSnapshot())));
+            typeWiring
+                .dataFetcher(
+                    "snapshot",
+                    new EntityTypeResolver(
+                        entityTypes,
+                        (env) -> ((CreateVersionSnapshotResult) env.getSource()).getSnapshot()))
+                .dataFetcher(
+                    "versionSet",
+                    new EntityTypeResolver(
+                        entityTypes,
+                        (env) -> ((CreateVersionSnapshotResult) env.getSource()).getVersionSet())));
     builder.type(
         "ResolvedVersion",
         typeWiring ->
