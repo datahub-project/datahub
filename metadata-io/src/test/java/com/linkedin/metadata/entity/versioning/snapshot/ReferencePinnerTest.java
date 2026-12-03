@@ -62,6 +62,12 @@ public class ReferencePinnerTest {
   private static final Urn SET_B = UrnUtils.getUrn("urn:li:versionSet:(b,dataset)");
   private static final Urn SET_C = UrnUtils.getUrn("urn:li:versionSet:(c,dataset)");
 
+  private static final Urn LIVE_ID_COLUMN = UrnUtils.getUrn("urn:li:schemaField:(" + LIVE + ",id)");
+
+  /** The one column copy PINNABLE's latest snapshot holds. */
+  private static final Urn PINNABLE_SNAPSHOT_ID_COLUMN =
+      UrnUtils.getUrn("urn:li:schemaField:(" + PINNABLE_SNAPSHOT + ",id)");
+
   private OperationContext primary;
 
   private static Aspect versionProperties(Urn set) {
@@ -112,6 +118,13 @@ public class ReferencePinnerTest {
               }
               return result;
             });
+    when(aspectRetriever.entityExists(any(OperationFingerprint.class), anySet()))
+        .thenAnswer(
+            inv ->
+                ((Set<Urn>) inv.getArgument(1))
+                    .stream()
+                        .collect(
+                            Collectors.toMap(u -> u, u -> u.equals(PINNABLE_SNAPSHOT_ID_COLUMN))));
     primary =
         TestOperationContexts.systemContextNoSearchAuthorization(
             RetrieverContext.builder()
@@ -142,7 +155,8 @@ public class ReferencePinnerTest {
   }
 
   private ReferencePinner.Plan plan(String... references) {
-    return ReferencePinner.plan(primary, LIVE, SNAPSHOT, new HashSet<>(List.of(references)));
+    return ReferencePinner.plan(
+        primary, LIVE, SNAPSHOT, Set.of(LIVE_ID_COLUMN), new HashSet<>(List.of(references)));
   }
 
   @Test
@@ -171,6 +185,35 @@ public class ReferencePinnerTest {
 
     assertEquals(plan.rewrites().get(column), "urn:li:schemaField:(" + PINNABLE_SNAPSHOT + ",id)");
     assertEquals(plan.rewrites().get(ownColumn), "urn:li:schemaField:(" + SNAPSHOT + ",id)");
+  }
+
+  @Test
+  public void testColumnsWithoutACopyKeepPointingAtTheLiveColumn() {
+    final String otherColumn = "urn:li:schemaField:(" + PINNABLE + ",other)";
+    final String ownUncopied = "urn:li:schemaField:(" + LIVE + ",dropped)";
+
+    final ReferencePinner.Plan plan = plan(otherColumn, ownUncopied);
+
+    assertTrue(plan.rewrites().isEmpty(), plan.rewrites().toString());
+    final DataMap data = new DataMap();
+    final DataList upstreams = new DataList();
+    data.put("fineGrainedLineages", upstreams);
+    final DataMap fine = new DataMap();
+    fine.put("upstreamType", "FIELD_SET");
+    fine.put("downstreamType", "FIELD");
+    fine.put("upstreams", new DataList(List.of(otherColumn)));
+    fine.put("downstreams", new DataList(List.of(ownUncopied)));
+    upstreams.add(fine);
+    data.put("upstreams", new DataList());
+
+    assertEquals(
+        ReferencePinner.report("upstreamLineage", data, new UpstreamLineage().schema(), LIVE, plan),
+        List.of(
+            new PinnedReference(
+                "upstreamLineage",
+                UrnUtils.getUrn(otherColumn),
+                UrnUtils.getUrn(otherColumn),
+                Status.LIVE)));
   }
 
   @Test
