@@ -63,7 +63,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       Collection<ChangeMCP> changeMCPS,
       @Nonnull RetrieverContext retrieverContext) {
     return changeMCPS.stream()
-        .flatMap(item -> processMCP(operationContext, item, changeMCPS, retrieverContext));
+        .flatMap(item -> processMCP(operationContext, item, retrieverContext));
   }
 
   @Override
@@ -77,7 +77,6 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   private static Stream<ChangeMCP> processMCP(
       OperationFingerprint operationFingerprint,
       ChangeMCP changeMCP,
-      Collection<ChangeMCP> batch,
       @Nonnull RetrieverContext retrieverContext) {
     Urn entityUrn = changeMCP.getUrn();
 
@@ -110,7 +109,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
                 VersionSetProperties.class, storedSetAspect.getRecordTemplate().data());
 
     if (versionSetProperties == null) {
-      return createVersionSet(versionProperties, changeMCP, batch, retrieverContext);
+      return createVersionSet(versionProperties, changeMCP, retrieverContext);
     }
 
     // Version set exists -- only update if there is a new latest
@@ -199,7 +198,6 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   private static Stream<ChangeMCP> createVersionSet(
       @Nonnull VersionProperties versionProperties,
       ChangeMCP changeMCP,
-      @Nonnull Collection<ChangeMCP> batch,
       @Nonnull RetrieverContext retrieverContext) {
     Urn entityUrn = changeMCP.getUrn();
     Urn versionSetUrn = versionProperties.getVersionSet();
@@ -231,14 +229,16 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
             .setLatest(entityUrn);
     if (VersioningSideEffectSupport.isSnapshot(versionProperties)) {
       // First snapshot: record HEAD, the naming rule and the label high-water mark on the set.
-      versionSetPropertiesWithNewLatest.setHead(
-          VersioningSideEffectSupport.headInBatch(batch, versionSetUrn)
-              .orElseThrow(
-                  () ->
-                      new IllegalStateException(
-                          String.format(
-                              "First snapshot %s of version set %s has no HEAD in its batch",
-                              entityUrn, versionSetUrn))));
+      // HEAD comes from the trigger's own system metadata, not from the rest of the batch: side
+      // effects may run on one item at a time (see AspectsBatchImpl#toUpsertBatchItems).
+      final Urn head = VersionSnapshotMarker.headOf(changeMCP.getSystemMetadata());
+      if (head == null) {
+        throw new IllegalStateException(
+            String.format(
+                "First snapshot %s of version set %s does not name its HEAD",
+                entityUrn, versionSetUrn));
+      }
+      versionSetPropertiesWithNewLatest.setHead(head);
       applySnapshotFields(versionSetPropertiesWithNewLatest, versionProperties, changeMCP);
     }
     // A snapshot creates the set create-only: when two first snapshots race, the loser fails its

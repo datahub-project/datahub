@@ -1,7 +1,5 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
-import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
-
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
@@ -9,8 +7,6 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
-import java.util.Collection;
-import java.util.Optional;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -18,29 +14,6 @@ import javax.annotation.Nullable;
 public final class VersioningSideEffectSupport {
 
   private VersioningSideEffectSupport() {}
-
-  /**
-   * HEAD's URN when HEAD's versionProperties for {@code versionSetUrn} travel in {@code batch}: the
-   * first snapshot of an entity writes HEAD's label in the same batch that creates the set.
-   *
-   * @param batch the items of the transaction
-   * @param versionSetUrn the set whose HEAD is wanted
-   */
-  @Nonnull
-  public static Optional<Urn> headInBatch(
-      @Nonnull Collection<ChangeMCP> batch, @Nonnull Urn versionSetUrn) {
-    return batch.stream()
-        .filter(item -> VERSION_PROPERTIES_ASPECT_NAME.equals(item.getAspectName()))
-        .filter(
-            item -> {
-              final VersionProperties vp = item.getAspect(VersionProperties.class);
-              return vp != null
-                  && versionSetUrn.equals(vp.getVersionSet())
-                  && VersionSnapshotMarker.isHead(vp);
-            })
-        .map(ChangeMCP::getUrn)
-        .findFirst();
-  }
 
   /**
    * True when {@code vp} belongs to a version snapshot.
@@ -65,7 +38,10 @@ public final class VersioningSideEffectSupport {
     }
     final SystemMetadata copy;
     try {
-      copy = new SystemMetadata(triggerMetadata.data().copy());
+      copy =
+          triggerMetadata == null
+              ? new SystemMetadata()
+              : new SystemMetadata(triggerMetadata.data().copy());
     } catch (CloneNotSupportedException e) {
       throw new IllegalStateException(e);
     }
