@@ -468,7 +468,7 @@ final class VersionSnapshotCreator {
     final AuditStamp sourceChanged =
         copyAspects(target.snapshotUrn(), spec, head.entity(), liveUrn, plan, writes, pins);
     copyColumns(target.snapshotUrn(), head.columns(), liveUrn, plan, writes, pins);
-    writes.add(snapshotVersionPropertiesMcp(target, userStamp, sourceChanged));
+    writes.add(snapshotVersionPropertiesMcp(target, liveUrn, userStamp, sourceChanged));
     return new Prepared(writes, List.copyOf(head.columns().keySet()), pins);
   }
 
@@ -878,12 +878,16 @@ final class VersionSnapshotCreator {
   }
 
   /**
-   * The snapshot's versionProperties. Create-only, and it carries the naming hint the side effect
-   * stores on a new set.
+   * The snapshot's versionProperties. Create-only, and it carries the naming hint and HEAD that the
+   * side effect stores on a new set. HEAD travels on this item because the side effects run per
+   * item on some write paths and can't rely on HEAD's own item being in view.
    */
   @Nonnull
   private static MetadataChangeProposal snapshotVersionPropertiesMcp(
-      @Nonnull Target target, @Nonnull AuditStamp userStamp, @Nullable AuditStamp sourceChanged) {
+      @Nonnull Target target,
+      @Nonnull Urn liveUrn,
+      @Nonnull AuditStamp userStamp,
+      @Nullable AuditStamp sourceChanged) {
     final VersionProperties properties =
         new VersionProperties()
             .setVersionSet(target.versionSetUrn())
@@ -903,6 +907,7 @@ final class VersionSnapshotCreator {
             ChangeType.UPSERT);
     mcp.setHeaders(createOnly());
     addSystemMetadataProperty(mcp, VersionSnapshotMarker.NAMING_HINT_KEY, target.urnKeyField());
+    addSystemMetadataProperty(mcp, VersionSnapshotMarker.HEAD_KEY, liveUrn.toString());
     addSystemMetadataProperty(mcp, REQUEST_ID_KEY, target.requestId());
     return mcp;
   }
