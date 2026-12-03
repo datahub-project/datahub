@@ -57,6 +57,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -91,6 +92,12 @@ final class VersionSnapshotCreator {
   private static final int MAX_LABEL_SKIPS = 100;
 
   private static final String WRITER_NAME = "createVersionSnapshot";
+
+  /**
+   * System metadata property on a new snapshot's versionProperties row: a random id per create
+   * call, so a call whose write threw can tell whether the stored snapshot is its own.
+   */
+  static final String REQUEST_ID_KEY = "versionSnapshotRequest";
 
   private final EntityService<?> entityService;
   private final VersionSnapshotRules snapshotRules;
@@ -140,7 +147,8 @@ final class VersionSnapshotCreator {
       @Nullable Snapshot latest,
       @Nonnull String label,
       @Nonnull String sortId,
-      @Nonnull Urn snapshotUrn) {}
+      @Nonnull Urn snapshotUrn,
+      @Nonnull String requestId) {}
 
   /** HEAD's copied aspects, and each copied column with its aspects. */
   private record HeadCopy(
@@ -346,7 +354,8 @@ final class VersionSnapshotCreator {
           latest,
           request.label(),
           request.sortId(),
-          VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, request.label()));
+          VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, request.label()),
+          UUID.randomUUID().toString());
     }
     final String label = nextServerLabel(primary, liveUrn, spec, urnKeyField, live.set(), latest);
     final String sortId =
@@ -359,7 +368,8 @@ final class VersionSnapshotCreator {
         latest,
         label,
         sortId,
-        VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, label));
+        VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, label),
+        UUID.randomUUID().toString());
   }
 
   /**
@@ -678,7 +688,7 @@ final class VersionSnapshotCreator {
           (System.nanoTime() - start) / 1_000_000,
           proposals.size(),
           e.toString());
-      return recoverFromFailure(e, primary, liveUrn, target, prepared, userStamp);
+      return recoverFromFailure(e, primary, liveUrn, target, prepared);
     } finally {
       writePermits.release(proposals.size());
     }
@@ -722,10 +732,9 @@ final class VersionSnapshotCreator {
       @Nonnull OperationContext primary,
       @Nonnull Urn liveUrn,
       @Nonnull Target target,
-      @Nonnull Prepared prepared,
-      @Nonnull AuditStamp userStamp) {
+      @Nonnull Prepared prepared) {
     if (exists(primary, target.snapshotUrn())) {
-      if (writtenByThisCall(primary, target, userStamp)) {
+      if (writtenByThisCall(primary, target)) {
         return created(liveUrn, target, prepared);
       }
       if (target.callerMode()) {
@@ -747,20 +756,23 @@ final class VersionSnapshotCreator {
   }
 
   /**
-   * True when the snapshot at the target URN is the one this call wrote: same set, label and
-   * sortId, and the audit stamp (actor and time) this call put in its versionProperties.
+   * True when the snapshot at the target URN is the one this call wrote: its versionProperties row
+   * carries this call's request id. Actor and time alone can't tell two creates by the same user in
+   * the same millisecond apart.
    */
-  private boolean writtenByThisCall(
-      @Nonnull OperationContext primary, @Nonnull Target target, @Nonnull AuditStamp userStamp) {
-    final VersionProperties vp = support.versionProperties(primary, target.snapshotUrn());
-    return vp != null
-        && VersioningSideEffectSupport.isSnapshot(vp)
-        && target.versionSetUrn().equals(vp.getVersionSet())
-        && target.label().equals(vp.getVersion().getVersionTag())
-        && target.sortId().equals(vp.getSortId())
-        && vp.hasMetadataCreatedTimestamp()
-        && userStamp.getTime().equals(vp.getMetadataCreatedTimestamp().getTime())
-        && userStamp.getActor().equals(vp.getMetadataCreatedTimestamp().getActor());
+  private static boolean writtenByThisCall(
+      @Nonnull OperationContext primary, @Nonnull Target target) {
+    final SystemAspect row =
+        primary
+            .getAspectRetriever()
+            .getLatestSystemAspects(
+                primary, Map.of(target.snapshotUrn(), Set.of(VERSION_PROPERTIES_ASPECT_NAME)))
+            .getOrDefault(target.snapshotUrn(), Map.of())
+            .get(VERSION_PROPERTIES_ASPECT_NAME);
+    final SystemMetadata systemMetadata = row == null ? null : row.getSystemMetadata();
+    return systemMetadata != null
+        && systemMetadata.hasProperties()
+        && target.requestId().equals(systemMetadata.getProperties().get(REQUEST_ID_KEY));
   }
 
   private static boolean exists(@Nonnull OperationContext primary, @Nonnull Urn urn) {
@@ -891,6 +903,7 @@ final class VersionSnapshotCreator {
             ChangeType.UPSERT);
     mcp.setHeaders(createOnly());
     addSystemMetadataProperty(mcp, VersionSnapshotMarker.NAMING_HINT_KEY, target.urnKeyField());
+    addSystemMetadataProperty(mcp, REQUEST_ID_KEY, target.requestId());
     return mcp;
   }
 
