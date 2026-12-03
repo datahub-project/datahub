@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Docker Compose 2.24 or later for local Docker stacks ([#21821](https://github.com/datahub-project/datahub/pull/21821))
+
+**Affected:** building or running DataHub from a repository checkout with the compose files in `docker/profiles/` (Gradle `quickstart*` tasks, `scripts/dev/datahub-dev.sh`, plain `docker compose`).
+
+**Now:** those compose files use optional `env_file` entries, which need Docker Compose 2.24.0 or later (was 2.20). The Gradle check `:docker:minDockerCompose2.24` fails on older versions. `datahub docker quickstart` is not affected: its compose file has no `env_file` entries.
+
+**Action:** upgrade Docker Compose to 2.24.0 or later if `docker compose version` reports an older version.
+
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 
 **Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.
