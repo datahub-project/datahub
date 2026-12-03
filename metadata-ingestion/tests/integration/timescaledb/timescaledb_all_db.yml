@@ -3,7 +3,7 @@ source:
   config:
     username: tsdbuser
     password: tsdbpass
-    host_port: localhost:55432
+    host_port: localhost:25432
     # No `database` set — exercise the multi-database iteration path.
 
     emit_timescaledb_metadata: true

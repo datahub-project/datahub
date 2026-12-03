@@ -733,6 +733,32 @@ def test_import_leaves_protobuf_packages_importable() -> None:
     assert result.stdout.strip().splitlines()[-1] == "2"
 
 
+def test_protobuf_packages_stay_importable_once_the_jvm_runs() -> None:
+    # The counterpart of the test above, and the state a running source leaves the
+    # process in: the JVM is up and jpype.imports is registered, so Java regexes
+    # resolve through it while protobuf modules under `com/` still import normally.
+    probe = (
+        "from datahub.ingestion.source.kafka_connect.kafka_connect import (\n"
+        "    start_jvm_for_java_regex)\n"
+        "from datahub.ingestion.extractor.protobuf_util import (\n"
+        "    ProtobufSchema, protobuf_schema_to_mce_fields)\n"
+        "start_jvm_for_java_regex()\n"
+        "from java.util.regex import Pattern\n"
+        "print(Pattern.compile('user-(.*)').matcher('user-1').matches())\n"
+        "main = ProtobufSchema('main.proto', 'syntax = \"proto3\";\\n'\n"
+        "    'import \"com/acme/dep.proto\";\\n'\n"
+        "    'message Main { com.acme.Dep dep = 1; }\\n')\n"
+        "dep = ProtobufSchema('com/acme/dep.proto', 'syntax = \"proto3\";\\n'\n"
+        "    'package com.acme;\\n'\n"
+        "    'message Dep { string id = 1; }\\n')\n"
+        "print(len(protobuf_schema_to_mce_fields(main, [dep])))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-2:] == ["True", "2"]
+
+
 def test_first_regex_transform_starts_the_jvm() -> None:
     # The counterpart of the test above: in a fresh interpreter, with no JVM yet,
     # the first RegexRouter evaluation must start one and route correctly.

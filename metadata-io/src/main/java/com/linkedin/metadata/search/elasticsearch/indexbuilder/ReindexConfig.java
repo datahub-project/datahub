@@ -1491,8 +1491,9 @@ public class ReindexConfig {
 
     /**
      * True when {@code target} has every field {@code current} has, those fields match, and any
-     * extra target keys are new names under a {@code properties} map. A new {@code type} or a
-     * changed parameter is not an addition.
+     * extra target keys are new names under a {@code properties} map, or a {@code dynamic: false}
+     * that stops an object from inferring new fields. A new {@code type} or any other changed
+     * parameter is not an addition.
      */
     @SuppressWarnings("unchecked")
     private static boolean equalsAllowingAddedProperties(Object current, Object target) {
@@ -1511,7 +1512,9 @@ public class ReindexConfig {
           return false;
         }
         if (!inCurrent && inTarget) {
-          if (!PROPERTIES.equals(key)) {
+          // Closing an object is applied in place and leaves the fields it already inferred as
+          // they are, so an index built before the model entries were closed needs no reindex.
+          if (!PROPERTIES.equals(key) && !closesDynamicMapping(key, targetMap.get(key))) {
             return false;
           }
           continue;
@@ -1525,6 +1528,10 @@ public class ReindexConfig {
         }
       }
       return true;
+    }
+
+    private static boolean closesDynamicMapping(String key, Object value) {
+      return "dynamic".equals(key) && (Boolean.FALSE.equals(value) || "false".equals(value));
     }
 
     @SuppressWarnings("unchecked")

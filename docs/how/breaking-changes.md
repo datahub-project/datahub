@@ -244,6 +244,24 @@ null, so no data is lost, but a query that selects the old shape, such as
 `applications { total relationships { entity { urn } } }`, now fails validation. Select
 `applications { application { urn properties { name } } }` instead.
 
+### Graph edges during a zero-downtime rollback ([#21577](https://github.com/datahub-project/datahub/pull/21577))
+
+This only applies with entity and aspect tolerance on (`UNKNOWN_DATA_TOLERANCE_ENABLED` or
+`UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED`, off by default; see
+[#20280](https://github.com/datahub-project/datahub/pull/20280)). With it off nothing changes.
+
+Graph edges to entity types only the newer version knows now stay as the newer version wrote them,
+including when restore indices re-indexes the aspect. Before, a full re-index of an aspect deleted
+them. When the newer version's change removes such an element, the element's edges to known entity
+types are removed too; before, they stayed. A search document rewritten during the rollback window,
+by a change or by restore indices, still doesn't hold those references: after rolling forward, run
+restore indices for the entity types changed or restored during that window to put them back in
+search.
+
+While the older version is running, results built from the graph (relationship counts, lineage,
+related entities) can therefore include references that entity reads and search leave out. They
+agree again after rolling forward and running restore indices as above.
+
 ### Semantic search template sends an entity URN to similarity ([#21474](https://github.com/datahub-project/datahub/pull/21474))
 
 System update now writes version 19 of the shipped search templates. `urn:li:searchTemplate:semantic`
@@ -685,6 +703,45 @@ This applies only when `include_pipelines` is on (the default).
 - With `include_pipelines: false`, nothing changes for pipeline-backed jobs.
 
 **Action:** none.
+
+### Hard delete also removes the assertions that check a deleted dataset
+
+Hard-deleting a dataset or data job now also hard-deletes the assertions that check only it, with
+their run history, right after the dataset. This widens what Delete Entity allows: the caller needs
+only Delete Entity on the dataset, not Edit or Delete Entity on its assertions. If one of those
+assertion deletes fails, the delete request fails and the assertions not yet deleted are left. If
+the dataset is re-created with the same URN while its assertions are being deleted, the deletes stop
+and the rest stay with the new dataset.
+
+One delete removes at most `hardDelete.dependents-in-request-limit` assertions (default `100`)
+inside one request. Above that limit, `hardDelete.graph-reference-over-limit` decides: `SKIP`
+(default) deletes the dataset and leaves all of its assertions, `REFUSE` rejects the delete. An
+assertion created a few seconds before the delete may be missed.
+
+The `assertion-entity-not-found` consistency check hard-deletes an assertion whose target entity
+does not exist. When the fix runs from system-update or `POST /openapi/operations/consistency/fix`,
+it checks again first and skips an assertion whose target exists again; a fix sent to `/fix-issues`
+may skip that re-check. In system-update it is on by default (`active`); set
+`SYSTEM_UPDATE_ENTITY_CONSISTENCY_ASSERTION_ENTITY_NOT_FOUND_MODE=dry-run` to only report them or
+`disabled` to turn it off.
+
+Regular system-update runs usually do not find leftovers: once its consistency step has finished a
+run, later runs check only assertions whose key aspect was written after the previous run finished
+and more than `SYSTEM_UPDATE_ENTITY_CONSISTENCY_GRACE_PERIOD_SECONDS` (default 4 hours) ago, and
+deleting a dataset does not rewrite its assertions. Assertions are now also in system-update's full
+scan, which checks every assertion written more than the grace period ago. The full scan runs on the
+first system-update of each calendar month (UTC) and on every run with
+`SYSTEM_UPDATE_ENTITY_CONSISTENCY_REPROCESS=true`, but only while the orphan check is not `disabled`
+(`SYSTEM_UPDATE_ENTITY_CONSISTENCY_ORPHAN_MODE`, default `active`).
+
+To remove leftovers from before this upgrade, set `SYSTEM_UPDATE_ENTITY_CONSISTENCY_REPROCESS=true`
+for one system-update run, then unset it, because every run with it set repeats the full scan of all
+listed entity types. Instead, you can call `POST /openapi/operations/consistency/fix` (needs the
+Manage System Operations privilege) with
+`{"entityType": "assertion", "checkIds": ["assertion-entity-not-found"], "dryRun": false}`, and
+repeat it with the returned `scrollId` until none is returned.
+
+Set `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` to turn the cascade off.
 
 <!--
 
