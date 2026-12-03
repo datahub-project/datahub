@@ -96,6 +96,14 @@ and verify the aspect shapes match the producer contract:
 - `orders_ds` emits an `upstreamLineage` with a column mapping from its logical columns
   to the physical `raw.orders` columns.
 
+### Remove a dataset from a model
+
+A logical dataset records which model it belongs to, and that link is required, so it can't
+be cleared. Leaving a dataset out of `SemanticModel(datasets=...)` or `set_datasets` does not
+detach it. A logical dataset usually exists only inside its model, so to remove it, soft-delete
+it with `client.entities.delete(dataset_urn)`. Connectors with stateful ingestion do this for
+you when a dataset disappears from the source.
+
 ## Create a Metric
 
 A metric can also be emitted on its own, pointing at a semantic model that is already in
