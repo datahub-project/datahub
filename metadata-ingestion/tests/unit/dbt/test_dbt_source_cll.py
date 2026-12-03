@@ -541,6 +541,7 @@ def test_bigquery_cll_downstream_column_follows_catalog_over_graph() -> None:
     upstream, model = _make_bigquery_camel_case_nodes(upstream_dbt_name, model_dbt_name)
 
     source = _make_dbt_source()
+    source.ctx.graph = mock.MagicMock()
     source.ctx.graph.get_aspect.return_value = SchemaMetadataClass(
         schemaName="my_model",
         platform="urn:li:dataPlatform:bigquery",
