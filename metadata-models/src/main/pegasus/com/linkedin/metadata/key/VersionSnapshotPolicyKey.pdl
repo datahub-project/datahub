@@ -1,0 +1,14 @@
+namespace com.linkedin.metadata.key
+
+/**
+ * Key for a version snapshot policy.
+ */
+@Aspect = {
+  "name": "versionSnapshotPolicyKey"
+}
+record VersionSnapshotPolicyKey {
+  /**
+   * The entity type the policy covers ("dataset"), or "global" for the global settings.
+   */
+  id: string
+}

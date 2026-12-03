@@ -78,6 +78,7 @@ import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
 import com.linkedin.metadata.entity.versioning.validation.SnapshotPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyInfoValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
 import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
@@ -583,6 +584,23 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(VERSION_SET_ENTITY_NAME)
                             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator versionSnapshotPolicyInfoValidator() {
+    return new VersionSnapshotPolicyInfoValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(VersionSnapshotPolicyInfoValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(VERSION_SNAPSHOT_POLICY_ENTITY_NAME)
+                            .aspectName(VERSION_SNAPSHOT_POLICY_INFO_ASPECT_NAME)
                             .build()))
                 .build());
   }

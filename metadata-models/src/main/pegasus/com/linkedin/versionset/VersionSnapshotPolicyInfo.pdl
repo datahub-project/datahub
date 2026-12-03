@@ -1,0 +1,24 @@
+namespace com.linkedin.versionset
+
+/**
+ * A version snapshot policy: either the rules for one entity type, or the global settings. The
+ * policy's key id decides which: the entity type it covers ("dataset"), or "global".
+ *
+ * A type with no policy can't be snapshotted (NOT_SNAPSHOTTABLE). Some rules are implicit and need
+ * not be listed: versionProperties and status are never copied (a snapshot writes its own
+ * versionProperties and starts live), status is always writable (so a snapshot can be
+ * soft-deleted), and the key aspect and timeseries aspects are never copied.
+ */
+@Aspect = {
+  "name": "versionSnapshotPolicyInfo"
+}
+record VersionSnapshotPolicyInfo {
+  /**
+   * The rules: entityPolicy for a policy keyed by an entity type, globalPolicy for the policy
+   * keyed "global". (Not "global": generated Python code can't name a member after a keyword.)
+   */
+  policy: union[
+    entityPolicy: EntitySnapshotPolicy,
+    globalPolicy: GlobalSnapshotPolicy
+  ]
+}
