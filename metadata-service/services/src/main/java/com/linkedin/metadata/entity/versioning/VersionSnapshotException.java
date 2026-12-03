@@ -21,18 +21,22 @@ public class VersionSnapshotException extends RuntimeException {
     EXPECTED_LATEST_REQUIRED(400),
     /** HEAD (or a column) was modified after the caller's ifUnmodifiedSince. */
     HEAD_MODIFIED(409),
-    /** The snapshot policy files are missing, unreadable or fail validation; a server error. */
+    /**
+     * The stored snapshot policy of the type no longer fits the entity registry, or can't be read;
+     * a server error.
+     */
     INVALID_SNAPSHOT_POLICY(500),
     /**
-     * The live entity (HEAD) was removed (hard-deleted, or its set lost its HEAD) so the set can't
-     * be extended or resolved; not retryable.
+     * HEAD can't be snapshotted: it is soft-deleted, or it is labelled HEAD but its version set row
+     * is gone; not retryable.
      */
     HEAD_REMOVED(409),
     /** The snapshot would exceed the configured column or aspect caps; not retryable. */
     SNAPSHOT_TOO_LARGE(413),
     /**
-     * Too many snapshot creates are running on this server (per-pod limit); retryable after a short
-     * backoff (HTTP 429 / 503 equivalent).
+     * The snapshot's rows waited too long for write permits: too many snapshot rows are being
+     * written on this server (per-pod limit). Retryable after a short backoff (HTTP 429 / 503
+     * equivalent).
      */
     CREATE_LIMIT_REACHED(503),
     /** The snapshot URN or its longest column-copy URN would exceed the URN length limit. */
