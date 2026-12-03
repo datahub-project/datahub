@@ -27,13 +27,16 @@ public final class VersioningSideEffectSupport {
   /**
    * System metadata for a write the side effect makes on {@code target}. The trigger's marker and
    * hints must not leak onto other URNs (the marker's value is the trigger's own URN); a target
-   * that is itself a snapshot gets its own marker so its row stays marked.
+   * that is itself a snapshot gets its own marker so its row stays marked, including when the
+   * trigger is another aspect of the same snapshot (a lifecycle status change) that carries none.
    */
   @Nonnull
   public static SystemMetadata systemMetadataFor(
       @Nonnull Urn target, @Nullable VersionProperties targetVp, @Nonnull ChangeMCP trigger) {
     final SystemMetadata triggerMetadata = trigger.getSystemMetadata();
-    if (trigger.getUrn().equals(target)) {
+    if (trigger.getUrn().equals(target)
+        && (!isSnapshot(targetVp)
+            || VersionSnapshotMarker.isSnapshotWrite(target, triggerMetadata))) {
       return triggerMetadata;
     }
     final SystemMetadata copy;
