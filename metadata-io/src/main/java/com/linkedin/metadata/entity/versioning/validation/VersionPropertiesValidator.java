@@ -39,6 +39,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -80,12 +81,62 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
-    return validatePropertiesUpserts(
-        operationContext,
+    final List<ChangeMCP> versionPropertiesChanges =
         changeMCPs.stream()
             .filter(changeMCP -> VERSION_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName()))
-            .collect(Collectors.toList()),
-        retrieverContext);
+            .collect(Collectors.toList());
+    return Stream.concat(
+        validateReservedFields(operationContext, versionPropertiesChanges),
+        validatePropertiesUpserts(operationContext, versionPropertiesChanges, retrieverContext));
+  }
+
+  /**
+   * Guards the fields that make a version HEAD or a snapshot, on the merged value so patches are
+   * covered too. Code identifies HEAD by its label alone, so outside the snapshot service and
+   * system-update no write may give a version the label HEAD or latest, take HEAD's label away, or
+   * change isSnapshot. A write that keeps the stored label and flag is always allowed, so side
+   * effects that rewrite a version's other fields pass.
+   *
+   * @param operationFingerprint the write's context; the snapshot service marks it exempt
+   * @param changeMCPs versionProperties writes, with their stored value
+   * @return one exception per rejected write
+   */
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateReservedFields(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Collection<ChangeMCP> changeMCPs) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
+      return exceptions.streamAllExceptions();
+    }
+    for (ChangeMCP item : changeMCPs) {
+      final VersionProperties proposed = item.getAspect(VersionProperties.class);
+      if (proposed == null || isSystemUpdate(operationFingerprint, item)) {
+        continue;
+      }
+      final VersionProperties stored = item.getPreviousAspect(VersionProperties.class);
+      final String proposedLabel =
+          proposed.hasVersion() ? proposed.getVersion().getVersionTag() : null;
+      final String storedLabel =
+          stored != null && stored.hasVersion() ? stored.getVersion().getVersionTag() : null;
+      final boolean labelChanged = !Objects.equals(proposedLabel, storedLabel);
+      if (labelChanged && VersionSnapshotMarker.isHead(stored)) {
+        exceptions.addException(
+            item, "HEAD's label is managed by the snapshot service and cannot be changed.");
+      } else if (labelChanged && VersionSnapshotMarker.isReservedLabel(proposedLabel)) {
+        exceptions.addException(
+            item,
+            "Version label "
+                + proposedLabel
+                + " is reserved; HEAD and latest are set by the snapshot service.");
+      }
+      if (Boolean.TRUE.equals(proposed.isIsSnapshot())
+          != (stored != null && Boolean.TRUE.equals(stored.isIsSnapshot()))) {
+        exceptions.addException(
+            item, "IsSnapshot is set by the snapshot service and cannot be changed.");
+      }
+    }
+    return exceptions.streamAllExceptions();
   }
 
   @VisibleForTesting
@@ -245,23 +296,14 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         exceptions.addException(
             mcpItem, "IsSnapshot should not be specified, it is set by the snapshot service.");
       }
-      // HEAD and latest are reserved for snapshot versioning in every version set: code identifies
-      // HEAD by its label alone, so no other writer may set it. A system-update rewrite keeps the
-      // label HEAD already had.
-      if (versionProperties.hasVersion()
-          && VersionSnapshotMarker.isReservedLabel(versionProperties.getVersion().getVersionTag())
-          && !snapshotWriter
-          && !isSystemUpdate(operationFingerprint, mcpItem)) {
-        exceptions.addException(
-            mcpItem,
-            "Version label "
-                + versionProperties.getVersion().getVersionTag()
-                + " is reserved; HEAD and latest are set by the snapshot service.");
-      }
     }
     return exceptions.streamAllExceptions();
   }
 
+  /**
+   * True for a system-update rewrite (an upgrade step or restore replaying stored rows), which
+   * writes labels and flags as they were stored.
+   */
   private static boolean isSystemUpdate(
       @Nullable OperationFingerprint operationFingerprint, @Nonnull BatchItem mcpItem) {
     final SystemMetadata sm = mcpItem.getSystemMetadata();
