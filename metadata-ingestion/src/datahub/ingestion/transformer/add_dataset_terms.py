@@ -122,8 +122,11 @@ class SimpleAddDatasetTerms(AddDatasetTerms):
 
         generic_config = AddDatasetTermsConfig(
             get_terms_to_add=lambda _: terms,
-            replace_existing=config.replace_existing,
-            semantics=config.semantics,
+            # Forward only what the recipe set, so explicit settings stay
+            # distinguishable from defaults.
+            **config.model_dump(
+                include={"replace_existing", "semantics"}, exclude_unset=True
+            ),
         )
         super().__init__(generic_config, ctx)
 
@@ -147,8 +150,11 @@ class PatternAddDatasetTerms(AddDatasetTerms):
                 GlossaryTermAssociationClass(urn=term_urn)
                 for term_urn in term_pattern.value(entity_urn)
             ],
-            replace_existing=config.replace_existing,
-            semantics=config.semantics,
+            # Forward only what the recipe set, so explicit settings stay
+            # distinguishable from defaults.
+            **config.model_dump(
+                include={"replace_existing", "semantics"}, exclude_unset=True
+            ),
         )
         super().__init__(generic_config, ctx)
 

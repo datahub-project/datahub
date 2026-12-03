@@ -5,8 +5,11 @@ full glossaryTerms aspect at the end of the run.
 """
 
 import json
+import logging
 from typing import Any, Dict, Iterable, List, Optional, Sequence, cast
 from unittest import mock
+
+import pytest
 
 from datahub.emitter.mce_builder import Aspect
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -231,3 +234,39 @@ def test_custom_subclass_of_the_base_keeps_working() -> None:
     assert isinstance(full, MetadataChangeProposalWrapper)
     assert isinstance(full.aspect, GlossaryTermsClass)
     assert [term.urn for term in full.aspect.terms] == [TERM_ADDED]
+
+
+@pytest.mark.parametrize(
+    "config, ignored",
+    [
+        ({"replace_existing": True}, "replace_existing"),
+        ({"semantics": "OVERWRITE"}, "semantics: OVERWRITE"),
+    ],
+)
+def test_warns_once_when_explicit_settings_are_ignored(
+    config: Dict[str, Any], ignored: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    transformer = SimpleAddDatasetTerms.create(
+        {"term_urns": [TERM_ADDED], **config}, PipelineContext(run_id="test")
+    )
+
+    with caplog.at_level(logging.WARNING):
+        _run(transformer, [_source_patch(), _source_patch()])
+
+    warnings = [r.getMessage() for r in caplog.records if ignored in r.getMessage()]
+    assert len(warnings) == 1
+
+
+def test_does_not_warn_with_default_settings(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        _run(_simple_add(semantics="PATCH"), [_source_patch()])
+        _run(
+            SimpleAddDatasetTerms.create(
+                {"term_urns": [TERM_ADDED]}, PipelineContext(run_id="test")
+            ),
+            [_source_patch()],
+        )
+
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
