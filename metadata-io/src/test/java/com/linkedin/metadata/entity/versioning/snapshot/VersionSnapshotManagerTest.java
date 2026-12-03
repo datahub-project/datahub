@@ -4,7 +4,6 @@ import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -48,7 +47,6 @@ import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollec
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityServiceAspectRetriever;
-import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.TestEntityRegistry;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.versioning.BatchResolveItem;
@@ -66,6 +64,8 @@ import com.linkedin.metadata.models.registry.EntityRegistryException;
 import com.linkedin.metadata.models.registry.MergedEntityRegistry;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntityArray;
+import com.linkedin.metadata.search.SearchService;
+import com.linkedin.metadata.search.SearchServiceSearchRetriever;
 import com.linkedin.metadata.snapshot.Snapshot;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.mxe.SystemMetadata;
@@ -110,11 +110,13 @@ public class VersionSnapshotManagerTest {
   private final Map<Urn, Map<String, Aspect>> stored = new HashMap<>();
   private final Set<Urn> existing = new HashSet<>();
   private final Set<Urn> markedSnapshots = new HashSet<>();
+  private final Map<Urn, Map<String, SystemMetadata>> storedMetadata = new HashMap<>();
   private final Map<Urn, EntityResponse> entityResponses = new HashMap<>();
 
   private EntityService<?> entityService;
   private EntityServiceAspectRetriever aspectRetriever;
-  private SearchRetriever searchRetriever;
+  private SearchServiceSearchRetriever searchRetriever;
+  private SearchService searchService;
   private OperationContext systemContext;
   private OperationContext userContext;
   private EntityRegistry registry;
@@ -129,6 +131,7 @@ public class VersionSnapshotManagerTest {
     stored.clear();
     existing.clear();
     markedSnapshots.clear();
+    storedMetadata.clear();
     entityResponses.clear();
     registry =
         new MergedEntityRegistry(new TestEntityRegistry())
@@ -137,7 +140,9 @@ public class VersionSnapshotManagerTest {
                     Snapshot.class.getClassLoader().getResourceAsStream("entity-registry.yml")));
     entityService = mock(EntityService.class);
     aspectRetriever = mock(EntityServiceAspectRetriever.class);
-    searchRetriever = mock(SearchRetriever.class);
+    searchService = mock(SearchService.class);
+    searchRetriever = mock(SearchServiceSearchRetriever.class);
+    when(searchRetriever.getSearchService()).thenReturn(searchService);
     when(aspectRetriever.getEntityRegistry()).thenReturn(registry);
     when(aspectRetriever.entityExists(any(OperationFingerprint.class), anySet()))
         .thenAnswer(
@@ -258,7 +263,13 @@ public class VersionSnapshotManagerTest {
           for (String name : names) {
             final Aspect aspect = stored.getOrDefault(urn, Map.of()).get(name);
             if (aspect != null) {
-              aspects.put(name, systemAspect(aspect, new SystemMetadata()));
+              aspects.put(
+                  name,
+                  systemAspect(
+                      aspect,
+                      storedMetadata
+                          .getOrDefault(urn, Map.of())
+                          .getOrDefault(name, new SystemMetadata())));
             }
           }
           result.put(urn, aspects);
@@ -695,6 +706,34 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testWinnerWithTheSameActorAndTimeIsNotThisCall() {
+    // Another create by the same user in the same millisecond wrote label 1 first: its stored
+    // versionProperties matches this call in everything but the request id.
+    when(entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), anyBoolean()))
+        .thenAnswer(
+            inv -> {
+              for (MCPItem item : inv.<AspectsBatch>getArgument(1).getMCPItems()) {
+                if (VersionSnapshotMarker.hasMarker(item.getSystemMetadata())) {
+                  existing.add(item.getUrn());
+                  stored
+                      .computeIfAbsent(item.getUrn(), k -> new HashMap<>())
+                      .put(item.getAspectName(), new Aspect(item.getRecordTemplate().data()));
+                  final SystemMetadata other =
+                      VersionSnapshotMarker.mark(new SystemMetadata(), item.getUrn());
+                  other.getProperties().put(VersionSnapshotCreator.REQUEST_ID_KEY, "another-call");
+                  storedMetadata
+                      .computeIfAbsent(item.getUrn(), k -> new HashMap<>())
+                      .put(item.getAspectName(), other);
+                }
+              }
+              throw new IllegalStateException("duplicate key");
+            });
+
+    assertEquals(codeOf(() -> create(server("HEAD"))), Code.STALE_LATEST);
+  }
+
+  @Test
   public void testFailureAfterTheCommitReturnsTheSnapshot() {
     // The batch commits, then a post-commit step (e.g. the MCL produce) throws.
     when(entityService.ingestProposal(
@@ -707,6 +746,9 @@ public class VersionSnapshotManagerTest {
                   stored
                       .computeIfAbsent(item.getUrn(), k -> new HashMap<>())
                       .put(item.getAspectName(), new Aspect(item.getRecordTemplate().data()));
+                  storedMetadata
+                      .computeIfAbsent(item.getUrn(), k -> new HashMap<>())
+                      .put(item.getAspectName(), item.getSystemMetadata());
                 }
               }
               throw new IllegalStateException("MCL produce failed");
@@ -933,15 +975,24 @@ public class VersionSnapshotManagerTest {
 
   @Test
   public void testListCurrentVersionsClampsPageSize() {
-    when(searchRetriever.scroll(anyList(), any(), any(), anyInt(), anyList(), any()))
+    when(searchService.scrollAcrossEntities(
+            any(OperationContext.class), anyList(), any(), any(), anyList(), any(), any(), any()))
         .thenReturn(new ScrollResult().setEntities(new SearchEntityArray()));
 
     service.listCurrentVersions(userContext, "dataset", 50_000, null);
     service.listCurrentVersions(userContext, "dataset", 0, null);
 
     final ArgumentCaptor<Integer> sizes = ArgumentCaptor.forClass(Integer.class);
-    verify(searchRetriever, times(2))
-        .scroll(anyList(), any(), any(), sizes.capture(), anyList(), any());
+    verify(searchService, times(2))
+        .scrollAcrossEntities(
+            any(OperationContext.class),
+            anyList(),
+            any(),
+            any(),
+            anyList(),
+            any(),
+            any(),
+            sizes.capture());
     assertEquals(sizes.getAllValues(), List.of(1000, 1));
   }
 
