@@ -533,6 +533,28 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testSetStartedAfterTheCreateWasAuthorizedIsRefused() {
+    // The API saw no set; a concurrent first snapshot started one before this create read HEAD.
+    final Urn latest = addSnapshot("1", "AAAAAAAB", SERVER);
+    headInSet(latest, 1L, SERVER);
+
+    final VersionSnapshotException e =
+        expectThrows(VersionSnapshotException.class, () -> create(authorizedOn(null)));
+
+    assertEquals(e.getCode(), Code.HEAD_MODIFIED);
+    assertTrue(e.isRetryable());
+    assertNothingWritten();
+    assertEquals(create(authorizedOn(SET)).label(), "2");
+  }
+
+  private static VersionSnapshotRequest authorizedOn(Urn set) {
+    return VersionSnapshotRequest.builder()
+        .expectedLatest("1")
+        .authorizedVersionSet(new VersionSnapshotRequest.AuthorizedVersionSet(set))
+        .build();
+  }
+
+  @Test
   public void testUrnTooLong() {
     final Urn longHead =
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + "t".repeat(600) + ",PROD)");

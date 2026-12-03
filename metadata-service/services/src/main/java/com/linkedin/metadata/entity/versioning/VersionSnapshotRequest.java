@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.versioning;
 
+import com.linkedin.common.urn.Urn;
 import javax.annotation.Nullable;
 import lombok.Builder;
 
@@ -16,10 +17,22 @@ import lombok.Builder;
  * @param ifUnmodifiedSince epoch ms; fails with HEAD_MODIFIED if any copied aspect of HEAD or its
  *     columns was written after it. Pass the created time of your own last write (server time).
  *     Best effort: a write is stamped when it starts, so one in flight at this time can slip in.
+ * @param authorizedVersionSet the version set HEAD was in when the API authorized the create; fails
+ *     with HEAD_MODIFIED if HEAD's set is no longer that one, so the create never extends a set the
+ *     caller was not checked against. Null skips the check (internal callers).
  */
 @Builder
 public record VersionSnapshotRequest(
     @Nullable String label,
     @Nullable String sortId,
     @Nullable String expectedLatest,
-    @Nullable Long ifUnmodifiedSince) {}
+    @Nullable Long ifUnmodifiedSince,
+    @Nullable AuthorizedVersionSet authorizedVersionSet) {
+
+  /**
+   * The version set a create was authorized against.
+   *
+   * @param urn the set, or null when HEAD had none yet (the create starts it)
+   */
+  public record AuthorizedVersionSet(@Nullable Urn urn) {}
+}

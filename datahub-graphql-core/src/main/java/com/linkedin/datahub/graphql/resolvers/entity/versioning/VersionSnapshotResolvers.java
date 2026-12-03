@@ -127,6 +127,8 @@ public final class VersionSnapshotResolvers {
                                 : null)
                         .expectedLatest(input.getExpectedLatest())
                         .ifUnmodifiedSince(input.getIfUnmodifiedSince())
+                        .authorizedVersionSet(
+                            new VersionSnapshotRequest.AuthorizedVersionSet(existingSet))
                         .build());
             CreateVersionSnapshotResult out = new CreateVersionSnapshotResult();
             out.setSnapshot(partial(context, result.snapshotUrn()));

@@ -46,6 +46,7 @@ import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
@@ -174,6 +175,13 @@ public class VersionSnapshotResolversTest {
 
     assertEquals(result.getVersion(), "1");
     assertEquals(result.getVersionSet().getUrn(), SET_URN.toString());
+    // The create must refuse if a set appears after the check that saw none.
+    final ArgumentCaptor<VersionSnapshotRequest> request =
+        ArgumentCaptor.forClass(VersionSnapshotRequest.class);
+    verify(service).createVersionSnapshot(any(), eq(LIVE_URN), request.capture());
+    assertEquals(
+        request.getValue().authorizedVersionSet(),
+        new VersionSnapshotRequest.AuthorizedVersionSet(null));
   }
 
   @Test
@@ -218,6 +226,7 @@ public class VersionSnapshotResolversTest {
         VersionSnapshotException.class,
         () -> resolver.get(env(getMockAllowContext(), createInput(LIVE_URN))));
 
+    when(flags.isEntitySnapshotting()).thenReturn(true);
     when(flags.isEntityVersioning()).thenReturn(false);
     assertThrows(
         VersionSnapshotException.class,

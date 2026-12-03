@@ -561,14 +561,13 @@ public class EntityController
         entityVersioningService.createVersionSnapshot(
             opContext,
             entityUrn,
-            body == null
-                ? VersionSnapshotRequest.builder().build()
-                : VersionSnapshotRequest.builder()
-                    .label(body.version())
-                    .sortId(body.sortId())
-                    .expectedLatest(body.expectedLatest())
-                    .ifUnmodifiedSince(body.ifUnmodifiedSince())
-                    .build());
+            VersionSnapshotRequest.builder()
+                .label(body == null ? null : body.version())
+                .sortId(body == null ? null : body.sortId())
+                .expectedLatest(body == null ? null : body.expectedLatest())
+                .ifUnmodifiedSince(body == null ? null : body.ifUnmodifiedSince())
+                .authorizedVersionSet(new VersionSnapshotRequest.AuthorizedVersionSet(versionSet))
+                .build());
     return ResponseEntity.ok(
         new CreateVersionSnapshotResponse(
             result.snapshotUrn().toString(),
