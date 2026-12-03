@@ -148,7 +148,8 @@ final class VersionSnapshotReader {
         final VersionSetProperties set =
             support.versionSetProperties(primary, headProperties.getVersionSet());
         final Snapshot latest = support.latestSnapshot(primary, liveUrn, set);
-        yield latest == null
+        // Only a snapshot counts as latest: a regular version written into the set is not one.
+        yield latest == null || !VersioningSideEffectSupport.isSnapshot(latest.properties())
             ? new ResolvedVersion(liveUrn, VersionSnapshotMarker.HEAD_LABEL, liveUrn)
             : new ResolvedVersion(
                 liveUrn, latest.properties().getVersion().getVersionTag(), latest.urn());
@@ -187,7 +188,7 @@ final class VersionSnapshotReader {
         VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField.get(), label);
     final VersionProperties vp = support.versionProperties(primary, candidate);
     final boolean isThisSetsSnapshot =
-        vp != null
+        VersioningSideEffectSupport.isSnapshot(vp)
             && versionSetUrn.equals(vp.getVersionSet())
             && label.equals(vp.getVersion().getVersionTag());
     return isThisSetsSnapshot ? candidate : null;
