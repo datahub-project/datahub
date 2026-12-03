@@ -1,0 +1,11 @@
+namespace com.mycompany.cascade
+
+/**
+ * Key for the datasetMetadata plugin entity.
+ */
+@Aspect = {
+  "name": "datasetMetadataKey"
+}
+record DatasetMetadataKey {
+  id: string
+}
