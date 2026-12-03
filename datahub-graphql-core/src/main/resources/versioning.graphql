@@ -242,8 +242,8 @@ type CreateVersionSnapshotResult {
   alreadyExisted: Boolean!
 
   """
-  The pin report: URN references found in the copied aspects and what the copy did with them.
-  Empty when alreadyExisted.
+  The pin report: references in the copied aspects to entities whose type can be versioned, and
+  what the copy did with them. Empty when alreadyExisted.
   """
   pins: [PinnedReference!]!
 }
@@ -275,11 +275,6 @@ enum PinnedReferenceStatus {
   The target was HEAD of a version set and now points at that set's latest snapshot
   """
   PINNED
-
-  """
-  Pinned, but the pinned snapshot is older than its HEAD's last change
-  """
-  STALE
 
   """
   Left pointing at a live entity, which may change or dangle later
