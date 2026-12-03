@@ -1,0 +1,29 @@
+namespace com.linkedin.versionset
+
+/**
+ * How createVersionSnapshot names and copies snapshots of one entity type.
+ */
+record EntitySnapshotPolicy {
+  /**
+   * Key-aspect field that gets "~<label>" appended to name a snapshot (dataset "name": sales.orders
+   * becomes sales.orders~2). Must be a plain string field of the key aspect, not a URN or enum.
+   */
+  urnKeyField: string
+
+  /**
+   * Aspects not copied to a snapshot (deny list); every other non-timeseries aspect is copied.
+   */
+  excludedAspects: array[string] = [ ]
+
+  /**
+   * Aspects a non-system caller may still write to an existing snapshot, besides status. Everything
+   * else on a snapshot is read-only. versionProperties and the key aspect can't be writable.
+   */
+  writableAspects: array[string] = [ ]
+
+  /**
+   * How a snapshot copies the schemaField entities its schemaMetadata names. Unset: columns are not
+   * copied.
+   */
+  columns: optional VersionSnapshotColumnPolicy
+}
