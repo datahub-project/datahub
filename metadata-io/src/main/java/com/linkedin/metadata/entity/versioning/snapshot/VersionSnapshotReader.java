@@ -273,20 +273,24 @@ final class VersionSnapshotReader {
         List.of(new SortCriterion().setField("urn").setOrder(SortOrder.ASCENDING));
     final SearchRetriever retriever = support.system().getRetrieverContext().getSearchRetriever();
     final SearchFlags flags = SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS;
+    // Only the search service applies the caller's view restrictions; the retriever's own scroll
+    // runs as the system and would list HEADs the caller can't view.
+    if (!(retriever instanceof SearchServiceSearchRetriever searchRetriever)) {
+      throw new IllegalStateException(
+          "listCurrentVersions needs a search service to apply the caller's view restrictions");
+    }
     final ScrollResult result =
-        retriever instanceof SearchServiceSearchRetriever searchRetriever
-            ? searchRetriever
-                .getSearchService()
-                .scrollAcrossEntities(
-                    callerContext.withSkipTemplateExecution(true).withSearchFlags(f -> flags),
-                    List.of(entityType),
-                    "*",
-                    filter,
-                    sort,
-                    scrollId,
-                    null,
-                    pageSize)
-            : retriever.scroll(List.of(entityType), filter, scrollId, pageSize, sort, flags);
+        searchRetriever
+            .getSearchService()
+            .scrollAcrossEntities(
+                callerContext.withSkipTemplateExecution(true).withSearchFlags(f -> flags),
+                List.of(entityType),
+                "*",
+                filter,
+                sort,
+                scrollId,
+                null,
+                pageSize);
     final List<Urn> hits = result.getEntities().stream().map(SearchEntity::getEntity).toList();
     return new CurrentVersionsPage(currentVersions(support.primary(), hits), result.getScrollId());
   }
