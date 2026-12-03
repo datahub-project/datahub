@@ -87,6 +87,36 @@ source:
 
 Although liquid variables and LookML constants can be used anywhere in LookML code, their values are currently resolved only for LookML views by DataHub LookML ingestion. This behavior is sufficient since LookML ingestion processes only views and their upstream dependencies.
 
+#### Semantic Models and Metrics
+
+Set `emit_semantic_model_entities: true` to also ingest each Explore as a first-class `semanticModel` entity. View datasets are still emitted as before.
+
+- Each view the Explore joins becomes a logical dataset (subtype `Semantic Model Dataset`) named after its join alias, with its non-hidden dimensions and measures. Its upstream is the view dataset, field by field.
+- Joins become relationships when their `sql_on` is one or more `${a.x} = ${b.y}` conditions joined by `AND`, or when they use `foreign_key`. Cardinality comes from `relationship:` (Looker's default is `many_to_one`). Hidden join keys are included when a relationship needs them. Other joins are reported as warnings, and the joined view stays in the semantic model.
+- Measures are rendered as SQL in the connection's dialect, for example `type: sum` with `sql: ${TABLE}.amount ;;` becomes `SUM(orders.amount)`. Measures that use `filters:`, Liquid, another view's fields or other measures keep their LookML definition instead, so the expression never drops part of its meaning.
+- Explores that use `extends` include what they inherit from the explores they extend.
+
+`metric_tag` decides which measures also become `metric` entities:
+
+| `metric_tag`            | Metrics emitted                                          |
+| ----------------------- | -------------------------------------------------------- |
+| unset (default)         | None. Measures are still fields of the logical datasets. |
+| a tag, `datahub_metric` | Non-hidden measures whose LookML `tags` include the tag. |
+| `*`                     | Every non-hidden measure.                                |
+
+A measure exposed by several Explores becomes one metric per Explore, because Explore settings such as `sql_always_where` can change its value.
+
+```yaml
+source:
+  type: lookml
+  config:
+    # ... connection and project settings ...
+    emit_semantic_model_entities: true
+    metric_tag: datahub_metric
+```
+
+This requires a DataHub server that registers the `semanticModel` and `metric` entities (DataHub Cloud 2.1.0 or later, or OSS with `METRICS_ENABLED=true`).
+
 #### Multi-Project LookML (Advanced)
 
 Looker projects support organization as multiple git repos, with [remote includes that can refer to projects that are stored in a different repo](https://cloud.google.com/looker/docs/importing-projects#include_files_from_an_imported_project). If your Looker implementation uses multi-project setup, you can configure the LookML source to pull in metadata from your remote projects as well.
@@ -320,6 +350,8 @@ source:
 ### Limitations
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.
+
+With `emit_semantic_model_entities: true`, an Explore's `fields:` lists are not applied, so its logical datasets carry every non-hidden field of the joined views. A dimension group is one time-dimension field, not one field per timeframe.
 
 ### Troubleshooting
 

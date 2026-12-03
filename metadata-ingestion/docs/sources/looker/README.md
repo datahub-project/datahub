@@ -10,4 +10,6 @@ The DataHub integration for Looker covers BI entities such as dashboards, charts
 | ------------------------------- | --------------------------- | ------------------------------------------------------- |
 | Dashboard / Look                | Dashboard / Chart           | Ingested by the `looker` module.                        |
 | Explore / View model constructs | Dataset and lineage context | Ingested by the `lookml` module.                        |
+| Explore (`lookml`, opt-in)      | Semantic Model              | With `emit_semantic_model_entities: true`.              |
+| Measure (`lookml`, opt-in)      | Metric                      | Measures selected by `metric_tag`.                      |
 | User, folder, model references  | Ownership/container context | Used to enrich governance metadata and discoverability. |

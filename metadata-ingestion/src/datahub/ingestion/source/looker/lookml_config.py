@@ -64,6 +64,10 @@ class LookMLSourceReport(StaleEntityRemovalSourceReport):
     query_parse_failure_views: LossyList[str] = dataclass_field(
         default_factory=LossyList
     )
+    semantic_models_emitted: int = 0
+    semantic_model_datasets_emitted: int = 0
+    metrics_emitted: int = 0
+    num_semantic_models_skipped: int = 0
     _looker_api: Optional[LookerAPI] = None
 
     def report_models_scanned(self) -> None:
@@ -267,6 +271,27 @@ class LookMLSourceConfig(
         "Maximum allowed value is 100 to prevent resource exhaustion.",
     )
 
+    emit_semantic_model_entities: bool = Field(
+        default=False,
+        description=(
+            "If true, also emit each Explore as a first-class `semanticModel` entity: one "
+            "logical dataset (subtype `Semantic Model Dataset`) per view the Explore joins, "
+            "carrying its non-hidden dimensions and measures, with the Explore's joins as "
+            "relationships. View datasets are still emitted and stay the upstream of each "
+            "logical dataset. Requires a DataHub server that registers semanticModel/metric "
+            "(Cloud >= 2.1.0, or OSS with `METRICS_ENABLED=true`)."
+        ),
+    )
+    metric_tag: Optional[str] = Field(
+        default=None,
+        description=(
+            "Which measures also become `metric` entities when "
+            "`emit_semantic_model_entities` is true. Unset (default): none. A tag name: "
+            "non-hidden measures whose LookML `tags` include it. `*`: every non-hidden "
+            "measure. A measure exposed by several Explores becomes one metric per Explore."
+        ),
+    )
+
     @field_validator("max_workers_for_parallel_processing")
     def validate_max_workers(cls, v: int) -> int:
         if v < 1:
@@ -346,6 +371,14 @@ class LookMLSourceConfig(
                             platform=platform, default_db="", default_schema=""
                         )
         return values
+
+    @model_validator(mode="after")
+    def check_metric_tag_requires_semantic_models(self) -> "LookMLSourceConfig":
+        if self.metric_tag is not None and not self.emit_semantic_model_entities:
+            raise ValueError(
+                "metric_tag only applies when emit_semantic_model_entities is true."
+            )
+        return self
 
     @model_validator(mode="after")
     def check_either_connection_map_or_connection_provided(self):

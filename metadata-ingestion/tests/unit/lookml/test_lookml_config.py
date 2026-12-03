@@ -369,3 +369,21 @@ def test_git_clone_failure_reports_failure_not_pipeline_crash() -> None:
     assert workunits == []
     assert source.reporter.failures, "Expected a failure entry in the reporter"
     assert any("clone" in (f.title or "").lower() for f in source.reporter.failures)
+
+
+def test_metric_tag_requires_semantic_model_entities(
+    minimal_lookml_config: dict,
+) -> None:
+    with pytest.raises(ValidationError):
+        LookMLSourceConfig.model_validate(
+            {**minimal_lookml_config, "metric_tag": "kpi"}
+        )
+
+    config = LookMLSourceConfig.model_validate(
+        {
+            **minimal_lookml_config,
+            "emit_semantic_model_entities": True,
+            "metric_tag": "kpi",
+        }
+    )
+    assert config.metric_tag == "kpi"
