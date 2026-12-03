@@ -21,6 +21,7 @@ import java.io.UncheckedIOException;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import javax.annotation.Nonnull;
@@ -44,6 +45,7 @@ public class VersionSnapshotPolicyDefaults {
 
   static final String DEFAULT_RESOURCE = "classpath:boot/version_snapshot_policies.yaml";
   static final String OVERLAY_RESOURCE = "classpath:boot/version_snapshot_policies_overlay.yaml";
+  private static final List<String> PLUGIN_EXTENSIONS = List.of("yaml", "yml");
   private static final String GLOBAL_FIELD = "global";
   private static final String ENTITIES_FIELD = "entities";
   private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
@@ -67,8 +69,13 @@ public class VersionSnapshotPolicyDefaults {
       loaded.putAll(parse(resolver.getResource(DEFAULT_RESOURCE)));
       loaded.putAll(parse(resolver.getResource(OVERLAY_RESOURCE)));
       if (!pluginPath.isEmpty()) {
-        for (Resource resource : resolver.getResources("file:" + pluginPath + "/**/*.{yaml,yml}")) {
-          loaded.putAll(parse(resource));
+        // One pattern per extension: AntPathMatcher reads {yaml,yml} as a URI template variable
+        // that matches any extension, not as a brace alternation.
+        for (String extension : PLUGIN_EXTENSIONS) {
+          for (Resource resource :
+              resolver.getResources("file:" + pluginPath + "/**/*." + extension)) {
+            loaded.putAll(parse(resource));
+          }
         }
       }
     } catch (IOException e) {
