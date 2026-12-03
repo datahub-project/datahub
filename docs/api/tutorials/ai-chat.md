@@ -9,6 +9,10 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 <FeatureAvailability saasOnly />
 
+:::info PUBLIC BETA
+Programmatic access to Ask DataHub and DataHub agents from outside DataHub is in Public Beta. Requests are subject to capacity- and quota-based rate limits.
+:::
+
 The DataHub UI talks to Ask DataHub and to custom agents through two APIs. Your own application or agent can use the same ones:
 
 - **GraphQL** to create, list, read and delete conversations.

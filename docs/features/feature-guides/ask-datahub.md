@@ -84,9 +84,11 @@ Similarly, you can use Ask DataHub in Microsoft Teams by mentioning @DataHub in 
 
 Learn more: [Ask DataHub in Teams](../../managed-datahub/teams/saas-teams-app.md#ask-datahub-in-slack)
 
-### Your Own Application or Agent
+### Your Own Application or Agent (Public Beta)
 
-You can chat with Ask DataHub, or with a custom DataHub agent, from your own code or within your own wrapper application. Simple create a conversation over GraphQL, send messages, and stream the replies.
+You can chat with Ask DataHub, or with a custom DataHub agent, from your own code or within your own wrapper application. Simply create a conversation over GraphQL, send messages, and stream the replies.
+
+Programmatic access is in Public Beta and subject to capacity- and quota-based rate limits.
 
 Learn more here: [Ask DataHub Chat API](../../api/tutorials/ai-chat.md)
 
