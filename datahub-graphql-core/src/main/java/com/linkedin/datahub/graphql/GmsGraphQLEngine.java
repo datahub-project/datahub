@@ -1998,6 +1998,11 @@ public class GmsGraphQLEngine {
                     "removeBusinessAttribute",
                     new RemoveBusinessAttributeResolver(this.entityService));
           }
+          // Wired whatever the flags: the resolver reports FEATURE_DISABLED itself.
+          typeWiring.dataFetcher(
+              "createVersionSnapshot",
+              new VersionSnapshotResolvers.CreateVersionSnapshotResolver(
+                  this.entityVersioningService, this.featureFlags));
           if (featureFlags.isEntityVersioning()) {
             typeWiring
                 .dataFetcher(
@@ -2006,10 +2011,6 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "unlinkAssetVersion",
                     new UnlinkAssetVersionResolver(this.entityVersioningService, this.featureFlags))
-                .dataFetcher(
-                    "createVersionSnapshot",
-                    new VersionSnapshotResolvers.CreateVersionSnapshotResolver(
-                        this.entityVersioningService, this.featureFlags))
                 .dataFetcher(
                     "createGlossaryTermVersion",
                     new CreateGlossaryTermVersionResolver(
