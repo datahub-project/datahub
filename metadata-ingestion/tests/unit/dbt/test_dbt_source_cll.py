@@ -568,6 +568,7 @@ def test_bigquery_cll_downstream_column_follows_catalog_over_graph() -> None:
     assert downstream == {"id", "columnNameFirst"}
     assert downstream <= emitted_fields
 
+
 def test_snowflake_cll_downstream_column_follows_catalog_over_lowercase_graph() -> None:
     """Snowflake catalogs report unquoted identifiers uppercased, while the graph
     schema from the Snowflake connector is lowercased. With lowercasing disabled the
