@@ -145,6 +145,7 @@ final class VersionSnapshotCreator {
       @Nonnull Urn versionSetUrn,
       @Nonnull String urnKeyField,
       @Nullable Snapshot latest,
+      @Nullable String latestSortId,
       @Nonnull String label,
       @Nonnull String sortId,
       @Nonnull Urn snapshotUrn,
@@ -345,13 +346,18 @@ final class VersionSnapshotCreator {
         live.set() != null && live.set().hasUrnKeyField()
             ? live.set().getUrnKeyField()
             : rule.urnKeyField();
-    final Snapshot latest = support.latestSnapshot(primary, liveUrn, live.set());
+    // expectedLatest is checked against the latest snapshot (as resolve reports it), but the new
+    // snapshot must sort above whatever member is latest, regular or not, to supersede it.
+    final Snapshot member = support.latestMember(primary, liveUrn, live.set());
+    final Snapshot latest = VersionSnapshotSupport.snapshotOnly(member);
+    final String latestSortId = member == null ? null : member.properties().getSortId();
     if (callerMode) {
       return new Target(
           true,
           versionSetUrn,
           urnKeyField,
           latest,
+          latestSortId,
           request.label(),
           request.sortId(),
           VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, request.label()),
@@ -360,12 +366,13 @@ final class VersionSnapshotCreator {
     final String label = nextServerLabel(primary, liveUrn, spec, urnKeyField, live.set(), latest);
     final String sortId =
         AlphanumericSortIdGenerator.increment(
-            latest == null ? INITIAL_VERSION_SORT_ID : latest.properties().getSortId());
+            latestSortId == null ? INITIAL_VERSION_SORT_ID : latestSortId);
     return new Target(
         false,
         versionSetUrn,
         urnKeyField,
         latest,
+        latestSortId,
         label,
         sortId,
         VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, label),
@@ -408,7 +415,10 @@ final class VersionSnapshotCreator {
     return Long.toString(next);
   }
 
-  /** Optimistic checks against the set's latest snapshot: expectedLatest and sortId order. */
+  /**
+   * Optimistic checks: expectedLatest against the set's latest snapshot, and sortId order against
+   * the set's latest member.
+   */
   private static void checkAgainstLatest(@Nonnull Target target, @Nullable String expectedLatest) {
     final Snapshot latest = target.latest();
     if (expectedLatest != null) {
@@ -426,8 +436,8 @@ final class VersionSnapshotCreator {
       }
     }
     final String floor =
-        latest != null
-            ? latest.properties().getSortId()
+        target.latestSortId() != null
+            ? target.latestSortId()
             : (target.callerMode() ? CALLER_MODE_HEAD_SORT_ID : INITIAL_VERSION_SORT_ID);
     if (target.sortId().compareTo(floor) <= 0) {
       throw new VersionSnapshotException(

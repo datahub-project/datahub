@@ -147,9 +147,10 @@ final class VersionSnapshotReader {
       case LATEST -> {
         final VersionSetProperties set =
             support.versionSetProperties(primary, headProperties.getVersionSet());
-        final Snapshot latest = support.latestSnapshot(primary, liveUrn, set);
+        final Snapshot latest =
+            VersionSnapshotSupport.snapshotOnly(support.latestMember(primary, liveUrn, set));
         // Only a snapshot counts as latest: a regular version written into the set is not one.
-        yield latest == null || !VersioningSideEffectSupport.isSnapshot(latest.properties())
+        yield latest == null
             ? new ResolvedVersion(liveUrn, VersionSnapshotMarker.HEAD_LABEL, liveUrn)
             : new ResolvedVersion(
                 liveUrn, latest.properties().getVersion().getVersionTag(), latest.urn());
