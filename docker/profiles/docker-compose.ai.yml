@@ -35,6 +35,9 @@ x-datahub-ai-service: &datahub-ai-service
   environment: &datahub-ai-service-env
     # Matches the container port in ports:.
     DATAHUB_AI_PORT: 9005
+    # The frontend proxies /mcp and names the client host; believe only it. Kept here, not in an
+    # env file, so no later env layer can widen who is trusted.
+    DATAHUB_AI_TRUSTED_PROXIES: datahub-frontend-react
   restart: on-failure
   stop_grace_period: 30s
 
