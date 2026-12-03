@@ -31,6 +31,7 @@ import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -224,6 +225,42 @@ public class RestoreStorageStepTest {
   }
 
   @Test
+  public void testWaitsAfterEveryThousandWritesEvenWhenTheRowThereIsSkipped() {
+    // A failed write in the first batch, and at row 1,000 a row that isn't written.
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    final List<EbeanAspectV2> rows = new ArrayList<>();
+    rows.add(row(OTHER_DATASET, KNOWN_OWNERSHIP));
+    for (int i = 2; i < 1000; i++) {
+      rows.add(row(filler(i), KNOWN_OWNERSHIP));
+    }
+    rows.add(row(filler(1000), OWNERSHIP_WITH_NEWER_OWNER_TYPE));
+    for (int i = 1001; i <= 1500; i++) {
+      rows.add(row(filler(i), KNOWN_OWNERSHIP));
+    }
+    when(entityService.ingestAspects(
+            any(OperationContext.class),
+            eq(OTHER_DATASET),
+            anyList(),
+            any(AuditStamp.class),
+            any()))
+        .thenThrow(new IllegalStateException("database unavailable"));
+
+    expectThrows(
+        RuntimeException.class,
+        () ->
+            step.readerExecutable(
+                readerOf(rows.get(0), rows.subList(1, rows.size()).toArray(new EbeanAspectV2[0])),
+                context));
+
+    // The reader waited once 1,000 writes were pending (at row 1,001) and failed there: the rows
+    // after it weren't written.
+    assertEquals(written.size(), 999);
+    verify(entityService, never())
+        .ingestAspects(
+            any(OperationContext.class), eq(filler(1002)), anyList(), any(AuditStamp.class), any());
+  }
+
+  @Test
   public void testReportsNothingForARowThisVersionKnows() {
     step.readerExecutable(readerOf(row(DATASET, KNOWN_OWNERSHIP)), context);
 
@@ -264,6 +301,10 @@ public class RestoreStorageStepTest {
         .ingestAspects(
             any(OperationContext.class), eq(urn), aspects.capture(), any(AuditStamp.class), any());
     return new Ownership(aspects.getValue().get(0).getSecond().data());
+  }
+
+  private static Urn filler(final int i) {
+    return UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,filler" + i + ",PROD)");
   }
 
   private static EbeanAspectV2 row(final Urn urn, final String ownership) {

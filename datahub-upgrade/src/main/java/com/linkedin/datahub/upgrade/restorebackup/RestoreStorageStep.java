@@ -299,7 +299,8 @@ public class RestoreStorageStep implements UpgradeStep {
                               null)
                           .get(0)
                           .getNewValue())));
-      if (numRows % REPORT_BATCH_SIZE == 0) {
+      // Counted in writes, not rows read: a skipped row must not move the wait.
+      if (pendingWrites.size() >= REPORT_BATCH_SIZE) {
         awaitWrites(pendingWrites, restoredFromNewerVersion, context);
         context.report().addLine(String.format("Successfully inserted %d rows", numRows));
       }
