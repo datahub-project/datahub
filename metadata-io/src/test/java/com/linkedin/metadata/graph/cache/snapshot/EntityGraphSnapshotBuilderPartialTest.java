@@ -673,6 +673,134 @@ public class EntityGraphSnapshotBuilderPartialTest {
         4);
   }
 
+  @Test
+  public void reparentRebuildWithoutExistingEdgesDropsRemovedAncestors() {
+    String leaf = "urn:li:domain:leaf";
+    String mid = "urn:li:domain:mid";
+    String newParent = "urn:li:domain:new";
+    EntityGraphDefinition graphDefinition =
+        EntityGraphDefinition.builder()
+            .graphId(GRAPH_ID)
+            .resolvedEdges(resolvedEdges)
+            .scope(EntityGraphScope.builder().mode(ScopeMode.PARTIAL).maxDepth(5).build())
+            .bindings(GraphBindings.builder().build())
+            .bounds(GraphBounds.builder().maxVertices(100).maxEdges(OptionalInt.of(150)).build())
+            .populationIntervalSeconds(300)
+            .localEviction(
+                LocalEvictionLimits.builder()
+                    .enabled(true)
+                    .maxViews(8)
+                    .maxEstimatedBytes(1024)
+                    .build())
+            .buildSource(GraphSnapshotSource.GRAPH)
+            .scrollBatchSize(100)
+            .enabled(true)
+            .build();
+
+    when(graphRetriever.scrollRelatedEntities(
+            any(),
+            argThat(filter -> filterHasExactUrn(filter, GRANDCHILD)),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            nullable(String.class),
+            anyInt(),
+            isNull(),
+            isNull()))
+        .thenReturn(
+            new RelatedEntitiesScrollResult(
+                1,
+                1,
+                null,
+                List.of(
+                    new RelatedEntities(
+                        "IsPartOf", GRANDCHILD, leaf, RelationshipDirection.OUTGOING, null))));
+    when(graphRetriever.scrollRelatedEntities(
+            any(),
+            argThat(filter -> filterHasExactUrn(filter, leaf)),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            nullable(String.class),
+            anyInt(),
+            isNull(),
+            isNull()))
+        .thenReturn(
+            new RelatedEntitiesScrollResult(
+                1,
+                1,
+                null,
+                List.of(
+                    new RelatedEntities(
+                        "IsPartOf", leaf, newParent, RelationshipDirection.OUTGOING, null))));
+    when(graphRetriever.scrollRelatedEntities(
+            any(),
+            argThat(filter -> filterHasExactUrn(filter, newParent)),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            nullable(String.class),
+            anyInt(),
+            isNull(),
+            isNull()))
+        .thenReturn(new RelatedEntitiesScrollResult(0, 0, null, List.of()));
+
+    BuildResult result =
+        builder.buildPartial(
+            opContext,
+            graphDefinition,
+            GraphSnapshotSource.GRAPH,
+            Set.of(GRANDCHILD),
+            TraversalDirection.FORWARD,
+            null,
+            null,
+            "domain@graph:existing");
+
+    assertEquals(result.getStatus(), CacheStatus.ACTIVE);
+    assertEquals(result.getSnapshot().getCacheKey(), "domain@graph:existing");
+    assertEquals(result.getSnapshot().getEdges().size(), 2);
+    assertTrue(
+        result.getSnapshot().getEdges().stream()
+            .anyMatch(
+                e -> GRANDCHILD.equals(e.getSourceUrn()) && leaf.equals(e.getDestinationUrn())));
+    assertTrue(
+        result.getSnapshot().getEdges().stream()
+            .anyMatch(
+                e -> leaf.equals(e.getSourceUrn()) && newParent.equals(e.getDestinationUrn())));
+    assertFalse(
+        result.getSnapshot().getEdges().stream()
+            .anyMatch(e -> mid.equals(e.getSourceUrn()) || mid.equals(e.getDestinationUrn())));
+    assertFalse(
+        result.getSnapshot().getEdges().stream()
+            .anyMatch(e -> ROOT.equals(e.getSourceUrn()) || ROOT.equals(e.getDestinationUrn())));
+  }
+
+  @Test
+  public void incompletePrimaryScrollWithZeroEdgesReportsScrollIncompleteNotEmptyComponent() {
+    when(aspectRetriever.getLatestAspectObjects(any(), any(), any()))
+        .thenThrow(new RuntimeException("aspect fetch failed"));
+
+    BuildResult result =
+        builder.buildPartial(
+            opContext,
+            primaryDefinition,
+            GraphSnapshotSource.PRIMARY,
+            Set.of(ROOT),
+            TraversalDirection.FORWARD,
+            null,
+            null,
+            "domain@primary:existing");
+
+    assertEquals(result.getStatus(), CacheStatus.COOLDOWN);
+    assertEquals(result.getFailureReason(), "scroll_incomplete");
+  }
+
   private EntityGraphDefinition partialDefinition(
       GraphSnapshotSource buildSource, List<ResolvedGraphEdge> edges, int maxVertices) {
     return EntityGraphDefinition.builder()
