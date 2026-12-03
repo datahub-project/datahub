@@ -1,0 +1,235 @@
+import json
+import uuid
+from typing import Any, Dict, Type
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from datahub.executor.request.execution_request import ExecutionRequest
+from datahub.executor.workload.contract import (
+    CancelReason,
+    ContextControl,
+    ErrorCode,
+    ErrorLayer,
+    RetryClass,
+    WorkloadCancelled,
+    WorkloadConfig,
+    WorkloadContext,
+    WorkloadError,
+    WorkloadException,
+    WorkloadInfo,
+    WorkloadRequest,
+    WorkloadResult,
+    WorkloadStatus,
+)
+
+V1_ERROR: Dict[str, Any] = {
+    "code": "UNHANDLED_ERROR",
+    "message": "boom",
+    "layer": "workload",
+    "retry": "if_idempotent",
+    "details": {"exception_type": "builtins.ValueError"},
+}
+V1_PAYLOADS: Dict[Type[BaseModel], Dict[str, Any]] = {
+    WorkloadRequest: {
+        "task": "my_task",
+        "exec_id": "exec-1",
+        "executor_id": "default",
+        "args": {"key": "value"},
+        "attempt": 1,
+        "nominal_time_ms": 1700000000000,
+    },
+    WorkloadResult: {
+        "exec_id": "exec-1",
+        "task": "my_task",
+        "attempt": 1,
+        "status": "FAILED",
+        "outcome": None,
+        "error": V1_ERROR,
+        "report": None,
+        "details": {},
+        "workload_version": "1.0.0",
+        "duration_ms": 12,
+    },
+    WorkloadError: V1_ERROR,
+    WorkloadInfo: {
+        "name": "my_workload",
+        "version": "1.0.0",
+        "tasks": ["my_task"],
+        "max_concurrency": 2,
+        "details": {},
+    },
+    WorkloadConfig: {
+        "executor_id": "default",
+        "max_concurrency": 2,
+        "options": {"key": "value"},
+    },
+}
+WIRE_STRINGS: Dict[type, Dict[str, str]] = {
+    WorkloadStatus: {
+        "SUCCEEDED": "SUCCEEDED",
+        "FAILED": "FAILED",
+        "REJECTED": "REJECTED",
+        "CANCELLED": "CANCELLED",
+    },
+    RetryClass: {"NEVER": "never", "SAFE": "safe", "IF_IDEMPOTENT": "if_idempotent"},
+    ErrorLayer: {"REQUEST": "request", "WORKLOAD": "workload", "PLATFORM": "platform"},
+    ErrorCode: {
+        "INVALID_REQUEST": "INVALID_REQUEST",
+        "RUNTIME_BUSY": "RUNTIME_BUSY",
+        "RUNTIME_UNAVAILABLE": "RUNTIME_UNAVAILABLE",
+        "CANCELLED": "CANCELLED",
+        "UNHANDLED_ERROR": "UNHANDLED_ERROR",
+        "INVALID_OUTPUT": "INVALID_OUTPUT",
+    },
+    CancelReason: {
+        "REQUESTED": "requested",
+        "SHUTDOWN": "shutdown",
+        "ABANDONED": "abandoned",
+    },
+}
+
+
+@pytest.mark.parametrize("values", WIRE_STRINGS, ids=lambda values: values.__name__)
+def test_wire_strings_are_unchanged(values: type) -> None:
+    public = {k: v for k, v in vars(values).items() if not k.startswith("_")}
+
+    assert public == WIRE_STRINGS[values]
+
+
+def test_execution_request_round_trip() -> None:
+    request = ExecutionRequest(
+        executor_id="pool-a",
+        exec_id="exec-1",
+        name="my_task",
+        args={"a": 1},
+        progress_callback=print,
+    )
+
+    converted = WorkloadRequest.from_execution_request(request, attempt=2)
+
+    assert converted == WorkloadRequest(
+        task="my_task", exec_id="exec-1", executor_id="pool-a", args={"a": 1}, attempt=2
+    )
+    assert converted.to_execution_request() == ExecutionRequest(
+        executor_id="pool-a", exec_id="exec-1", name="my_task", args={"a": 1}
+    )
+
+
+def test_missing_exec_id_is_filled_with_a_new_uuid() -> None:
+    request = ExecutionRequest(name="my_task", args={})
+
+    first = WorkloadRequest.from_execution_request(request).exec_id
+    second = WorkloadRequest.from_execution_request(request).exec_id
+
+    assert first != second
+    assert str(uuid.UUID(first)) == first
+
+
+@pytest.mark.parametrize(
+    "model, field, value",
+    [
+        (WorkloadRequest, "task", ""),
+        (WorkloadRequest, "exec_id", ""),
+        (WorkloadRequest, "attempt", 0),
+        (WorkloadConfig, "max_concurrency", 0),
+        (WorkloadInfo, "max_concurrency", 0),
+    ],
+)
+def test_out_of_range_values_are_rejected(
+    model: Type[BaseModel], field: str, value: object
+) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate({**V1_PAYLOADS[model], field: value})
+
+
+@pytest.mark.parametrize("model", [WorkloadRequest, WorkloadConfig])
+def test_inputs_reject_unknown_fields(model: Type[BaseModel]) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate({**V1_PAYLOADS[model], "added_later": 1})
+
+
+@pytest.mark.parametrize("model", V1_PAYLOADS, ids=lambda model: model.__name__)
+def test_v1_payloads_still_parse(model: Type[BaseModel]) -> None:
+    model.model_validate_json(json.dumps(V1_PAYLOADS[model]))
+
+
+@pytest.mark.parametrize("model", [WorkloadResult, WorkloadError, WorkloadInfo])
+def test_outputs_ignore_unknown_fields(model: Type[BaseModel]) -> None:
+    model.model_validate({**V1_PAYLOADS[model], "added_later": 1})
+
+
+def test_unknown_status_reads_as_not_succeeded() -> None:
+    payload = {**V1_PAYLOADS[WorkloadResult], "status": "ADDED_LATER"}
+
+    assert not WorkloadResult.model_validate(payload).succeeded
+
+
+def test_result_has_an_error_iff_it_did_not_succeed() -> None:
+    payload = V1_PAYLOADS[WorkloadResult]
+    error = WorkloadError(code="X", message="x", layer="workload", retry="never")
+
+    with pytest.raises(ValidationError):
+        WorkloadResult.model_validate(
+            {**payload, "status": WorkloadStatus.SUCCEEDED, "error": error}
+        )
+    for status in (
+        WorkloadStatus.FAILED,
+        WorkloadStatus.REJECTED,
+        WorkloadStatus.CANCELLED,
+    ):
+        with pytest.raises(ValidationError):
+            WorkloadResult.model_validate({**payload, "status": status, "error": None})
+
+
+def test_workload_exception_validates_its_error_when_raised() -> None:
+    with pytest.raises(ValidationError):
+        WorkloadException(404, "not found", layer="request", retry="never")  # type: ignore[arg-type]
+
+
+def test_workload_exception_carries_its_error() -> None:
+    exc = WorkloadException(
+        "BAD_CREDENTIALS",
+        "token expired",
+        layer=ErrorLayer.WORKLOAD,
+        retry=RetryClass.NEVER,
+        details={"source": "gms"},
+        rejected=True,
+    )
+
+    assert str(exc) == "token expired"
+    assert exc.rejected
+    assert (exc.code, exc.layer, exc.details) == (
+        "BAD_CREDENTIALS",
+        ErrorLayer.WORKLOAD,
+        {"source": "gms"},
+    )
+    assert exc.error == WorkloadError(
+        code="BAD_CREDENTIALS",
+        message="token expired",
+        layer=ErrorLayer.WORKLOAD,
+        retry=RetryClass.NEVER,
+        details={"source": "gms"},
+    )
+    assert WorkloadCancelled().error == WorkloadError(
+        code=ErrorCode.CANCELLED,
+        message="cancelled",
+        layer=ErrorLayer.PLATFORM,
+        retry=RetryClass.SAFE,
+    )
+
+
+def test_context_reports_its_run_and_keeps_the_first_cancel_reason() -> None:
+    ctx = WorkloadContext(WorkloadRequest(task="t", exec_id="exec-1", attempt=3))
+    control = ContextControl(ctx)
+    assert (ctx.exec_id, ctx.task, ctx.attempt) == ("exec-1", "t", 3)
+    assert not ctx.is_cancelled()
+    ctx.raise_if_cancelled()
+
+    control.cancel(CancelReason.SHUTDOWN)
+    control.cancel(CancelReason.REQUESTED)
+
+    assert ctx.is_cancelled()
+    assert ctx.cancel_reason == CancelReason.SHUTDOWN
+    with pytest.raises(WorkloadCancelled):
+        ctx.raise_if_cancelled()
