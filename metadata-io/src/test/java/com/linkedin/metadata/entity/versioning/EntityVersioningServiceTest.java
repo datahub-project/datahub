@@ -29,6 +29,7 @@ import com.linkedin.metadata.entity.EntityServiceAspectRetriever;
 import com.linkedin.metadata.entity.RollbackResult;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.TestEntityRegistry;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotLimits;
 import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistryException;
@@ -109,7 +110,13 @@ public class EntityVersioningServiceTest {
                 ((EntityServiceAspectRetriever) opContext.getAspectRetriever())
                     .setSystemOperationContext(opContext),
             null);
-    versioningService = new EntityVersioningServiceImpl(mockEntityService);
+    versioningService =
+        new EntityVersioningServiceImpl(
+            mockEntityService,
+            mockOpContext,
+            mock(VersionSnapshotRules.class),
+            new VersionSnapshotLimits(5000, 50000, 200000, 5000, false),
+            true);
   }
 
   @Test
