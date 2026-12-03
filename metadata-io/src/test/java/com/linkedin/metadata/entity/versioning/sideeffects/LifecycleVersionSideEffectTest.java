@@ -23,6 +23,7 @@ import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
@@ -267,6 +268,17 @@ public class LifecycleVersionSideEffectTest {
     return Map.entry(VERSION_SET_URN, properties);
   }
 
+  /** V1 as HEAD of the set: labelled HEAD, no isLatest. */
+  private Map.Entry<Urn, VersionProperties> v1Head() {
+    return Map.entry(
+        ENTITY_V1_URN,
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag(VersionSnapshotMarker.HEAD_LABEL))
+            .setSortId("0"));
+  }
+
   private ChangeItemImpl goesHidden(Urn urn, MockAspectRetriever aspectRetriever) {
     EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
     return ChangeItemImpl.builder()
@@ -282,7 +294,7 @@ public class LifecycleVersionSideEffectTest {
   @Test
   public void testHeadSet_stageChangeOnHeadIsNoOp() {
     MockAspectRetriever aspectRetriever =
-        buildAspectRetriever(v2IsLatest(), v1NotLatest(), setWithHead(ENTITY_V1_URN));
+        buildAspectRetriever(v2IsLatest(), v1Head(), setWithHead(ENTITY_V1_URN));
     RetrieverContext ctx = buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V1_URN)));
 
     assertEquals(runSideEffect(goesHidden(ENTITY_V1_URN, aspectRetriever), ctx).size(), 0);
@@ -293,7 +305,7 @@ public class LifecycleVersionSideEffectTest {
     // Intended behaviour: the snapshot is demoted and HEAD is never promoted. Moving latest back
     // to HEAD when the last snapshot is hidden is not handled (hard delete is).
     MockAspectRetriever aspectRetriever =
-        buildAspectRetriever(v2IsLatest(), v1NotLatest(), setWithHead(ENTITY_V1_URN));
+        buildAspectRetriever(v2IsLatest(), v1Head(), setWithHead(ENTITY_V1_URN));
     RetrieverContext ctx =
         buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
 
@@ -329,29 +341,6 @@ public class LifecycleVersionSideEffectTest {
     assertEquals(written.getUrnKeyField(), "name");
     assertEquals(written.getLastServerLabel(), Long.valueOf(2L));
     assertEquals(written.getCustomProperties().get("owner"), "team-a");
-  }
-
-  @Test
-  public void testSetWithoutHead_versionLabelledHeadIsPromotedLikeAnyOther() {
-    MockAspectRetriever aspectRetriever =
-        buildAspectRetriever(
-            v2IsLatest(),
-            Map.entry(
-                ENTITY_V1_URN,
-                new VersionProperties()
-                    .setVersionSet(VERSION_SET_URN)
-                    .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
-                    .setVersion(new VersionTag().setVersionTag("HEAD"))
-                    .setSortId("aaa")
-                    .setIsLatest(false)),
-            setWithHead(null));
-    RetrieverContext ctx =
-        buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
-
-    List<ChangeMCP> results = runSideEffect(goesHidden(ENTITY_V2_URN, aspectRetriever), ctx);
-
-    assertEquals(results.size(), 3, "demote V2, promote the HEAD-labelled V1, update the set");
-    assertTrue(results.get(1).getAspect(VersionProperties.class).isIsLatest());
   }
 
   // ---------------------------------------------------------------------------

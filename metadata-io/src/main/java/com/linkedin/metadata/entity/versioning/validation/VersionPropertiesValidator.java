@@ -18,6 +18,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.key.VersionSetKey;
@@ -31,6 +32,7 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import java.util.Collection;
@@ -243,7 +245,30 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         exceptions.addException(
             mcpItem, "IsSnapshot should not be specified, it is set by the snapshot service.");
       }
+      // HEAD and latest are reserved for snapshot versioning in every version set: code identifies
+      // HEAD by its label alone, so no other writer may set it. A system-update rewrite keeps the
+      // label HEAD already had.
+      if (versionProperties.hasVersion()
+          && VersionSnapshotMarker.isReservedLabel(versionProperties.getVersion().getVersionTag())
+          && !snapshotWriter
+          && !isSystemUpdate(operationFingerprint, mcpItem)) {
+        exceptions.addException(
+            mcpItem,
+            "Version label "
+                + versionProperties.getVersion().getVersionTag()
+                + " is reserved; HEAD and latest are set by the snapshot service.");
+      }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  private static boolean isSystemUpdate(
+      @Nullable OperationFingerprint operationFingerprint, @Nonnull BatchItem mcpItem) {
+    final SystemMetadata sm = mcpItem.getSystemMetadata();
+    return operationFingerprint != null
+        && operationFingerprint.isSystemAuth()
+        && sm != null
+        && sm.hasProperties()
+        && SYSTEM_UPDATE_SOURCE.equals(sm.getProperties().get(APP_SOURCE));
   }
 }

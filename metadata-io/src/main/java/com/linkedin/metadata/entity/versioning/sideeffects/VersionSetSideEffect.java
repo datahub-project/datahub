@@ -16,6 +16,7 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.versionset.VersionSetProperties;
@@ -86,18 +87,21 @@ public class VersionSetSideEffect extends MCPSideEffect {
                 .getAspectRetriever()
                 .getLatestAspectObject(
                     operationFingerprint, previousLatest, VERSION_PROPERTIES_ASPECT_NAME);
+        final VersionProperties previousLatestProperties =
+            previousLatestEntity == null
+                ? null
+                : RecordUtils.toRecordTemplate(
+                    VersionProperties.class, previousLatestEntity.data());
         // HEAD is never latest and never carries isLatest; "latest" may name it when a set has no
         // snapshot left.
         if (!newLatest.equals(previousLatest)
-            && previousLatestEntity != null
-            && !previousLatest.equals(versionSetProperties.getHead())) {
+            && previousLatestProperties != null
+            && !VersionSnapshotMarker.isHead(previousLatestProperties)) {
           EntitySpec entitySpec =
               retrieverContext
                   .getAspectRetriever()
                   .getEntityRegistry()
                   .getEntitySpec(previousLatest.getEntityType());
-          VersionProperties previousLatestProperties =
-              RecordUtils.toRecordTemplate(VersionProperties.class, previousLatestEntity.data());
           GenericJsonPatch.PatchOp previousPatch = new GenericJsonPatch.PatchOp();
           previousPatch.setOp(PatchOperationType.ADD.getValue());
           previousPatch.setPath("/isLatest");
@@ -122,12 +126,6 @@ public class VersionSetSideEffect extends MCPSideEffect {
         }
       }
 
-      // Latest names HEAD once every snapshot is gone. HEAD carries no isLatest, so there is
-      // nothing to promote, and the lookup below would fail for it.
-      if (newLatest.equals(versionSetProperties.getHead())) {
-        return mcpItems.stream();
-      }
-
       // Explicitly error here to avoid downstream patch error with less context
       Aspect newLatestEntity =
           retrieverContext
@@ -138,7 +136,6 @@ public class VersionSetSideEffect extends MCPSideEffect {
         throw new UnsupportedOperationException(
             "Cannot set latest version to unversioned entity: " + newLatest);
       }
-
       EntitySpec entitySpec =
           retrieverContext
               .getAspectRetriever()
@@ -146,6 +143,11 @@ public class VersionSetSideEffect extends MCPSideEffect {
               .getEntitySpec(newLatest.getEntityType());
       VersionProperties newLatestProperties =
           RecordUtils.toRecordTemplate(VersionProperties.class, newLatestEntity.data());
+      // Latest names HEAD once every snapshot is gone. HEAD carries no isLatest, so there is
+      // nothing to promote.
+      if (VersionSnapshotMarker.isHead(newLatestProperties)) {
+        return mcpItems.stream();
+      }
 
       if (Boolean.FALSE.equals(newLatestProperties.isIsLatest())) {
         GenericJsonPatch.PatchOp currentPatch = new GenericJsonPatch.PatchOp();

@@ -854,29 +854,6 @@ public class VersionPropertiesSideEffectTest {
         .forEach(i -> assertFalse(VersionSnapshotMarker.hasMarker(i.getSystemMetadata())));
   }
 
-  @Test
-  public void testVersionLabelledHeadInASetWithoutAHeadIsAnOrdinaryVersion() {
-    // Connector-managed sets may contain a version labelled "HEAD"; it must still be elected.
-    VersionProperties labelled =
-        new VersionProperties()
-            .setVersionSet(HAS_SET_PROPERTIES_VERSION_SET_URN)
-            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
-            .setVersion(new VersionTag().setVersionTag("HEAD"))
-            .setSortId("bbb");
-
-    List<MCPItem> results =
-        applyTo(
-            mockAspectRetrieverData(), List.of(versionPropertiesItem(ENTITY_URN, labelled, null)));
-
-    assertEquals(results.size(), 3, "set write, old latest demotion and isLatest write");
-    assertTrue(
-        results.stream()
-            .anyMatch(
-                i ->
-                    i.getUrn().equals(ENTITY_URN)
-                        && Boolean.TRUE.equals(i.getAspect(VersionProperties.class).isIsLatest())));
-  }
-
   private Map<Urn, List<RecordTemplate>> mockAspectRetrieverData() {
     Map<Urn, List<RecordTemplate>> data = new HashMap<>();
     data.put(

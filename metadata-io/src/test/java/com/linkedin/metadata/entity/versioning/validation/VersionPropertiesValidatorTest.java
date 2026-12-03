@@ -16,6 +16,7 @@ import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.search.ScrollResult;
@@ -288,6 +289,42 @@ public class VersionPropertiesValidatorTest {
     properties.setVersionSet(MANAGED_VERSION_SET_URN);
     properties.setSortId("ABCDEFGH");
     properties.setIsSnapshot(true);
+    OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+
+    Assert.assertTrue(
+        VersionPropertiesValidator.validatePropertiesProposals(
+                exempt,
+                TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()))
+            .findAny()
+            .isEmpty());
+  }
+
+  @Test
+  public void testClientCannotLabelAVersionHeadOrLatest() {
+    for (String label : List.of("HEAD", "head", "latest")) {
+      VersionProperties properties = new VersionProperties();
+      properties.setVersionSet(MANAGED_VERSION_SET_URN);
+      properties.setSortId("ABCDEFGH");
+      properties.setVersion(new VersionTag().setVersionTag(label));
+
+      Assert.assertTrue(
+          VersionPropertiesValidator.validatePropertiesProposals(
+                  OperationFingerprint.EMPTY,
+                  TestMCP.ofOneUpsertItem(TEST_ENTITY_URN, properties, new TestEntityRegistry()))
+              .findAny()
+              .isPresent(),
+          label);
+    }
+  }
+
+  @Test
+  public void testSnapshotWriterMayLabelHead() {
+    VersionProperties properties = new VersionProperties();
+    properties.setVersionSet(MANAGED_VERSION_SET_URN);
+    properties.setSortId("ABCDEFGH");
+    properties.setVersion(new VersionTag().setVersionTag(VersionSnapshotMarker.HEAD_LABEL));
     OperationFingerprint exempt =
         VersionSnapshotWriters.markExempt(
             TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
