@@ -2439,6 +2439,8 @@ cache:
           telemetryClientId: 86400 # 1 day
         dataHubRetention:
           dataHubRetentionConfig: 21600 # 6hrs
+        versionSnapshotPolicy:
+          versionSnapshotPolicyInfo: 30 # stored policy changes reach every pod within this time
         dataPlatform:
           dataPlatformInfo: 86400 # 1 day
         dataPlatformInstance:
@@ -2730,6 +2732,13 @@ trace:
         mcpFailed: ${TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCP_FAILED:trace-reader-mcp-failed}
         mclVersioned: ${TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCL_VERSIONED:trace-reader-mcl-versioned}
         mclTimeseries: ${TRACE_KAFKA_CONSUMER_POOL_GROUP_ID_MCL_TIMESERIES:trace-reader-mcl-timeseries}
+
+entityVersioning:
+  snapshotPolicy:
+    # Default snapshot policies come from boot/version_snapshot_policies.yaml, read by GMS at
+    # startup. A stored versionSnapshotPolicy for a type replaces that type's default entirely.
+    # Directory of extra policy YAML files, read after the defaults; entries replace them by id.
+    pluginPath: ${VERSION_SNAPSHOT_POLICY_PLUGIN_PATH:}
 
 icebergCatalog:
   enablePublicRead: ${ENABLE_PUBLIC_READ:false}

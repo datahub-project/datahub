@@ -608,6 +608,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "featureFlags.editableDatasetNameEnabled",
           "featureFlags.multipleDataProductsPerAsset",
           "featureFlags.entityVersioning",
+          "entityVersioning.snapshotPolicy.pluginPath",
           "featureFlags.erModelRelationshipFeatureEnabled",
           "featureFlags.fineGrainedLineageNotAllowedForPlatforms",
           "featureFlags.graphServiceDiffModeEnabled",
