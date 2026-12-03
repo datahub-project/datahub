@@ -1027,6 +1027,30 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testCallerCreateMustSortAboveARegularLatest() {
+    final Urn regular = snapshotUrn("r");
+    existing.add(regular);
+    stored
+        .computeIfAbsent(regular, k -> new HashMap<>())
+        .put(VERSION_PROPERTIES_ASPECT_NAME, versionProperties("r", "200", false, CALLER));
+    headInSet(regular, null, CALLER);
+
+    assertEquals(
+        codeOf(() -> create(VersionSnapshotRequest.builder().label("1.0").sortId("150").build())),
+        Code.SORT_ID_NOT_ABOVE_LATEST);
+    // expectedLatest is checked against the latest snapshot, which is still HEAD.
+    assertEquals(
+        create(
+                VersionSnapshotRequest.builder()
+                    .label("1.0")
+                    .sortId("300")
+                    .expectedLatest("HEAD")
+                    .build())
+            .label(),
+        "1.0");
+  }
+
+  @Test
   public void testAsOfTimestampIsTheSnapshotsCreationTime() {
     final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
     final VersionProperties vp =
