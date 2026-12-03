@@ -70,7 +70,12 @@ public class VersionSnapshotPolicyTest {
             REGISTRY);
     // platform is a URN; noSuchAspect is unknown; the key can't be excluded; versionProperties
     // can't be writable.
-    assertEquals(errors.size(), 4, errors.toString());
+    assertEquals(
+        errors.stream().map(e -> e.substring(0, e.indexOf(':'))).toList(),
+        List.of("urnKeyField", "excludedAspects", "excludedAspects", "writableAspects"),
+        errors.toString());
+    assertTrue(errors.get(1).contains("noSuchAspect"), errors.toString());
+    assertTrue(errors.get(2).contains("datasetKey"), errors.toString());
 
     assertEquals(
         VersionSnapshotPolicyChecks.check(
@@ -87,6 +92,33 @@ public class VersionSnapshotPolicyTest {
         VersionSnapshotPolicyChecks.check(
             "dataset", entity(new EntitySnapshotPolicy().setUrnKeyField("name")), REGISTRY),
         List.of());
+  }
+
+  @Test
+  public void testChecksReportEveryProblemOfAColumnPolicy() {
+    VersionSnapshotColumnPolicy badColumns =
+        new VersionSnapshotColumnPolicy()
+            .setExcludedAspects(new StringArray(List.of("noSuchAspect", "schemaFieldKey")));
+    List<String> errors =
+        VersionSnapshotPolicyChecks.check(
+            "dataset",
+            entity(new EntitySnapshotPolicy().setUrnKeyField("name").setColumns(badColumns)),
+            REGISTRY);
+    assertEquals(errors.size(), 2, errors.toString());
+    assertTrue(errors.get(0).contains("noSuchAspect"), errors.toString());
+    assertTrue(errors.get(1).contains("schemaFieldKey"), errors.toString());
+
+    List<String> noSchema =
+        VersionSnapshotPolicyChecks.check(
+            "dataProduct",
+            entity(
+                new EntitySnapshotPolicy()
+                    .setUrnKeyField("id")
+                    .setColumns(new VersionSnapshotColumnPolicy())),
+            REGISTRY);
+    assertTrue(
+        noSchema.stream().anyMatch(e -> e.startsWith("columns:")),
+        "a type without schemaMetadata can't copy columns: " + noSchema);
   }
 
   @Test

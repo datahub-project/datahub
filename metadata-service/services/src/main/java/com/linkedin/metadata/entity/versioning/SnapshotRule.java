@@ -22,6 +22,13 @@ public record SnapshotRule(
     @Nullable Set<String> columnExcludedAspects,
     @Nonnull Set<String> writableAspects) {
 
+  public SnapshotRule {
+    excludedAspects = Set.copyOf(excludedAspects);
+    columnExcludedAspects =
+        columnExcludedAspects == null ? null : Set.copyOf(columnExcludedAspects);
+    writableAspects = Set.copyOf(writableAspects);
+  }
+
   /** Always writable on a snapshot, so it can be soft-deleted, whatever the policy says. */
   public static final Set<String> IMPLICIT_WRITABLE_ASPECTS = Set.of(STATUS_ASPECT_NAME);
 
