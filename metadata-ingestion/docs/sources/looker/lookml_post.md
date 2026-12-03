@@ -93,7 +93,7 @@ Set `emit_semantic_model_entities: true` to also ingest each Explore as a first-
 
 - Each view the Explore joins becomes a logical dataset (subtype `Semantic Model Dataset`) named after its join alias, with its non-hidden dimensions and measures. Its upstream is the view dataset, field by field.
 - Joins become relationships when their `sql_on` is one or more `${a.x} = ${b.y}` conditions joined by `AND`, or when they use `foreign_key`. Cardinality comes from `relationship:` (Looker's default is `many_to_one`). Hidden join keys are included when a relationship needs them. Other joins are reported as warnings, and the joined view stays in the semantic model.
-- Measures are rendered as SQL in the connection's dialect, for example `type: sum` with `sql: ${TABLE}.amount ;;` becomes `SUM(orders.amount)`. Measures that use `filters:`, Liquid, another view's fields or other measures keep their LookML definition instead, so the expression never drops part of its meaning.
+- Measures are rendered as SQL in the connection's dialect, for example `type: sum` with `sql: ${TABLE}.amount ;;` becomes `SUM(orders.amount)`. Measures that use `filters:`, Liquid, another view's fields or other measures keep their LookML definition instead, so the expression never drops part of its meaning. The same applies when an Explore sets `sql_always_where` or `sql_always_having`: those clauses change the measure's value, so the emitted expression stays LookML (including the Explore clause) rather than compiled SQL. Explore `always_filter` defaults are user-overridable in the UI and are not folded into measure expressions.
 - Explores that use `extends` include what they inherit from the explores they extend.
 
 `metric_tag` decides which measures also become `metric` entities:

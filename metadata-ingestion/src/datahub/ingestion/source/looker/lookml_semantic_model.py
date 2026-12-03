@@ -134,7 +134,7 @@ class LookMLSemanticModelMapper:
         # `view_name:` renames the base view's alias; `from:` keeps the explore name.
         base_alias: str = explore.get("view_name") or explore_name
         alias_views: Dict[str, str] = {
-            base_alias: explore.get("from") or explore.get("view_name") or explore_name
+            base_alias: explore.get("view_name") or explore.get("from") or explore_name
         }
         joins: List[LookerExploreJoin] = []
         for raw_join in explore.get("joins", []):
@@ -168,9 +168,12 @@ class LookMLSemanticModelMapper:
                 continue
             resolved[alias] = view
 
+        explore_measure_context = _explore_measure_context_clauses(explore)
         fields_by_alias: Dict[str, Dict[str, SemanticFieldInput]] = {
             alias: {
-                f.name: self._semantic_field(f, view, alias)
+                f.name: self._semantic_field(
+                    f, view, alias, explore_measure_context=explore_measure_context
+                )
                 for f in view.fields
                 if not f.hidden
             }
@@ -319,12 +322,19 @@ class LookMLSemanticModelMapper:
         )
 
     def _semantic_field(
-        self, field: ViewField, view: LookMLSemanticView, alias: str
+        self,
+        field: ViewField,
+        view: LookMLSemanticView,
+        alias: str,
+        *,
+        explore_measure_context: Optional[Tuple[str, ...]] = None,
     ) -> SemanticFieldInput:
         is_measure = field.field_type == ViewFieldType.MEASURE
         if is_measure:
             native_type = _MEASURE_NON_NUMERIC_TYPES.get(field.type, "number")
-            expression = self._measure_expression(field, view, alias)
+            expression = self._measure_expression(
+                field, view, alias, explore_measure_context=explore_measure_context
+            )
         else:
             native_type = _DIMENSION_NATIVE_TYPES.get(field.type, "string")
             expression = self._dimension_expression(field, view, alias)
@@ -356,33 +366,50 @@ class LookMLSemanticModelMapper:
         return self._sql(resolved, view)
 
     def _measure_expression(
-        self, field: ViewField, view: LookMLSemanticView, alias: str
+        self,
+        field: ViewField,
+        view: LookMLSemanticView,
+        alias: str,
+        *,
+        explore_measure_context: Optional[Tuple[str, ...]] = None,
     ) -> DialectExpressionInput:
         # A filtered measure rendered without its filters would be a different
         # number under the same name, so it keeps its LookML instead.
-        native = DialectExpressionInput(
-            expression=_lookml_text(field), dialect=DialectClass.OTHER
-        )
+        def native_lookml() -> DialectExpressionInput:
+            return DialectExpressionInput(
+                expression=_lookml_measure_text(field, explore_measure_context),
+                dialect=DialectClass.OTHER,
+            )
+
         if field.filters:
-            return native
+            return native_lookml()
         if field.type == "count":
             # Looker counts distinct primary keys so join fan-out does not inflate it.
             key = view.primary_key()
             if key is None:
-                return self._sql("COUNT(*)", view)
+                compiled = self._sql("COUNT(*)", view)
+                if explore_measure_context:
+                    return native_lookml()
+                return compiled
             key_sql = self._resolve_sql(
                 key.sql or f"${{TABLE}}.{key.name}", view, alias, depth=0
             )
             if key_sql is None:
-                return native
-            return self._sql(f"COUNT(DISTINCT {key_sql})", view)
+                return native_lookml()
+            compiled = self._sql(f"COUNT(DISTINCT {key_sql})", view)
+            if explore_measure_context:
+                return native_lookml()
+            return compiled
         template = _AGGREGATE_TEMPLATES.get(field.type)
         if template is None or not field.sql:
-            return native
+            return native_lookml()
         inner = self._resolve_sql(field.sql, view, alias, depth=0)
         if inner is None:
-            return native
-        return self._sql(template.format(inner), view)
+            return native_lookml()
+        compiled = self._sql(template.format(inner), view)
+        if explore_measure_context:
+            return native_lookml()
+        return compiled
 
     @staticmethod
     def _sql(expression: str, view: LookMLSemanticView) -> DialectExpressionInput:
@@ -453,6 +480,14 @@ class LookMLSemanticModelMapper:
             )
             return None
         if columns.from_alias not in resolved:
+            self.report.warning(
+                title="LookML join references a view not in the semantic model",
+                message=(
+                    "Skipping this join as a relationship; sql_on references an alias "
+                    "whose view was not ingested."
+                ),
+                context=join_context,
+            )
             return None
         join_fields = [
             (alias, name)
@@ -479,7 +514,8 @@ class LookMLSemanticModelMapper:
             field = resolved[alias].field(name)
             assert field is not None
             fields_by_alias[alias].setdefault(
-                name, self._semantic_field(field, resolved[alias], alias)
+                name,
+                self._semantic_field(field, resolved[alias], alias),
             )
         relationship = (join.relationship or _DEFAULT_RELATIONSHIP).lower()
         return SemanticModelRelationshipInput(
@@ -545,6 +581,20 @@ def _merge_explores(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str,
     return merged
 
 
+def _explore_measure_context_clauses(
+    explore: Dict[str, Any],
+) -> Optional[Tuple[str, ...]]:
+    # always_filter is a UI default and may be overridden; only sql_always_* affect values.
+    clauses: List[str] = []
+    for key in ("sql_always_where", "sql_always_having"):
+        value = explore.get(key)
+        if not value:
+            continue
+        sql = value.strip() if isinstance(value, str) else str(value)
+        clauses.append(f"{key}: {sql} ;;")
+    return tuple(clauses) if clauses else None
+
+
 def _lookml_text(field: ViewField) -> str:
     lines = [f"type: {field.type}"]
     if field.sql:
@@ -552,3 +602,12 @@ def _lookml_text(field: ViewField) -> str:
     if field.filters:
         lines.append(field.filters)
     return "\n".join(lines)
+
+
+def _lookml_measure_text(
+    field: ViewField, explore_clauses: Optional[Tuple[str, ...]] = None
+) -> str:
+    text = _lookml_text(field)
+    if not explore_clauses:
+        return text
+    return "\n".join((text, *explore_clauses))

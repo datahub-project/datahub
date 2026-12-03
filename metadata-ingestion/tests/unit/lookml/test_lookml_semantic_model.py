@@ -1,9 +1,11 @@
 import pathlib
 from typing import Dict, List, Optional, Sequence, Set, Tuple, Type, TypeVar
+from unittest.mock import MagicMock
 
 import pytest
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.looker.looker_common import ViewField, ViewFieldType
 from datahub.ingestion.source.looker.lookml_config import (
     LookMLSourceConfig,
@@ -13,6 +15,7 @@ from datahub.ingestion.source.looker.lookml_semantic_model import (
     LookMLSemanticModelMapper,
     LookMLSemanticView,
 )
+from datahub.ingestion.source.looker.lookml_source import LookMLSource
 from datahub.metadata.schema_classes import (
     DialectClass,
     ERModelRelationshipCardinalityClass,
@@ -93,6 +96,15 @@ CUSTOMERS = _view(
     "customers",
     _dimension("id", "${TABLE}.id", primary_key=True),
     _dimension("name", type="string"),
+)
+REGIONS = _view(
+    "regions",
+    _dimension("id", "${TABLE}.id", primary_key=True),
+)
+EVENTS_NO_PK = _view(
+    "events",
+    _dimension("category", type="string"),
+    _measure("event_count", "count"),
 )
 
 
@@ -175,6 +187,55 @@ def test_metric_tag_selects_measures(
     assert {m.name for m in _aspects(mcps, MetricInfoClass).values()} == expected
 
 
+def test_explore_sql_always_clauses_keep_measure_lookml(
+    tmp_path: pathlib.Path,
+) -> None:
+    explore = {
+        "name": "orders",
+        "sql_always_where": "${TABLE}.is_active",
+        "sql_always_having": "SUM(${TABLE}.amount) > 0",
+    }
+    mcps, _ = _emit(_config(tmp_path), explore, {"orders": ORDERS})
+
+    expressions = {
+        _field_name(urn): (
+            annotation.expression.dialects[0].dialect,
+            annotation.expression.dialects[0].expression,
+        )
+        for urn, annotation in _aspects(mcps, SemanticFieldAnnotationClass).items()
+    }
+    other = DialectClass.OTHER
+    revenue = expressions["revenue"]
+    assert revenue[0] == other
+    assert "type: sum" in revenue[1]
+    assert "sql: ${amount} ;;" in revenue[1]
+    assert "sql_always_where: ${TABLE}.is_active ;;" in revenue[1]
+    assert "sql_always_having: SUM(${TABLE}.amount) > 0 ;;" in revenue[1]
+    assert expressions["count"][0] == other
+
+
+def test_explore_always_filter_does_not_force_measure_lookml(
+    tmp_path: pathlib.Path,
+) -> None:
+    explore = {
+        "name": "orders",
+        "always_filter": {
+            "filters": [{"field": "status", "value": "open"}],
+        },
+    }
+    mcps, _ = _emit(_config(tmp_path), explore, {"orders": ORDERS})
+
+    expressions = {
+        _field_name(urn): (
+            annotation.expression.dialects[0].dialect,
+            annotation.expression.dialects[0].expression,
+        )
+        for urn, annotation in _aspects(mcps, SemanticFieldAnnotationClass).items()
+    }
+    assert expressions["revenue"][0] == DialectClass.ANSI_SQL
+    assert expressions["revenue"][1] == "SUM(orders.price * orders.qty)"
+
+
 def test_measures_render_as_sql_unless_they_need_lookml(tmp_path: pathlib.Path) -> None:
     mcps, _ = _emit(_config(tmp_path), {"name": "orders"}, {"orders": ORDERS})
 
@@ -198,6 +259,21 @@ def test_measures_render_as_sql_unless_they_need_lookml(tmp_path: pathlib.Path) 
         assert expressions[name][0] == DialectClass.OTHER
     assert "internal" not in expressions
     assert "id" not in expressions
+
+
+def test_count_measure_without_primary_key_uses_count_star(
+    tmp_path: pathlib.Path,
+) -> None:
+    mcps, _ = _emit(_config(tmp_path), {"name": "events"}, {"events": EVENTS_NO_PK})
+
+    expressions = {
+        _field_name(urn): (
+            annotation.expression.dialects[0].dialect,
+            annotation.expression.dialects[0].expression,
+        )
+        for urn, annotation in _aspects(mcps, SemanticFieldAnnotationClass).items()
+    }
+    assert expressions["event_count"] == (DialectClass.ANSI_SQL, "COUNT(*)")
 
 
 def test_joins_become_relationships(tmp_path: pathlib.Path) -> None:
@@ -256,6 +332,56 @@ def test_joins_become_relationships(tmp_path: pathlib.Path) -> None:
     ]
 
 
+def test_join_skipped_when_sql_on_references_missing_view_alias(
+    tmp_path: pathlib.Path,
+) -> None:
+    explore = {
+        "name": "orders",
+        "joins": [
+            {
+                "name": "regions",
+                "sql_on": "${customers.region_id} = ${regions.id}",
+            },
+        ],
+    }
+    mcps, report = _emit(
+        _config(tmp_path), explore, {"orders": ORDERS, "regions": REGIONS}
+    )
+
+    [info] = _aspects(mcps, SemanticModelInfoClass).values()
+    assert not info.relationships
+    aliases = {p.alias for p in _aspects(mcps, SemanticModelPropertiesClass).values()}
+    assert aliases == {"orders", "regions"}
+    assert [w.title for w in report.warnings] == [
+        "LookML join references a view not in the semantic model",
+    ]
+
+
+def test_extending_explore_view_name_resolves_before_parent_from(
+    tmp_path: pathlib.Path,
+) -> None:
+    parent = {"name": "parent_explore", "from": "raw_orders"}
+    child = {
+        "name": "child_explore",
+        "view_name": "orders",
+        "extends__all": [["parent_explore"]],
+    }
+    mcps, report = _emit(
+        _config(tmp_path),
+        child,
+        {"orders": ORDERS},
+        explores_by_name={
+            "parent_explore": parent,
+            "child_explore": child,
+        },
+    )
+
+    aliases = {p.alias for p in _aspects(mcps, SemanticModelPropertiesClass).values()}
+    assert aliases == {"orders"}
+    assert not report.warnings
+    assert report.num_semantic_models_skipped == 0
+
+
 def test_extending_explore_inherits_parent_joins(tmp_path: pathlib.Path) -> None:
     parent = {
         "name": "orders",
@@ -292,3 +418,30 @@ def test_explore_without_ingested_base_view_is_skipped(tmp_path: pathlib.Path) -
     assert mcps == []
     assert report.num_semantic_models_skipped == 1
     assert [w.title for w in report.warnings] == ["LookML explore base view not found"]
+
+
+def test_semantic_model_mapper_exception_records_failure(
+    tmp_path: pathlib.Path,
+) -> None:
+    source = LookMLSource(_config(tmp_path), PipelineContext(run_id="test"))
+    mapper = MagicMock(spec=LookMLSemanticModelMapper)
+    mapper.emit.side_effect = RuntimeError("unexpected semantic mapper error")
+
+    list(
+        source._emit_semantic_models(
+            mapper=mapper,
+            project_name="my_project",
+            model_name="shop",
+            explores=[{"name": "orders"}],
+            explores_by_name={"orders": {"name": "orders"}},
+            includes=[],
+            views_by_file={},
+        )
+    )
+
+    assert source.reporter.num_semantic_models_skipped == 1
+    assert source.reporter.failures
+    assert any(
+        f.title == "Failed to emit LookML explore as a semantic model"
+        for f in source.reporter.failures
+    )

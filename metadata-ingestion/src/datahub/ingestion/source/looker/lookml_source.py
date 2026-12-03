@@ -1402,7 +1402,7 @@ class LookMLSource(StatefulIngestionSourceBase):
                 )
             except Exception as e:
                 self.reporter.num_semantic_models_skipped += 1
-                self.reporter.warning(
+                self.reporter.failure(
                     title="Failed to emit LookML explore as a semantic model",
                     message="Skipping semantic-model emission for this explore.",
                     context=f"{model_name}.{explore_dict.get('name')}",
