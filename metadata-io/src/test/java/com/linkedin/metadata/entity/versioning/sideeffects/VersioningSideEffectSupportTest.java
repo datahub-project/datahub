@@ -65,4 +65,20 @@ public class VersioningSideEffectSupportTest {
         "name");
     assertEquals(Map.copyOf(forOther.getProperties()).size(), 1);
   }
+
+  @Test
+  public void testSnapshotWrittenFromItsOwnStatusChangeIsMarked() {
+    final SystemMetadata statusMetadata = new SystemMetadata().setRunId("run");
+    final ChangeMCP statusTrigger = mock(ChangeMCP.class);
+    when(statusTrigger.getUrn()).thenReturn(SNAPSHOT);
+    when(statusTrigger.getSystemMetadata()).thenReturn(statusMetadata);
+
+    final SystemMetadata forSnapshot =
+        VersioningSideEffectSupport.systemMetadataFor(
+            SNAPSHOT, new VersionProperties().setIsSnapshot(true), statusTrigger);
+
+    assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, forSnapshot));
+    assertEquals(forSnapshot.getRunId(), "run");
+    assertFalse(VersionSnapshotMarker.hasMarker(statusMetadata));
+  }
 }

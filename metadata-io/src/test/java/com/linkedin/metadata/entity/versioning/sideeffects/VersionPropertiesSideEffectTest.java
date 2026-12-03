@@ -903,6 +903,23 @@ public class VersionPropertiesSideEffectTest {
         "1",
         "advancing a set matches the stored version");
 
+    final MCPItem regular =
+        applyTo(
+                data,
+                List.of(
+                    versionPropertiesItem(
+                        SNAPSHOT_2_URN,
+                        snapshotProperties("2", "AAAAAAAB").setIsSnapshot(false),
+                        null)))
+            .stream()
+            .filter(i -> i.getUrn().equals(SNAPSHOT_SET_URN))
+            .findFirst()
+            .get();
+    assertEquals(
+        ((ChangeMCP) regular).getHeader(HTTP_HEADER_IF_VERSION_MATCH).orElse(null),
+        "1",
+        "a regular version advancing a HEAD set also matches the stored version");
+
     final MCPItem create =
         applyTo(
                 new HashMap<>(),

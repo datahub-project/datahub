@@ -165,19 +165,23 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   }
 
   /**
-   * Compare-and-set for a snapshot advancing an existing HEAD set: the write carries the version of
-   * the set row it was computed from, and the transaction (which re-reads the row under lock)
-   * rejects it when another create got there first. Two creates racing in one set can then never
-   * both end up latest; the loser gets a retryable precondition failure.
+   * Compare-and-set for a write advancing a snapshot set: the write carries the version of the set
+   * row it was computed from, and the transaction (which re-reads the row under lock) rejects it
+   * when another write got there first. Two writes racing in one set can then never both end up
+   * latest, and a stale copy can't put back an older latest or label counter; the loser gets a
+   * retryable precondition failure. Sets without a HEAD keep their existing unconditional writes.
    *
    * @param storedSetAspect the set row the write was computed from
+   * @param storedSet the set properties read from that row
    * @param trigger the versionProperties that triggered the write
-   * @return the If-Version-Match header for a snapshot trigger, none otherwise
+   * @return the If-Version-Match header for a snapshot trigger or a HEAD set, none otherwise
    */
   @Nonnull
   private static Map<String, String> setVersionPrecondition(
-      @Nonnull SystemAspect storedSetAspect, @Nonnull VersionProperties trigger) {
-    if (!VersioningSideEffectSupport.isSnapshot(trigger)) {
+      @Nonnull SystemAspect storedSetAspect,
+      @Nonnull VersionSetProperties storedSet,
+      @Nonnull VersionProperties trigger) {
+    if (!VersioningSideEffectSupport.isSnapshot(trigger) && !storedSet.hasHead()) {
       return Map.of();
     }
     return Map.of(
@@ -314,7 +318,9 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
     }
     ChangeMCP updateVersionSetProperties =
         ChangeItemImpl.builder()
-            .headers(setVersionPrecondition(storedSetAspect, versionProperties))
+            .headers(
+                setVersionPrecondition(
+                    storedSetAspect, storedVersionSetProperties, versionProperties))
             .urn(versionSetUrn)
             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
             .changeType(ChangeType.UPSERT)
