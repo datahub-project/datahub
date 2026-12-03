@@ -15,6 +15,34 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Python SDK: stricter lineage inputs on charts, dashboards and datasets, and Metric lineage changes ([PR #21764](https://github.com/datahub-project/datahub/pull/21764))
+
+These changes affect scripts that use the Python SDK (`datahub.sdk`):
+
+- `Chart` input datasets and `Dataset` upstreams now only accept dataset URNs. Passing any
+  other URN, such as a metric, raises an error instead of writing an invalid edge. To record
+  that a chart, dashboard or dataset reads a metric, use the new `upstream_metrics` argument.
+- The `set_*` methods that take a list now replace the existing list instead of adding to it,
+  as `Chart.set_input_datasets` already did. This covers `Dashboard.set_input_datasets`,
+  `Dashboard.set_charts` and `Dashboard.set_dashboards`. If your script calls one of them more
+  than once, or calls it on an entity read from DataHub to add to what is there, it now keeps
+  only the last list. To add one item, use `add_input_dataset`, `add_chart` or
+  `add_dashboard`, or pass the full list.
+- `Metric(derived_from=...)`, `set_derived_from` and `add_derived_from` now only accept
+  metric URNs or `Metric` entities, as does the new `remove_derived_from`. Passing any other
+  string, such as a dataset URN, raises an error instead of writing an invalid edge. To
+  record the datasets a metric reads, use `upstream_datasets`.
+- `Metric(...)` no longer clears a metric's lineage when `derived_from` or
+  `upstream_datasets` is left out. Before, writing a `Metric` to update only its description
+  or owners also removed the metrics it derives from and the datasets it reads. Now a left-out
+  argument keeps what DataHub has. If your script relied on the clearing, pass
+  `derived_from=[]` or `upstream_datasets=[]`. One exception: passing `upstream_fields`
+  without `upstream_datasets` replaces the upstream datasets with the datasets of those
+  columns, so pass `upstream_datasets` with the full list when the metric reads others too.
+- `Metric.upstream_datasets` now returns `None` when no upstream datasets are set, instead of
+  an empty list: on a `Metric` created without `upstream_datasets`, or read from DataHub with
+  none stored. If your script loops over it, use `metric.upstream_datasets or []`.
+
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 
 **Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.
