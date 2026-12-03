@@ -15,6 +15,7 @@ import com.linkedin.structured.PrimitivePropertyValueArray;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,8 +71,8 @@ public class StructuredPropertiesPatchBuilder
    * Removes the property only if {@code attributionSource} wrote it.
    *
    * <p>This needs a different {@code arrayPrimaryKeys} from the other operations, so {@link
-   * #build()} rejects a builder that mixes them; use {@link #buildAll()}, which sends them as
-   * separate MCPs in call order.
+   * #build()} rejects a builder given both; use {@link #buildAll()}, which sends them as separate
+   * MCPs in call order.
    */
   public StructuredPropertiesPatchBuilder removeProperty(
       @Nonnull Urn propertyUrn, @Nonnull Urn attributionSource) {
@@ -240,34 +241,57 @@ public class StructuredPropertiesPatchBuilder
   }
 
   /**
-   * Builds one MCP per run of consecutive operations that share an {@code arrayPrimaryKeys}, so the
-   * MCPs apply in call order.
+   * Builds one MCP per {@code arrayPrimaryKeys}: the writes and plain removes in one, the
+   * source-scoped removes in another. Operations on different properties commute, so each joins the
+   * earliest MCP with its key that keeps it after every earlier operation on the same property; an
+   * extra MCP is only needed when one property alternates between the two kinds.
    */
   @Override
   public List<MetadataChangeProposal> buildAll() {
     if (pathValues.isEmpty()) {
       throw new IllegalArgumentException("No patches specified.");
     }
+    List<List<ImmutableTriple<String, String, JsonNode>>> groups = new ArrayList<>();
+    List<Boolean> groupIsSourceScoped = new ArrayList<>();
+    Map<String, Integer> lastGroupForProperty = new HashMap<>();
+    for (ImmutableTriple<String, String, JsonNode> op : pathValues) {
+      boolean sourceScoped = sourceRemoveOps.contains(op);
+      String property = propertySegment(op.getMiddle());
+      int target = -1;
+      for (int i = lastGroupForProperty.getOrDefault(property, 0); i < groups.size(); i++) {
+        if (groupIsSourceScoped.get(i) == sourceScoped) {
+          target = i;
+          break;
+        }
+      }
+      if (target < 0) {
+        groups.add(new ArrayList<>());
+        groupIsSourceScoped.add(sourceScoped);
+        target = groups.size() - 1;
+      }
+      groups.get(target).add(op);
+      lastGroupForProperty.put(property, target);
+    }
+
     List<MetadataChangeProposal> result = new ArrayList<>();
     List<ImmutableTriple<String, String, JsonNode>> allOps = pathValues;
     try {
-      int start = 0;
-      while (start < allOps.size()) {
-        boolean sourceScoped = sourceRemoveOps.contains(allOps.get(start));
-        int end = start + 1;
-        while (end < allOps.size() && sourceRemoveOps.contains(allOps.get(end)) == sourceScoped) {
-          end++;
-        }
-        pathValues = new ArrayList<>(allOps.subList(start, end));
-        arrayPrimaryKeysOverride = sourceScoped ? SOURCE_REMOVE_APK : null;
+      for (int i = 0; i < groups.size(); i++) {
+        pathValues = groups.get(i);
+        arrayPrimaryKeysOverride = groupIsSourceScoped.get(i) ? SOURCE_REMOVE_APK : null;
         result.add(super.build());
-        start = end;
       }
     } finally {
       pathValues = allOps;
       arrayPrimaryKeysOverride = null;
     }
     return result;
+  }
+
+  // The encoded property urn in /properties/<urn>[/<source>].
+  private static String propertySegment(String path) {
+    String[] parts = path.split("/", -1);
+    return parts.length > 2 ? parts[2] : "";
   }
 
   @Override

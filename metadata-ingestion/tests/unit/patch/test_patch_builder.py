@@ -107,6 +107,40 @@ def test_add_tag_uses_source_first_path():
         )
 
 
+def test_alternating_tag_adds_and_removes_go_out_as_one_request_per_key():
+    """A remove without a source keys on the tag first, an add on the source first. Patches on
+    different tags commute, so alternating them still sends one request per key."""
+    patcher = DatasetPatchBuilder(
+        make_dataset_urn(platform="hive", name="fct_users_created", env="PROD")
+    )
+    for i in range(5):
+        patcher.add_tag(TagAssociationClass(tag=make_tag_urn(f"added_{i}")))
+        patcher.remove_tag(make_tag_urn(f"removed_{i}"))
+
+    payloads = [json.loads(mcp.aspect.value) for mcp in patcher.build()]  # type: ignore[union-attr]
+    assert [len(payload["patch"]) for payload in payloads] == [5, 5]
+    assert {op["op"] for op in payloads[0]["patch"]} == {"add"}
+    assert {op["op"] for op in payloads[1]["patch"]} == {"remove"}
+
+
+def test_patches_on_the_same_tag_under_different_keys_keep_call_order():
+    """Removing a tag and adding it back must not be reordered into add-then-remove."""
+    tag = make_tag_urn("readded")
+    patcher = (
+        DatasetPatchBuilder(make_dataset_urn(platform="hive", name="t", env="PROD"))
+        .add_tag(TagAssociationClass(tag=make_tag_urn("other")))
+        .remove_tag(tag)
+        .add_tag(TagAssociationClass(tag=tag))
+    )
+
+    payloads = [json.loads(mcp.aspect.value) for mcp in patcher.build()]  # type: ignore[union-attr]
+    assert [[op["op"] for op in payload["patch"]] for payload in payloads] == [
+        ["add"],
+        ["remove"],
+        ["add"],
+    ]
+
+
 def test_institutional_memory_by_url_and_label():
     url = "https://github.com/org/repo/blob/main/a.lkml"
     patcher = (

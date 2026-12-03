@@ -9,6 +9,7 @@ from typing import (
     Literal,
     Optional,
     Protocol,
+    Set,
     Tuple,
     Union,
     get_args,
@@ -120,19 +121,17 @@ class MetadataPatchProposal:
         self.patches[aspect_name].append(_Patch(op, path, value, array_primary_keys))
 
     def build(self) -> List[MetadataChangeProposalClass]:
+        """One MCP per aspect and distinct ``array_primary_keys``, applied in call order.
+
+        A request carries one key per array field, so patches with different keys go out as
+        separate MCPs. Patches on different array items commute, so each patch joins the
+        earliest MCP with its key that keeps it after every earlier patch on the same item;
+        an extra MCP is only needed when one item is patched under different keys in
+        alternation.
+        """
         mcps = []
         for aspect_name, patches in self.patches.items():
-            # One MCP per run of consecutive patches with the same array_primary_keys
-            # (None = plain JSON array; anything else = GenericJsonPatch envelope). Runs
-            # rather than one group per key, so the MCPs apply in call order.
-            groups: List[Tuple[Optional[Dict[str, List[str]]], List[_Patch]]] = []
-            for patch in patches:
-                apk = patch.array_primary_keys
-                if not groups or groups[-1][0] != apk:
-                    groups.append((apk, []))
-                groups[-1][1].append(patch)
-
-            for apk, group in groups:
+            for apk, group in _group_by_primary_keys(patches):
                 if apk is None:
                     payload: Any = _recursive_to_obj(group)
                 else:
@@ -194,6 +193,55 @@ class MetadataPatchProposal:
                 raise ValueError(
                     f"{context}: {e.destinationUrn} is not of type {entity_type}"
                 )
+
+
+_PatchGroup = Tuple[Optional[Dict[str, List[str]]], List[_Patch]]
+
+
+def _patch_items(patch: _Patch) -> Set[Tuple[str, Optional[str]]]:
+    """The array items a patch can touch: its field plus each concrete key value in its path.
+
+    Wildcards and empty components (an unattributed entry) are left out. Two patches whose
+    items overlap may touch the same entry; the check errs towards overlap, which only costs
+    an extra MCP.
+    """
+    if not patch.path:
+        return set()
+    field = str(patch.path[0])
+    return {(field, str(part)) for part in patch.path[1:] if str(part) not in ("", "*")}
+
+
+def _group_by_primary_keys(patches: List[_Patch]) -> List[_PatchGroup]:
+    groups: List[_PatchGroup] = []
+    last_group_for_item: Dict[Tuple[str, Optional[str]], int] = {}
+    for patch in patches:
+        apk = patch.array_primary_keys
+        items = _patch_items(patch)
+        field = str(patch.path[0]) if patch.path else ""
+        whole_field = (field, None)
+        if items:
+            # The patch must land in, or after, the last group holding any of its items or
+            # a patch on its whole field.
+            related = [*items, whole_field]
+        else:
+            # A patch on the whole field orders against every earlier patch on that field.
+            related = [key for key in last_group_for_item if key[0] == field]
+            items = {whole_field}
+        earliest = max(
+            (last_group_for_item[key] for key in related if key in last_group_for_item),
+            default=0,
+        )
+        target = next(
+            (idx for idx in range(earliest, len(groups)) if groups[idx][0] == apk),
+            None,
+        )
+        if target is None:
+            groups.append((apk, []))
+            target = len(groups) - 1
+        groups[target][1].append(patch)
+        for item in items:
+            last_group_for_item[item] = target
+    return groups
 
 
 def determine_array_primary_keys(

@@ -165,4 +165,23 @@ public class StructuredPropertiesPatchBuilderTest {
             "remove /properties/" + propertyUrn + "/" + source,
             "add /properties/" + propertyUrn));
   }
+
+  @Test
+  public void testBuildAllSendsOneMcpPerKeyWhenPropertiesDiffer() throws Exception {
+    Urn source = Urn.createFromString("urn:li:dataHubAction:test");
+    for (int i = 0; i < 5; i++) {
+      builder
+          .setStringProperty(
+              Urn.createFromString("urn:li:structuredProperty:io.acryl.written" + i), "a")
+          .removeProperty(
+              Urn.createFromString("urn:li:structuredProperty:io.acryl.removed" + i), source);
+    }
+
+    ObjectMapper mapper = new ObjectMapper();
+    List<Integer> sizes = new java.util.ArrayList<>();
+    for (MetadataChangeProposal mcp : builder.buildAll()) {
+      sizes.add(mapper.readTree(mcp.getAspect().getValue().copyBytes()).get("patch").size());
+    }
+    assertEquals(sizes, List.of(5, 5));
+  }
 }

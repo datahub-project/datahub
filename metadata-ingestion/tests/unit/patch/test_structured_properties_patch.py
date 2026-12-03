@@ -253,3 +253,22 @@ def test_interleaved_source_scoped_remove_keeps_call_order() -> None:
         [("remove", f"/properties/{PROP_A}/{SOURCE}")],
         [("add", f"/properties/{PROP_A}")],
     ]
+
+
+def test_source_scoped_removes_among_writes_to_other_properties_stay_two_requests() -> (
+    None
+):
+    """Patches on different properties commute, so however the calls alternate, the writes
+    share one request and the source-scoped removes share another."""
+    builder = DatasetPatchBuilder(ENTITY_URN)
+    for i in range(10):
+        builder.set_structured_property(f"urn:li:structuredProperty:written{i}", "x")
+        builder.remove_structured_property(
+            f"urn:li:structuredProperty:removed{i}", attribution_source=SOURCE
+        )
+    payloads = _payloads(builder)
+    assert [payload["arrayPrimaryKeys"] for payload in payloads] == [
+        {"properties": ["propertyUrn"]},
+        {"properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]},
+    ]
+    assert [len(payload["patch"]) for payload in payloads] == [10, 10]
