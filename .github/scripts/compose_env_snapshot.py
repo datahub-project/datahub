@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,17 +41,17 @@ FIXED_ENV = {
     "DATAHUB_TOKEN_SERVICE_SIGNING_KEY": "<signing-key>",
     "DATAHUB_TOKEN_SERVICE_SALT": "<salt>",
 }
-# Profiles that do not render alone on master; recorded, not failed.
+# Profiles that do not render alone on master, with the error they fail with; recorded, not
+# failed. A different error is still a failure.
 KNOWN_BROKEN = {
-    "debug-frontend": "frontend-debug-frontend depends on undefined service system-update-debug",
-    "quickstartDebugSearchSplit": (
-        "its compose file profiles/docker-compose.search-split-override.yml is not in the repo"
-    ),
+    "debug-frontend": 'depends on undefined service "system-update-debug"',
+    "quickstartDebugSearchSplit": "docker-compose.search-split-override.yml: no such file",
 }
 # Keys the shell scenario leaves alone: file-path slots, and values compose validates (ports,
 # volume names, image references) where a sentinel would only make the render fail.
+# DATAHUB_APP_VERSION is a container env value, not an image tag, so the shell scenario sets it.
 SHELL_SKIP = re.compile(
-    r"^(HOME|DATAHUB_LOCAL_\w+_ENV|.*_PORT|.*_VOLUME|.*_IMAGE|.*_TAG|.*_VERSION|DATAHUB_REPO|.*_DIR|.*_PATH)$"
+    r"^(?!DATAHUB_APP_VERSION$)(HOME|DATAHUB_LOCAL_\w+_ENV|.*_PORT|.*_VOLUME|.*_IMAGE|.*_TAG|.*_VERSION|DATAHUB_REPO|.*_DIR|.*_PATH)$"
 )
 # AI smoke leg of docker-unified.yml ("Write GMS AI env file" and "Start DataHub" steps).
 # Keep in sync with that workflow until its settings move into a job folder.
@@ -402,11 +403,14 @@ def main(argv: list[str] | None = None) -> int:
     result = snapshot(root, args.only)
     args.output.write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     failed = [name for name, r in result.items() if "error" in r]
-    unexpected = [n for n in failed if n.split("/", 1)[1] not in KNOWN_BROKEN]
+    unexpected = []
     for name in failed:
-        known = KNOWN_BROKEN.get(name.split("/", 1)[1])
+        expected = KNOWN_BROKEN.get(name.split("/", 1)[1])
+        known = expected is not None and expected in result[name]["error"]
+        if not known:
+            unexpected.append(name)
         print(
-            f"{'KNOWN BROKEN' if known else 'FAILED'} {name}: {known or result[name]['error']}",
+            f"{'KNOWN BROKEN' if known else 'FAILED'} {name}: {result[name]['error']}",
             file=sys.stderr,
         )
     print(
@@ -417,4 +421,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Exit 1 means "snapshots differ" or "a stack failed to render"; any crash exits 2 (as
+    # argparse errors do) so CI can tell a tool error from a difference.
+    try:
+        sys.exit(main())
+    except Exception:
+        traceback.print_exc()
+        sys.exit(2)

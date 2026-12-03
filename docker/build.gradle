@@ -649,7 +649,7 @@ task generateQuickstartComposeConfig {
 // Prints, as JSON, what the compose plugin passes to `docker compose` for each quickstart_configs
 // key (or only -PconfigKey=<key>). The plugin runs compose with the process env overlaid by
 // `environment`, so for a key set in both, `environment` wins.
-// Read by .github/scripts/compose_env_snapshot.py.
+// Secret values are redacted. Read by .github/scripts/compose_env_snapshot.py.
 // Usage: ./gradlew :docker:printComposeSettings [-PconfigKey=<key>] -q
 tasks.register("printComposeSettings") {
     doLast {
@@ -666,7 +666,9 @@ tasks.register("printComposeSettings") {
                     projectName: parameters.projectName.get(),
                     composeFiles: parameters.useComposeFiles.get(),
                     composeAdditionalArgs: parameters.composeAdditionalArgs.get(),
-                    environment: parameters.environment.get().collectEntries { k, v -> [(k): v?.toString()] }.sort(),
+                    environment: parameters.environment.get().collectEntries { k, v ->
+                        [(k): k ==~ /.*(SECRET|SIGNING_KEY|SALT)/ ? '<redacted>' : v?.toString()]
+                    }.sort(),
             ]]
         }
         println(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(settings)))
