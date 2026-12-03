@@ -31,6 +31,9 @@ public final class VersionSnapshotMarker {
   /**
    * System metadata property on the KEY row of a snapshot (and of a column copy) holding the URN of
    * its HEAD (for a column copy, HEAD's column URN). Written once, by the snapshot create batch.
+   * The create call also puts it on the snapshot's versionProperties item, where the side effect
+   * that creates a new version set reads HEAD: side effects may see one item at a time, so HEAD's
+   * own item in the batch is not visible to it. Side effects never copy it to other rows.
    */
   public static final String HEAD_KEY = "versionSnapshotHead";
 

@@ -61,6 +61,7 @@ public class MockAspectRetriever implements CachingAspectRetriever, AspectRetrie
                 aspectName ->
                     TestSystemAspect.builder()
                         .urn(urnEntry.getKey())
+                        .recordTemplate(aspectEntry.getValue())
                         .version(0)
                         .systemMetadata(new SystemMetadata().setVersion("1"))
                         .auditStamp(

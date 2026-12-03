@@ -18,6 +18,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.key.VersionSetKey;
@@ -31,17 +32,20 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -65,6 +69,7 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
     return validatePropertiesProposals(
+        operationContext,
         mcpItems.stream()
             .filter(mcpItem -> VERSION_PROPERTIES_ASPECT_NAME.equals(mcpItem.getAspectName()))
             .filter(mcpItem -> SHOULD_VALIDATE_PROPOSED.contains(mcpItem.getChangeType()))
@@ -76,12 +81,62 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
-    return validatePropertiesUpserts(
-        operationContext,
+    final List<ChangeMCP> versionPropertiesChanges =
         changeMCPs.stream()
             .filter(changeMCP -> VERSION_PROPERTIES_ASPECT_NAME.equals(changeMCP.getAspectName()))
-            .collect(Collectors.toList()),
-        retrieverContext);
+            .collect(Collectors.toList());
+    return Stream.concat(
+        validateReservedFields(operationContext, versionPropertiesChanges),
+        validatePropertiesUpserts(operationContext, versionPropertiesChanges, retrieverContext));
+  }
+
+  /**
+   * Guards the fields that make a version HEAD or a snapshot, on the merged value so patches are
+   * covered too. Code identifies HEAD by its label alone, so outside the snapshot service and
+   * system-update no write may give a version the label HEAD or latest, take HEAD's label away, or
+   * change isSnapshot. A write that keeps the stored label and flag is always allowed, so side
+   * effects that rewrite a version's other fields pass.
+   *
+   * @param operationFingerprint the write's context; the snapshot service marks it exempt
+   * @param changeMCPs versionProperties writes, with their stored value
+   * @return one exception per rejected write
+   */
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateReservedFields(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Collection<ChangeMCP> changeMCPs) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
+      return exceptions.streamAllExceptions();
+    }
+    for (ChangeMCP item : changeMCPs) {
+      final VersionProperties proposed = item.getAspect(VersionProperties.class);
+      if (proposed == null || isSystemUpdate(operationFingerprint, item)) {
+        continue;
+      }
+      final VersionProperties stored = item.getPreviousAspect(VersionProperties.class);
+      final String proposedLabel =
+          proposed.hasVersion() ? proposed.getVersion().getVersionTag() : null;
+      final String storedLabel =
+          stored != null && stored.hasVersion() ? stored.getVersion().getVersionTag() : null;
+      final boolean labelChanged = !Objects.equals(proposedLabel, storedLabel);
+      if (labelChanged && VersionSnapshotMarker.isHead(stored)) {
+        exceptions.addException(
+            item, "HEAD's label is managed by the snapshot service and cannot be changed.");
+      } else if (labelChanged && VersionSnapshotMarker.isReservedLabel(proposedLabel)) {
+        exceptions.addException(
+            item,
+            "Version label "
+                + proposedLabel
+                + " is reserved; HEAD and latest are set by the snapshot service.");
+      }
+      if (Boolean.TRUE.equals(proposed.isIsSnapshot())
+          != (stored != null && Boolean.TRUE.equals(stored.isIsSnapshot()))) {
+        exceptions.addException(
+            item, "IsSnapshot is set by the snapshot service and cannot be changed.");
+      }
+    }
+    return exceptions.streamAllExceptions();
   }
 
   @VisibleForTesting
@@ -155,6 +210,12 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         }
       }
 
+      // Named snapshot writers pick labels and sort ids themselves under their own checks; a
+      // search-based check would only trip over index lag (e.g. right after a delete).
+      if (VersionSnapshotWriters.isExempt(operationFingerprint)) {
+        continue;
+      }
+
       // Best effort validate on uniqueness for sort ID and version label, search has potential
       // timing gap
       SearchRetriever searchRetriever = retrieverContext.getSearchRetriever();
@@ -215,8 +276,10 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
 
   @VisibleForTesting
   public static Stream<AspectValidationException> validatePropertiesProposals(
+      @Nullable OperationFingerprint operationFingerprint,
       @Nonnull Collection<? extends BatchItem> mcpItems) {
     ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    final boolean snapshotWriter = VersionSnapshotWriters.isExempt(operationFingerprint);
     for (BatchItem mcpItem : mcpItems) {
       if (mcpItem instanceof PatchItemImpl) {
         throw new IllegalStateException("Patch item must have change type of PATCH.");
@@ -227,7 +290,27 @@ public class VersionPropertiesValidator extends AspectPayloadValidator {
         exceptions.addException(
             mcpItem, "IsLatest should not be specified, this is a computed field.");
       }
+      // Only the snapshot service marks a version as a snapshot; a client-set flag would make the
+      // side effects treat an ordinary version as one.
+      if (versionProperties.hasIsSnapshot() && !snapshotWriter) {
+        exceptions.addException(
+            mcpItem, "IsSnapshot should not be specified, it is set by the snapshot service.");
+      }
     }
     return exceptions.streamAllExceptions();
+  }
+
+  /**
+   * True for a system-update rewrite (an upgrade step or restore replaying stored rows), which
+   * writes labels and flags as they were stored.
+   */
+  private static boolean isSystemUpdate(
+      @Nullable OperationFingerprint operationFingerprint, @Nonnull BatchItem mcpItem) {
+    final SystemMetadata sm = mcpItem.getSystemMetadata();
+    return operationFingerprint != null
+        && operationFingerprint.isSystemAuth()
+        && sm != null
+        && sm.hasProperties()
+        && SYSTEM_UPDATE_SOURCE.equals(sm.getProperties().get(APP_SOURCE));
   }
 }
