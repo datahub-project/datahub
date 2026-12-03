@@ -7,23 +7,30 @@ import static org.testng.Assert.assertThrows;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.ChangeAuditStamps;
+import com.linkedin.common.Cost;
+import com.linkedin.common.CostType;
+import com.linkedin.common.CostValue;
 import com.linkedin.common.Operation;
 import com.linkedin.common.OperationSourceType;
 import com.linkedin.common.OperationType;
+import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.datahub.graphql.generated.DataPlatform;
 import com.linkedin.datahub.graphql.generated.IntendedUserType;
 import com.linkedin.datahub.graphql.generated.MLFeatureDataType;
+import com.linkedin.datahub.graphql.generated.MLModel;
 import com.linkedin.datahub.graphql.generated.Notebook;
 import com.linkedin.datahub.graphql.generated.PageModuleScope;
 import com.linkedin.datahub.graphql.generated.PlatformType;
+import com.linkedin.datahub.graphql.generated.SourceCodeUrlType;
 import com.linkedin.datahub.graphql.types.common.mappers.OperationMapper;
 import com.linkedin.datahub.graphql.types.corpuser.mappers.CorpUserStatusMapper;
 import com.linkedin.datahub.graphql.types.dataplatform.mappers.DataPlatformMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.IntendedUseMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.MLFeaturePropertiesMapper;
+import com.linkedin.datahub.graphql.types.mlmodel.mappers.MLModelMapper;
 import com.linkedin.datahub.graphql.types.module.PageModuleVisibilityMapper;
 import com.linkedin.datahub.graphql.types.notebook.mappers.NotebookMapper;
 import com.linkedin.datahub.graphql.types.query.QueryMapper;
@@ -41,6 +48,9 @@ import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.ml.metadata.IntendedUse;
 import com.linkedin.ml.metadata.IntendedUserTypeArray;
 import com.linkedin.ml.metadata.MLFeatureProperties;
+import com.linkedin.ml.metadata.SourceCode;
+import com.linkedin.ml.metadata.SourceCodeUrl;
+import com.linkedin.ml.metadata.SourceCodeUrlArray;
 import com.linkedin.module.DataHubPageModuleVisibility;
 import com.linkedin.notebook.NotebookCell;
 import com.linkedin.notebook.NotebookCellArray;
@@ -104,6 +114,18 @@ public class NewerVersionEnumValuesMappersTest {
     // The source and language are required, so the query's properties are left out.
     assertNull(QueryMapper.map(null, newerQuery("source")).getProperties());
     assertNull(QueryMapper.map(null, newerQuery("language")).getProperties());
+
+    // The cost type is required, so the cost is left out; a source code url with a newer type is
+    // left out of the list.
+    MLModel model = MLModelMapper.map(null, newerModel("cost"));
+    assertNull(model.getCost());
+    assertEquals(model.getSourceCode().getSourceCode().size(), 2);
+    model = MLModelMapper.map(null, newerModel("sourceCode"));
+    assertNotNull(model.getCost());
+    assertEquals(model.getSourceCode().getSourceCode().size(), 1);
+    assertEquals(
+        model.getSourceCode().getSourceCode().get(0).getType(),
+        SourceCodeUrlType.ML_MODEL_SOURCE_CODE);
   }
 
   @Test
@@ -126,6 +148,10 @@ public class NewerVersionEnumValuesMappersTest {
     assertThrows(IllegalArgumentException.class, () -> NotebookMapper.map(null, notebook));
     EntityResponse query = newerQuery("language");
     assertThrows(IllegalArgumentException.class, () -> QueryMapper.map(null, query));
+    EntityResponse modelCost = newerModel("cost");
+    assertThrows(IllegalArgumentException.class, () -> MLModelMapper.map(null, modelCost));
+    EntityResponse modelSourceCode = newerModel("sourceCode");
+    assertThrows(IllegalArgumentException.class, () -> MLModelMapper.map(null, modelSourceCode));
   }
 
   @Test
@@ -229,6 +255,36 @@ public class NewerVersionEnumValuesMappersTest {
     return new EntityResponse()
         .setUrn(UrnUtils.getUrn("urn:li:query:test"))
         .setEntityName(Constants.QUERY_ENTITY_NAME)
+        .setAspects(aspects);
+  }
+
+  /**
+   * An ML model whose cost type, or the type of one source code url, only a newer version defines.
+   */
+  private static EntityResponse newerModel(String newerField) {
+    Cost cost =
+        new Cost().setCostType(CostType.ORG_COST_TYPE).setCost(CostValue.createWithCostCode("c"));
+    SourceCodeUrl known =
+        new SourceCodeUrl()
+            .setType(com.linkedin.ml.metadata.SourceCodeUrlType.ML_MODEL_SOURCE_CODE)
+            .setSourceCodeUrl(new Url("https://example.com/model"));
+    SourceCodeUrl second =
+        new SourceCodeUrl()
+            .setType(com.linkedin.ml.metadata.SourceCodeUrlType.TRAINING_PIPELINE_SOURCE_CODE)
+            .setSourceCodeUrl(new Url("https://example.com/training"));
+    if (newerField.equals("cost")) {
+      cost.data().put("costType", NEWER);
+    } else {
+      second.data().put("type", NEWER);
+    }
+    EnvelopedAspectMap aspects = new EnvelopedAspectMap();
+    aspects.put(Constants.COST_ASPECT_NAME, envelope(cost));
+    aspects.put(
+        Constants.SOURCE_CODE_ASPECT_NAME,
+        envelope(new SourceCode().setSourceCode(new SourceCodeUrlArray(List.of(known, second)))));
+    return new EntityResponse()
+        .setUrn(UrnUtils.getUrn("urn:li:mlModel:(urn:li:dataPlatform:test,model,PROD)"))
+        .setEntityName(Constants.ML_MODEL_ENTITY_NAME)
         .setAspects(aspects);
   }
 
