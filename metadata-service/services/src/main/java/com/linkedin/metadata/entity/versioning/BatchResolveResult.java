@@ -19,6 +19,15 @@ public record BatchResolveResult(
     @Nullable VersionSnapshotException.Code errorCode,
     @Nullable String errorMessage) {
 
+  public BatchResolveResult {
+    if ((resolved == null) == (errorCode == null)) {
+      throw new IllegalArgumentException("Exactly one of resolved or errorCode must be set");
+    }
+    if (errorCode != null && errorMessage == null) {
+      throw new IllegalArgumentException("An error result needs an errorMessage");
+    }
+  }
+
   public static BatchResolveResult ok(
       @Nonnull BatchResolveItem item, @Nonnull ResolvedVersion resolved) {
     return new BatchResolveResult(item, resolved, null, null);

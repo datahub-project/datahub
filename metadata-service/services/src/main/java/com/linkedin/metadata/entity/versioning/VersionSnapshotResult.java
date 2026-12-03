@@ -16,4 +16,9 @@ public record VersionSnapshotResult(
     @Nonnull String label,
     @Nonnull Urn versionSetUrn,
     boolean alreadyExisted,
-    @Nonnull List<PinnedReference> pins) {}
+    @Nonnull List<PinnedReference> pins) {
+
+  public VersionSnapshotResult {
+    pins = List.copyOf(pins);
+  }
+}
