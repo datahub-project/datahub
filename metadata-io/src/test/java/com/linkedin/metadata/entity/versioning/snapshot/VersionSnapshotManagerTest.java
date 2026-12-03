@@ -999,6 +999,20 @@ public class VersionSnapshotManagerTest {
   }
 
   @Test
+  public void testCreateTreatsARegularLatestAsHead() {
+    final Urn regular = snapshotUrn("r");
+    existing.add(regular);
+    stored
+        .computeIfAbsent(regular, k -> new HashMap<>())
+        .put(VERSION_PROPERTIES_ASPECT_NAME, versionProperties("r", "AAAAAAAB", false, SERVER));
+    headInSet(regular, null, SERVER);
+
+    // resolveVersion reports HEAD as latest here, so create must accept that expectation.
+    assertEquals(manager.resolveVersion(HEAD, "latest").entityUrn(), HEAD);
+    assertEquals(create(server("HEAD")).label(), "1");
+  }
+
+  @Test
   public void testAsOfTimestampIsTheSnapshotsCreationTime() {
     final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
     final VersionProperties vp =

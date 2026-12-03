@@ -59,8 +59,16 @@ public class ReferencePinnerTest {
   private static final Urn UNVERSIONED =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.d,PROD)");
 
+  /** HEAD of a set whose latest is a regular version, not a snapshot. */
+  private static final Urn HEAD_WITH_REGULAR_LATEST =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.e,PROD)");
+
+  private static final Urn REGULAR_LATEST =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.e_v2,PROD)");
+
   private static final Urn SET_B = UrnUtils.getUrn("urn:li:versionSet:(b,dataset)");
   private static final Urn SET_C = UrnUtils.getUrn("urn:li:versionSet:(c,dataset)");
+  private static final Urn SET_E = UrnUtils.getUrn("urn:li:versionSet:(e,dataset)");
 
   private static final Urn LIVE_ID_COLUMN = UrnUtils.getUrn("urn:li:schemaField:(" + LIVE + ",id)");
 
@@ -71,12 +79,17 @@ public class ReferencePinnerTest {
   private OperationContext primary;
 
   private static Aspect versionProperties(Urn set) {
+    return versionProperties(set, "HEAD", false);
+  }
+
+  private static Aspect versionProperties(Urn set, String label, boolean snapshot) {
     return new Aspect(
         new VersionProperties()
             .setVersionSet(set)
-            .setVersion(new VersionTag().setVersionTag("HEAD"))
+            .setVersion(new VersionTag().setVersionTag(label))
             .setSortId("AAAAAAAA")
             .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
+            .setIsSnapshot(snapshot)
             .data());
   }
 
@@ -97,6 +110,19 @@ public class ReferencePinnerTest {
         HEAD_WITHOUT_SNAPSHOT, Map.of(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(SET_C)));
     stored.put(
         SET_B, Map.of(VERSION_SET_PROPERTIES_ASPECT_NAME, versionSet(PINNABLE, PINNABLE_SNAPSHOT)));
+    stored.put(
+        PINNABLE_SNAPSHOT,
+        Map.of(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(SET_B, "3", true)));
+    stored.put(
+        HEAD_WITH_REGULAR_LATEST, Map.of(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(SET_E)));
+    stored.put(
+        REGULAR_LATEST,
+        Map.of(VERSION_PROPERTIES_ASPECT_NAME, versionProperties(SET_E, "v2", false)));
+    stored.put(
+        SET_E,
+        Map.of(
+            VERSION_SET_PROPERTIES_ASPECT_NAME,
+            versionSet(HEAD_WITH_REGULAR_LATEST, REGULAR_LATEST)));
     stored.put(
         SET_C,
         Map.of(
@@ -174,6 +200,14 @@ public class ReferencePinnerTest {
     assertTrue(!plan.rewrites().containsKey(UNVERSIONED.toString()));
     // Both stay live: HEAD of a set with no snapshot yet, and an entity in no set at all.
     assertEquals(plan.liveVersionable(), Set.of(HEAD_WITHOUT_SNAPSHOT, UNVERSIONED));
+  }
+
+  @Test
+  public void testHeadWhoseLatestIsARegularVersionStaysLive() {
+    final ReferencePinner.Plan plan = plan(HEAD_WITH_REGULAR_LATEST.toString());
+
+    assertTrue(plan.rewrites().isEmpty(), plan.rewrites().toString());
+    assertEquals(plan.liveVersionable(), Set.of(HEAD_WITH_REGULAR_LATEST));
   }
 
   @Test
