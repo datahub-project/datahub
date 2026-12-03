@@ -7,10 +7,10 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 # Filtering Grouped Lineage
 
-<FeatureAvailability saasOnly stage="private-beta"/>
+<FeatureAvailability saasOnly stage="public-beta"/>
 
-:::caution Private Beta
-Lineage filters are in Private Beta. Features, UI, and configuration options are subject to change.
+:::caution Public Beta
+Lineage filters are in Public Beta. Features, UI, and configuration options are subject to change.
 :::
 
 Filters limit a grouped lineage graph to assets that match specific criteria, e.g. dashboards, assets containing PII, or assets with failing assertions.
