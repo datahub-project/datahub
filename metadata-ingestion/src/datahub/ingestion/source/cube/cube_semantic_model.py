@@ -12,14 +12,12 @@ from datahub.ingestion.source.cube.constants import (
 )
 from datahub.ingestion.source.cube.models import CubeEntity, CubeJoin, CubeMember
 from datahub.metadata.schema_classes import (
-    BrowsePathEntryClass,
-    BrowsePathsV2Class,
     ContainerClass,
     DialectClass,
     ERModelRelationshipCardinalityClass,
     SemanticFieldTypeClass,
 )
-from datahub.metadata.urns import DataPlatformInstanceUrn, SemanticModelUrn
+from datahub.metadata.urns import SemanticModelUrn
 from datahub.sdk.metric import Metric
 from datahub.sdk.semantic_model import (
     DialectExpressionInput,
@@ -149,7 +147,10 @@ class CubeSemanticModelMapper:
             native_definition=view.includes_yaml(),
             datasets=datasets,
             relationships=relationships or None,
-            extra_aspects=self._browse_path_aspects(),
+            # semanticModel does not register the container aspect, so GMS
+            # rejects any write carrying one; place it in the browse tree
+            # under the deployment container through browsePathsV2 instead.
+            browse_path=self._container_key,
         )
 
         yield from model.as_workunits()
@@ -232,37 +233,6 @@ class CubeSemanticModelMapper:
 
     def _container_aspects(self) -> List[ContainerClass]:
         return [ContainerClass(container=self._container_key.as_urn())]
-
-    def _browse_path_aspects(self) -> List[BrowsePathsV2Class]:
-        # The semanticModel entity does not accept a container aspect (it is
-        # absent from the entity registry, so GMS rejects the whole write
-        # batch carrying the model). Without that aspect, the ingestion
-        # browse-path processor (AutoBrowsePathV2Processor), which derives
-        # paths from the container aspect, has nothing to work from. Emit
-        # browsePathsV2 directly instead, in the shape the SDK builds for a
-        # ContainerKey parent: the platform instance first (when configured),
-        # then the container chain.
-        # TODO: once the SDK's SemanticModel accepts a browse_path parameter,
-        # pass browse_path=self._container_key there and drop this method.
-        path_reversed = [self._container_key.as_urn()]
-        parent_key = self._container_key.parent_key()
-        while parent_key is not None:
-            path_reversed.append(parent_key.as_urn())
-            parent_key = parent_key.parent_key()
-        if self._container_key.instance is not None:
-            path_reversed.append(
-                DataPlatformInstanceUrn(
-                    self._container_key.platform, self._container_key.instance
-                ).urn()
-            )
-        return [
-            BrowsePathsV2Class(
-                path=[
-                    BrowsePathEntryClass(id=entry, urn=entry)
-                    for entry in reversed(path_reversed)
-                ]
-            )
-        ]
 
     def _members_by_cube(
         self, view: CubeEntity, members: List[CubeMember]
