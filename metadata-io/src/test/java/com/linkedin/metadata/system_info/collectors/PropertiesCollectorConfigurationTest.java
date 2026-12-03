@@ -633,6 +633,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "featureFlags.showHasSiblingsFilter",
           "featureFlags.showHomePageRedesign",
           "featureFlags.showHomepageUserRole",
+          "featureFlags.showIngestionSourceLastRunControls",
           "featureFlags.showIntroducePage",
           "featureFlags.showLineageExpandMore",
           "featureFlags.showManageStructuredProperties",
