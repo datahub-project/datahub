@@ -255,6 +255,8 @@ def test_rollback_of_the_last_success_restores_the_previous_one(
     later_summary = _ensure_summary(graph_client, source, later_run, "SUCCESS")
     assert later_summary.lastSuccessfulExecutionRequest == later_run
 
+    # GMS only lets a SUCCESS result move to ROLLING_BACK, as a real rollback does.
+    _set_status(graph_client, later_run, "ROLLING_BACK")
     _set_status(graph_client, later_run, "ROLLED_BACK")
 
     earlier_event = _ensure_run_event(graph_client, source, earlier_run, "SUCCESS")
