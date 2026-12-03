@@ -2276,6 +2276,7 @@ featureFlags:
   showNavBarRedesign: ${SHOW_NAV_BAR_REDESIGN:true} # If turned on, show the newly designed nav bar in the V2 experience
   showAutoCompleteResults: ${SHOW_AUTO_COMPLETE_RESULTS:true} # If turned on, show the auto complete results in the search bar
   entityVersioning: ${ENTITY_VERSIONING_ENABLED:false} # Enables entity versioning APIs, validators, and side effects
+  entitySnapshotting: ${ENTITY_SNAPSHOTTING_ENABLED:false} # Gates the version snapshot service (create, resolve, list current versions); the snapshot APIs check entityVersioning as well. Code that acts only on marked snapshot data runs regardless of this flag.
   showHasSiblingsFilter: ${SHOW_HAS_SIBLINGS_FILTER:false} # If turned on, the "has siblings" filter will be visible in search results page
   showSearchBarAutocompleteRedesign: ${SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN:true} # If turned on, show the redesigned search bar's autocomplete
   showManageTags: ${SHOW_MANAGE_TAGS:true} # If turned on, allow users to manage tags in the UI
@@ -2739,6 +2740,14 @@ entityVersioning:
     # startup. A stored versionSnapshotPolicy for a type replaces that type's default entirely.
     # Directory of extra policy YAML files, read after the defaults; entries replace them by id.
     pluginPath: ${VERSION_SNAPSHOT_POLICY_PLUGIN_PATH:}
+  snapshot:
+    # createVersionSnapshot refuses a snapshot above these sizes with SNAPSHOT_TOO_LARGE.
+    maxColumns: ${VERSION_SNAPSHOT_MAX_COLUMNS:5000} # schemaField column copies per snapshot
+    maxAspects: ${VERSION_SNAPSHOT_MAX_ASPECTS:50000} # aspect rows written per snapshot, columns included
+    # Aspect rows that snapshot creates on one GMS pod may write at once. A create waits in a queue
+    # until its rows fit, then fails with the retryable CREATE_LIMIT_REACHED after the timeout.
+    maxConcurrentAspectWrites: ${VERSION_SNAPSHOT_MAX_CONCURRENT_ASPECT_WRITES:200000}
+    writeQueueTimeoutSeconds: ${VERSION_SNAPSHOT_WRITE_QUEUE_TIMEOUT_SECONDS:60}
 
 icebergCatalog:
   enablePublicRead: ${ENABLE_PUBLIC_READ:false}

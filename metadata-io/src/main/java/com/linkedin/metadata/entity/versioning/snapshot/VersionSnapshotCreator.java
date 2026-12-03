@@ -1,0 +1,977 @@
+package com.linkedin.metadata.entity.versioning.snapshot;
+
+import static com.linkedin.metadata.Constants.INITIAL_VERSION_SORT_ID;
+import static com.linkedin.metadata.Constants.SNAPSHOT_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
+import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.UNVERSIONED_ASPECT_VERSION;
+import static com.linkedin.metadata.utils.SystemMetadataUtils.createDefaultSystemMetadata;
+
+import com.linkedin.common.AuditStamp;
+import com.linkedin.common.MetadataAttribution;
+import com.linkedin.common.Status;
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.VersionTag;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.data.DataMap;
+import com.linkedin.data.schema.DataSchema;
+import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
+import com.linkedin.entity.Aspect;
+import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
+import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.AlphanumericSortIdGenerator;
+import com.linkedin.metadata.entity.versioning.PinnedReference;
+import com.linkedin.metadata.entity.versioning.SnapshotRule;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException.Code;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotSupport.Snapshot;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
+import com.linkedin.metadata.models.AspectSpec;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.versionset.VersionSetProperties;
+import com.linkedin.versionset.VersioningScheme;
+import io.datahubproject.metadata.context.OperationContext;
+import java.net.URISyntaxException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Creates version snapshots: copies HEAD into a new snapshot in one synchronous batch (one
+ * transaction).
+ *
+ * <p>Writes run as the system actor (the caller authorizes the user first) so that only the server
+ * can set the snapshot marker; audit stamps keep the user and name the system as impersonator.
+ * Concurrent creates of the same HEAD are safe across pods without a lock: the set and the snapshot
+ * key are written create-only and the set row is compare-and-set, so a loser fails or returns the
+ * winner's snapshot.
+ */
+@Slf4j
+final class VersionSnapshotCreator {
+
+  /** sortId of HEAD in a set with caller-supplied labels; sorts below any useful sortId. */
+  static final String CALLER_MODE_HEAD_SORT_ID = "0";
+
+  private static final Pattern SORT_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._+\\-]{1,64}$");
+
+  /** The URL-encoded URN is the search document id; DataHub rejects longer ones. */
+  private static final int MAX_URN_BYTES = 512;
+
+  /** Server labels already taken (squatted) that a create skips before giving up. */
+  private static final int MAX_LABEL_SKIPS = 100;
+
+  private static final String WRITER_NAME = "createVersionSnapshot";
+
+  private final EntityService<?> entityService;
+  private final VersionSnapshotRules snapshotRules;
+  private final VersionSnapshotLimits limits;
+  private final VersionSnapshotSupport support;
+
+  /** One permit per aspect row being written by a create on this server; waiters queue fairly. */
+  private final Semaphore writePermits;
+
+  /**
+   * @param entityService reads HEAD and writes the snapshot
+   * @param snapshotRules the per-type snapshot rules
+   * @param limits size and load limits
+   * @param support shared reads and naming
+   */
+  VersionSnapshotCreator(
+      @Nonnull EntityService<?> entityService,
+      @Nonnull VersionSnapshotRules snapshotRules,
+      @Nonnull VersionSnapshotLimits limits,
+      @Nonnull VersionSnapshotSupport support) {
+    this.entityService = entityService;
+    this.snapshotRules = snapshotRules;
+    this.limits = limits;
+    this.support = support;
+    this.writePermits = new Semaphore(limits.maxConcurrentAspectWrites(), true);
+  }
+
+  /** HEAD's versioning state as the create found it; both null before the first snapshot. */
+  private record LiveState(
+      @Nullable VersionProperties headProperties, @Nullable VersionSetProperties set) {}
+
+  /**
+   * The snapshot being created.
+   *
+   * @param callerMode true when the set takes caller-supplied labels
+   * @param versionSetUrn the set, existing or about to be created
+   * @param urnKeyField the key field naming the set's snapshots
+   * @param latest the set's latest snapshot, or null when it has none
+   * @param label the new snapshot's label
+   * @param sortId the new snapshot's sortId
+   * @param snapshotUrn the new snapshot's URN
+   */
+  private record Target(
+      boolean callerMode,
+      @Nonnull Urn versionSetUrn,
+      @Nonnull String urnKeyField,
+      @Nullable Snapshot latest,
+      @Nonnull String label,
+      @Nonnull String sortId,
+      @Nonnull Urn snapshotUrn) {}
+
+  /** HEAD's copied aspects, and each copied column with its aspects. */
+  private record HeadCopy(
+      @Nonnull EntityResponse entity, @Nonnull Map<Urn, EntityResponse> columns) {}
+
+  /** The built proposals and what the result reports. */
+  private record Prepared(
+      @Nonnull SnapshotWrites writes,
+      @Nonnull List<Urn> liveColumns,
+      @Nonnull Set<PinnedReference> pins) {}
+
+  /**
+   * Creates a snapshot of HEAD.
+   *
+   * @param userContext the caller's context; the caller has authorized the create
+   * @param liveUrn HEAD
+   * @param request label, sortId and preconditions
+   * @return the new snapshot, or the existing one when a caller-labelled create is retried
+   */
+  @Nonnull
+  VersionSnapshotResult create(
+      @Nonnull OperationContext userContext,
+      @Nonnull Urn liveUrn,
+      @Nonnull VersionSnapshotRequest request) {
+    requireSupportedCall(userContext);
+    final long start = System.nanoTime();
+    final OperationContext primary = support.primary();
+    final EntitySpec spec = support.entitySpec(liveUrn);
+    final SnapshotRule rule = rule(spec);
+    final LiveState live = readLiveState(primary, liveUrn, spec);
+    final boolean callerMode = checkLabelMode(live, request);
+
+    final Target target = target(primary, liveUrn, spec, rule, live, request, callerMode);
+    if (callerMode && exists(primary, target.snapshotUrn())) {
+      // Caller labels are the idempotency key: a retry of a call that succeeded returns its
+      // snapshot. Checked before the staleness and ordering rules, which that call already moved
+      // past.
+      return existing(primary, target);
+    }
+    checkAgainstLatest(target, request.expectedLatest());
+
+    final AuditStamp userStamp = userContext.getAuditStamp();
+    final Prepared prepared =
+        prepare(primary, liveUrn, spec, rule, live, target, request, userStamp);
+    return ingest(userContext, primary, liveUrn, target, prepared, userStamp, start);
+  }
+
+  private void requireSupportedCall(@Nonnull OperationContext userContext) {
+    if (limits.cassandra()) {
+      throw new VersionSnapshotException(
+          Code.UNSUPPORTED_BACKEND,
+          "Version snapshots need single-transaction writes, which Cassandra can't give");
+    }
+    if (userContext.getRequestContext() == null) {
+      throw new IllegalStateException(
+          "createVersionSnapshot needs a request context; it can't run as an internal call");
+    }
+  }
+
+  /** The type's rules; NOT_SNAPSHOTTABLE when no policy covers it. */
+  @Nonnull
+  private SnapshotRule rule(@Nonnull EntitySpec spec) {
+    return snapshotRules
+        .rule(spec.getName())
+        .orElseThrow(
+            () ->
+                new VersionSnapshotException(
+                    Code.NOT_SNAPSHOTTABLE,
+                    spec.getName() + " is not snapshottable under the version snapshot policy"));
+  }
+
+  /**
+   * Reads HEAD. Rejects snapshots (NOT_LIVE), a removed HEAD (HEAD_REMOVED) and members of sets
+   * that aren't snapshot sets (NOT_SNAPSHOTTABLE): an entity with versionProperties is snapshotted
+   * only when it is HEAD.
+   */
+  @Nonnull
+  private LiveState readLiveState(
+      @Nonnull OperationContext primary, @Nonnull Urn liveUrn, @Nonnull EntitySpec spec) {
+    final Map<String, SystemAspect> aspects =
+        support.systemAspects(
+            primary,
+            liveUrn,
+            Set.of(spec.getKeyAspectName(), VERSION_PROPERTIES_ASPECT_NAME, STATUS_ASPECT_NAME));
+    final SystemAspect key = aspects.get(spec.getKeyAspectName());
+    if (key == null) {
+      throw new VersionSnapshotException(Code.NOT_FOUND, liveUrn + " does not exist");
+    }
+    if (VersionSnapshotSupport.isSnapshotKey(key)) {
+      throw new VersionSnapshotException(Code.NOT_LIVE, liveUrn + " is a version snapshot");
+    }
+    final SystemAspect status = aspects.get(STATUS_ASPECT_NAME);
+    if (status != null
+        && Boolean.TRUE.equals(new Status(status.getRecordTemplate().data()).isRemoved())) {
+      throw new VersionSnapshotException(
+          Code.HEAD_REMOVED, liveUrn + " is soft-deleted; restore it before taking a snapshot");
+    }
+    final SystemAspect vpAspect = aspects.get(VERSION_PROPERTIES_ASPECT_NAME);
+    if (vpAspect == null) {
+      return new LiveState(null, null);
+    }
+    final VersionProperties vp = new VersionProperties(vpAspect.getRecordTemplate().data());
+    if (VersioningSideEffectSupport.isSnapshot(vp)) {
+      throw new VersionSnapshotException(Code.NOT_LIVE, liveUrn + " is a version snapshot");
+    }
+    if (!VersionSnapshotMarker.isHead(vp)) {
+      throw new VersionSnapshotException(
+          Code.NOT_SNAPSHOTTABLE,
+          String.format(
+              "%s is version %s of %s, a version set without snapshots",
+              liveUrn, vp.getVersion().getVersionTag(), vp.getVersionSet()));
+    }
+    final VersionSetProperties set = support.versionSetProperties(primary, vp.getVersionSet());
+    if (set == null) {
+      // HEAD keeps its label but its set row is gone (the set was hard-deleted on its own). A
+      // create would try to start the set again and fail its create-only precondition every time.
+      throw new VersionSnapshotException(
+          Code.HEAD_REMOVED,
+          String.format(
+              "%s is labelled HEAD but its version set %s no longer exists",
+              liveUrn, vp.getVersionSet()));
+    }
+    return new LiveState(vp, set);
+  }
+
+  /**
+   * Checks the request against the set's labelling mode: an existing set keeps the mode of its
+   * first snapshot; a new one takes caller labels when the request supplies one.
+   *
+   * @return true for caller-supplied labels, false for server-assigned ones
+   */
+  private static boolean checkLabelMode(
+      @Nonnull LiveState live, @Nonnull VersionSnapshotRequest request) {
+    if ((request.label() == null) != (request.sortId() == null)) {
+      throw new VersionSnapshotException(
+          Code.INVALID_LABEL, "Supply both a label and a sortId, or neither");
+    }
+    final boolean supplied = request.label() != null;
+    final boolean callerMode =
+        live.headProperties() != null
+            ? live.headProperties().getVersioningScheme()
+                != VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB
+            : supplied;
+    if (callerMode != supplied) {
+      throw new VersionSnapshotException(
+          Code.LABEL_MODE_MISMATCH,
+          callerMode
+              ? "This version set takes caller-supplied labels; pass a label and sortId"
+              : "This version set takes server-assigned labels; omit the label and sortId");
+    }
+    // Server labels aren't idempotent: only the caller knows which latest a retry was based on.
+    if (!callerMode && request.expectedLatest() == null) {
+      throw new VersionSnapshotException(
+          Code.EXPECTED_LATEST_REQUIRED,
+          "Server-assigned labels need expectedLatest (HEAD before the first snapshot)");
+    }
+    if (callerMode) {
+      validateCallerLabel(request.label(), request.sortId());
+    }
+    return callerMode;
+  }
+
+  private static void validateCallerLabel(@Nonnull String label, @Nonnull String sortId) {
+    if (VersionSnapshotMarker.isReservedLabel(label)) {
+      throw new VersionSnapshotException(Code.RESERVED_LABEL, label + " is reserved");
+    }
+    if (!VersionSnapshotSupport.LABEL_PATTERN.matcher(label).matches()) {
+      throw new VersionSnapshotException(
+          Code.INVALID_LABEL, "Labels are 1-64 characters of letters, digits and . + -");
+    }
+    if (!SORT_ID_PATTERN.matcher(sortId).matches()) {
+      throw new VersionSnapshotException(
+          Code.INVALID_SORT_ID, "sortId is 1-64 characters of letters, digits and . _ + -");
+    }
+  }
+
+  /** Works out the set, the naming rule, the label, the sortId and the snapshot's URN. */
+  @Nonnull
+  private Target target(
+      @Nonnull OperationContext primary,
+      @Nonnull Urn liveUrn,
+      @Nonnull EntitySpec spec,
+      @Nonnull SnapshotRule rule,
+      @Nonnull LiveState live,
+      @Nonnull VersionSnapshotRequest request,
+      boolean callerMode) {
+    final Urn versionSetUrn =
+        live.headProperties() != null
+            ? live.headProperties().getVersionSet()
+            : VersionSnapshotSupport.versionSetUrnFor(liveUrn);
+    // The naming rule stored on the set wins over the current policy, so old snapshots stay
+    // resolvable after a policy change.
+    final String urnKeyField =
+        live.set() != null && live.set().hasUrnKeyField()
+            ? live.set().getUrnKeyField()
+            : rule.urnKeyField();
+    final Snapshot latest = support.latestSnapshot(primary, liveUrn, live.set());
+    if (callerMode) {
+      return new Target(
+          true,
+          versionSetUrn,
+          urnKeyField,
+          latest,
+          request.label(),
+          request.sortId(),
+          VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, request.label()));
+    }
+    final String label = nextServerLabel(primary, liveUrn, spec, urnKeyField, live.set(), latest);
+    final String sortId =
+        AlphanumericSortIdGenerator.increment(
+            latest == null ? INITIAL_VERSION_SORT_ID : latest.properties().getSortId());
+    return new Target(
+        false,
+        versionSetUrn,
+        urnKeyField,
+        latest,
+        label,
+        sortId,
+        VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, label));
+  }
+
+  /**
+   * The next server label: above the set's high-water mark and the latest label. A label whose URN
+   * is taken (squatted, or left by a hard delete) is skipped, not reused.
+   */
+  @Nonnull
+  private String nextServerLabel(
+      @Nonnull OperationContext primary,
+      @Nonnull Urn liveUrn,
+      @Nonnull EntitySpec spec,
+      @Nonnull String urnKeyField,
+      @Nullable VersionSetProperties set,
+      @Nullable Snapshot latest) {
+    long next = 1;
+    if (set != null && set.hasLastServerLabel()) {
+      next = set.getLastServerLabel() + 1;
+    }
+    final Long latestNumber =
+        latest == null ? null : VersioningSideEffectSupport.serverLabel(latest.properties());
+    if (latestNumber != null) {
+      next = Math.max(next, latestNumber + 1);
+    }
+    for (int skips = 0;
+        exists(
+            primary,
+            VersionSnapshotSupport.snapshotUrnFor(liveUrn, spec, urnKeyField, Long.toString(next)));
+        skips++) {
+      if (skips >= MAX_LABEL_SKIPS) {
+        throw new VersionSnapshotException(
+            Code.LABEL_EXISTS,
+            "Could not find a free server label after " + MAX_LABEL_SKIPS + " tries");
+      }
+      next++;
+    }
+    return Long.toString(next);
+  }
+
+  /** Optimistic checks against the set's latest snapshot: expectedLatest and sortId order. */
+  private static void checkAgainstLatest(@Nonnull Target target, @Nullable String expectedLatest) {
+    final Snapshot latest = target.latest();
+    if (expectedLatest != null) {
+      final String latestLabel =
+          latest == null
+              ? VersionSnapshotMarker.HEAD_LABEL
+              : latest.properties().getVersion().getVersionTag();
+      // HEAD and latest are matched in any case, as resolveVersion does.
+      if (!expectedLatest.equals(latestLabel)
+          && !(latest == null
+              && VersionSnapshotMarker.HEAD_LABEL.equalsIgnoreCase(expectedLatest))) {
+        throw new VersionSnapshotException(
+            Code.STALE_LATEST,
+            String.format("expected latest %s but it is %s", expectedLatest, latestLabel));
+      }
+    }
+    final String floor =
+        latest != null
+            ? latest.properties().getSortId()
+            : (target.callerMode() ? CALLER_MODE_HEAD_SORT_ID : INITIAL_VERSION_SORT_ID);
+    if (target.sortId().compareTo(floor) <= 0) {
+      throw new VersionSnapshotException(
+          Code.SORT_ID_NOT_ABOVE_LATEST,
+          String.format("sortId %s must sort above %s", target.sortId(), floor));
+    }
+  }
+
+  /**
+   * Reads HEAD, checks it can be snapshotted as it is, and builds the proposals. The reads stay
+   * local to this method, so a large HEAD isn't held twice while the proposals are written.
+   */
+  @Nonnull
+  private Prepared prepare(
+      @Nonnull OperationContext primary,
+      @Nonnull Urn liveUrn,
+      @Nonnull EntitySpec spec,
+      @Nonnull SnapshotRule rule,
+      @Nonnull LiveState live,
+      @Nonnull Target target,
+      @Nonnull VersionSnapshotRequest request,
+      @Nonnull AuditStamp userStamp) {
+    final HeadCopy head = readHead(primary, liveUrn, spec, rule);
+    checkUnmodifiedSince(liveUrn, head, request.ifUnmodifiedSince());
+    checkUrnLength(target.snapshotUrn());
+    for (Urn column : head.columns().keySet()) {
+      checkUrnLength(SnapshotColumns.copyUrn(target.snapshotUrn(), column));
+    }
+    final ReferencePinner.Plan plan = planReferences(primary, liveUrn, spec, target, head);
+    final Set<PinnedReference> pins = new LinkedHashSet<>();
+    final SnapshotWrites writes = new SnapshotWrites(liveUrn, limits.maxAspects());
+    if (live.set() == null) {
+      // First snapshot: HEAD gets its own versionProperties; the versioning side effects create
+      // the set from the snapshot's and record HEAD, the naming rule and the label counter on it.
+      writes.add(headMcp(liveUrn, target, userStamp));
+    }
+    writes.add(keyMcp(target.snapshotUrn(), spec, liveUrn));
+    final AuditStamp sourceChanged =
+        copyAspects(target.snapshotUrn(), spec, head.entity(), liveUrn, plan, writes, pins);
+    copyColumns(target.snapshotUrn(), head.columns(), liveUrn, plan, writes, pins);
+    writes.add(snapshotVersionPropertiesMcp(target, userStamp, sourceChanged));
+    return new Prepared(writes, List.copyOf(head.columns().keySet()), pins);
+  }
+
+  /**
+   * HEAD's copied aspects, then its columns: the column count is checked before the columns are
+   * read, so an oversized HEAD is refused cheaply.
+   */
+  @Nonnull
+  private HeadCopy readHead(
+      @Nonnull OperationContext primary,
+      @Nonnull Urn liveUrn,
+      @Nonnull EntitySpec spec,
+      @Nonnull SnapshotRule rule) {
+    final EntityResponse entity;
+    try {
+      entity =
+          entityService.getEntityV2(
+              primary,
+              liveUrn.getEntityType(),
+              liveUrn,
+              copiedAspectNames(spec, rule.excludedAspects()),
+              false);
+    } catch (URISyntaxException e) {
+      throw new IllegalStateException(e);
+    }
+    if (entity == null) {
+      throw new VersionSnapshotException(Code.NOT_FOUND, liveUrn + " does not exist");
+    }
+    if (!rule.copiesColumns()) {
+      return new HeadCopy(entity, Map.of());
+    }
+    final Set<Urn> columns = SnapshotColumns.namedBy(liveUrn, entity);
+    if (columns.size() > limits.maxColumns()) {
+      throw new VersionSnapshotException(
+          Code.SNAPSHOT_TOO_LARGE,
+          String.format(
+              "%s has %d columns; at most %d can be snapshotted",
+              liveUrn, columns.size(), limits.maxColumns()));
+    }
+    final Set<String> columnAspects =
+        copiedAspectNames(SnapshotColumns.spec(support), rule.columnExcludedAspects());
+    return new HeadCopy(
+        entity, SnapshotColumns.read(entityService, primary, columns, columnAspects));
+  }
+
+  /**
+   * Refuses the create when HEAD changed after {@code ifUnmodifiedSince}. A best-effort staleness
+   * check, not a transactional one: an aspect's created time is stamped when its write starts, not
+   * when it commits. The framework's If-Unmodified-Since can't replace it, because it guards only
+   * the one aspect row being written, and the create writes no row of HEAD's content.
+   */
+  private static void checkUnmodifiedSince(
+      @Nonnull Urn liveUrn, @Nonnull HeadCopy head, @Nullable Long ifUnmodifiedSince) {
+    if (ifUnmodifiedSince == null) {
+      return;
+    }
+    final long newest =
+        Stream.concat(Stream.of(head.entity()), head.columns().values().stream())
+            .flatMap(r -> r.getAspects().values().stream())
+            .filter(EnvelopedAspect::hasCreated)
+            .mapToLong(a -> a.getCreated().getTime())
+            .max()
+            .orElse(Long.MIN_VALUE);
+    if (newest > ifUnmodifiedSince) {
+      throw new VersionSnapshotException(
+          Code.HEAD_MODIFIED,
+          String.format("%s was modified at %d, after %d", liveUrn, newest, ifUnmodifiedSince));
+    }
+  }
+
+  private static void checkUrnLength(@Nonnull Urn urn) {
+    final int length = URLEncoder.encode(urn.toString(), StandardCharsets.UTF_8).length();
+    if (length > MAX_URN_BYTES) {
+      throw new VersionSnapshotException(
+          Code.URN_TOO_LONG,
+          String.format(
+              "%s would be %d bytes URL-encoded; the limit is %d", urn, length, MAX_URN_BYTES));
+    }
+  }
+
+  /** Collects every URN the copies reference and plans the rewrites in one batched read. */
+  @Nonnull
+  private ReferencePinner.Plan planReferences(
+      @Nonnull OperationContext primary,
+      @Nonnull Urn liveUrn,
+      @Nonnull EntitySpec spec,
+      @Nonnull Target target,
+      @Nonnull HeadCopy head) {
+    final Set<String> referenced = new HashSet<>();
+    collectReferences(spec, head.entity(), referenced);
+    final EntitySpec columnSpec = SnapshotColumns.spec(support);
+    head.columns().values().forEach(column -> collectReferences(columnSpec, column, referenced));
+    return ReferencePinner.plan(primary, liveUrn, target.snapshotUrn(), referenced);
+  }
+
+  private static void collectReferences(
+      @Nonnull EntitySpec spec, @Nonnull EntityResponse response, @Nonnull Set<String> out) {
+    for (Map.Entry<String, EnvelopedAspect> entry : response.getAspects().entrySet()) {
+      if (!entry.getKey().equals(spec.getKeyAspectName())) {
+        final DataSchema schema = spec.getAspectSpec(entry.getKey()).getPegasusSchema();
+        UrnReferenceRewriter.collect(entry.getValue().getValue().data(), schema, out);
+      }
+    }
+  }
+
+  /**
+   * Copies one entity's aspects (HEAD's, or a column's) to {@code targetUrn}, pinning references.
+   *
+   * @return the newest created stamp among the copied aspects, or null when none has one
+   */
+  @Nullable
+  private static AuditStamp copyAspects(
+      @Nonnull Urn targetUrn,
+      @Nonnull EntitySpec spec,
+      @Nonnull EntityResponse source,
+      @Nonnull Urn liveUrn,
+      @Nonnull ReferencePinner.Plan plan,
+      @Nonnull SnapshotWrites writes,
+      @Nonnull Set<PinnedReference> pins) {
+    AuditStamp newest = null;
+    for (Map.Entry<String, EnvelopedAspect> entry : source.getAspects().entrySet()) {
+      final String aspectName = entry.getKey();
+      if (aspectName.equals(spec.getKeyAspectName())) {
+        continue;
+      }
+      final DataSchema schema = spec.getAspectSpec(aspectName).getPegasusSchema();
+      final DataMap copy = VersionSnapshotSupport.copyOf(entry.getValue().getValue().data());
+      pins.addAll(ReferencePinner.report(aspectName, copy, schema, liveUrn, plan));
+      UrnReferenceRewriter.rewrite(copy, schema, plan.rewrites());
+      writes.add(snapshotMcp(targetUrn, aspectName, copy, ChangeType.UPSERT));
+      final AuditStamp created = entry.getValue().getCreated();
+      if (created != null && (newest == null || created.getTime() > newest.getTime())) {
+        newest = created;
+      }
+    }
+    return newest;
+  }
+
+  /** Column copies: a key naming the live column, the copied aspects, and the snapshot flags. */
+  private void copyColumns(
+      @Nonnull Urn snapshotUrn,
+      @Nonnull Map<Urn, EntityResponse> columns,
+      @Nonnull Urn liveUrn,
+      @Nonnull ReferencePinner.Plan plan,
+      @Nonnull SnapshotWrites writes,
+      @Nonnull Set<PinnedReference> pins) {
+    final EntitySpec columnSpec = SnapshotColumns.spec(support);
+    for (Map.Entry<Urn, EntityResponse> column : columns.entrySet()) {
+      final Urn copyUrn = SnapshotColumns.copyUrn(snapshotUrn, column.getKey());
+      writes.add(keyMcp(copyUrn, columnSpec, column.getKey()));
+      copyAspects(copyUrn, columnSpec, column.getValue(), liveUrn, plan, writes, pins);
+      writes.add(
+          snapshotMcp(
+              copyUrn,
+              SNAPSHOT_PROPERTIES_ASPECT_NAME,
+              SnapshotColumns.flags(column.getKey()).data(),
+              ChangeType.UPSERT));
+    }
+  }
+
+  /**
+   * Copyable, non-key aspects: everything but the deny list and timeseries.
+   *
+   * @param spec the entity type
+   * @param excluded the type's deny list
+   */
+  @Nonnull
+  private static Set<String> copiedAspectNames(
+      @Nonnull EntitySpec spec, @Nonnull Set<String> excluded) {
+    return spec.getAspectSpecs().stream()
+        .filter(a -> !a.isTimeseries())
+        .map(AspectSpec::getName)
+        .filter(n -> !excluded.contains(n) && !n.equals(spec.getKeyAspectName()))
+        .collect(Collectors.toSet());
+  }
+
+  /**
+   * Writes the proposals as one batch, holding one write permit per row, and turns a failure into
+   * the right outcome (see {@link #recoverFromFailure}).
+   */
+  @Nonnull
+  private VersionSnapshotResult ingest(
+      @Nonnull OperationContext userContext,
+      @Nonnull OperationContext primary,
+      @Nonnull Urn liveUrn,
+      @Nonnull Target target,
+      @Nonnull Prepared prepared,
+      @Nonnull AuditStamp userStamp,
+      long start) {
+    final List<MetadataChangeProposal> proposals = prepared.writes().proposals();
+    final AuditStamp writeStamp =
+        new AuditStamp()
+            .setActor(userStamp.getActor())
+            .setTime(userStamp.getTime())
+            .setImpersonator(support.system().getActorContext().getActorUrn());
+    final OperationContext writeContext =
+        VersionSnapshotWriters.markExempt(writeContext(userContext), WRITER_NAME);
+    acquireWritePermits(proposals.size());
+    try {
+      final AspectsBatchImpl batch =
+          AspectsBatchImpl.builder()
+              .mcps(proposals, writeStamp, writeContext.getRetrieverContext())
+              .build(writeContext);
+      final int written = entityService.ingestProposal(writeContext, batch, false).size();
+      log.info(
+          "[snapshot] {} -> {}: {} proposals ({} columns), {} results in {} ms",
+          liveUrn,
+          target.snapshotUrn(),
+          proposals.size(),
+          prepared.liveColumns().size(),
+          written,
+          (System.nanoTime() - start) / 1_000_000);
+    } catch (RuntimeException e) {
+      log.warn(
+          "[snapshot] {} failed after {} ms with {} proposals: {}",
+          target.snapshotUrn(),
+          (System.nanoTime() - start) / 1_000_000,
+          proposals.size(),
+          e.toString());
+      return recoverFromFailure(e, primary, liveUrn, target, prepared, userStamp);
+    } finally {
+      writePermits.release(proposals.size());
+    }
+    return created(liveUrn, target, prepared);
+  }
+
+  /**
+   * Waits in the queue for one permit per row; fails with the retryable CREATE_LIMIT_REACHED when
+   * the wait passes the configured timeout.
+   */
+  private void acquireWritePermits(int rows) {
+    try {
+      if (!writePermits.tryAcquire(rows, limits.writeQueueTimeoutMillis(), TimeUnit.MILLISECONDS)) {
+        throw new VersionSnapshotException(
+            Code.CREATE_LIMIT_REACHED,
+            "Too many version snapshot rows are being written on this server; retry shortly");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new VersionSnapshotException(
+          Code.CREATE_LIMIT_REACHED, "Interrupted while waiting to write a snapshot");
+    }
+  }
+
+  /**
+   * The outcome of a create whose write threw:
+   *
+   * <ul>
+   *   <li>the snapshot exists and this call wrote it: the batch committed and a later step (the MCL
+   *       produce, a post-commit side effect) failed, so the create succeeded;
+   *   <li>the snapshot exists but another call wrote it: this call lost the create-only race, so a
+   *       caller-labelled create returns the winner and a server-labelled one is STALE_LATEST;
+   *   <li>the set row moved under this create (the compare-and-set precondition failed):
+   *       STALE_LATEST;
+   *   <li>anything else is rethrown.
+   * </ul>
+   */
+  @Nonnull
+  private VersionSnapshotResult recoverFromFailure(
+      @Nonnull RuntimeException e,
+      @Nonnull OperationContext primary,
+      @Nonnull Urn liveUrn,
+      @Nonnull Target target,
+      @Nonnull Prepared prepared,
+      @Nonnull AuditStamp userStamp) {
+    if (exists(primary, target.snapshotUrn())) {
+      if (writtenByThisCall(primary, target, userStamp)) {
+        return created(liveUrn, target, prepared);
+      }
+      if (target.callerMode()) {
+        return existing(primary, target);
+      }
+      throw new VersionSnapshotException(
+          Code.STALE_LATEST, "another snapshot was created concurrently as " + target.label());
+    }
+    if (e instanceof ValidationException validation
+        && validation.getValidationExceptionCollection() != null
+        && validation
+            .getValidationExceptionCollection()
+            .getSubTypes()
+            .contains(ValidationSubType.PRECONDITION)) {
+      throw new VersionSnapshotException(
+          Code.STALE_LATEST, "the version set changed while the snapshot was being created");
+    }
+    throw e;
+  }
+
+  /**
+   * True when the snapshot at the target URN is the one this call wrote: same set, label and
+   * sortId, and the audit stamp (actor and time) this call put in its versionProperties.
+   */
+  private boolean writtenByThisCall(
+      @Nonnull OperationContext primary, @Nonnull Target target, @Nonnull AuditStamp userStamp) {
+    final VersionProperties vp = support.versionProperties(primary, target.snapshotUrn());
+    return vp != null
+        && VersioningSideEffectSupport.isSnapshot(vp)
+        && target.versionSetUrn().equals(vp.getVersionSet())
+        && target.label().equals(vp.getVersion().getVersionTag())
+        && target.sortId().equals(vp.getSortId())
+        && vp.hasMetadataCreatedTimestamp()
+        && userStamp.getTime().equals(vp.getMetadataCreatedTimestamp().getTime())
+        && userStamp.getActor().equals(vp.getMetadataCreatedTimestamp().getActor());
+  }
+
+  private static boolean exists(@Nonnull OperationContext primary, @Nonnull Urn urn) {
+    return Boolean.TRUE.equals(
+        primary.getAspectRetriever().entityExists(primary, Set.of(urn)).get(urn));
+  }
+
+  @Nonnull
+  private static VersionSnapshotResult created(
+      @Nonnull Urn liveUrn, @Nonnull Target target, @Nonnull Prepared prepared) {
+    VersionSnapshotMarkers.remember(target.snapshotUrn(), liveUrn);
+    for (Urn liveColumn : prepared.liveColumns()) {
+      VersionSnapshotMarkers.remember(
+          SnapshotColumns.copyUrn(target.snapshotUrn(), liveColumn), liveColumn);
+    }
+    return new VersionSnapshotResult(
+        target.snapshotUrn(),
+        target.label(),
+        target.versionSetUrn(),
+        false,
+        new ArrayList<>(prepared.pins()));
+  }
+
+  /** The snapshot already at the target URN, when it is this set's snapshot with that label. */
+  @Nonnull
+  private VersionSnapshotResult existing(
+      @Nonnull OperationContext primary, @Nonnull Target target) {
+    final Urn snapshotUrn = target.snapshotUrn();
+    final VersionProperties vp = support.versionProperties(primary, snapshotUrn);
+    if (vp == null
+        || !target.versionSetUrn().equals(vp.getVersionSet())
+        || !target.label().equals(vp.getVersion().getVersionTag())
+        || !VersioningSideEffectSupport.isSnapshot(vp)) {
+      throw new VersionSnapshotException(
+          Code.LABEL_EXISTS, snapshotUrn + " exists and is not snapshot " + target.label());
+    }
+    if (!target.sortId().equals(vp.getSortId())) {
+      throw new VersionSnapshotException(
+          Code.LABEL_EXISTS,
+          String.format(
+              "%s already exists with sortId %s, not %s",
+              snapshotUrn, vp.getSortId(), target.sortId()));
+    }
+    return new VersionSnapshotResult(
+        snapshotUrn, target.label(), target.versionSetUrn(), true, List.of());
+  }
+
+  /**
+   * System authentication (only the server may write the snapshot marker) with the caller's request
+   * context. The request context matters: without one, EntityServiceImpl treats a pre-commit
+   * validation failure the way a Kafka consumer does, dropping only the failed items and committing
+   * the rest of the batch. A snapshot must be all or nothing.
+   */
+  @Nonnull
+  private OperationContext writeContext(@Nonnull OperationContext userContext) {
+    return support.primary().toBuilder()
+        .requestContext(userContext.getRequestContext())
+        .build(support.system().getSessionActorContext(), false);
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Proposals
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * HEAD's versionProperties: label HEAD, the lowest sortId, no isLatest. Written create-only (a
+   * first snapshot is the only caller, and HEAD has none yet), so two racing first snapshots can't
+   * both label it.
+   */
+  @Nonnull
+  private static MetadataChangeProposal headMcp(
+      @Nonnull Urn liveUrn, @Nonnull Target target, @Nonnull AuditStamp userStamp) {
+    final VersionProperties head =
+        new VersionProperties()
+            .setVersionSet(target.versionSetUrn())
+            .setVersion(versionTag(VersionSnapshotMarker.HEAD_LABEL, userStamp))
+            .setSortId(target.callerMode() ? CALLER_MODE_HEAD_SORT_ID : INITIAL_VERSION_SORT_ID)
+            .setVersioningScheme(scheme(target.callerMode()))
+            .setMetadataCreatedTimestamp(userStamp);
+    final MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityUrn(liveUrn);
+    mcp.setEntityType(liveUrn.getEntityType());
+    mcp.setAspectName(VERSION_PROPERTIES_ASPECT_NAME);
+    mcp.setAspect(GenericRecordUtils.serializeAspect(head));
+    mcp.setChangeType(ChangeType.UPSERT);
+    mcp.setSystemMetadata(createDefaultSystemMetadata());
+    mcp.setHeaders(createOnly());
+    return mcp;
+  }
+
+  /**
+   * The key row of a snapshot or a column copy, written with CREATE_ENTITY. It also names its HEAD
+   * (for a column copy, HEAD's column).
+   */
+  @Nonnull
+  private static MetadataChangeProposal keyMcp(
+      @Nonnull Urn urn, @Nonnull EntitySpec spec, @Nonnull Urn headUrn) {
+    final RecordTemplate key = EntityKeyUtils.convertUrnToEntityKey(urn, spec.getKeyAspectSpec());
+    final MetadataChangeProposal mcp =
+        snapshotMcp(urn, spec.getKeyAspectName(), key.data(), ChangeType.CREATE_ENTITY);
+    addSystemMetadataProperty(mcp, VersionSnapshotMarker.HEAD_KEY, headUrn.toString());
+    return mcp;
+  }
+
+  /**
+   * The snapshot's versionProperties. Create-only, and it carries the naming hint the side effect
+   * stores on a new set.
+   */
+  @Nonnull
+  private static MetadataChangeProposal snapshotVersionPropertiesMcp(
+      @Nonnull Target target, @Nonnull AuditStamp userStamp, @Nullable AuditStamp sourceChanged) {
+    final VersionProperties properties =
+        new VersionProperties()
+            .setVersionSet(target.versionSetUrn())
+            .setVersion(versionTag(target.label(), userStamp))
+            .setSortId(target.sortId())
+            .setVersioningScheme(scheme(target.callerMode()))
+            .setIsSnapshot(true)
+            .setMetadataCreatedTimestamp(userStamp);
+    if (sourceChanged != null) {
+      properties.setSourceCreatedTimestamp(sourceChanged);
+    }
+    final MetadataChangeProposal mcp =
+        snapshotMcp(
+            target.snapshotUrn(),
+            VERSION_PROPERTIES_ASPECT_NAME,
+            properties.data(),
+            ChangeType.UPSERT);
+    mcp.setHeaders(createOnly());
+    addSystemMetadataProperty(mcp, VersionSnapshotMarker.NAMING_HINT_KEY, target.urnKeyField());
+    return mcp;
+  }
+
+  /**
+   * A row of the snapshot (or of a column copy): fresh system metadata (never HEAD's runId, so an
+   * ingestion rollback can't reach it) plus the marker.
+   */
+  @Nonnull
+  private static MetadataChangeProposal snapshotMcp(
+      @Nonnull Urn urn,
+      @Nonnull String aspectName,
+      @Nonnull DataMap data,
+      @Nonnull ChangeType changeType) {
+    final MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityUrn(urn);
+    mcp.setEntityType(urn.getEntityType());
+    mcp.setAspectName(aspectName);
+    mcp.setAspect(GenericRecordUtils.serializeAspect(new Aspect(data)));
+    mcp.setChangeType(changeType);
+    mcp.setSystemMetadata(VersionSnapshotMarker.mark(createDefaultSystemMetadata(), urn));
+    return mcp;
+  }
+
+  private static void addSystemMetadataProperty(
+      @Nonnull MetadataChangeProposal mcp, @Nonnull String key, @Nonnull String value) {
+    final SystemMetadata systemMetadata = mcp.getSystemMetadata();
+    final StringMap properties = new StringMap(systemMetadata.getProperties());
+    properties.put(key, value);
+    systemMetadata.setProperties(properties);
+  }
+
+  @Nonnull
+  private static StringMap createOnly() {
+    final StringMap headers = new StringMap();
+    headers.put(HTTP_HEADER_IF_VERSION_MATCH, UNVERSIONED_ASPECT_VERSION);
+    return headers;
+  }
+
+  @Nonnull
+  private static VersioningScheme scheme(boolean callerMode) {
+    return callerMode
+        ? VersioningScheme.LEXICOGRAPHIC_STRING
+        : VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB;
+  }
+
+  @Nonnull
+  private static VersionTag versionTag(@Nonnull String label, @Nonnull AuditStamp stamp) {
+    return new VersionTag()
+        .setVersionTag(label)
+        .setMetadataAttribution(
+            new MetadataAttribution().setActor(stamp.getActor()).setTime(stamp.getTime()));
+  }
+
+  /**
+   * The snapshot's proposals. Refuses with SNAPSHOT_TOO_LARGE as soon as the rows pass the cap, so
+   * an oversized HEAD is refused before all of it is copied.
+   */
+  private static final class SnapshotWrites {
+    private final Urn liveUrn;
+    private final int maxAspects;
+    private final List<MetadataChangeProposal> proposals = new ArrayList<>();
+
+    private SnapshotWrites(@Nonnull Urn liveUrn, int maxAspects) {
+      this.liveUrn = liveUrn;
+      this.maxAspects = maxAspects;
+    }
+
+    private void add(@Nonnull MetadataChangeProposal mcp) {
+      if (proposals.size() >= maxAspects) {
+        throw new VersionSnapshotException(
+            Code.SNAPSHOT_TOO_LARGE,
+            String.format(
+                "%s would write more than %d aspect rows, the most a snapshot can write",
+                liveUrn, maxAspects));
+      }
+      proposals.add(mcp);
+    }
+
+    @Nonnull
+    private List<MetadataChangeProposal> proposals() {
+      return proposals;
+    }
+  }
+}

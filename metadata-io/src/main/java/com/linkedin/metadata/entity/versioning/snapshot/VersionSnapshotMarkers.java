@@ -62,7 +62,12 @@ public final class VersionSnapshotMarkers {
 
   private VersionSnapshotMarkers() {}
 
-  /** True when {@code urn} is a snapshot or snapshot column copy. */
+  /**
+   * True when {@code urn} is a snapshot or snapshot column copy.
+   *
+   * @param ctx context whose aspect retriever reads the key row
+   * @param urn any URN
+   */
   public static boolean isSnapshot(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
     return !snapshotsAmong(ctx, Set.of(urn)).isEmpty();
   }
@@ -70,6 +75,10 @@ public final class VersionSnapshotMarkers {
   /**
    * The subset of {@code urns} that are snapshots or snapshot column copies. Reads at most one
    * batch per entity type, only for URNs that pass the pre-filter and miss the cache.
+   *
+   * @param ctx context whose aspect retriever reads the key rows
+   * @param urns any URNs
+   * @return the snapshots among them
    */
   @Nonnull
   public static Set<Urn> snapshotsAmong(
@@ -117,7 +126,12 @@ public final class VersionSnapshotMarkers {
     return result;
   }
 
-  /** {@code urns} without the snapshots and column copies among them. */
+  /**
+   * {@code urns} without the snapshots and column copies among them.
+   *
+   * @param ctx context whose aspect retriever reads the key rows
+   * @param urns any URNs
+   */
   @Nonnull
   public static Set<Urn> dropSnapshots(
       @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
@@ -130,6 +144,9 @@ public final class VersionSnapshotMarkers {
   /**
    * The HEAD of a snapshot (for a column copy, HEAD's column URN), from the key row's {@code
    * versionSnapshotHead}. Empty for a non-snapshot or a marked row without a HEAD pointer.
+   *
+   * @param ctx context whose aspect retriever reads the key row
+   * @param urn any URN
    */
   @Nonnull
   public static Optional<Urn> headOf(@Nonnull OperationContext ctx, @Nonnull Urn urn) {
@@ -137,7 +154,12 @@ public final class VersionSnapshotMarkers {
     return head == null || head.isEmpty() ? Optional.empty() : Optional.of(UrnUtils.getUrn(head));
   }
 
-  /** Pre-filter only: false means certainly not a snapshot, true means "look it up". */
+  /**
+   * Pre-filter only: false means certainly not a snapshot, true means "look it up".
+   *
+   * @param registry the entity registry
+   * @param urn any URN
+   */
   public static boolean mightBeSnapshot(@Nonnull EntityRegistry registry, @Nonnull Urn urn) {
     if (!urn.toString().contains(VersionSnapshotMarker.URN_SEPARATOR)) {
       return false;
@@ -152,12 +174,21 @@ public final class VersionSnapshotMarkers {
         .orElse(false);
   }
 
-  /** Records a URN just written as a snapshot (the create path may call this to warm the cache). */
+  /**
+   * Records a URN just written as a snapshot (the create path may call this to warm the cache).
+   *
+   * @param snapshotUrn the snapshot or column copy
+   * @param head its HEAD (HEAD's column for a column copy), or null when unknown
+   */
   public static void remember(@Nonnull Urn snapshotUrn, @Nullable Urn head) {
     POSITIVE.put(snapshotUrn, head == null ? "" : head.toString());
   }
 
-  /** Drops a URN from the positive cache (its key row was hard-deleted). */
+  /**
+   * Drops a URN from the positive cache (its key row was hard-deleted).
+   *
+   * @param urn the URN whose key row was deleted
+   */
   public static void forget(@Nonnull Urn urn) {
     POSITIVE.invalidate(urn);
   }
