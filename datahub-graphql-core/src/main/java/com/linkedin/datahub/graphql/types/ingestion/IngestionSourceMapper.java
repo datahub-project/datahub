@@ -61,7 +61,10 @@ public class IngestionSourceMapper implements ModelMapper<EntityResponse, Ingest
   @Override
   public IngestionSource apply(
       @Nullable QueryContext context, @Nonnull EntityResponse entityResponse) {
-    return mapIngestionSource(context, entityResponse);
+    // A source type only a newer version defines (read after a rollback) leaves out the whole
+    // source, not just that field: the editor would save the source back without it.
+    return UnknownEnumValues.leaveOutIfUnrepresentable(
+        UNREPRESENTABLE, "ingestion source", () -> mapIngestionSource(context, entityResponse));
   }
 
   /**
@@ -109,11 +112,7 @@ public class IngestionSourceMapper implements ModelMapper<EntityResponse, Ingest
       result.setSchedule(mapIngestionSourceSchedule(info.getSchedule()));
     }
     if (info.hasSource()) {
-      result.setSource(
-          UnknownEnumValues.leaveOutIfUnrepresentable(
-              UNREPRESENTABLE,
-              "ingestion source source",
-              () -> mapIngestionSourceSource(info.getSource())));
+      result.setSource(mapIngestionSourceSource(info.getSource()));
     }
   }
 

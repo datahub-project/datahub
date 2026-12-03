@@ -5,7 +5,6 @@ import static org.testng.Assert.*;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
-import com.linkedin.datahub.graphql.generated.Post;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
@@ -36,8 +35,9 @@ public class PostMapperTest {
 
   @Test
   public void testPostWithTypeFromNewerVersionIsLeftOut() throws Exception {
-    // The post type is required, so a post whose type only a newer version defines is left out
-    // instead of failing every post in the request; media of an unknown type is left out alone.
+    // The post type and media type are required, so a post holding one only a newer version
+    // defines is left out instead of failing every post in the request. Media is not left out
+    // alone: the post editor would save the post back without it.
     UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
     try {
       PostInfo newerType = basicPostInfo();
@@ -52,9 +52,7 @@ public class PostMapperTest {
                   .setType(com.linkedin.common.MediaType.IMAGE)
                   .setLocation(new com.linkedin.common.url.Url("https://example.com/a.png")));
       newerMedia.getContent().getMedia().data().put("type", "MEDIA_TYPE_FROM_NEWER_BUILD");
-      Post post = PostMapper.mapIfRepresentable(null, buildResponse(newerMedia));
-      assertNotNull(post);
-      assertNull(post.getContent().getMedia());
+      assertNull(PostMapper.mapIfRepresentable(null, buildResponse(newerMedia)));
     } finally {
       UnknownDataHandlingsForTests.reset();
     }

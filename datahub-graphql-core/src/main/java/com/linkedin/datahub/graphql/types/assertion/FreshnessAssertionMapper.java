@@ -28,11 +28,10 @@ public class FreshnessAssertionMapper extends AssertionMapper {
           mapFreshnessAssertionSchedule(gmsFreshnessAssertionInfo.getSchedule()));
     }
     if (gmsFreshnessAssertionInfo.hasFilter()) {
+      // Not the filter alone: without one the assertion reads as a check of the full table, so a
+      // filter type only a newer version defines leaves out this whole assertion instead.
       freshnessAssertionInfo.setFilter(
-          UnknownEnumValues.leaveOutIfUnrepresentable(
-              UNREPRESENTABLE,
-              "dataset filter",
-              () -> DatasetFilterMapper.map(context, gmsFreshnessAssertionInfo.getFilter())));
+          DatasetFilterMapper.map(context, gmsFreshnessAssertionInfo.getFilter()));
     }
     return freshnessAssertionInfo;
   }
