@@ -19,7 +19,7 @@ import ResultStatusFilter, {
 } from '@app/ingestV2/shared/components/filters/ResultStatusFilter';
 import SourceTypeFilter from '@app/ingestV2/shared/components/filters/SourceTypeFilter';
 import useCommandS from '@app/ingestV2/shared/hooks/useCommandS';
-import useResetPageOnChange from '@app/ingestV2/shared/hooks/useResetPageOnChange';
+import resetPageWith from '@app/ingestV2/shared/resetPageWith';
 import IngestionSourceRefetcher from '@app/ingestV2/source/IngestionSourceRefetcher';
 import IngestionSourceTable from '@app/ingestV2/source/IngestionSourceTable';
 import RecipeViewerModal from '@app/ingestV2/source/RecipeViewerModal';
@@ -227,9 +227,9 @@ export const IngestionSourceList = ({
         [searchInput],
     );
 
-    useResetPageOnChange(sourceFilter, setPage);
-    useResetPageOnChange(sourceTypes, setPage);
-    useResetPageOnChange(lastRunStatus, setPage);
+    const onSourceFilterChange = resetPageWith(setSourceFilterFromUrl, setPage);
+    const onSourceTypesChange = resetPageWith(setSourceTypesFromUrl, setPage);
+    const onLastRunStatusChange = resetPageWith(setLastRunStatus, setPage);
 
     /**
      * Show or hide system ingestion sources using a hidden command S command.
@@ -493,7 +493,7 @@ export const IngestionSourceList = ({
                                     { label: t('filters.cli'), value: '2' },
                                 ]}
                                 values={[sourceFilter.toString()]}
-                                onUpdate={(values) => setSourceFilterFromUrl(Number(values[0]))}
+                                onUpdate={(values) => onSourceFilterChange(Number(values[0]))}
                                 showClear={false}
                                 width="fit-content"
                                 size="sm"
@@ -501,7 +501,7 @@ export const IngestionSourceList = ({
                             />
                             <SourceTypeFilter
                                 values={sourceTypes}
-                                onUpdate={setSourceTypesFromUrl}
+                                onUpdate={onSourceTypesChange}
                                 hideSystemSources={hideSystemSources}
                             />
                             {showLastRunControls && (
@@ -509,7 +509,7 @@ export const IngestionSourceList = ({
                                     includePending
                                     values={activeLastRunStatus ? [activeLastRunStatus] : undefined}
                                     onUpdate={(values) =>
-                                        setLastRunStatus(values[0] === RESULT_STATUS_ALL_VALUE ? '' : values[0])
+                                        onLastRunStatusChange(values[0] === RESULT_STATUS_ALL_VALUE ? '' : values[0])
                                     }
                                 />
                             )}

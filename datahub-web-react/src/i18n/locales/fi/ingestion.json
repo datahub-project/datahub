@@ -55,7 +55,7 @@
     "executions.summaryRunning": "Sisäänluku on käynnissä...",
     "executions.summarySucceededWithWarnings": "Sisäänluku valmistui muutamalla varoituksella.",
     "executions.summarySuccess": "Sisäänluku valmistui ilman virheitä tai varoituksia.",
-    "executions.summaryTimedOut": "Tuonti ei valmistunut aikarajan sisällä.",
+    "executions.summaryTimedOut": "Sisäänluku ei valmistunut aikarajan sisällä.",
     "executions.summaryUnknown": "Sisäänluvun tilaa ei tunnistettu.",
     "executions.viewMore": "Näytä lisää",
     "filters.allStatuses": "Kaikki tilat",
