@@ -562,7 +562,8 @@ final class VersionSnapshotCreator {
     collectReferences(spec, head.entity(), referenced);
     final EntitySpec columnSpec = SnapshotColumns.spec(support);
     head.columns().values().forEach(column -> collectReferences(columnSpec, column, referenced));
-    return ReferencePinner.plan(primary, liveUrn, target.snapshotUrn(), referenced);
+    return ReferencePinner.plan(
+        primary, liveUrn, target.snapshotUrn(), head.columns().keySet(), referenced);
   }
 
   private static void collectReferences(
