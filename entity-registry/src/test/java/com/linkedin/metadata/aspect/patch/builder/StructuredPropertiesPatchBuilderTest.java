@@ -178,10 +178,27 @@ public class StructuredPropertiesPatchBuilderTest {
     }
 
     ObjectMapper mapper = new ObjectMapper();
-    List<Integer> sizes = new java.util.ArrayList<>();
+    List<String> keys = new java.util.ArrayList<>();
+    List<List<String>> ops = new java.util.ArrayList<>();
     for (MetadataChangeProposal mcp : builder.buildAll()) {
-      sizes.add(mapper.readTree(mcp.getAspect().getValue().copyBytes()).get("patch").size());
+      JsonNode payload = mapper.readTree(mcp.getAspect().getValue().copyBytes());
+      keys.add(payload.get("arrayPrimaryKeys").get("properties").toString());
+      List<String> mcpOps = new java.util.ArrayList<>();
+      payload
+          .get("patch")
+          .forEach(op -> mcpOps.add(op.get("op").asText() + " " + op.get("path").asText()));
+      ops.add(mcpOps);
     }
-    assertEquals(sizes, List.of(5, 5));
+
+    assertEquals(
+        keys, List.of("[\"propertyUrn\"]", "[\"propertyUrn\",\"attribution\u241fsource\"]"));
+    List<String> writes = new java.util.ArrayList<>();
+    List<String> removes = new java.util.ArrayList<>();
+    for (int i = 0; i < 5; i++) {
+      writes.add("add /properties/urn:li:structuredProperty:io.acryl.written" + i);
+      removes.add(
+          "remove /properties/urn:li:structuredProperty:io.acryl.removed" + i + "/" + source);
+    }
+    assertEquals(ops, List.of(writes, removes));
   }
 }

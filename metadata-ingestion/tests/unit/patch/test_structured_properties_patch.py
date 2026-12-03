@@ -266,9 +266,15 @@ def test_source_scoped_removes_among_writes_to_other_properties_stay_two_request
         builder.remove_structured_property(
             f"urn:li:structuredProperty:removed{i}", attribution_source=SOURCE
         )
-    payloads = _payloads(builder)
-    assert [payload["arrayPrimaryKeys"] for payload in payloads] == [
-        {"properties": ["propertyUrn"]},
-        {"properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]},
+    writes, removes = _payloads(builder)
+    assert writes["arrayPrimaryKeys"] == {"properties": ["propertyUrn"]}
+    assert [(op["op"], op["path"]) for op in writes["patch"]] == [
+        ("add", f"/properties/urn:li:structuredProperty:written{i}") for i in range(10)
     ]
-    assert [len(payload["patch"]) for payload in payloads] == [10, 10]
+    assert removes["arrayPrimaryKeys"] == {
+        "properties": ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
+    }
+    assert [(op["op"], op["path"]) for op in removes["patch"]] == [
+        ("remove", f"/properties/urn:li:structuredProperty:removed{i}/{SOURCE}")
+        for i in range(10)
+    ]
