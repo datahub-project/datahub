@@ -35,10 +35,11 @@ Known limitations:
       plus every nested child). ``=`` stays an exact match.
     - ``status`` only accepts a single value (NOT_SOFT_DELETED, ALL, or
       ONLY_SOFT_DELETED) because ``RemovedStatusFilter`` is an enum.
-    - LIKE / CONTAINS operators are not supported; fall back to the JSON
-      filter format for advanced conditions.
+    - LIKE / CONTAINS operators are not supported.
     - The ``container`` filter's ``direct_descendants_only`` flag is not
-      expressible in SQL syntax; use JSON format if needed.
+      expressible in SQL syntax.
+    - JSON filters (``{"and": [...]}``) are rejected with a message that shows
+      this syntax.
     - Custom (unrecognized) field names preserve the user's original casing;
       built-in fields are normalized case-insensitively.
     - Unquoted values may contain spaces: a run of bare words is joined into a
@@ -132,6 +133,14 @@ def parse_filter_string(s: str) -> Filter:
     """
     if not s or not s.strip():
         raise ValueError("Filter string cannot be empty")
+
+    # Clients that still send a JSON filter would otherwise get an opaque
+    # "expected operator after field name" error at position 1.
+    if s.lstrip().startswith("{"):
+        raise ValueError(
+            "JSON filters are not supported. Use the SQL-like filter syntax, e.g. "
+            "platform IN (snowflake, bigquery) AND entity_type = dataset"
+        )
 
     tokens = _tokenize(s.strip())
     parser = _Parser(tokens)
