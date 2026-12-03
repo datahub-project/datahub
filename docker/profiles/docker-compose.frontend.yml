@@ -33,6 +33,12 @@ x-datahub-frontend-service: &datahub-frontend-service
       required: false
     - ${DATAHUB_LOCAL_COMMON_ENV:-empty.env}
     - ${DATAHUB_LOCAL_FRONTEND_ENV:-empty2.env}
+  # The base paths and client secret stay in environment:, as on the GMS-side services, so every
+  # service reads the same shell value. The rest of the frontend env is in env/docker/frontend.env.
+  environment: &datahub-frontend-service-env
+    DATAHUB_SYSTEM_CLIENT_SECRET: ${DATAHUB_SYSTEM_CLIENT_SECRET:-JohnSnowKnowsNothing}
+    DATAHUB_BASE_PATH: ${DATAHUB_BASE_PATH:-/}
+    DATAHUB_GMS_BASE_PATH: ${DATAHUB_GMS_BASE_PATH:-/}
   volumes:
     - ${HOME}/.datahub/plugins:/etc/datahub/plugins
 
@@ -73,6 +79,7 @@ x-datahub-frontend-service-dev: &datahub-frontend-service-dev
     - ${DATAHUB_MAPPED_FRONTEND_PORT:-9002}:9002
   env_file: *env-files-frontend-debug
   environment:
+    <<: *datahub-frontend-service-env
     JAVA_TOOL_OPTIONS: -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5002
   volumes:
     - ../../datahub-frontend/build/stage/main:/datahub-frontend

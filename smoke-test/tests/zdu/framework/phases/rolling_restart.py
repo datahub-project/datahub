@@ -57,9 +57,9 @@ def _compose_env_for_service(
     """
     env: dict[str, str] = {
         "DATAHUB_VERSION": new_image_tag,
-        # The auth bypass and G20a's reindex flags reach the recreated
-        # services via the ZDU job layer's env_file, so they don't need to
-        # live in compose_env here. compose_env feeds YAML `${...}`
+        # The auth bypass reaches recreated services via the ZDU job layer's
+        # env_file. Reindex flags are supplied only to explicit system-update
+        # runs, not to recreated services. compose_env feeds YAML `${...}`
         # interpolation, not container env.
     }
     per_service_key = _PER_SERVICE_VERSION_KEY.get(service)
