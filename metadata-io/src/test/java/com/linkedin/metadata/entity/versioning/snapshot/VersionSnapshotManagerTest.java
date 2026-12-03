@@ -1010,6 +1010,20 @@ public class VersionSnapshotManagerTest {
     // resolveVersion reports HEAD as latest here, so create must accept that expectation.
     assertEquals(manager.resolveVersion(HEAD, "latest").entityUrn(), HEAD);
     assertEquals(create(server("HEAD")).label(), "1");
+    // The new snapshot still sorts above the regular latest, so it supersedes it.
+    final MCPItem snapshotWrite =
+        batchCaptor.getValue().getMCPItems().stream()
+            .filter(
+                i ->
+                    i.getUrn().equals(snapshotUrn("1"))
+                        && i.getAspectName().equals(VERSION_PROPERTIES_ASPECT_NAME))
+            .findFirst()
+            .orElseThrow();
+    assertTrue(
+        new VersionProperties(snapshotWrite.getRecordTemplate().data())
+                .getSortId()
+                .compareTo("AAAAAAAB")
+            > 0);
   }
 
   @Test
