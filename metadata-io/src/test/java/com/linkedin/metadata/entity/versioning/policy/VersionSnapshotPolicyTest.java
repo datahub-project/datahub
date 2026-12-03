@@ -25,12 +25,12 @@ public class VersionSnapshotPolicyTest {
 
   private static VersionSnapshotPolicyInfo entity(EntitySnapshotPolicy policy) {
     return new VersionSnapshotPolicyInfo()
-        .setPolicy(VersionSnapshotPolicyInfo.Policy.createWithEntityPolicy(policy));
+        .setPolicy(VersionSnapshotPolicyInfo.Policy.create(policy));
   }
 
   private static VersionSnapshotPolicyInfo global(GlobalSnapshotPolicy policy) {
     return new VersionSnapshotPolicyInfo()
-        .setPolicy(VersionSnapshotPolicyInfo.Policy.createWithGlobalPolicy(policy));
+        .setPolicy(VersionSnapshotPolicyInfo.Policy.create(policy));
   }
 
   @Test

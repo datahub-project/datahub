@@ -44,14 +44,14 @@ public final class VersionSnapshotPolicyChecks {
     final List<String> errors = new ArrayList<>();
     final VersionSnapshotPolicyInfo.Policy policy = info.getPolicy();
     if (VERSION_SNAPSHOT_GLOBAL_POLICY_ID.equals(id)) {
-      if (!policy.isGlobalPolicy()) {
+      if (!policy.isGlobalSnapshotPolicy()) {
         errors.add("policy: the global policy must be a global policy, not an entity policy");
       } else {
-        checkGlobal(policy.getGlobalPolicy(), errors);
+        checkGlobal(policy.getGlobalSnapshotPolicy(), errors);
       }
       return errors;
     }
-    if (!policy.isEntityPolicy()) {
+    if (!policy.isEntitySnapshotPolicy()) {
       errors.add(String.format("policy: the policy of %s must be an entity policy", id));
       return errors;
     }
@@ -65,7 +65,7 @@ public final class VersionSnapshotPolicyChecks {
       errors.add(String.format("id: write the entity type as %s", found.get().getName()));
       return errors;
     }
-    checkEntity(found.get(), policy.getEntityPolicy(), registry, errors);
+    checkEntity(found.get(), policy.getEntitySnapshotPolicy(), registry, errors);
     return errors;
   }
 
