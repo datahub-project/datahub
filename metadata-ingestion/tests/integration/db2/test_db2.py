@@ -155,10 +155,13 @@ def db2_runner(docker_compose_runner, pytestconfig, test_resources_dir):
         statements = _split_statements(open(setup_filename).read())
 
         engine = sqlalchemy.create_engine(DB2_URL)
-        with engine.begin() as conn:
-            for statement in statements:
-                logger.info("Executing SQL: " + statement)
-                conn.execute(sqlalchemy.text(statement))
+        try:
+            with engine.begin() as conn:
+                for statement in statements:
+                    logger.info("Executing SQL: " + statement)
+                    conn.execute(sqlalchemy.text(statement))
+        finally:
+            engine.dispose()
 
         yield docker_services
 
