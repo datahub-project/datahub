@@ -9,6 +9,7 @@ import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.schema.TyperefDataSchema;
 import com.linkedin.data.schema.UnionDataSchema;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -84,12 +85,13 @@ final class UrnReferenceRewriter {
       return null;
     }
     if (schema instanceof ArrayDataSchema array && value instanceof DataList list) {
-      final Set<Integer> replaced = new HashSet<>();
+      final Map<Integer, Object> replaced = new HashMap<>();
       for (int i = 0; i < list.size(); i++) {
-        Object replacement = walk(list.get(i), array.getItems(), collect, rewrites);
+        final Object original = list.get(i);
+        Object replacement = walk(original, array.getItems(), collect, rewrites);
         if (replacement != null) {
           list.set(i, replacement);
-          replaced.add(i);
+          replaced.put(i, original);
         }
       }
       if (!replaced.isEmpty()) {
@@ -123,22 +125,34 @@ final class UrnReferenceRewriter {
 
   /**
    * Two references may now name the same snapshot (e.g. a column of HEAD and of its snapshot).
-   * Drops a rewritten item equal to an item that was not rewritten or to an earlier rewritten one;
-   * duplicates the aspect already had are kept as they were.
+   * Drops a rewritten item equal to an item that was not rewritten, or to an earlier rewritten one
+   * that came from a different original; duplicates the aspect already had are kept as they were,
+   * so {@code [A, A]} with {@code A -> B} stays {@code [B, B]}.
+   *
+   * @param replaced index of each rewritten item to its value before the rewrite
    */
   private static void dropRewrittenDuplicates(
-      @Nonnull DataList list, @Nonnull Set<Integer> replaced) {
+      @Nonnull DataList list, @Nonnull Map<Integer, Object> replaced) {
     final Set<Object> untouched = new HashSet<>();
     for (int i = 0; i < list.size(); i++) {
-      if (!replaced.contains(i)) {
+      if (!replaced.containsKey(i)) {
         untouched.add(list.get(i));
       }
     }
-    final Set<Object> keptRewrites = new HashSet<>();
+    final Map<Object, Object> keptRewriteOrigins = new HashMap<>();
     final List<Object> kept = new ArrayList<>(list.size());
     for (int i = 0; i < list.size(); i++) {
       final Object item = list.get(i);
-      if (!replaced.contains(i) || (!untouched.contains(item) && keptRewrites.add(item))) {
+      if (!replaced.containsKey(i)) {
+        kept.add(item);
+        continue;
+      }
+      if (untouched.contains(item)) {
+        continue;
+      }
+      final Object original = replaced.get(i);
+      final Object firstOrigin = keptRewriteOrigins.putIfAbsent(item, original);
+      if (firstOrigin == null || firstOrigin.equals(original)) {
         kept.add(item);
       }
     }
