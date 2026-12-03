@@ -14,6 +14,7 @@ import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -71,8 +72,10 @@ public final class VersionSnapshotApiSupport {
    * The version set {@code liveUrn} already belongs to, which a create must also be authorized to
    * UPDATE (a set is authorized as its HEAD); null before the first snapshot, when the set is new.
    *
-   * <p>Check then use: HEAD's set can change between this read and the create. Repointing a set's
-   * head needs UPDATE on the set itself, so the window needs that same right.
+   * <p>Pass the result to the create as {@link VersionSnapshotRequest#authorizedVersionSet()}: the
+   * create refuses with HEAD_MODIFIED when HEAD's set changed after this read (for example a
+   * concurrent first snapshot started it), so it never extends a set the caller was not checked
+   * against.
    */
   @Nullable
   public static Urn versionSetToAuthorize(
@@ -106,9 +109,15 @@ public final class VersionSnapshotApiSupport {
         : VersionSnapshotVisibility.absent(liveUrn);
   }
 
-  /** The URNs of a batch that parse, for API-level authorization before resolving. */
+  /**
+   * The URNs of a batch that parse, for API-level authorization before resolving.
+   *
+   * @throws IllegalArgumentException for more than {@link
+   *     EntityVersioningService#MAX_BATCH_RESOLVE_ITEMS} items, before any of them is parsed
+   */
   @Nonnull
   public static Set<Urn> parseableUrns(@Nonnull final List<RequestedVersion> items) {
+    requireBatchSize(items);
     return items.stream()
         .filter(Objects::nonNull)
         .map(item -> parseOrNull(item.urn()))
@@ -129,10 +138,7 @@ public final class VersionSnapshotApiSupport {
       @Nonnull OperationContext opContext,
       @Nonnull final EntityVersioningService service,
       @Nonnull final List<RequestedVersion> items) {
-    if (items.size() > EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS) {
-      throw new IllegalArgumentException(
-          "At most " + EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS + " items per call");
-    }
+    requireBatchSize(items);
     if (items.stream().anyMatch(Objects::isNull)) {
       throw new IllegalArgumentException("Batch resolve items must not be null");
     }
@@ -203,6 +209,13 @@ public final class VersionSnapshotApiSupport {
             .filter(r -> VersionSnapshotVisibility.canSee(opContext, r.liveUrn(), r.entityUrn()))
             .collect(Collectors.toList()),
         page.nextScrollId());
+  }
+
+  private static void requireBatchSize(@Nonnull final List<RequestedVersion> items) {
+    if (items.size() > EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS) {
+      throw new IllegalArgumentException(
+          "At most " + EntityVersioningService.MAX_BATCH_RESOLVE_ITEMS + " items per call");
+    }
   }
 
   @Nonnull
