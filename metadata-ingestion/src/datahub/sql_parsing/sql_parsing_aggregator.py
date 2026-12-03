@@ -476,14 +476,15 @@ class SqlAggregatorReport(Report):
     )
     num_table_lineage_trimmed_due_to_large_size: int = 0
     num_column_lineage_trimmed_due_to_large_size: int = 0
-    # Downstreams whose lineage walk stopped once both output caps were full, and
-    # downstreams whose query set exceeded the opt-in MAX_QUERIES_PER_DOWNSTREAM,
-    # each with the number of queries that write to them. The report shows the ten
-    # early-stopped downstreams with the most queries.
+    # Downstreams whose lineage walk stopped once both output caps were full, each
+    # with the number of queries that write to it. The report shows the ten with the
+    # most queries.
     num_downstreams_with_lineage_walk_stopped_early: int = 0
     lineage_walk_stopped_early_downstreams: TopKDict[UrnStr, int] = dataclasses.field(
         default_factory=TopKDict
     )
+    # Downstreams whose query set exceeded the opt-in MAX_QUERIES_PER_DOWNSTREAM,
+    # each with the number of queries that write to it.
     num_downstreams_with_capped_lineage_queries: int = 0
     capped_lineage_downstreams: LossyDict[str, int] = dataclasses.field(
         default_factory=LossyDict
