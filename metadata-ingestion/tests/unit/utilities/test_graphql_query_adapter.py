@@ -894,11 +894,16 @@ class TestMinifyGraphqlQuery:
 
         q = "query Q {\n    me {\n        corpUser { urn }\n    }\n}"
         minify_graphql_query.cache_clear()
-        with patch("datahub.utilities.graphql_query_adapter.parse", wraps=parse) as p:
-            first = minify_graphql_query(q)
-            second = minify_graphql_query(q)
-        assert first == second
-        assert p.call_count == 1
+        try:
+            with patch(
+                "datahub.utilities.graphql_query_adapter.parse", wraps=parse
+            ) as p:
+                first = minify_graphql_query(q)
+                second = minify_graphql_query(q)
+            assert first == second
+            assert p.call_count == 1
+        finally:
+            minify_graphql_query.cache_clear()
 
 
 class TestExecuteGraphqlMinifiesWireBody:
@@ -964,6 +969,25 @@ class TestExecuteGraphqlMinifiesWireBody:
                 info = client_module._load_graphql_query_adapter.cache_info()
                 assert info.misses == 1
                 assert info.hits == 2
+        finally:
+            client_module._load_graphql_query_adapter.cache_clear()
+
+    def test_non_import_error_while_loading_adapter_sends_query_as_is(
+        self,
+    ) -> None:
+        from datahub.ingestion.graph import client as client_module
+
+        pretty = "query Q {\n    me {\n        corpUser { urn }\n    }\n}"
+        graph = self._make_graph()
+        client_module._load_graphql_query_adapter.cache_clear()
+        try:
+            with patch.object(
+                client_module.importlib,
+                "import_module",
+                side_effect=RuntimeError("broken graphql-core"),
+            ):
+                body = self._captured_body(graph, pretty, strip=True)
+            assert body == pretty
         finally:
             client_module._load_graphql_query_adapter.cache_clear()
 

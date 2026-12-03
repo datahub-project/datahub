@@ -159,12 +159,21 @@ def _load_graphql_query_adapter() -> Optional[ModuleType]:
     The adapter needs graphql-core, which is only in optional extras. Without
     this, a missing graphql-core means a failed import on every
     execute_graphql() call, since failed imports are not cached.
+
+    Any other error while loading also disables the adapter for the rest of
+    the process, so execute_graphql() keeps sending the original query.
     """
     try:
         return importlib.import_module("datahub.utilities.graphql_query_adapter")
     except ImportError as e:
         logger.debug(
             f"GraphQL query minification and schema adaptation are disabled: {e}"
+        )
+        return None
+    except Exception as e:
+        logger.warning(
+            f"Failed to load graphql_query_adapter; GraphQL query minification "
+            f"and schema adaptation are disabled: {e}"
         )
         return None
 
