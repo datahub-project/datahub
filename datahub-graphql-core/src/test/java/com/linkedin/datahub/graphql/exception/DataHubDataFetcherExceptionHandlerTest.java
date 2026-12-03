@@ -927,13 +927,20 @@ public class DataHubDataFetcherExceptionHandlerTest {
 
   @Test
   public void testHandleVersionSnapshotExceptionFlagsRetryable() throws Exception {
-    Mockito.when(mockParameters.getException())
-        .thenReturn(
-            new VersionSnapshotException(VersionSnapshotException.Code.STALE_LATEST, "moved"));
+    final Object[][] cases = {
+      {VersionSnapshotException.Code.STALE_LATEST, true},
+      {VersionSnapshotException.Code.HEAD_MODIFIED, true},
+      {VersionSnapshotException.Code.CREATE_LIMIT_REACHED, true},
+      {VersionSnapshotException.Code.NOT_FOUND, false},
+    };
+    for (Object[] c : cases) {
+      Mockito.when(mockParameters.getException())
+          .thenReturn(new VersionSnapshotException((VersionSnapshotException.Code) c[0], "moved"));
 
-    final DataHubGraphQLError error =
-        (DataHubGraphQLError) handler.handleException(mockParameters).get().getErrors().get(0);
+      final DataHubGraphQLError error =
+          (DataHubGraphQLError) handler.handleException(mockParameters).get().getErrors().get(0);
 
-    assertTrue(error.getMessage().endsWith("(retryable)"), error.getMessage());
+      assertEquals(error.getMessage().endsWith("(retryable)"), c[1], error.getMessage());
+    }
   }
 }
