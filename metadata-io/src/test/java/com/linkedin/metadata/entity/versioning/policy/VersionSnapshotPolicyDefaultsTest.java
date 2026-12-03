@@ -59,6 +59,20 @@ public class VersionSnapshotPolicyDefaultsTest {
   }
 
   @Test
+  public void testPluginFilesThatAreNotYamlAreIgnored() throws Exception {
+    Path plugins = Files.createTempDirectory("snapshot-policies");
+    Files.writeString(plugins.resolve("README.md"), "Snapshot policies: [unclosed");
+    Files.writeString(
+        plugins.resolve("api.json"), "{\"entities\": {\"api\": {\"urnKeyField\": \"id\"}}}");
+
+    VersionSnapshotPolicyDefaults defaults = load(plugins.toString());
+
+    assertEquals(
+        defaults.get("api").get().getPolicy().getEntityPolicy().getExcludedAspects(),
+        List.of("dataProducts", "semanticContent"));
+  }
+
+  @Test
   public void testEntryThatDoesNotMatchTheModelIsSkipped() throws Exception {
     Path plugins = Files.createTempDirectory("snapshot-policies");
     Files.writeString(
