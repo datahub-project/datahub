@@ -58,9 +58,10 @@ def _properties(urn: str = DATASET) -> MetadataChangeProposalWrapper:
 
 def _source_patch(
     system_metadata: Optional[SystemMetadataClass] = None,
+    urn: str = DATASET,
 ) -> MetadataChangeProposalClass:
     (mcp,) = (
-        HasTermsPatch(DATASET)
+        HasTermsPatch(urn)
         .set_terms_for_source([TERM_SOURCE], DREMIO, remove_unattributed=True)
         .build()
     )
@@ -251,7 +252,7 @@ def test_warns_once_when_explicit_settings_are_ignored(
     )
 
     with caplog.at_level(logging.WARNING):
-        _run(transformer, [_source_patch(), _source_patch()])
+        _run(transformer, [_source_patch(), _source_patch(urn=OTHER_DATASET)])
 
     warnings = [r.getMessage() for r in caplog.records if ignored in r.getMessage()]
     assert len(warnings) == 1
