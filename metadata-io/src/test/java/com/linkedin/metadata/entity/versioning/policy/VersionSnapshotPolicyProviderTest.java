@@ -74,7 +74,7 @@ public class VersionSnapshotPolicyProviderTest {
   private static VersionSnapshotPolicyInfo entity(String urnKeyField, String... excluded) {
     return new VersionSnapshotPolicyInfo()
         .setPolicy(
-            VersionSnapshotPolicyInfo.Policy.createWithEntityPolicy(
+            VersionSnapshotPolicyInfo.Policy.create(
                 new EntitySnapshotPolicy()
                     .setUrnKeyField(urnKeyField)
                     .setExcludedAspects(new StringArray(List.of(excluded)))));

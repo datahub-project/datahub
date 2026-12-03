@@ -96,7 +96,7 @@ public class VersionSnapshotPolicyProvider implements VersionSnapshotRules {
     if (stored.isPresent() && fallback.isPresent()) {
       warnIfOverrideCopiesDefaultExclusions(entityType, stored.get(), fallback.get());
     }
-    return Optional.of(VersionSnapshotPolicy.rule(info.getPolicy().getEntityPolicy()));
+    return Optional.of(VersionSnapshotPolicy.rule(info.getPolicy().getEntitySnapshotPolicy()));
   }
 
   @Nonnull
@@ -131,12 +131,12 @@ public class VersionSnapshotPolicyProvider implements VersionSnapshotRules {
       @Nonnull String entityType,
       @Nonnull VersionSnapshotPolicyInfo stored,
       @Nonnull VersionSnapshotPolicyInfo fallback) {
-    if (!fallback.getPolicy().isEntityPolicy() || warnedOverrides.contains(entityType)) {
+    if (!fallback.getPolicy().isEntitySnapshotPolicy() || warnedOverrides.contains(entityType)) {
       return;
     }
     final Set<String> copied =
-        new TreeSet<>(fallback.getPolicy().getEntityPolicy().getExcludedAspects());
-    copied.removeAll(stored.getPolicy().getEntityPolicy().getExcludedAspects());
+        new TreeSet<>(fallback.getPolicy().getEntitySnapshotPolicy().getExcludedAspects());
+    copied.removeAll(stored.getPolicy().getEntitySnapshotPolicy().getExcludedAspects());
     if (!copied.isEmpty() && warnedOverrides.add(entityType)) {
       log.warn(
           "The stored version snapshot policy {} replaces the default and copies {}, which the"

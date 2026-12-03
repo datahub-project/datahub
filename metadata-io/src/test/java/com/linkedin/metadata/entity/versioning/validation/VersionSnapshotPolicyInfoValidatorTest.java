@@ -34,14 +34,13 @@ public class VersionSnapshotPolicyInfoValidatorTest {
   private static VersionSnapshotPolicyInfo entity(String urnKeyField) {
     return new VersionSnapshotPolicyInfo()
         .setPolicy(
-            VersionSnapshotPolicyInfo.Policy.createWithEntityPolicy(
+            VersionSnapshotPolicyInfo.Policy.create(
                 new EntitySnapshotPolicy().setUrnKeyField(urnKeyField)));
   }
 
   private static VersionSnapshotPolicyInfo global() {
     return new VersionSnapshotPolicyInfo()
-        .setPolicy(
-            VersionSnapshotPolicyInfo.Policy.createWithGlobalPolicy(new GlobalSnapshotPolicy()));
+        .setPolicy(VersionSnapshotPolicyInfo.Policy.create(new GlobalSnapshotPolicy()));
   }
 
   @BeforeMethod

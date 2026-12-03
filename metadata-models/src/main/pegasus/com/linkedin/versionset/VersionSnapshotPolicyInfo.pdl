@@ -14,11 +14,11 @@ namespace com.linkedin.versionset
 }
 record VersionSnapshotPolicyInfo {
   /**
-   * The rules: entityPolicy for a policy keyed by an entity type, globalPolicy for the policy
-   * keyed "global". (Not "global": generated Python code can't name a member after a keyword.)
+   * The rules: an EntitySnapshotPolicy for a policy keyed by an entity type, a
+   * GlobalSnapshotPolicy for the policy keyed "global".
    */
   policy: union[
-    entityPolicy: EntitySnapshotPolicy,
-    globalPolicy: GlobalSnapshotPolicy
+    EntitySnapshotPolicy,
+    GlobalSnapshotPolicy
   ]
 }
