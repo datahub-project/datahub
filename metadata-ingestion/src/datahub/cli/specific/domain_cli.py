@@ -1,6 +1,7 @@
 import json
 import logging
 from pathlib import Path
+from typing import Tuple
 
 import click
 from click_default_group import DefaultGroup
@@ -10,14 +11,17 @@ from datahub.api.entities.domain.domain import (
     Domain,
     assert_unique_sibling_name,
     find_domain_urns,
+    get_domain_properties_with_version,
     validate_parent_domain,
 )
 from datahub.cli.specific.dataproduct_cli import (
     _abort_if_non_existent_urn,
     _get_owner_urn,
 )
+from datahub.configuration.common import OperationalError
 from datahub.emitter.mce_builder import make_domain_urn, validate_ownership_type
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.graph.client import DataHubGraph, get_default_graph
 from datahub.ingestion.graph.config import ClientMode
 from datahub.metadata.schema_classes import (
@@ -148,13 +152,35 @@ def delete(urn: str, file: Path) -> None:
         click.secho(f"Domain {domain_urn} deleted")
 
 
-def _domain_properties(graph: DataHubGraph, urn: str) -> DomainPropertiesClass:
+def _domain_properties(
+    graph: DataHubGraph, urn: str
+) -> Tuple[DomainPropertiesClass, str]:
     # A full write of the stored aspect rather than a patch, so servers without
     # the domainProperties patch template accept it.
-    properties = graph.get_aspect(urn, DomainPropertiesClass)
+    properties, version = get_domain_properties_with_version(graph, urn)
     if properties is None:
         raise click.ClickException(f"Domain {urn} has no domainProperties aspect.")
-    return properties
+    return properties, version
+
+
+def _write_domain_properties(
+    graph: DataHubGraph, urn: str, properties: DomainPropertiesClass, version: str
+) -> None:
+    # Conditional on the version read, so a change made since then isn't overwritten.
+    try:
+        graph.emit(
+            MetadataChangeProposalWrapper(
+                entityUrn=urn,
+                aspect=properties,
+                headers={"If-Version-Match": version},
+            ),
+            emit_mode=EmitMode.SYNC_PRIMARY,
+        )
+    except OperationalError as e:
+        raise click.ClickException(
+            f"Could not update {urn}; if it was changed since it was read, run the "
+            f"command again. {e}"
+        ) from e
 
 
 @domain.command(name="set_description")
@@ -189,9 +215,9 @@ def set_description(urn: str, description: str, md_file: Path) -> None:
 
     with get_default_graph(ClientMode.CLI) as graph:
         _abort_if_non_existent_urn(graph, urn, "set description")
-        properties = _domain_properties(graph, urn)
+        properties, version = _domain_properties(graph, urn)
         properties.description = description
-        graph.emit(MetadataChangeProposalWrapper(entityUrn=urn, aspect=properties))
+        _write_domain_properties(graph, urn, properties, version)
 
 
 @domain.command(name="set_parent")
@@ -209,7 +235,7 @@ def set_parent(urn: str, parent: str) -> None:
     urn = make_domain_urn(urn)
     with get_default_graph(ClientMode.CLI) as graph:
         _abort_if_non_existent_urn(graph, urn, "set parent")
-        properties = _domain_properties(graph, urn)
+        properties, version = _domain_properties(graph, urn)
         parent_urn = make_domain_urn(parent) if parent else None
         if parent_urn is None and not properties.parentDomain:
             click.secho(f"Domain {urn} is already a top-level domain.")
@@ -221,7 +247,7 @@ def set_parent(urn: str, parent: str) -> None:
         except ValueError as e:
             raise click.ClickException(str(e)) from e
         properties.parentDomain = parent_urn
-        graph.emit(MetadataChangeProposalWrapper(entityUrn=urn, aspect=properties))
+        _write_domain_properties(graph, urn, properties, version)
 
 
 @domain.command(name="add_owner", help="Add an owner to a Domain")

@@ -1,9 +1,10 @@
 import logging
 import time
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Set, Union
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from pydantic import field_validator, model_validator
+from requests import HTTPError
 from ruamel.yaml import YAML
 
 import datahub.emitter.mce_builder as builder
@@ -15,6 +16,8 @@ from datahub.api.entities.dataproduct.dataproduct import (
 from datahub.configuration.common import ConfigModel
 from datahub.emitter.generic_emitter import Emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.rest_emitter import EmitMode
+from datahub.emitter.serialization_helper import post_json_transform
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.filters import RawSearchFilterRule
 from datahub.metadata.schema_classes import (
@@ -157,6 +160,33 @@ def validate_parent_domain(
     assert_parent_is_not_descendant(graph, child_urn, parent_urn)
 
 
+def get_domain_properties_with_version(
+    graph: DataHubGraph, urn: str
+) -> Tuple[Optional[DomainPropertiesClass], str]:
+    """The stored ``domainProperties`` and the version to send as ``If-Version-Match``.
+
+    A full write of an aspect read moments earlier would otherwise overwrite a
+    change another writer made in between. The version follows the server's
+    ``ConditionalWriteValidator``, as ``DataHubGraph.add_structured_property_values``
+    does; ``"-1"`` asserts that the aspect does not exist yet.
+    """
+    aspect_name = DomainPropertiesClass.ASPECT_NAME
+    try:
+        raw = graph.get_entity_raw(urn, aspects=[aspect_name])
+    except HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:
+            return None, "-1"
+        raise
+    envelope = raw.get("aspects", {}).get(aspect_name)
+    if not envelope:
+        return None, "-1"
+    version = (envelope.get("systemMetadata") or {}).get("version")
+    if version is None:
+        version = str(max(1, envelope.get("version") or 0))
+    properties = DomainPropertiesClass.from_obj(post_json_transform(envelope["value"]))
+    return properties, version
+
+
 class Domain(ConfigModel):
     """A DataHub Domain that can be round-tripped to and from YAML.
 
@@ -172,6 +202,8 @@ class Domain(ConfigModel):
     owners: Optional[List[Union[str, Ownership]]] = None
     institutional_memory: Optional[InstitutionMemory] = None
     _resolved_parent_domain_urn: Optional[str] = None
+    # The parent from_yaml already checked against a graph, so emit doesn't repeat it.
+    _validated_parent_domain_urn: Optional[str] = None
 
     @field_validator("id", mode="after")
     @classmethod
@@ -317,7 +349,11 @@ class Domain(ConfigModel):
             create_stamp = self._mint_auditstamp("yaml")
             stored_stamps = {
                 link.url: link.createStamp
-                for link in (existing_links.elements if existing_links else [])
+                for link in (
+                    existing_links.elements
+                    if existing_links and existing_links.elements
+                    else []
+                )
             }
             yield MetadataChangeProposalWrapper(
                 entityUrn=self.urn,
@@ -351,19 +387,22 @@ class Domain(ConfigModel):
         and must not be the domain or one of its descendants) and the name's
         uniqueness under it are checked first, and the stored
         ``domainProperties`` and links are read so that no patch is needed
-        (see :meth:`generate_mcp`).
+        (see :meth:`generate_mcp`). The ``domainProperties`` write is
+        conditional on the version read, so it fails rather than overwrite a
+        change made in between.
         """
         existing: Optional[DomainPropertiesClass] = None
         existing_links: Optional[InstitutionalMemoryClass] = None
+        version: Optional[str] = None
         if isinstance(emitter, DataHubGraph):
-            existing = emitter.get_aspect(self.urn, DomainPropertiesClass)
+            existing, version = get_domain_properties_with_version(emitter, self.urn)
             if self.institutional_memory is not None:
                 existing_links = emitter.get_aspect(self.urn, InstitutionalMemoryClass)
             if upsert and existing is None:
                 logger.info(f"Domain {self.urn} does not exist, will create.")
                 upsert = False
             parent = self._resolved_parent_domain_urn
-            if parent:
+            if parent and parent != self._validated_parent_domain_urn:
                 validate_parent_domain(emitter, self.urn, parent)
             elif upsert and existing is not None:
                 parent = existing.parentDomain
@@ -373,7 +412,17 @@ class Domain(ConfigModel):
         for mcp in self.generate_mcp(
             upsert=upsert, existing=existing, existing_links=existing_links
         ):
-            emitter.emit(mcp, callback)
+            if (
+                isinstance(emitter, DataHubGraph)
+                and version is not None
+                and isinstance(mcp, MetadataChangeProposalWrapper)
+                and isinstance(mcp.aspect, DomainPropertiesClass)
+            ):
+                mcp.headers = {"If-Version-Match": version}
+                # Synchronous, so a failed version check is reported here.
+                emitter.emit(mcp, callback, emit_mode=EmitMode.SYNC_PRIMARY)
+            else:
+                emitter.emit(mcp, callback)
 
     @classmethod
     def from_yaml(
@@ -384,8 +433,8 @@ class Domain(ConfigModel):
         """Load a Domain from a YAML file.
 
         ``graph`` is required when ``parent_domain`` is a name or id rather
-        than a URN. The parent is checked when the domain is emitted to a
-        :class:`DataHubGraph`.
+        than a URN. When a graph is given, the parent must exist and must not
+        be the domain or one of its descendants.
         """
         with open(file) as fp:
             parsed_domain = cls.parse_obj_allow_extras(YAML(typ="rt").load(fp))
@@ -403,6 +452,10 @@ class Domain(ConfigModel):
             parsed_domain._resolved_parent_domain_urn = _resolve_parent_domain_name(
                 parsed_domain.parent_domain, graph
             )
+        parent = parsed_domain._resolved_parent_domain_urn
+        if graph is not None and parent:
+            validate_parent_domain(graph, parsed_domain.urn, parent)
+            parsed_domain._validated_parent_domain_urn = parent
         return parsed_domain
 
     @classmethod

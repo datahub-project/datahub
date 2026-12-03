@@ -63,7 +63,7 @@ By default, you don't need to worry about this. DataHub will auto-generate a uni
 
 Once you've chosen a name and a description, click 'Create' to create the new Domain.
 
-#### Managing Domains as YAML
+### Managing Domains as YAML
 
 Domains can also be kept in YAML files and applied with the [`datahub domain`](./cli.md#domain-domain-entity) CLI command:
 

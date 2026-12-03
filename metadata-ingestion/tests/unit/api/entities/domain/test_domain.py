@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
 import pytest
@@ -504,20 +504,71 @@ def test_from_datahub_keeps_custom_ownership_without_type_urn() -> None:
     assert [(o.type, o.typeUrn) for o in owners] == [(OwnershipTypeClass.CUSTOM, None)]
 
 
-def test_empty_owners_and_links_clear_them() -> None:
+@pytest.mark.parametrize(
+    "domain_fields, existing",
+    [
+        ({"display_name": "X"}, None),
+        ({}, DomainPropertiesClass(name="X")),
+    ],
+    ids=["patch", "merged-write"],
+)
+@pytest.mark.parametrize("upsert", [True, False])
+def test_empty_owners_and_links_clear_them(
+    domain_fields: Dict[str, str],
+    existing: Optional[DomainPropertiesClass],
+    upsert: bool,
+) -> None:
     emitted = _aspects(
         list(
             Domain.model_validate(
-                {"id": "x", "owners": [], "institutional_memory": {"elements": []}}
-            ).generate_mcp(upsert=False)
+                {
+                    "id": "x",
+                    "owners": [],
+                    "institutional_memory": {"elements": []},
+                    **domain_fields,
+                }
+            ).generate_mcp(upsert=upsert, existing=existing)
         )
     )
     assert emitted["ownership"].owners == []
     assert emitted["institutionalMemory"].elements == []
 
-    omitted = _aspects(list(Domain(id="x").generate_mcp(upsert=False)))
+    omitted = _aspects(
+        list(
+            Domain.model_validate({"id": "x", **domain_fields}).generate_mcp(
+                upsert=upsert, existing=existing
+            )
+        )
+    )
     assert "ownership" not in omitted
     assert "institutionalMemory" not in omitted
+
+
+def test_emit_to_a_graph_writes_properties_conditionally(
+    base_mock_graph: MockDataHubGraphWithSearch,
+) -> None:
+    Domain(id="12345", description="Changed").emit(base_mock_graph, upsert=True)
+    Domain(id="new", display_name="New").emit(base_mock_graph, upsert=True)
+
+    headers = [
+        mcp.headers
+        for mcp in base_mock_graph.emitted
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and mcp.aspectName == "domainProperties"
+    ]
+    # The stored version for an existing domain; "-1" asserts a new one is absent.
+    assert headers == [{"If-Version-Match": "1"}, {"If-Version-Match": "-1"}]
+
+
+def test_parent_checked_by_from_yaml_is_not_walked_again_on_emit(
+    tmp_path: Path, hierarchy_graph: MockDataHubGraphWithSearch
+) -> None:
+    yaml_file = _write_yaml(tmp_path, "id: other\nparent_domain: urn:li:domain:child\n")
+
+    with patch("datahub.api.entities.domain.domain.validate_parent_domain") as validate:
+        Domain.from_yaml(yaml_file, hierarchy_graph).emit(hierarchy_graph, upsert=True)
+
+    assert validate.call_count == 1
 
 
 def test_links_already_stored_keep_their_create_stamp() -> None:

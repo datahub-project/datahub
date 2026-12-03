@@ -7,6 +7,7 @@ from datahub.emitter.mce_builder import Aspect
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import mcps_from_mce
 from datahub.emitter.rest_emitter import EmitMode
+from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
@@ -196,6 +197,23 @@ class MockDataHubGraphWithSearch(MockDataHubGraph):
 
     def exists(self, entity_urn: str) -> bool:
         return entity_urn in self.entity_graph
+
+    def get_entity_raw(
+        self, entity_urn: str, aspects: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        stored = self.entity_graph.get(entity_urn, {})
+        return {
+            "aspects": {
+                name: {
+                    "value": pre_json_transform(
+                        aspect if isinstance(aspect, dict) else aspect.to_obj()
+                    ),
+                    "version": 1,
+                }
+                for name, aspect in stored.items()
+                if aspects is None or name in aspects
+            }
+        }
 
     def get_urns_by_filter(  # type: ignore[override]
         self,

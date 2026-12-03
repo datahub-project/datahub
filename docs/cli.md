@@ -1335,6 +1335,16 @@ Use this to attach rich documentation for a Data Product in DataHub.
 # > datahub dataproduct set_description --urn "urn:li:dataProduct:pet_of_the_week" --md-file ./pet_of_the_week.md
 ```
 
+#### delete
+
+Use this to delete a Data Product from DataHub. Default to `--soft` which preserves metadata, use `--hard` to erase all metadata associated with this Data Product.
+
+```shell
+> datahub dataproduct delete --urn "urn:li:dataProduct:pet_of_the_week"
+# For Hard Delete see below:
+# > datahub dataproduct delete --urn "urn:li:dataProduct:pet_of_the_week" --hard
+```
+
 ### domain (Domain Entity)
 
 The domain group of commands manages Domains and their hierarchy from YAML files or the command line.
@@ -1411,16 +1421,6 @@ Hard-deletes a domain and removes references to it. Domains can't be soft-delete
 > datahub domain delete --urn marketing
 # Or by the id in a YAML file
 > datahub domain delete -f marketing.domain.yaml
-```
-
-#### delete
-
-Use this to delete a Data Product from DataHub. Default to `--soft` which preserves metadata, use `--hard` to erase all metadata associated with this Data Product.
-
-```shell
-> datahub dataproduct delete --urn "urn:li:dataProduct:pet_of_the_week"
-# For Hard Delete see below:
-# > datahub dataproduct delete --urn "urn:li:dataProduct:pet_of_the_week" --hard
 ```
 
 ## Miscellaneous Admin Commands

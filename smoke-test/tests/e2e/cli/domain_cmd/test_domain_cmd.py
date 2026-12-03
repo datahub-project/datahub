@@ -5,11 +5,11 @@ from typing import List
 import pytest
 from click.testing import Result
 
+from datahub.api.entities.domain.domain import find_domain_urns
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import DomainPropertiesClass
 from datahub.specific.domain import DomainPatchBuilder
 from tests.e2e.utils import delete_urn, run_datahub_cmd, unique_suffix, with_test_retry
-from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,21 @@ def _domain_cmd(auth_session, args: List[str]) -> Result:
     )
     assert result.exit_code == 0, result.output
     return result
+
+
+@with_test_retry()
+def _upsert_once_searchable(auth_session, yaml_file: Path) -> None:
+    # The parent is resolved by display name through search, so retry until it
+    # is indexed. A failed resolution writes nothing.
+    _domain_cmd(auth_session, ["upsert", "-f", str(yaml_file)])
+
+
+@with_test_retry()
+def _assert_children(
+    graph_client: DataHubGraph, parent_urn: str, children: List[str]
+) -> None:
+    # delete reads the children from search; wait for the index to match.
+    assert find_domain_urns(graph_client, parent_domain_urn=parent_urn) == children
 
 
 @with_test_retry()
@@ -61,8 +76,7 @@ def test_domain_hierarchy_from_yaml(
     )
     try:
         _domain_cmd(auth_session, ["upsert", "-f", str(parent_file)])
-        wait_for_writes_to_sync()
-        _domain_cmd(auth_session, ["upsert", "-f", str(child_file)])
+        _upsert_once_searchable(auth_session, child_file)
         _assert_properties(graph_client, child_urn, "created", parent_urn)
 
         child_file.write_text(f"id: smoke-child-{suffix}\ndescription: upserted\n")
@@ -82,7 +96,7 @@ def test_domain_hierarchy_from_yaml(
         )
         _assert_properties(graph_client, child_urn, "patched", parent_urn)
 
-        wait_for_writes_to_sync()
+        _assert_children(graph_client, parent_urn, [child_urn])
         # A parent with a child is refused.
         refused = run_datahub_cmd(
             ["domain", "delete", "--urn", parent_urn],
@@ -95,7 +109,7 @@ def test_domain_hierarchy_from_yaml(
         assert "child domains" in refused.output
 
         _domain_cmd(auth_session, ["delete", "--urn", child_urn])
-        wait_for_writes_to_sync()
+        _assert_children(graph_client, parent_urn, [])
         _domain_cmd(auth_session, ["delete", "--urn", parent_urn])
         assert not graph_client.exists(child_urn)
         assert not graph_client.exists(parent_urn)

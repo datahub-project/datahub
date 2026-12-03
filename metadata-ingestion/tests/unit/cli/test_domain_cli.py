@@ -1,13 +1,15 @@
 import json
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 from unittest.mock import MagicMock, call, patch
 
 import pytest
 from click.testing import CliRunner, Result
 
 from datahub.cli.specific.domain_cli import domain
+from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
     AuditStampClass,
@@ -24,6 +26,22 @@ def graph() -> Iterator[MagicMock]:
     graph.exists.return_value = True
     graph.get_aspect.return_value = None
     graph.get_urns_by_filter.return_value = []
+
+    # The versioned read serves whatever a test stubs on get_aspect.
+    def get_entity_raw(urn: str, aspects: List[str]) -> Dict[str, Any]:
+        properties = graph.get_aspect(urn, DomainPropertiesClass)
+        if properties is None:
+            return {"aspects": {}}
+        return {
+            "aspects": {
+                "domainProperties": {
+                    "value": pre_json_transform(properties.to_obj()),
+                    "version": 3,
+                }
+            }
+        }
+
+    graph.get_entity_raw.side_effect = get_entity_raw
     with (
         patch("datahub.cli.specific.domain_cli.get_default_graph") as get_default_graph,
         patch("datahub.upgrade.upgrade.check_upgrade_post"),
@@ -365,6 +383,32 @@ def test_clearing_absent_parent_emits_nothing(graph: MagicMock) -> None:
 
     assert result.exit_code == 0, result.output
     graph.emit.assert_not_called()
+
+
+def test_set_description_is_conditional_on_the_version_read(graph: MagicMock) -> None:
+    graph.get_aspect.return_value = DomainPropertiesClass(name="Marketing")
+
+    result = _invoke(["set_description", "--urn", "marketing", "--description", "d"])
+
+    assert result.exit_code == 0, result.output
+    [mcp] = _emitted(graph)
+    assert mcp.headers == {"If-Version-Match": "3"}
+
+
+def test_set_parent_fails_when_the_domain_changed_since_it_was_read(
+    graph: MagicMock,
+) -> None:
+    graph.get_aspect.return_value = DomainPropertiesClass(
+        name="Marketing", parentDomain="urn:li:domain:root"
+    )
+    graph.emit.side_effect = OperationalError(
+        "Expected version 3, actual version 4", {"status": 412}
+    )
+
+    result = _invoke(["set_parent", "--urn", "marketing"])
+
+    assert result.exit_code != 0
+    assert "changed since it was read" in result.output
 
 
 def test_set_description_from_markdown_file(graph: MagicMock, tmp_path: Path) -> None:
