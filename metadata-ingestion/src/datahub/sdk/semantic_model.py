@@ -364,9 +364,10 @@ class SemanticModel(
         """Replace the logical datasets attached to this model in this session.
 
         Membership is stored on each logical dataset, not on the model, so
-        leaving a dataset out of this list does not detach it in DataHub. To
-        remove a logical dataset from a model, soft-delete it with
-        ``client.entities.delete(dataset_urn)``.
+        leaving a dataset out of this list does not detach it in DataHub, and
+        the SDK has no call to detach one. To remove a logical dataset from a
+        model, soft-delete it with ``client.entities.delete(dataset_urn)``.
+        That hides the dataset from the whole catalog, not only from the model.
         """
         self._attached_logical_datasets = []
         for dataset in as_input_list(datasets):

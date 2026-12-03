@@ -50,7 +50,7 @@ every emitted MCP to a JSON file so the resulting aspect shapes can be inspected
 
 ### What the SDK emits for you
 
-When you call `entity.as_mcps()` on each builder, the SDK produces the full aspect set and
+When you call `entity.as_workunits()` on each builder, the SDK produces the full aspect set and
 wires the lineage chain automatically:
 
 - **`semanticModel`**: a `Status`, a `SemanticModelInfo` (name, description, optional
