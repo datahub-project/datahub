@@ -37,9 +37,9 @@ public class PostMapper implements ModelMapper<EntityResponse, Post> {
   }
 
   /**
-   * As {@link #map}, or null for a post whose type or content type only a newer version defines
-   * (read after a rollback). Both are required, so the post is left out (and logged) instead of
-   * failing every post in the request.
+   * As {@link #map}, or null for a post whose type, content type or media type only a newer version
+   * defines (read after a rollback). They are required, so the post is left out (and logged)
+   * instead of failing every post in the request.
    */
   @Nullable
   public static Post mapIfRepresentable(
@@ -93,20 +93,16 @@ public class PostMapper implements ModelMapper<EntityResponse, Post> {
       result.setLink(postContent.getLink().toString());
     }
     if (postContent.hasMedia()) {
-      // Media.type is required; media of a type only a newer version defines is left out.
+      // Not media alone: the post editor would save the post back without it.
       result.setMedia(mapPostMedia(postContent.getMedia()));
     }
     return result;
   }
 
-  @Nullable
+  @Nonnull
   private Media mapPostMedia(@Nonnull com.linkedin.common.Media postMedia) {
-    final MediaType type = UnknownEnumValues.mapOrNull(MediaType.class, postMedia.getType());
-    if (type == null) {
-      return null;
-    }
     Media result = new Media();
-    result.setType(type);
+    result.setType(UnknownEnumValues.require(MediaType.class, postMedia.getType()));
     result.setLocation(postMedia.getLocation().toString());
     return result;
   }

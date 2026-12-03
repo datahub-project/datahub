@@ -4409,15 +4409,16 @@ public class GmsGraphQLEngine {
             typeWiring ->
                 typeWiring.dataFetcher(
                     "ingestionSources",
-                    new LoadableTypeBatchResolver<>(
-                        ingestionSourceType,
-                        (env) -> {
-                          final ListIngestionSourcesResult listIngestionSourcesResult =
-                              env.getSource();
-                          return listIngestionSourcesResult.getIngestionSources().stream()
-                              .map(IngestionSource::getUrn)
-                              .collect(Collectors.toList());
-                        })));
+                    OmitUnrepresentableEntities.from(
+                        new LoadableTypeBatchResolver<>(
+                            ingestionSourceType,
+                            (env) -> {
+                              final ListIngestionSourcesResult listIngestionSourcesResult =
+                                  env.getSource();
+                              return listIngestionSourcesResult.getIngestionSources().stream()
+                                  .map(IngestionSource::getUrn)
+                                  .collect(Collectors.toList());
+                            }))));
   }
 
   private void configureExecutionRequestResolvers(final RuntimeWiring.Builder builder) {

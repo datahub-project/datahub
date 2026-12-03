@@ -16,9 +16,9 @@ import javax.annotation.Nonnull;
  * DataHubViewMapper#mapIfRepresentable}), as does one that no longer exists. Otherwise a null fails
  * the list, as before.
  *
- * <p>The view and post loaders return a plain null for such an entity, which the null check drops.
- * A {@link DataFetcherResult} without data is dropped too; one that carries errors is kept, so the
- * errors still surface.
+ * <p>The view loader returns a plain null for such an entity, which the null check drops. The
+ * ingestion source loader returns a {@link DataFetcherResult} without data, which is dropped too;
+ * one that carries errors is kept, so the errors still surface.
  */
 public final class OmitUnrepresentableEntities {
 

@@ -51,14 +51,12 @@ public class IngestionSourceMapperTest {
   }
 
   @Test
-  public void testSourceTypeFromNewerVersionLeavesOutSource() throws Exception {
-    // Read after a rollback: the source type is required, so one only a newer version defines
-    // leaves out the source; the ingestion source is still returned.
+  public void testSourceTypeFromNewerVersionLeavesOutTheIngestionSource() throws Exception {
+    // Read after a rollback: the whole ingestion source is left out, not just its source type,
+    // because the editor would save it back without the source type.
     UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
     try {
-      IngestionSource ingestionSource = IngestionSourceMapper.map(null, sourceWithNewerType());
-      assertNotNull(ingestionSource);
-      assertNull(ingestionSource.getSource());
+      assertNull(IngestionSourceMapper.map(null, sourceWithNewerType()));
     } finally {
       UnknownDataHandlingsForTests.reset();
     }

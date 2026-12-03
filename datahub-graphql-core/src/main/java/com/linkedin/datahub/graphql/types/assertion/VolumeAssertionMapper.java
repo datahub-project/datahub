@@ -20,11 +20,9 @@ public class VolumeAssertionMapper extends AssertionMapper {
     result.setType(
         UnknownEnumValues.require(VolumeAssertionType.class, gmsVolumeAssertionInfo.getType()));
     if (gmsVolumeAssertionInfo.hasFilter()) {
-      result.setFilter(
-          UnknownEnumValues.leaveOutIfUnrepresentable(
-              UNREPRESENTABLE,
-              "dataset filter",
-              () -> DatasetFilterMapper.map(context, gmsVolumeAssertionInfo.getFilter())));
+      // Not the filter alone: without one the assertion reads as a check of the full table, so a
+      // filter type only a newer version defines leaves out this whole assertion instead.
+      result.setFilter(DatasetFilterMapper.map(context, gmsVolumeAssertionInfo.getFilter()));
     }
     if (gmsVolumeAssertionInfo.hasRowCountTotal()) {
       result.setRowCountTotal(
@@ -121,11 +119,10 @@ public class VolumeAssertionMapper extends AssertionMapper {
         new com.linkedin.datahub.graphql.generated.IncrementingSegmentSpec();
     result.setField(mapSchemaFieldSpec(gmsSegment.getField()));
     if (gmsSegment.hasTransformer()) {
-      result.setTransformer(
-          UnknownEnumValues.leaveOutIfUnrepresentable(
-              UNREPRESENTABLE,
-              "incrementing segment transformer",
-              () -> mapIncrementingSegmentFieldTransformer(gmsSegment.getTransformer())));
+      // Not the transformer alone: without one the segment reads as the raw field (the identity
+      // function), so a transformer type only a newer version defines leaves out the segment's
+      // row count total or change instead.
+      result.setTransformer(mapIncrementingSegmentFieldTransformer(gmsSegment.getTransformer()));
     }
     return result;
   }

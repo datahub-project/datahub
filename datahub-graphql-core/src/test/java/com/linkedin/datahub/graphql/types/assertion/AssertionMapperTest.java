@@ -303,9 +303,39 @@ public class AssertionMapperTest {
                   .setType(com.linkedin.dataset.DatasetFilterType.SQL)
                   .setSql("x > 0"));
       newerFilter.getVolumeAssertion().getFilter().data().put("type", "FILTER_FROM_NEWER_BUILD");
+      // Without its filter the assertion would read as a check of the full table, so the whole
+      // volume assertion is left out.
       assertion = AssertionMapper.map(null, createAssertionInfoEntityResponse(newerFilter));
-      assertNotNull(assertion.getInfo().getVolumeAssertion().getRowCountTotal());
-      assertNull(assertion.getInfo().getVolumeAssertion().getFilter());
+      assertNotNull(assertion.getInfo());
+      assertNull(assertion.getInfo().getVolumeAssertion());
+
+      // Without its transformer the segment would read as the raw field, so the segment's row
+      // count total is left out.
+      com.linkedin.assertion.IncrementingSegmentFieldTransformer transformer =
+          new com.linkedin.assertion.IncrementingSegmentFieldTransformer()
+              .setType(
+                  com.linkedin.assertion.IncrementingSegmentFieldTransformerType
+                      .TIMESTAMP_MS_TO_DATE);
+      transformer.data().put("type", "TRANSFORMER_FROM_NEWER_BUILD");
+      AssertionInfo newerTransformer = createVolumeAssertionInfo();
+      newerTransformer
+          .getVolumeAssertion()
+          .setType(VolumeAssertionType.INCREMENTING_SEGMENT_ROW_COUNT_TOTAL)
+          .setIncrementingSegmentRowCountTotal(
+              new com.linkedin.assertion.IncrementingSegmentRowCountTotal()
+                  .setSegment(
+                      new com.linkedin.assertion.IncrementingSegmentSpec()
+                          .setField(
+                              new com.linkedin.schema.SchemaFieldSpec()
+                                  .setPath("event_ts")
+                                  .setType("NUMBER")
+                                  .setNativeType("BIGINT"))
+                          .setTransformer(transformer))
+                  .setOperator(AssertionStdOperator.GREATER_THAN)
+                  .setParameters(createAssertionStdParameters()));
+      assertion = AssertionMapper.map(null, createAssertionInfoEntityResponse(newerTransformer));
+      assertNotNull(assertion.getInfo().getVolumeAssertion());
+      assertNull(assertion.getInfo().getVolumeAssertion().getIncrementingSegmentRowCountTotal());
 
       // The freshness schedule is required in GraphQL: a schedule type only a newer version
       // defines leaves out the freshness assertion rather than returning a null schedule.

@@ -25,12 +25,10 @@ import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
-import com.linkedin.test.TestInfo;
 import com.linkedin.test.TestResult;
 import com.linkedin.test.TestResultArray;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
@@ -91,17 +89,7 @@ public class TestResultsFromNewerVersionTest {
     EntityClient client = mock(EntityClient.class);
     when(client.getV2(any(), anyString(), eq(DATASET_URN), any()))
         .thenReturn(new EntityResponse().setUrn(DATASET_URN).setAspects(aspects));
-    // Both tests exist, so the resolver keeps both results before mapping them.
-    when(client.batchGetV2(any(), eq(Constants.TEST_ENTITY_NAME), any(), any()))
-        .thenReturn(
-            Map.of(KNOWN_TEST, existingTest(KNOWN_TEST), NEWER_TEST, existingTest(NEWER_TEST)));
     return client;
-  }
-
-  private static EntityResponse existingTest(Urn urn) {
-    EnvelopedAspectMap aspects = new EnvelopedAspectMap();
-    aspects.put(Constants.TEST_INFO_ASPECT_NAME, envelope(new TestInfo().data()));
-    return new EntityResponse().setUrn(urn).setAspects(aspects);
   }
 
   private static EnvelopedAspect envelope(com.linkedin.data.DataMap data) {
@@ -115,7 +103,6 @@ public class TestResultsFromNewerVersionTest {
     DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
     when(environment.getContext()).thenReturn(context);
     when(environment.getSource()).thenReturn(source);
-    when(environment.getArgumentOrDefault(eq("includeSoftDeleted"), any())).thenReturn(false);
     return environment;
   }
 

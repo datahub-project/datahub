@@ -21,11 +21,9 @@ public class FieldAssertionMapper extends AssertionMapper {
     result.setType(
         UnknownEnumValues.require(FieldAssertionType.class, gmsFieldAssertionInfo.getType()));
     if (gmsFieldAssertionInfo.hasFilter()) {
-      result.setFilter(
-          UnknownEnumValues.leaveOutIfUnrepresentable(
-              UNREPRESENTABLE,
-              "dataset filter",
-              () -> DatasetFilterMapper.map(context, gmsFieldAssertionInfo.getFilter())));
+      // Not the filter alone: without one the assertion reads as a check of the full table, so a
+      // filter type only a newer version defines leaves out this whole assertion instead.
+      result.setFilter(DatasetFilterMapper.map(context, gmsFieldAssertionInfo.getFilter()));
     }
     if (gmsFieldAssertionInfo.hasFieldValuesAssertion()) {
       result.setFieldValuesAssertion(
