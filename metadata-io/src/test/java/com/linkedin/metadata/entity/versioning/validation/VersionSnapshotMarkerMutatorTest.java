@@ -23,6 +23,7 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -74,6 +75,12 @@ public class VersionSnapshotMarkerMutatorTest {
     return item;
   }
 
+  /** A context the snapshot engine marked exempt, as it passes to the entity service. */
+  private static OperationFingerprint exemptWriter() {
+    return VersionSnapshotWriters.markExempt(
+        TestOperationContexts.systemContextNoSearchAuthorization(), "test");
+  }
+
   private static OperationFingerprint writer(boolean systemAuth) {
     final OperationFingerprint ctx = mock(OperationFingerprint.class);
     when(ctx.isSystemAuth()).thenReturn(systemAuth);
@@ -89,8 +96,7 @@ public class VersionSnapshotMarkerMutatorTest {
     storeSnapshotKeyRow();
     final ChangeMCP item = itemWith(new SystemMetadata());
 
-    final List<Pair<ChangeMCP, Boolean>> result =
-        VersionSnapshotWriters.runExempt("test", () -> mutate(writer(false), item));
+    final List<Pair<ChangeMCP, Boolean>> result = mutate(exemptWriter(), item);
 
     assertTrue(result.get(0).getSecond());
     assertTrue(VersionSnapshotMarker.isSnapshotWrite(SNAPSHOT, item.getSystemMetadata()));
@@ -126,8 +132,7 @@ public class VersionSnapshotMarkerMutatorTest {
         .thenReturn(Map.of());
     final ChangeMCP item = itemWith(new SystemMetadata());
 
-    final List<Pair<ChangeMCP, Boolean>> result =
-        VersionSnapshotWriters.runExempt("test", () -> mutate(writer(false), item));
+    final List<Pair<ChangeMCP, Boolean>> result = mutate(exemptWriter(), item);
 
     assertFalse(result.get(0).getSecond());
     assertFalse(VersionSnapshotMarker.hasMarker(item.getSystemMetadata()));
