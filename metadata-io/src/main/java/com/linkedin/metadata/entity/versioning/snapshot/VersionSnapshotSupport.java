@@ -159,22 +159,32 @@ public final class VersionSnapshotSupport {
   }
 
   /**
-   * The set's latest member when it is a snapshot. Latest names HEAD itself while the set has no
-   * snapshot, and can name a regular (non-snapshot) version in a mixed set; neither is a snapshot,
-   * so the result is null, the same rule resolving "latest" applies.
+   * The set's latest member other than HEAD, snapshot or not. Latest names HEAD itself while the
+   * set has no snapshot, and the result is then null.
    *
    * @param primary context reading primary storage
    * @param headUrn HEAD of the set
    * @param set the set's properties, or null when the set doesn't exist yet
    */
   @Nullable
-  Snapshot latestSnapshot(
+  Snapshot latestMember(
       @Nonnull OperationContext primary, @Nonnull Urn headUrn, @Nullable VersionSetProperties set) {
     if (set == null || !set.hasLatest() || set.getLatest().equals(headUrn)) {
       return null;
     }
     final VersionProperties vp = versionProperties(primary, set.getLatest());
-    return VersioningSideEffectSupport.isSnapshot(vp) ? new Snapshot(set.getLatest(), vp) : null;
+    return vp == null ? null : new Snapshot(set.getLatest(), vp);
+  }
+
+  /**
+   * The set's latest member when it is a snapshot. A regular (non-snapshot) latest in a mixed set
+   * is not one, so the result is null, the same rule resolving "latest" applies.
+   */
+  @Nullable
+  static Snapshot snapshotOnly(@Nullable Snapshot latestMember) {
+    return latestMember != null && VersioningSideEffectSupport.isSnapshot(latestMember.properties())
+        ? latestMember
+        : null;
   }
 
   /**
