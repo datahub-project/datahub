@@ -290,8 +290,7 @@ public class StructuredPropertiesPatchBuilder
 
   // The encoded property urn in /properties/<urn>[/<source>].
   private static String propertySegment(String path) {
-    String[] parts = path.split("/", -1);
-    return parts.length > 2 ? parts[2] : "";
+    return path.split("/", -1)[2];
   }
 
   @Override
