@@ -138,6 +138,25 @@ class AiServiceControllerTest {
         .utf8String();
   }
 
+  // The permit comes back from the stream's termination callback, which nothing orders before the
+  // body's consumer completes, so a finished body doesn't mean the permit is free yet. Retry for a
+  // while instead of expecting the next call to be admitted at once.
+  private int statusOnceAdmitted(AiServiceController controller) throws Exception {
+    long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+    while (true) {
+      Result next = call(controller, "", post("/mcp"));
+      if (next.status() == 200) {
+        releaseStream.countDown();
+        body(next);
+        return 200;
+      }
+      if (next.status() != 503 || System.nanoTime() >= deadline) {
+        return next.status();
+      }
+      Thread.sleep(50);
+    }
+  }
+
   @Test
   void notFoundWithoutAServiceUrl() throws Exception {
     AiServiceController controller = new AiServiceController(ConfigFactory.empty());
@@ -236,7 +255,7 @@ class AiServiceControllerTest {
 
     releaseStream.countDown();
     assertTrue(body(streaming).contains("data: two"));
-    assertEquals(200, call(controller, "", post("/mcp")).status());
+    assertEquals(200, statusOnceAdmitted(controller));
   }
 
   @Test
@@ -253,18 +272,7 @@ class AiServiceControllerTest {
         .toCompletableFuture()
         .get(5, TimeUnit.SECONDS);
 
-    long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-    int status = 503;
-    while (status == 503 && System.nanoTime() < deadline) {
-      Thread.sleep(50);
-      Result next = call(controller, "", post("/mcp"));
-      status = next.status();
-      if (status == 200) {
-        releaseStream.countDown();
-        body(next);
-      }
-    }
-    assertEquals(200, status);
+    assertEquals(200, statusOnceAdmitted(controller));
   }
 
   @Test

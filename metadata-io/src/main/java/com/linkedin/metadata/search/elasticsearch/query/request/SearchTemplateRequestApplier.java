@@ -79,12 +79,18 @@ public final class SearchTemplateRequestApplier {
     // leaves highlighting off; skipHighlighting does not decide it. Matched fields still need
     // the queried _source paths.
     boolean countOnly = size != null && size == 0;
+    // When the attempt reads matched-field source after ranking, the hits carry only what a
+    // ranking stage's match-tier scan reads.
+    List<String> matchedSources = countOnly ? List.of() : matchedFieldSources(opContext, template);
+    if (HighlightCarry.defersSource()) {
+      matchedSources = matchTierSources(template, matchedSources);
+    }
     String[] includes =
         Stream.concat(
                 SearchDocFieldFetchConfig.resolve(
                     SearchDocFieldFetchConfig.DEFAULT_FIELDS_TO_FETCH_ON_SCROLL, searchFlags)
                     .stream(),
-                countOnly ? Stream.empty() : matchedFieldSources(opContext, template).stream())
+                matchedSources.stream())
             .distinct()
             .toArray(String[]::new);
     searchSourceBuilder.fetchSource(includes, null);
@@ -221,6 +227,10 @@ public final class SearchTemplateRequestApplier {
     boolean deferred = HighlightCarry.isDeferred();
     Map<String, String> labels =
         deferred ? V3SearchFieldModel.of(entitySpecs).storedParsedNameLabels() : Map.of();
+    List<String> lateFetchPaths =
+        deferred && HighlightCarry.defersSource()
+            ? fetchPaths(queriedFields, highlightFields)
+            : List.of();
     return hit -> {
       if (!deferred) {
         return matchFields(
@@ -239,19 +249,37 @@ public final class SearchTemplateRequestApplier {
         Map<String, Object> fetched = source;
         String[] matchedQueries =
             hit.getMatchedQueries() != null ? hit.getMatchedQueries() : new String[0];
-        HighlightCarry.stash(
-            urn.toString(),
-            requested ->
-                matchFields(
-                    fetched,
-                    matchedQueries,
-                    template,
-                    query,
-                    matcher,
-                    queriedFields,
-                    highlightFields,
-                    callerOptionalFilterFields,
-                    requested));
+        if (!lateFetchPaths.isEmpty() && hit.getIndex() != null && hit.getId() != null) {
+          HighlightCarry.stashLateFetch(
+              urn.toString(),
+              new HighlightCarry.DocumentKey(hit.getIndex(), hit.getId()),
+              lateFetchPaths,
+              (late, requested) ->
+                  matchFields(
+                      late == null ? null : withSource(fetched, late),
+                      matchedQueries,
+                      template,
+                      query,
+                      matcher,
+                      queriedFields,
+                      highlightFields,
+                      callerOptionalFilterFields,
+                      requested));
+        } else {
+          HighlightCarry.stash(
+              urn.toString(),
+              requested ->
+                  matchFields(
+                      fetched,
+                      matchedQueries,
+                      template,
+                      query,
+                      matcher,
+                      queriedFields,
+                      highlightFields,
+                      callerOptionalFilterFields,
+                      requested));
+        }
         StageMatchedFields.stash(urn.toString(), fetched, matcher, labels);
       }
       return SearchHitMatches.EMPTY;
@@ -419,10 +447,58 @@ public final class SearchTemplateRequestApplier {
     if (!new MatchedFields(query, v3MinWordLength, template.synonyms(), Set.of()).hasQueryWords()) {
       return List.of();
     }
-    LinkedHashSet<String> sources =
-        new LinkedHashSet<>(queriedFieldSources(opContext, template).fetchPaths());
-    sources.addAll(highlightFieldSources(opContext, template).fetchPaths());
+    return fetchPaths(
+        queriedFieldSources(opContext, template), highlightFieldSources(opContext, template));
+  }
+
+  @Nonnull
+  private static List<String> fetchPaths(
+      @Nonnull FieldSources queriedFields, @Nonnull FieldSources highlightFields) {
+    LinkedHashSet<String> sources = new LinkedHashSet<>(queriedFields.fetchPaths());
+    sources.addAll(highlightFields.fetchPaths());
     return List.copyOf(sources);
+  }
+
+  /**
+   * The paths of {@code matchedFieldSources} a ranking stage's match-tier scan reads: each tier
+   * field and each stored path that {@link StageMatchedFields} reads under a tier label.
+   */
+  @Nonnull
+  private List<String> matchTierSources(
+      @Nullable RenderedSearchTemplate template, @Nonnull List<String> matchedFieldSources) {
+    if (template == null || !template.matchedFields() || template.matchTierFields().isEmpty()) {
+      return List.of();
+    }
+    List<String> tierFields = template.matchTierFields();
+    Map<String, String> labels = V3SearchFieldModel.of(entitySpecs).storedParsedNameLabels();
+    return matchedFieldSources.stream()
+        .filter(
+            path -> {
+              String label = labels.get(path);
+              return tierFields.contains(path) || (label != null && tierFields.contains(label));
+            })
+        .toList();
+  }
+
+  /**
+   * The window hit's source with the late-fetched matched-field source laid over it, so a scan
+   * reads what a single fetch of both include lists would have returned.
+   */
+  @Nonnull
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> withSource(
+      @Nonnull Map<String, Object> window, @Nonnull Map<String, Object> late) {
+    Map<String, Object> merged = new LinkedHashMap<>(window);
+    late.forEach(
+        (key, added) -> {
+          Object current = merged.get(key);
+          merged.put(
+              key,
+              current instanceof Map<?, ?> currentMap && added instanceof Map<?, ?> addedMap
+                  ? withSource((Map<String, Object>) currentMap, (Map<String, Object>) addedMap)
+                  : added);
+        });
+    return merged;
   }
 
   @Nonnull

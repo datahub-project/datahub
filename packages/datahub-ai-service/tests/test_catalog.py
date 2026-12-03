@@ -18,6 +18,7 @@ def _app(gms: FakeGms, version: Optional[str] = "v1.7.0", **config: Any) -> Any:
             server_env="core",
             auth_enabled=True,
             mcp_server_enabled=gms.mcp_server_enabled,
+            entity_versioning_enabled=gms.entity_versioning_enabled,
         )
 
     return create_app(
@@ -69,15 +70,25 @@ async def test_catalog_lists_selectable_tools_without_a_token(gms: FakeGms) -> N
 
 
 @pytest.mark.parametrize(
-    ("version", "versioning_tools"), [("v1.7.0", False), ("v1.10.0", True)]
+    ("version", "entity_versioning", "versioning_tools"),
+    [
+        ("v1.7.0", True, False),
+        ("v1.10.0", True, True),
+        # New enough, but GMS has entity versioning off.
+        ("v1.10.0", False, False),
+        # A GMS that doesn't report the flag counts as off.
+        ("v1.10.0", None, False),
+    ],
 )
 async def test_catalog_leaves_out_tools_gms_cannot_run(
     gms: FakeGms,
     monkeypatch: pytest.MonkeyPatch,
     version: str,
+    entity_versioning: Optional[bool],
     versioning_tools: bool,
 ) -> None:
-    monkeypatch.setenv("ENTITY_VERSIONING_ENABLED", "true")
+    monkeypatch.delenv("ENTITY_VERSIONING_ENABLED", raising=False)
+    gms.entity_versioning_enabled = entity_versioning
 
     response = await _catalog(_app(gms, version))
 

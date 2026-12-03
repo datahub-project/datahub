@@ -2,9 +2,9 @@ export enum McpClient {
     ClaudeCode = 'claude-code',
     ClaudeConnector = 'claude-connector',
     ChatGpt = 'chatgpt',
+    Codex = 'codex',
     Cursor = 'cursor',
     VsCode = 'vscode',
-    ClaudeDesktop = 'claude-desktop',
     Other = 'other',
 }
 
@@ -17,6 +17,8 @@ export type McpSnippetSetup = {
     /** Config file the snippet goes in; undefined for a terminal command or plain settings. */
     configFile?: string;
     snippet: string;
+    /** The environment variable the client reads the access token from, when it reads one. */
+    tokenEnvVar?: string;
 };
 
 /**
@@ -34,9 +36,8 @@ export type McpConnectorSetup = {
 };
 
 /**
- * A ChatGPT custom MCP server, added on ChatGPT's Plugins page. ChatGPT calls the server from
- * OpenAI's servers, so `url` must be reachable from the internet, and it can authenticate only
- * with OAuth or not at all: it has no way to send a DataHub access token.
+ * A custom MCP server added in the ChatGPT app (Settings > Plugins > Add > Add MCP server), over
+ * Streamable HTTP, with the access token sent as a request header.
  */
 export type McpChatGptSetup = {
     kind: 'chatgpt';
@@ -44,8 +45,8 @@ export type McpChatGptSetup = {
     label: string;
     name: string;
     url: string;
-    /** Whether DataHub requires an access token, which ChatGPT can't send. */
-    tokenAuth: boolean;
+    /** The request header that carries the access token; undefined without token auth. */
+    header?: { name: string; value: string };
 };
 
 export type McpClientSetup = McpSnippetSetup | McpConnectorSetup | McpChatGptSetup;
@@ -58,11 +59,8 @@ const CONNECTOR_NAME = 'DataHub';
 // Claude's Request headers list offers lowercase standard names; it sends the value as entered,
 // so the value carries the Bearer scheme.
 const CONNECTOR_AUTH_HEADER = 'authorization';
-
-// mcp-remote takes the header through an env var, which it expands itself, because Claude
-// Desktop splits arguments on spaces on some platforms. Not a JS template.
-// eslint-disable-next-line no-template-curly-in-string
-const MCP_REMOTE_AUTH_HEADER_ARG = 'Authorization:${AUTH_HEADER}';
+// Codex reads a streamable HTTP server's bearer token from an environment variable it names.
+export const CODEX_TOKEN_ENV_VAR = 'DATAHUB_TOKEN';
 
 function json(value: unknown): string {
     return JSON.stringify(value, null, 2);
@@ -90,8 +88,7 @@ function isIpv4(host: string): boolean {
 }
 
 /**
- * Whether a URL looks reachable from the internet over HTTPS, as Claude custom connectors and
- * ChatGPT custom MCP servers need. It can only rule out what the URL itself gives away (plain http, localhost, private
+ * Whether a URL looks reachable from the internet over HTTPS, as Claude custom connectors need. It can only rule out what the URL itself gives away (plain http, localhost, private
  * IP ranges, single-label and local-only host names); a public-looking name can still resolve
  * only inside a private network.
  */
@@ -114,9 +111,12 @@ export function isPublicHttpsUrl(url: string): boolean {
     return !PRIVATE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix));
 }
 
-/** The Claude option to recommend: the connector when Anthropic can reach `url`, else the local bridge. */
+/**
+ * The Claude option to recommend: the connector when Anthropic's cloud can reach `url`, else
+ * Claude Code, which connects over HTTP from the user's machine.
+ */
 export function preferredClaudeClient(url: string): McpClient {
-    return isPublicHttpsUrl(url) ? McpClient.ClaudeConnector : McpClient.ClaudeDesktop;
+    return isPublicHttpsUrl(url) ? McpClient.ClaudeConnector : McpClient.ClaudeCode;
 }
 
 /**
@@ -149,7 +149,19 @@ export function buildMcpClientSetups(url: string, tokenAuth: boolean): McpClient
             label: 'ChatGPT',
             name: CONNECTOR_NAME,
             url,
-            tokenAuth,
+            header: tokenAuth ? { name: 'Authorization', value: bearer } : undefined,
+        },
+        {
+            kind: 'snippet',
+            client: McpClient.Codex,
+            label: 'Codex',
+            configFile: '~/.codex/config.toml',
+            snippet: [
+                `[mcp_servers.${SERVER_NAME}]`,
+                `url = "${url}"`,
+                ...(tokenAuth ? [`bearer_token_env_var = "${CODEX_TOKEN_ENV_VAR}"`] : []),
+            ].join('\n'),
+            tokenEnvVar: tokenAuth ? CODEX_TOKEN_ENV_VAR : undefined,
         },
         {
             kind: 'snippet',
@@ -164,23 +176,6 @@ export function buildMcpClientSetups(url: string, tokenAuth: boolean): McpClient
             label: 'VS Code',
             configFile: '.vscode/mcp.json',
             snippet: json({ servers: { [SERVER_NAME]: { type: 'http', url, ...headers } } }),
-        },
-        {
-            kind: 'snippet',
-            client: McpClient.ClaudeDesktop,
-            label: 'Claude Desktop (local)',
-            configFile: 'claude_desktop_config.json',
-            snippet: json({
-                mcpServers: {
-                    [SERVER_NAME]: tokenAuth
-                        ? {
-                              command: 'npx',
-                              args: ['-y', 'mcp-remote', url, '--header', MCP_REMOTE_AUTH_HEADER_ARG],
-                              env: { AUTH_HEADER: bearer },
-                          }
-                        : { command: 'npx', args: ['-y', 'mcp-remote', url] },
-                },
-            }),
         },
         {
             kind: 'snippet',

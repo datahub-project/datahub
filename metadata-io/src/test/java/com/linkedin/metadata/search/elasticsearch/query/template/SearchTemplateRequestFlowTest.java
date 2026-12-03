@@ -10,7 +10,9 @@ import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_STRUCTURED_URN;
 import static io.datahubproject.test.search.SearchTestUtils.TEST_SEARCH_SERVICE_CONFIG;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -60,7 +62,10 @@ import com.linkedin.metadata.search.ExplainMatch;
 import com.linkedin.metadata.search.MatchedField;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchResult;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldModel;
 import com.linkedin.metadata.search.elasticsearch.query.ESSearchDAO;
+import com.linkedin.metadata.search.elasticsearch.query.MatchedFieldSourceRequests;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.request.AggregationQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.PreparedSearchRequest;
@@ -75,6 +80,7 @@ import com.linkedin.metadata.search.elasticsearch.query.v3.RenderedSearchTemplat
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
 import com.linkedin.metadata.search.utils.SearchUtils;
 import com.linkedin.metadata.utils.CriterionUtils;
+import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.policy.DataHubActorFilter;
 import com.linkedin.policy.DataHubPolicyInfo;
 import com.linkedin.policy.PolicyMatchCondition;
@@ -84,11 +90,14 @@ import com.linkedin.search.template.SearchFieldBoostArray;
 import com.linkedin.search.template.SearchFieldOverrides;
 import com.linkedin.search.template.SearchTemplateBoost;
 import com.linkedin.search.template.SearchTemplateBoostArray;
+import com.linkedin.search.template.SearchTemplateComponentMode;
 import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateRanking;
 import com.linkedin.search.template.SearchTemplateSearchType;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -99,9 +108,11 @@ import java.util.Set;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.mockito.ArgumentCaptor;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchType;
+import org.opensearch.client.RequestOptions;
 import org.opensearch.client.core.CountRequest;
 import org.opensearch.core.common.bytes.BytesArray;
 import org.opensearch.index.query.QueryBuilders;
@@ -1469,6 +1480,353 @@ public class SearchTemplateRequestFlowTest extends SearchTemplateFixture {
           matched.stream().map(MatchedField::getName).collect(Collectors.toList()),
           List.of("name"),
           query);
+    }
+  }
+
+  @Test
+  public void testDeferredSourceKeepsOnlyTheMatchTierPaths() {
+    String descriptionPath = storedDescriptionPath();
+    RenderedSearchTemplate template = tierTemplate("orders", descriptionPath);
+
+    Set<String> whole = includes(template);
+    assertTrue(
+        whole.containsAll(Set.of("description", descriptionPath, "platform")), whole.toString());
+    try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(true)) {
+      assertEquals(includes(template), whole, "no carry, so nothing is read late");
+    }
+
+    HighlightCarry.begin();
+    try {
+      try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(true)) {
+        Set<String> deferred = includes(template);
+        assertTrue(deferred.contains("description"), deferred.toString());
+        assertTrue(deferred.contains(descriptionPath), deferred.toString());
+        assertFalse(deferred.contains("platform"), deferred.toString());
+        assertTrue(deferred.contains("urn"), deferred.toString());
+      }
+      assertEquals(includes(template), whole);
+    } finally {
+      HighlightCarry.clear();
+    }
+  }
+
+  @Test
+  public void testDeferredSourceIsReadForThePageRow() throws Exception {
+    String descriptionPath = storedDescriptionPath();
+    RenderedSearchTemplate template = tierTemplate("orders", descriptionPath);
+    String urn = "urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)";
+    SearchHit hit =
+        parseSearchResponse(
+                hitsResponse(
+                    "window_index", "{\"urn\":\"" + urn + "\",\"description\":\"orders\"}", "d1"))
+            .getHits()
+            .getHits()[0];
+    HighlightCarry.begin();
+    try {
+      try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(true)) {
+        assertTrue(
+            datasetApplier().matchedFieldsOf(opContext, template).apply(hit).matched().isEmpty());
+      }
+      List<SearchEntity> page = List.of(new SearchEntity().setEntity(UrnUtils.getUrn(urn)));
+      HighlightCarry.LateFetch lateFetch = HighlightCarry.lateFetch(page);
+      HighlightCarry.DocumentKey document = new HighlightCarry.DocumentKey("window_index", "d1");
+      assertEquals(lateFetch.documents(), List.of(document));
+      assertTrue(lateFetch.paths().contains("platform"), lateFetch.paths().toString());
+
+      Map<String, Object> lateSource = new HashMap<>();
+      lateSource.put("platform", "orders platform");
+      lateSource.put("qualifiedName", null);
+      HighlightCarry.apply(page, false, Map.of(document, lateSource));
+      assertEquals(
+          page.get(0).getMatchedFields().stream()
+              .map(MatchedField::getName)
+              .collect(Collectors.toSet()),
+          Set.of("description", "platform"));
+      HighlightCarry.apply(page, false, Map.of());
+      assertTrue(page.get(0).getMatchedFields().isEmpty(), page.get(0).toString());
+
+      // A query with no words scans nothing, so it has nothing to read late
+      try (HighlightCarry.Attempt ignored = HighlightCarry.attempt(true)) {
+        datasetApplier().matchedFieldsOf(opContext, tierTemplate("*", descriptionPath)).apply(hit);
+      }
+      assertTrue(HighlightCarry.lateFetch(page).isEmpty());
+    } finally {
+      HighlightCarry.clear();
+    }
+  }
+
+  @Test
+  public void testOnlyAWidenedFetchReadsMatchedSourceAfterRanking() throws Exception {
+    SearchTemplateProperties template =
+        body("Fulltext", "{ \"match\": { \"name.text\": { \"query\": \"{{query}}\" } } }", null);
+    template.setCapabilities(new StringArray("component"));
+    com.linkedin.search.template.SearchTemplateComponent component =
+        new com.linkedin.search.template.SearchTemplateComponent();
+    component.setName(WindowedPostProcess.NAME);
+    component.setVersion(1);
+    component.setMode(SearchTemplateComponentMode.POST_PROCESS);
+    component.setConfig(new StringMap(Map.of("window", "50")));
+    template.setComponent(component);
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
+
+    assertTrue(v3Config().getSearch().getV3().isDeferMatchedFieldSource());
+
+    TemplateSearch widened = templateSearch(v3Config());
+    assertEquals(widened.requests().size(), 2, widened.requests().toString());
+    SearchRequest window = widened.requests().get(0);
+    SearchRequest late = widened.requests().get(1);
+    assertFalse(includes(window).contains("name"), window.toString());
+    Map<String, Set<String>> lateIds = MatchedFieldSourceRequests.idsByIndex(late);
+    assertNotNull(lateIds, late.toString());
+    assertEquals(
+        lateIds.values().stream().flatMap(Set::stream).collect(Collectors.toSet()),
+        Set.of("d0", "d1"));
+    assertEquals(late.source().size(), 2);
+    assertTrue(includes(late).contains("name"), late.toString());
+    assertEquals(widened.names(), List.of("late orders", "late orders"));
+
+    ElasticSearchConfiguration flagOff = v3Config();
+    flagOff.getSearch().getV3().setDeferMatchedFieldSource(false);
+    TemplateSearch whole = templateSearch(flagOff);
+    assertEquals(whole.requests().size(), 1, whole.requests().toString());
+    assertTrue(includes(whole.requests().get(0)).contains("name"));
+    assertEquals(whole.names(), List.of("window orders", "window orders"));
+
+    component.setConfig(new StringMap(Map.of("window", "0")));
+    store(SEARCH_TEMPLATE_FULLTEXT_URN, template);
+    expire();
+    TemplateSearch pageSized = templateSearch(v3Config());
+    assertEquals(pageSized.requests().size(), 1, pageSized.requests().toString());
+    assertTrue(includes(pageSized.requests().get(0)).contains("name"));
+    assertFalse(pageSized.names().isEmpty());
+    assertTrue(
+        pageSized.names().stream().allMatch("window orders"::equals), pageSized.names().toString());
+  }
+
+  /** The requests a search sent, and the matched name each returned row reports. */
+  private record TemplateSearch(List<SearchRequest> requests, List<String> names) {}
+
+  /**
+   * A two-row template search on datasets. The window has three hits whose source names read
+   * "window orders"; a late request returns "late orders" for the rows it asks for.
+   */
+  private TemplateSearch templateSearch(ElasticSearchConfiguration elastic) throws Exception {
+    String index =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                opContext, V3IndexKeys.resolve(registry.getEntitySpec(DATASET_ENTITY_NAME)));
+    SearchClientShim<?> client = mock(SearchClientShim.class);
+    SearchResponse window =
+        parseSearchResponse(
+            hitsResponse(
+                index,
+                "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders0,PROD)\",\"name\":\"window orders\"}",
+                "d0",
+                "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders1,PROD)\",\"name\":\"window orders\"}",
+                "d1",
+                "{\"urn\":\"urn:li:dataset:(urn:li:dataPlatform:hive,orders2,PROD)\",\"name\":\"window orders\"}",
+                "d2"));
+    SearchResponse late =
+        parseSearchResponse(
+            hitsResponse(
+                index, "{\"name\":\"late orders\"}", "d0", "{\"name\":\"late orders\"}", "d1"));
+    when(client.search(any(OperationContext.class), any(), eq(RequestOptions.DEFAULT)))
+        .thenAnswer(
+            invocation ->
+                MatchedFieldSourceRequests.isMatchedFieldSourceFetch(
+                        (SearchRequest) invocation.getArgument(1))
+                    ? late
+                    : window);
+    SearchTemplateCoordinator coordinator =
+        new SearchTemplateCoordinator(
+            elastic,
+            null,
+            loader,
+            ForkJoinPool.commonPool(),
+            new SearchTemplateComponentRegistry(List.of(new WindowedPostProcess())),
+            SearchTemplateGates.none());
+    OperationContext searching =
+        TestOperationContexts.withFixedSearchClient(opContext, client)
+            .withSearchTemplateRuntime(coordinator)
+            .withSearchFlags(
+                flags ->
+                    flags
+                        .setFulltext(true)
+                        .setSkipAggregates(true)
+                        .setSearchTemplate(UrnUtils.getUrn(SEARCH_TEMPLATE_FULLTEXT_URN)));
+    SearchResult result =
+        new ESSearchDAO(
+                false, elastic, null, QueryFilterRewriteChain.EMPTY, TEST_SEARCH_SERVICE_CONFIG)
+            .search(searching, List.of(DATASET_ENTITY_NAME), "orders", null, null, 0, 2, List.of());
+    ArgumentCaptor<SearchRequest> sent = ArgumentCaptor.forClass(SearchRequest.class);
+    verify(client, atLeastOnce())
+        .search(any(OperationContext.class), sent.capture(), eq(RequestOptions.DEFAULT));
+    return new TemplateSearch(
+        sent.getAllValues(),
+        result.getEntities().stream()
+            .map(
+                entity ->
+                    entity.getMatchedFields().stream()
+                        .filter(field -> "name".equals(field.getName()))
+                        .map(MatchedField::getValue)
+                        .findFirst()
+                        .orElse(null))
+            .toList());
+  }
+
+  private static Set<String> includes(SearchRequest request) {
+    return Set.of(request.source().fetchSource().includes());
+  }
+
+  private Set<String> includes(RenderedSearchTemplate template) {
+    SearchSourceBuilder source = new SearchSourceBuilder();
+    datasetApplier()
+        .apply(
+            opContext, source, new SearchFlags(), null, List.of(), template, false, 10, "orders");
+    return Set.of(source.fetchSource().includes());
+  }
+
+  /** A stored path the match-tier scan reads under the description label. */
+  private String storedDescriptionPath() {
+    return V3SearchFieldModel.of(List.of(registry.getEntitySpec(DATASET_ENTITY_NAME)))
+        .storedParsedNameLabels()
+        .entrySet()
+        .stream()
+        .filter(label -> "description".equals(label.getValue()))
+        .map(Map.Entry::getKey)
+        .findFirst()
+        .orElseThrow();
+  }
+
+  /** Queries description and platform; the match-tier scan reads description. */
+  private static RenderedSearchTemplate tierTemplate(String query, String descriptionPath) {
+    Map<String, List<String>> sources = new LinkedHashMap<>();
+    sources.put("description", List.of("description", descriptionPath));
+    sources.put("platform", List.of("platform"));
+    return new RenderedSearchTemplate(
+        QueryBuilders.matchAllQuery(),
+        null,
+        null,
+        null,
+        List.of(),
+        true,
+        List.of("description", "platform"),
+        query,
+        Map.of(),
+        1,
+        List.of(),
+        List.of("description"),
+        sources,
+        null,
+        List.of());
+  }
+
+  /** A search response of {@code source, id} pairs in {@code index}. */
+  private static String hitsResponse(String index, String... sourceAndId) {
+    StringBuilder hits = new StringBuilder();
+    for (int i = 0; i < sourceAndId.length; i += 2) {
+      if (i > 0) {
+        hits.append(',');
+      }
+      hits.append("{\"_index\":\"")
+          .append(index)
+          .append("\",\"_id\":\"")
+          .append(sourceAndId[i + 1])
+          .append("\",\"_score\":")
+          .append(10 - i)
+          .append(",\"_source\":")
+          .append(sourceAndId[i])
+          .append('}');
+    }
+    return "{\"took\":1,\"timed_out\":false,"
+        + "\"_shards\":{\"total\":1,\"successful\":1,\"skipped\":0,\"failed\":0},"
+        + "\"hits\":{\"total\":{\"value\":"
+        + sourceAndId.length / 2
+        + ",\"relation\":\"eq\"},\"max_score\":10.0,\"hits\":["
+        + hits
+        + "]}}";
+  }
+
+  /** A post-process stage that fetches its configured window and keeps keyword order. */
+  private static final class WindowedPostProcess implements PostProcessComponent {
+    static final String NAME = "windowed";
+    private final EmptyPostProcessComponent keywordOrder = new EmptyPostProcessComponent();
+
+    @Override
+    public String name() {
+      return NAME;
+    }
+
+    @Override
+    public int version() {
+      return 1;
+    }
+
+    @Override
+    public void validate(SearchTemplateComponentMode mode, Map<String, String> config) {
+      keywordOrder.validate(mode, config);
+    }
+
+    @Override
+    public int plan(
+        SearchTemplateComponentRequest request,
+        Map<String, String> config,
+        SearchTemplateRanking ranking) {
+      return Integer.parseInt(config.get("window"));
+    }
+
+    @Override
+    public List<SearchEntity> rescore(
+        SearchTemplateComponentRequest request, List<SearchEntity> entities) {
+      return entities;
+    }
+
+    @Override
+    public List<SearchEntity> postProcess(
+        SearchTemplateComponentRequest request, List<SearchEntity> mergedEntities) {
+      return mergedEntities;
+    }
+
+    @Override
+    public Set<String> sourceFields(MergedSearchTemplate template) {
+      return Set.of();
+    }
+
+    @Override
+    public List<String> matchTierSourceFields(Map<String, String> config) {
+      return List.of();
+    }
+
+    @Override
+    public boolean runsMatchTier(Map<String, String> config) {
+      return false;
+    }
+
+    @Override
+    public List<String> matchTierFieldSources(Map<String, String> config) {
+      return List.of();
+    }
+
+    @Override
+    public boolean includeExplain(SearchFlags flags) {
+      return keywordOrder.includeExplain(flags);
+    }
+
+    @Override
+    public boolean rescoreEnabled(SearchFlags flags) {
+      return true;
+    }
+
+    @Override
+    public int fetchSize(int from, Integer size, int window) {
+      return keywordOrder.fetchSize(from, size, window);
+    }
+
+    @Override
+    public String normalizeQuery(String query) {
+      return query;
     }
   }
 

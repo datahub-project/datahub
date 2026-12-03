@@ -49,6 +49,12 @@ class ReadBackend(Protocol):
         left out."""
         ...
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        """Each property's ``definition`` (qualifiedName, displayName, description;
+        ``structured_property_definitions.gql``), keyed by URN. URNs the server does
+        not return are left out."""
+        ...
+
     def related_documents(self, urn: str, start: int, count: int) -> JsonObject:
         """``getRelatedDocuments`` for the variables of ``related_documents.gql``."""
         ...
@@ -92,6 +98,13 @@ class ReadBackend(Protocol):
         """The dataset's ``usageStats`` over ``time_range`` (a GraphQL TimeRange)
         as ``dataset_usage.gql`` selects them, under ``usageStats``; None when GMS
         returns no dataset."""
+        ...
+
+    def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
+        """The lifecycle stages defined in DataHub, each with whether it can be
+        assigned to ``entity_type`` (a GraphQL EntityType), as
+        ``listLifecycleStages`` in ``lifecycle.gql`` selects them; None when this
+        GMS has no such query."""
         ...
 
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:
@@ -280,6 +293,21 @@ class GraphQLReadBackend:
             for entity in entities
         ]
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        entities = graphql_helpers.execute_graphql(
+            self.graph,
+            query=graphql_helpers.load_gql_document(
+                "structured_property_definitions.gql"
+            ),
+            variables={"urns": urns},
+            operation_name="structuredPropertyDefinitions",
+        ).get("entities")
+        return {
+            str(entity["urn"]): cast(JsonObject, entity["definition"])
+            for entity in entities or []
+            if isinstance(entity, dict) and isinstance(entity.get("definition"), dict)
+        }
+
     def related_documents(self, urn: str, start: int, count: int) -> JsonObject:
         return cast(
             JsonObject,
@@ -376,6 +404,17 @@ class GraphQLReadBackend:
                 variables={"urn": urn, "timeRange": time_range},
                 operation_name="getDatasetUsageHistory",
             )["dataset"],
+        )
+
+    def lifecycle_stages(self, entity_type: str) -> list[JsonObject] | None:
+        return cast(
+            list[JsonObject] | None,
+            graphql_helpers.execute_graphql(
+                self.graph,
+                query=graphql_helpers.load_gql_document("lifecycle.gql"),
+                variables={"entityType": entity_type},
+                operation_name="listLifecycleStages",
+            ).get("listLifecycleStages"),
         )
 
     def aspect_versions(self, pairs: list[VersionedAspectPair]) -> RawVersionedBatch:

@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
+
+**Affected config:** MicroStrategy recipes with `extract_visualization_details` on (the default) that ingest dashboards with prompts.
+
+**Before:** a prompted dashboard's visualizations were refused until their prompts were answered, so they were ingested without visualization details. With `skip_unchanged_objects`, such a dashboard was read again on every run.
+
+**Now:** `answer_dashboard_prompts` (on by default) answers each prompted dashboard's prompts and reads its visualizations, which runs the dashboard against the warehouse, also when `dashboard_instance_resolve_only` is set. Those reads use `warehouse_lineage_sql_timeout_seconds` with a single attempt and count towards `max_consecutive_execution_timeouts`. Not every prompt is answered: optional prompts without a configured answer or default stay unanswered, object, level and value prompts are answered only from their defaults, and a configured element name that is not listed is not used. A dashboard left with an unanswered required prompt still counts as read and is skipped while unchanged; a failed prompt listing, answer or read is tried again next run. With `skip_unchanged_objects`, the first run after upgrading reads every object again.
+
+**Action:** none. To keep prompted dashboards from running, set `answer_dashboard_prompts: false`.
+
 ### MicroStrategy: warehouse upstreams for datasets without report SQL ([#21713](https://github.com/datahub-project/datahub/pull/21713))
 
 **Affected config:** MicroStrategy recipes with `extract_lineage` and `extract_model_lineage` on (both default) whose
@@ -233,6 +243,24 @@ from `EntityRelationshipsResult` to a list of `ApplicationAssociation`. The old 
 null, so no data is lost, but a query that selects the old shape, such as
 `applications { total relationships { entity { urn } } }`, now fails validation. Select
 `applications { application { urn properties { name } } }` instead.
+
+### Graph edges during a zero-downtime rollback ([#21577](https://github.com/datahub-project/datahub/pull/21577))
+
+This only applies with entity and aspect tolerance on (`UNKNOWN_DATA_TOLERANCE_ENABLED` or
+`UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED`, off by default; see
+[#20280](https://github.com/datahub-project/datahub/pull/20280)). With it off nothing changes.
+
+Graph edges to entity types only the newer version knows now stay as the newer version wrote them,
+including when restore indices re-indexes the aspect. Before, a full re-index of an aspect deleted
+them. When the newer version's change removes such an element, the element's edges to known entity
+types are removed too; before, they stayed. A search document rewritten during the rollback window,
+by a change or by restore indices, still doesn't hold those references: after rolling forward, run
+restore indices for the entity types changed or restored during that window to put them back in
+search.
+
+While the older version is running, results built from the graph (relationship counts, lineage,
+related entities) can therefore include references that entity reads and search leave out. They
+agree again after rolling forward and running restore indices as above.
 
 ### Semantic search template sends an entity URN to similarity ([#21474](https://github.com/datahub-project/datahub/pull/21474))
 
@@ -651,6 +679,69 @@ For most entity types, creating needs **Create Entity** or **Edit Entity**, so p
 | Group               | Update Users & Groups          | Create Users & Groups, Manage Users & Groups, Create Groups or Update Groups |
 
 **Action:** if a service account creates any of these with a PATCH, grant it the create privilege listed above. An UPSERT of the same item already needed it.
+
+### Vertex AI pipelines show every step ([#21614](https://github.com/datahub-project/datahub/pull/21614))
+
+The Vertex AI source now shows a pipeline as it is defined and as it ran. This applies only when `include_pipelines` is on (the default).
+
+- Some records from earlier versions remain: task runs with 1970 times, task runs for steps that never started, and merged records, where steps with the same name in different sub-pipelines, or passes of a loop, wrote over each other. This release does not remove these records, and stale entity removal does not either.
+- Nested tasks (inside exit handlers, conditions, loops and sub-pipelines) appear as new entities, so pipelines look bigger than before.
+- Task runs show their outcome as Vertex AI reports it. On the next ingestion, a task run written by an earlier version gets a start event at the time the task started and an end event at the time it ended, carrying the Vertex AI state (for example `SUCCEEDED` or `CANCELLED`). A task served from the cache now counts as a success, and a cancelled task counts as skipped. The end event that an earlier version wrote at the task's create time stays in the run's history as an earlier entry.
+- Pipeline runs change their type from Task Run to Pipeline Run when they are next ingested, so a search or filter on Task Run no longer returns them.
+- A top-level task whose pipeline definition gives it a display name, and its task runs, now show that name instead of its step key. URNs do not change.
+- Task lineage links are only ever added. A link stays after a pipeline stops using a table. This release does not remove it, and stale entity removal does not either. On versions before this release, set `incremental_lineage: true` to stop them from erasing links.
+- Task lineage is now written only as lineage edges. In the GraphQL API, the `inputOutput` lists of a Vertex AI task (`inputDatasets`, `outputDatasets` and `inputDatajobs`) are no longer filled: they are empty for a task first written by this release, and keep what an earlier version wrote for an older task. This release does not clear those older lists, and stale entity removal does not either. Read a task's inputs and outputs from its lineage instead.
+
+**Action:** none for most users. If you read a Vertex AI task's inputs and outputs from the GraphQL `inputOutput` lists, read them from its lineage instead.
+
+### Vertex AI pipeline-backed custom jobs move under their task runs ([#21615](https://github.com/datahub-project/datahub/pull/21615))
+
+This applies only when `include_pipelines` is on (the default).
+
+- A pipeline-backed custom job (a custom job that a pipeline task ran) no longer appears in the Training Jobs folder. It keeps its Training Job type, so a search by type still finds it. It appears under the task run that ran it. Some jobs get no record there: see the Vertex AI connector page for the conditions.
+- Jobs ingested before this change stay in the Training Jobs folder. Those the connector lists, up to `max_training_jobs_per_type`, are also linked to their task runs only when the same ingestion reads the pipeline run that ran them and finds their task in it. This release does not remove them from the folder, and stale entity removal does not either.
+- With `include_pipelines: false`, nothing changes for pipeline-backed jobs.
+
+**Action:** none.
+
+### Hard delete also removes the assertions that check a deleted dataset
+
+Hard-deleting a dataset or data job now also hard-deletes the assertions that check only it, with
+their run history, right after the dataset. This widens what Delete Entity allows: the caller needs
+only Delete Entity on the dataset, not Edit or Delete Entity on its assertions. If one of those
+assertion deletes fails, the delete request fails and the assertions not yet deleted are left. If
+the dataset is re-created with the same URN while its assertions are being deleted, the deletes stop
+and the rest stay with the new dataset.
+
+One delete removes at most `hardDelete.dependents-in-request-limit` assertions (default `100`)
+inside one request. Above that limit, `hardDelete.graph-reference-over-limit` decides: `SKIP`
+(default) deletes the dataset and leaves all of its assertions, `REFUSE` rejects the delete. An
+assertion created a few seconds before the delete may be missed.
+
+The `assertion-entity-not-found` consistency check hard-deletes an assertion whose target entity
+does not exist. When the fix runs from system-update or `POST /openapi/operations/consistency/fix`,
+it checks again first and skips an assertion whose target exists again; a fix sent to `/fix-issues`
+may skip that re-check. In system-update it is on by default (`active`); set
+`SYSTEM_UPDATE_ENTITY_CONSISTENCY_ASSERTION_ENTITY_NOT_FOUND_MODE=dry-run` to only report them or
+`disabled` to turn it off.
+
+Regular system-update runs usually do not find leftovers: once its consistency step has finished a
+run, later runs check only assertions whose key aspect was written after the previous run finished
+and more than `SYSTEM_UPDATE_ENTITY_CONSISTENCY_GRACE_PERIOD_SECONDS` (default 4 hours) ago, and
+deleting a dataset does not rewrite its assertions. Assertions are now also in system-update's full
+scan, which checks every assertion written more than the grace period ago. The full scan runs on the
+first system-update of each calendar month (UTC) and on every run with
+`SYSTEM_UPDATE_ENTITY_CONSISTENCY_REPROCESS=true`, but only while the orphan check is not `disabled`
+(`SYSTEM_UPDATE_ENTITY_CONSISTENCY_ORPHAN_MODE`, default `active`).
+
+To remove leftovers from before this upgrade, set `SYSTEM_UPDATE_ENTITY_CONSISTENCY_REPROCESS=true`
+for one system-update run, then unset it, because every run with it set repeats the full scan of all
+listed entity types. Instead, you can call `POST /openapi/operations/consistency/fix` (needs the
+Manage System Operations privilege) with
+`{"entityType": "assertion", "checkIds": ["assertion-entity-not-found"], "dryRun": false}`, and
+repeat it with the returned `scrollId` until none is returned.
+
+Set `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` to turn the cascade off.
 
 <!--
 

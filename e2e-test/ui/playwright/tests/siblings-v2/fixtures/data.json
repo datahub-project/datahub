@@ -1,127 +1,167 @@
 [
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.customers,PROD)",
-        "aspects": [
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "customers",
+        "description": "dbt customers",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "customers",
+        "description": "BigQuery customers",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.raw_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "raw_orders",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.raw_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.raw_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "raw_orders",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.raw_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.stg_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "stg_orders",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.stg_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.stg_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+      "json": {
+        "upstreams": [
           {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "customers",
-              "description": "dbt customers"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Status": {
-              "removed": false
-            }
+            "auditStamp": {
+              "time": 0,
+              "actor": "urn:li:corpuser:unknown"
+            },
+            "dataset": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.raw_orders,PROD)",
+            "type": "TRANSFORMED"
           }
         ]
       }
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.customers,PROD)",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "customers",
-              "description": "BigQuery customers"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Status": {
-              "removed": false
-            }
-          }
-        ]
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.stg_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "stg_orders",
+        "tags": []
       }
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.raw_orders,PROD)",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "raw_orders"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Status": {
-              "removed": false
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.raw_orders,PROD)",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "raw_orders"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Status": {
-              "removed": false
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.stg_orders,PROD)",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "stg_orders"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Status": {
-              "removed": false
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.dataset.UpstreamLineage": {
-              "upstreams": [
-                {
-                  "dataset": "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.raw_orders,PROD)",
-                  "type": "TRANSFORMED"
-                }
-              ]
-            }
-          }
-        ]
-      }
-    }
-  },
-  {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.DatasetSnapshot": {
-        "urn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.stg_orders,PROD)",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
-              "name": "stg_orders"
-            }
-          },
-          {
-            "com.linkedin.pegasus2avro.common.Status": {
-              "removed": false
-            }
-          }
-        ]
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.stg_orders,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
       }
     }
   },
@@ -131,8 +171,12 @@
     "changeType": "UPSERT",
     "aspectName": "siblings",
     "aspect": {
-      "contentType": "application/json",
-      "value": "{\"siblings\": [\"urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.customers,PROD)\"], \"primary\": true}"
+      "json": {
+        "siblings": [
+          "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.customers,PROD)"
+        ],
+        "primary": true
+      }
     }
   },
   {
@@ -141,8 +185,12 @@
     "changeType": "UPSERT",
     "aspectName": "siblings",
     "aspect": {
-      "contentType": "application/json",
-      "value": "{\"siblings\": [\"urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.customers,PROD)\"], \"primary\": false}"
+      "json": {
+        "siblings": [
+          "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.customers,PROD)"
+        ],
+        "primary": false
+      }
     }
   },
   {
@@ -151,8 +199,12 @@
     "changeType": "UPSERT",
     "aspectName": "siblings",
     "aspect": {
-      "contentType": "application/json",
-      "value": "{\"siblings\": [\"urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.raw_orders,PROD)\"], \"primary\": true}"
+      "json": {
+        "siblings": [
+          "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.raw_orders,PROD)"
+        ],
+        "primary": true
+      }
     }
   },
   {
@@ -161,8 +213,12 @@
     "changeType": "UPSERT",
     "aspectName": "siblings",
     "aspect": {
-      "contentType": "application/json",
-      "value": "{\"siblings\": [\"urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.raw_orders,PROD)\"], \"primary\": false}"
+      "json": {
+        "siblings": [
+          "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.raw_orders,PROD)"
+        ],
+        "primary": false
+      }
     }
   },
   {
@@ -171,8 +227,12 @@
     "changeType": "UPSERT",
     "aspectName": "siblings",
     "aspect": {
-      "contentType": "application/json",
-      "value": "{\"siblings\": [\"urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.stg_orders,PROD)\"], \"primary\": true}"
+      "json": {
+        "siblings": [
+          "urn:li:dataset:(urn:li:dataPlatform:bigquery,playwright_project.jaffle_shop.stg_orders,PROD)"
+        ],
+        "primary": true
+      }
     }
   },
   {
@@ -181,23 +241,25 @@
     "changeType": "UPSERT",
     "aspectName": "siblings",
     "aspect": {
-      "contentType": "application/json",
-      "value": "{\"siblings\": [\"urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.stg_orders,PROD)\"], \"primary\": false}"
+      "json": {
+        "siblings": [
+          "urn:li:dataset:(urn:li:dataPlatform:dbt,playwright_project.jaffle_shop.stg_orders,PROD)"
+        ],
+        "primary": false
+      }
     }
   },
   {
-    "proposedSnapshot": {
-      "com.linkedin.pegasus2avro.metadata.snapshot.GlossaryTermSnapshot": {
-        "urn": "urn:li:glossaryTerm:PlaywrightSiblingsTerm",
-        "aspects": [
-          {
-            "com.linkedin.pegasus2avro.glossary.GlossaryTermInfo": {
-              "definition": "Test glossary term for Playwright siblings E2E tests",
-              "name": "PlaywrightSiblingsTerm",
-              "termSource": "INTERNAL"
-            }
-          }
-        ]
+    "entityType": "glossaryTerm",
+    "entityUrn": "urn:li:glossaryTerm:PlaywrightSiblingsTerm",
+    "changeType": "UPSERT",
+    "aspectName": "glossaryTermInfo",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "PlaywrightSiblingsTerm",
+        "definition": "Test glossary term for Playwright siblings E2E tests",
+        "termSource": "INTERNAL"
       }
     }
   }

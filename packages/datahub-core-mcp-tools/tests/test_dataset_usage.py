@@ -53,6 +53,9 @@ class FakeBackend:
     def tags_named(self, name: str, count: int) -> list[JsonObject]:
         return []
 
+    def structured_property_definitions(self, urns: list[str]) -> dict[str, JsonObject]:
+        return {}
+
     def structured_property(self, urn: str) -> dict | None:
         return None
 
@@ -70,6 +73,9 @@ class FakeBackend:
 
     def ingestion_run_rows(self, run_id: str, start: int, count: int) -> list:
         return []
+
+    def lifecycle_stages(self, entity_type: str) -> list | None:
+        return None
 
     def description_sources(self, urn: str) -> dict | None:
         return None

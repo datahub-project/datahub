@@ -76,6 +76,18 @@ def test_mcp_server_enabled(mcp_server: object, expected: bool | None) -> None:
     assert GmsServerInfo.from_config(config).mcp_server_enabled is expected
 
 
+@pytest.mark.parametrize(
+    ("entity_versioning", "expected"),
+    [({"enabled": True}, True), ({"enabled": False}, False), ({}, None), (None, None)],
+)
+def test_entity_versioning_enabled(
+    entity_versioning: object, expected: bool | None
+) -> None:
+    config = {**_config("v1.9.0"), "entityVersioning": entity_versioning}
+
+    assert GmsServerInfo.from_config(config).entity_versioning_enabled is expected
+
+
 class _FakeGms:
     def __init__(self) -> None:
         self.now = 0.0
