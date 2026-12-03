@@ -55,6 +55,7 @@
     "executions.summaryRunning": "Ingestion is running...",
     "executions.summarySucceededWithWarnings": "Ingestion completed with some warnings.",
     "executions.summarySuccess": "Ingestion completed with no errors or warnings.",
+    "executions.summaryTimedOut": "Ingestion did not finish within its time limit.",
     "executions.summaryUnknown": "Ingestion status not recognized.",
     "executions.viewMore": "View More",
     "filters.allStatuses": "All Statuses",
@@ -123,6 +124,8 @@
     "source.createError": "Failed to create ingestion source!",
     "source.createErrorInterpolated": "Failed to create ingestion source!: \n {{error}}",
     "source.createSuccess": "Successfully created ingestion source!",
+    "source.emptyLastRunFilterSubtitle": "Sources that ran before an upgrade may take a few minutes to appear while their latest run is indexed.",
+    "source.emptyLastRunFilterTitle": "No sources with this latest run status",
     "source.emptySearchSubtitle": "Try another search query with at least 3 characters...",
     "source.emptySearchTitle": "No search results!",
     "source.emptyTitle": "No {{sourceType}} yet!",
@@ -162,5 +165,6 @@
     "status.succeeded": "Succeeded",
     "status.succeededWithWarnings": "Succeeded With Warnings",
     "status.success": "Success",
+    "status.timedOut": "Timed Out",
     "status.upForRetry": "Up for Retry"
 }

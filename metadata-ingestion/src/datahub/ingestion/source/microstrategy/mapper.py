@@ -10,6 +10,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -574,7 +575,7 @@ class MicroStrategyMapper:
         parent_url = f"{self.config.base_url}/app/{project_id}"
         if parent_id:
             parent_url = f"{parent_url}/{parent_id}"
-        if dataset_object is None or _is_cube_object(dataset_object):
+        if dataset_object is None or is_cube_object(dataset_object):
             return parent_url
         return f"{self.config.base_url}/app/{project_id}/{dataset.id}"
 
@@ -585,7 +586,7 @@ class MicroStrategyMapper:
         report used as a dataset, and for a dataset whose object info was
         unavailable, since without the subtype a cube and a report cannot be
         told apart."""
-        if dataset_object is not None and _is_cube_object(dataset_object):
+        if dataset_object is not None and is_cube_object(dataset_object):
             return DatasetSubTypes.CUBE
         return DatasetSubTypes.MICROSTRATEGY_DATASET
 
@@ -652,7 +653,7 @@ class MicroStrategyMapper:
             dataset=dataset,
             parent_key=parent_key,
             custom_properties=custom_properties,
-            include_coarse_lineage=self.config.extract_report_sql_lineage,
+            include_coarse_lineage=self._report_dataset_lineage_enabled(),
             external_url=self.dataset_external_url(
                 project_id, report_object.id, dataset, dataset_object
             ),
@@ -783,6 +784,10 @@ class MicroStrategyMapper:
             upstream_urns = coarse_upstream_urns
         if upstream_urns:
             self.report.report_warehouse_lineage_edges(len(upstream_urns))
+        upstream_urns = [
+            *upstream_urns,
+            *sorted(set(dataset.source_dataset_urns) - set(upstream_urns)),
+        ]
         # Metric-formula edges are same-dataset field-to-field lineage, so the
         # aspect is emitted even when there are no table-level upstreams.
         if upstream_urns or all_fine_grained_lineages:
@@ -902,22 +907,32 @@ class MicroStrategyMapper:
             entity_urn=report_urn,
         )
 
+    def chart_inputs(
+        self,
+        project_id: str,
+        dashboard: DashboardDefinition,
+        visualization: Visualization,
+    ) -> List[str]:
+        return (
+            self.lineage.visualization_inputs(project_id, dashboard, visualization)
+            if self.config.extract_lineage
+            else []
+        )
+
     def gen_chart_workunits(
         self,
         project_id: str,
         dashboard: DashboardDefinition,
         visualization: Visualization,
         parent_key: ProjectKey,
+        inputs: Optional[List[str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         self.report.report_chart_scanned()
         chart_urn = self.chart_urn(project_id, dashboard.id, visualization.key)
         if not visualization.details_unread or not self.skips_unread_metric_consumers:
             self.record_metric_consumer(chart_urn, visualization.object_ids)
-        inputs = (
-            self.lineage.visualization_inputs(project_id, dashboard, visualization)
-            if self.config.extract_lineage
-            else []
-        )
+        if inputs is None:
+            inputs = self.chart_inputs(project_id, dashboard, visualization)
         if inputs:
             self.report.report_chart_lineage_edges(len(inputs))
         elif visualization.datasets:
@@ -989,7 +1004,10 @@ class MicroStrategyMapper:
         parent_key: ProjectKey,
         extra_chart_urns: Sequence[str] = (),
         fingerprint: Optional[str] = None,
+        chart_inputs: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Iterable[MetadataWorkUnit]:
+        """`chart_inputs` holds each emitted chart's dataset inputs by
+        visualization key, so they are not resolved (and counted) twice."""
         self.report.report_dashboard_scanned()
         dashboard_urn = self.dashboard_urn(project_id, dashboard.id)
         chart_urns = deduplicate_list(
@@ -1032,6 +1050,30 @@ class MicroStrategyMapper:
             )
             else None
         )
+        if (
+            dashboard_dataset_edges
+            and is_document
+            and self.config.extract_charts
+            and self.config.extract_lineage
+        ):
+            # A chart on this document that reads a dataset already carries its
+            # lineage, so a direct edge would show that dataset twice.
+            if chart_inputs is None:
+                chart_inputs = {
+                    visualization.key: self.chart_inputs(
+                        project_id, dashboard, visualization
+                    )
+                    for visualization in dashboard.visualizations
+                }
+            charted = {urn for inputs in chart_inputs.values() for urn in inputs}
+            covered = [urn for urn in dashboard_dataset_edges if urn in charted]
+            if covered:
+                dashboard_dataset_edges = [
+                    urn for urn in dashboard_dataset_edges if urn not in charted
+                ]
+                self.report.report_dashboard_dataset_edges_covered_by_charts(
+                    len(covered)
+                )
         if dashboard_dataset_edges:
             if is_document:
                 self.report.report_document_dataset_edges(len(dashboard_dataset_edges))
@@ -1822,7 +1864,7 @@ class MicroStrategyMapper:
             MSTR_PROPERTY_REPORT_SOURCE_ID: dataset.id,
         }
         properties.update(_dataset_semantic_count_properties(dataset))
-        if self.config.extract_report_sql_lineage and dataset.warehouse_upstream_urns:
+        if self._report_dataset_lineage_enabled() and dataset.warehouse_upstream_urns:
             properties.update(
                 _warehouse_upstream_properties(dataset.warehouse_upstream_urns)
             )
@@ -2010,7 +2052,7 @@ def _resolve_folder_name(
     return part.name
 
 
-def _is_cube_object(dataset_object: MicroStrategyObject) -> bool:
+def is_cube_object(dataset_object: MicroStrategyObject) -> bool:
     """Intelligent or super cube, by object subtype (see MSTR_CUBE_SUBTYPES)."""
     return (dataset_object.subtype or "").strip() in MSTR_CUBE_SUBTYPES
 

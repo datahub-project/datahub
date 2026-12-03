@@ -7,6 +7,7 @@ from typing import Callable, Dict, Generator, Iterable, List, Optional, Set, Tup
 from pydantic import BaseModel, ConfigDict
 from typing_extensions import LiteralString
 
+from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -29,6 +30,7 @@ from datahub.ingestion.source.microstrategy.constants import (
 from datahub.ingestion.source.microstrategy.lineage import (
     AttributeRelationship,
     MicroStrategyLineageExtractor,
+    SqlViewLineage,
     TableContextResolver,
     WarehouseLineageContext,
     coerce_dicts,
@@ -37,6 +39,7 @@ from datahub.ingestion.source.microstrategy.lineage import (
     metric_consolidation_ids_from_model,
     metric_fact_ids_from_model,
     metric_metric_ids_from_model,
+    model_expression_field_names,
     object_id,
     parse_attribute_relationships,
     physical_table_name,
@@ -53,11 +56,15 @@ from datahub.metadata.schema_classes import (
     ContainerClass,
     DialectClass,
     ERModelRelationshipCardinalityClass,
+    FineGrainedLineageClass,
+    FineGrainedLineageDownstreamTypeClass,
+    FineGrainedLineageUpstreamTypeClass,
     MetricRelationshipsClass,
     SemanticFieldTypeClass,
     StatusClass,
 )
 from datahub.metadata.urns import DataPlatformInstanceUrn, MetricUrn, SemanticModelUrn
+from datahub.sdk.dataset import UpstreamInputType
 from datahub.sdk.metric import DialectExpressionInput, Metric
 from datahub.sdk.semantic_model import (
     SemanticFieldInput,
@@ -130,6 +137,8 @@ class _TableInfo:
     logical_table_id: Optional[str]
     warehouse_urns: List[str]
     fields: Dict[str, SemanticFieldInput]  # normalized object id -> field
+    # Field path -> upstream warehouse schemaField urns.
+    field_upstreams: Dict[str, List[str]]
 
 
 def _optional_str(value: object) -> Optional[str]:
@@ -249,6 +258,7 @@ class MicroStrategySemanticModelMapper:
             fact_table_aliases=fact_table_aliases,
             attribute_table_aliases=attribute_table_aliases,
             alias_to_dataset=alias_to_dataset,
+            object_field_urns=self._object_field_urns(tables, alias_to_dataset),
             referenced_object_ids=referenced_object_ids,
         )
 
@@ -347,6 +357,7 @@ class MicroStrategySemanticModelMapper:
             alias = self._dataset_alias(logical_information, physical_alias)
 
             fields: Dict[str, SemanticFieldInput] = {}
+            field_columns: Dict[str, List[str]] = {}
             seen_field_paths: Set[str] = set()
             for fact in coerce_dicts(table.get("facts")):
                 fact_id = object_id(fact.get("information"))
@@ -358,6 +369,7 @@ class MicroStrategySemanticModelMapper:
                     field.field_path, seen_field_paths
                 )
                 fields[normalized] = field
+                field_columns[field.field_path] = model_expression_field_names(fact)
                 fact_table_aliases.setdefault(normalized, set()).add(alias)
             for attribute in coerce_dicts(table.get("attributes")):
                 attribute_id = object_id(attribute.get("information"))
@@ -369,12 +381,19 @@ class MicroStrategySemanticModelMapper:
                     field.field_path, seen_field_paths
                 )
                 fields[normalized] = field
+                field_columns[field.field_path] = sorted(
+                    {
+                        column
+                        for form in coerce_dicts(attribute.get("forms"))
+                        for column in model_expression_field_names(form)
+                    }
+                )
                 attribute_table_aliases.setdefault(normalized, set()).add(alias)
 
             if not fields:
                 continue
-            warehouse_urns = self._warehouse_urns(
-                physical_table, table_context, warehouse_name, alias
+            lineage = self._warehouse_lineage(
+                physical_table, table_context, warehouse_name, alias, field_columns
             )
             tables.append(
                 _TableInfo(
@@ -384,8 +403,9 @@ class MicroStrategySemanticModelMapper:
                         if logical_table_id
                         else None
                     ),
-                    warehouse_urns=warehouse_urns,
+                    warehouse_urns=lineage.upstream_urns,
                     fields=fields,
+                    field_upstreams=lineage.field_upstreams,
                 )
             )
 
@@ -405,34 +425,72 @@ class MicroStrategySemanticModelMapper:
         namespace = physical_table.get("namespace")
         return f"{namespace}.{raw}" if isinstance(namespace, str) and namespace else raw
 
-    def _warehouse_urns(
+    def _warehouse_lineage(
         self,
         physical_table: Dict[str, object],
         table_context: Optional[WarehouseLineageContext],
         warehouse_name: Optional[str],
         alias: str,
-    ) -> List[str]:
+        field_columns: Dict[str, List[str]],
+    ) -> SqlViewLineage:
         if table_context is None:
-            return []
+            return SqlViewLineage()
         if warehouse_name:
-            return [self.lineage.warehouse_dataset_urn(table_context, warehouse_name)]
+            upstream_urn = self.lineage.warehouse_dataset_urn(
+                table_context, warehouse_name
+            )
+            field_upstreams: Dict[str, List[str]] = {}
+            for field_path, columns in field_columns.items():
+                urns = self.lineage.warehouse_field_urns(
+                    columns, upstream_urn, table_context, self.graph
+                )
+                if urns is None:
+                    # Writing table-only lineage here would replace the field
+                    # lineage DataHub already holds, so this run leaves it.
+                    return SqlViewLineage()
+                if urns:
+                    field_upstreams[field_path] = urns
+            return SqlViewLineage(
+                upstream_urns=[upstream_urn], field_upstreams=field_upstreams
+            )
         # The fallback alias is only a logical identity; a warehouse URN built
         # from it would be a guess that never joins.
         if physical_table.get("type") != MSTR_LOGICAL_VIEW_TABLE_TYPE:
             self.report.report_semantic_model_table_without_warehouse_name()
-            return []
+            return SqlViewLineage()
         sql = physical_table.get("sqlStatement")
         if not isinstance(sql, str) or not sql.strip():
             self.report.report_semantic_model_table_without_warehouse_name()
-            return []
-        return self.lineage.warehouse_lineage_from_sql(
+            return SqlViewLineage()
+        # Fact and attribute expressions name the view's output columns, so the
+        # parse traces those columns and each field takes the union of its own.
+        view_columns = sorted(
+            {column for columns in field_columns.values() for column in columns}
+        )
+        view_lineage = self.lineage.warehouse_lineage_from_sql(
             sql,
             table_context,
-            [],
+            view_columns,
             self.graph,
             label=f"logical view {alias}",
             logical_view=True,
-        ).upstream_urns
+        )
+        if view_lineage.lookup_failed:
+            # As for a physical table: leave the field lineage DataHub holds.
+            return SqlViewLineage()
+        view_field_upstreams: Dict[str, List[str]] = {}
+        for field_path, columns in field_columns.items():
+            column_urns = {
+                urn
+                for column in columns
+                for urn in view_lineage.field_upstreams.get(column, [])
+            }
+            if column_urns:
+                view_field_upstreams[field_path] = sorted(column_urns)
+        return SqlViewLineage(
+            upstream_urns=view_lineage.upstream_urns,
+            field_upstreams=view_field_upstreams,
+        )
 
     @staticmethod
     def _dataset_alias(
@@ -535,10 +593,47 @@ class MicroStrategySemanticModelMapper:
             # (instance.project id.alias) instead of the logical table's.
             dataset.set_display_name(table_info.alias)
             if table_info.warehouse_urns:
-                dataset.set_upstreams([*table_info.warehouse_urns])
+                dataset.set_upstreams(
+                    self._upstream_lineage(str(dataset.urn), table_info)
+                )
             datasets.append(dataset)
             alias_to_dataset[table_info.alias] = dataset
         return datasets, alias_to_dataset
+
+    def _upstream_lineage(
+        self, dataset_urn: str, table_info: _TableInfo
+    ) -> List[UpstreamInputType]:
+        fine_grained_lineages = [
+            FineGrainedLineageClass(
+                upstreamType=FineGrainedLineageUpstreamTypeClass.FIELD_SET,
+                upstreams=upstreams,
+                downstreamType=FineGrainedLineageDownstreamTypeClass.FIELD,
+                downstreams=[make_schema_field_urn(dataset_urn, field_path)],
+            )
+            for field_path, upstreams in sorted(table_info.field_upstreams.items())
+        ]
+        if fine_grained_lineages:
+            self.report.report_semantic_model_column_lineage_fields(
+                len(fine_grained_lineages)
+            )
+        return [*table_info.warehouse_urns, *fine_grained_lineages]
+
+    @staticmethod
+    def _object_field_urns(
+        tables: List[_TableInfo],
+        alias_to_dataset: Dict[str, SemanticModelDataset],
+    ) -> Dict[str, List[str]]:
+        # Fact or attribute id -> its field on every logical dataset it is on.
+        field_urns: Dict[str, List[str]] = {}
+        for table_info in tables:
+            dataset = alias_to_dataset.get(table_info.alias)
+            if dataset is None:
+                continue
+            for field_object_id, field in table_info.fields.items():
+                field_urns.setdefault(field_object_id, []).append(
+                    make_schema_field_urn(str(dataset.urn), field.field_path)
+                )
+        return field_urns
 
     # ------------------------------------------------------------------
     # Attribute hierarchy -> relationships
@@ -704,6 +799,7 @@ class MicroStrategySemanticModelMapper:
         fact_table_aliases: Dict[str, Set[str]],
         attribute_table_aliases: Dict[str, Set[str]],
         alias_to_dataset: Dict[str, SemanticModelDataset],
+        object_field_urns: Dict[str, List[str]],
         referenced_object_ids: Optional[Set[str]],
     ) -> Iterable[MetadataWorkUnit]:
         metric_objects = self._search_metrics(project_id)
@@ -737,6 +833,7 @@ class MicroStrategySemanticModelMapper:
                 fact_table_aliases=fact_table_aliases,
                 attribute_table_aliases=attribute_table_aliases,
                 alias_to_dataset=alias_to_dataset,
+                object_field_urns=object_field_urns,
                 consolidation_cache=consolidation_cache,
                 streak=streak,
                 scoped=scoped,
@@ -765,6 +862,7 @@ class MicroStrategySemanticModelMapper:
         fact_table_aliases: Dict[str, Set[str]],
         attribute_table_aliases: Dict[str, Set[str]],
         alias_to_dataset: Dict[str, SemanticModelDataset],
+        object_field_urns: Dict[str, List[str]],
         consolidation_cache: Dict[str, List[str]],
         streak: _MetricFailureStreak,
         scoped: bool,
@@ -873,6 +971,7 @@ class MicroStrategySemanticModelMapper:
                     fact_table_aliases=fact_table_aliases,
                     attribute_table_aliases=attribute_table_aliases,
                     alias_to_dataset=alias_to_dataset,
+                    object_field_urns=object_field_urns,
                     consolidation_cache=consolidation_cache,
                 )
                 yield from metric.as_workunits()
@@ -958,24 +1057,31 @@ class MicroStrategySemanticModelMapper:
         fact_table_aliases: Dict[str, Set[str]],
         attribute_table_aliases: Dict[str, Set[str]],
         alias_to_dataset: Dict[str, SemanticModelDataset],
+        object_field_urns: Dict[str, List[str]],
         consolidation_cache: Dict[str, List[str]],
     ) -> Metric:
+        fact_ids = metric_fact_ids_from_model(model)
+        attribute_ids = [
+            *metric_attribute_ids_from_model(model),
+            *(
+                attribute_id
+                for consolidation_id in metric_consolidation_ids_from_model(model)
+                for attribute_id in self._resolve_consolidation(
+                    project_id, consolidation_id, consolidation_cache
+                )
+            ),
+        ]
         upstream_aliases: Set[str] = set()
-        for fact_id in metric_fact_ids_from_model(model):
+        for fact_id in fact_ids:
             upstream_aliases |= fact_table_aliases.get(fact_id, set())
-        for attribute_id in metric_attribute_ids_from_model(model):
+        for attribute_id in attribute_ids:
             upstream_aliases |= attribute_table_aliases.get(attribute_id, set())
-        for consolidation_id in metric_consolidation_ids_from_model(model):
-            for attribute_id in self._resolve_consolidation(
-                project_id, consolidation_id, consolidation_cache
-            ):
-                upstream_aliases |= attribute_table_aliases.get(attribute_id, set())
 
         model_expression = model.get("expression")
         expression_text = _optional_str(
             model_expression.get("text") if isinstance(model_expression, dict) else None
         )
-        return Metric(
+        metric = Metric(
             platform=MICROSTRATEGY_PLATFORM,
             path=project_id,
             id=normalize_object_id(metric_object.id),
@@ -1000,6 +1106,17 @@ class MicroStrategySemanticModelMapper:
                 for referenced_metric_id in metric_metric_ids_from_model(model)
             ],
         )
+        # Written even when empty so a re-ingest clears stale column edges.
+        metric.set_upstream_fields(
+            sorted(
+                {
+                    field_urn
+                    for upstream_id in [*fact_ids, *attribute_ids]
+                    for field_urn in object_field_urns.get(upstream_id, [])
+                }
+            )
+        )
+        return metric
 
     def _cached_model(
         self, project_id: str, metric_id: str

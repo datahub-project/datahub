@@ -20,6 +20,8 @@ import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexSettingsComparison;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.util.Pair;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -56,6 +58,11 @@ public class ReindexConfig {
   public static final List<String> SETTINGS_DYNAMIC = ImmutableList.of("refresh_interval");
   // These setting require reindex
   public static final List<String> SETTINGS_STATIC = ImmutableList.of("number_of_shards", "knn");
+  private static final String URN_STOP_FILTER = "urn_stop_filter";
+
+  /** Flattened settings key prefix of the urn stop filter, as stored on the live index. */
+  private static final String URN_STOP_FILTER_PATH = "filter." + URN_STOP_FILTER + ".";
+
   public static final List<String> SETTINGS =
       Stream.concat(SETTINGS_DYNAMIC.stream(), SETTINGS_STATIC.stream())
           .collect(Collectors.toList());
@@ -93,6 +100,9 @@ public class ReindexConfig {
   private final String version;
 
   /* Calculated */
+  /** The settings comparison the decision used, as one input of {@link #targetStateHash()}. */
+  private final String settingsComparisonMode;
+
   private boolean requiresReindex;
   private boolean requiresApplySettings;
   private boolean requiresApplyMappings;
@@ -419,6 +429,10 @@ public class ReindexConfig {
   public static class ReindexConfigBuilder {
 
     // hide calculated fields
+    private ReindexConfigBuilder settingsComparisonMode(String ignored) {
+      return this;
+    }
+
     private ReindexConfigBuilder requiresReindex(boolean ignored) {
       return this;
     }
@@ -562,6 +576,105 @@ public class ReindexConfig {
       } else {
         return String.valueOf(item);
       }
+    }
+  }
+
+  /**
+   * Fingerprint of the target side of {@link #requiresReindex}: the compared mapping properties,
+   * the settings that require a reindex, and the switches that turn a difference into one. {@code
+   * _meta}, dynamic settings and the {@code urn_stop_filter} are left out because they never
+   * require a reindex.
+   */
+  @SuppressWarnings("unchecked")
+  @Nonnull
+  public String targetStateHash() {
+    Map<String, Object> indexSettings =
+        targetSettings != null && targetSettings.get("index") instanceof Map<?, ?> index
+            ? (Map<String, Object>) index
+            : Map.of();
+    Map<String, Object> staticSettings = new TreeMap<>();
+    for (String key : SETTINGS_STATIC) {
+      Object value = indexSettings.get(key);
+      staticSettings.put(key, value == null ? null : value.toString());
+    }
+    Map<String, Object> switches = new TreeMap<>();
+    switches.put("enableIndexMappingsReindex", enableIndexMappingsReindex);
+    switches.put("enableIndexSettingsReindex", enableIndexSettingsReindex);
+    switches.put("enableStructuredPropertiesReindex", enableStructuredPropertiesReindex);
+    switches.put(
+        "enableStructuredPropertyTypeMismatchReindex", enableStructuredPropertyTypeMismatchReindex);
+    switches.put(
+        "enableStructuredPropertyCopyToMismatchReindex",
+        enableStructuredPropertyCopyToMismatchReindex);
+    switches.put("toleratesUnknownEntityAspect", handling().toleratesUnknownEntityAspect());
+    switches.put("settingsComparison", settingsComparisonMode);
+    Object analysis = indexSettings.get("analysis");
+    Map<String, Object> normalizedAnalysis =
+        ReindexConfigBuilder.normalizeMapForComparison(
+            analysis instanceof Map<?, ?> ? (Map<String, Object>) analysis : null);
+    if (normalizedAnalysis.get("filter") instanceof Map<?, ?> filters) {
+      Map<String, Object> remaining = (Map<String, Object>) filters;
+      remaining.remove(URN_STOP_FILTER);
+      if (remaining.isEmpty()) {
+        normalizedAnalysis.remove("filter");
+      }
+    }
+    return stateHash(
+        hashableProperties(targetMappings), staticSettings, normalizedAnalysis, switches);
+  }
+
+  /**
+   * Fingerprint of the live side of {@link #requiresReindex}: the compared mapping properties and
+   * the stored values of the settings that require a reindex. Volatile settings such as the uuid
+   * and creation date, and the {@code urn_stop_filter}, are left out.
+   */
+  @Nonnull
+  public String currentStateHash() {
+    Map<String, Object> staticSettings = new TreeMap<>();
+    Map<String, Object> analysis = new TreeMap<>();
+    if (currentSettings != null) {
+      for (String key : SETTINGS_STATIC) {
+        staticSettings.put(key, currentSettings.get("index." + key));
+      }
+      Settings stored = currentSettings.getByPrefix("index.analysis.");
+      for (String key : stored.keySet()) {
+        if (!key.startsWith(URN_STOP_FILTER_PATH)) {
+          analysis.put(key, stored.get(key));
+        }
+      }
+    }
+    return stateHash(hashableProperties(currentMappings), staticSettings, analysis, Map.of());
+  }
+
+  /**
+   * The mapping properties {@link #requiresReindex} compares, on either side. Dynamic fields and
+   * the structuredProperties subtree are left out, as the mapping diff leaves them out: a
+   * structured property added live changes the live mappings but never requires a reindex, so
+   * hashing it would rebuild the index on every new property.
+   */
+  private Map<String, Object> hashableProperties(Map<String, Object> mappings) {
+    TreeMap<String, Object> target = comparableProperties(targetMappings);
+    Set<String> dynamicFields = CalculatedBuilder.findDynamicFields(target, "");
+    dynamicFields.add(STRUCTURED_PROPERTY_MAPPING_FIELD);
+    return CalculatedBuilder.removeDynamicFields(comparableProperties(mappings), dynamicFields);
+  }
+
+  private static String stateHash(
+      Map<String, Object> properties,
+      Map<String, Object> staticSettings,
+      Map<String, Object> analysis,
+      Map<String, Object> switches) {
+    Map<String, Object> state = new TreeMap<>();
+    state.put(PROPERTIES, properties);
+    state.put("settings", staticSettings);
+    state.put("analysis", analysis);
+    state.put("switches", switches);
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(OBJECT_MAPPER.writeValueAsBytes(state)));
+    } catch (JsonProcessingException | NoSuchAlgorithmException e) {
+      throw new IllegalStateException("Cannot fingerprint index state", e);
     }
   }
 
@@ -711,6 +824,7 @@ public class ReindexConfig {
 
     @Override
     public ReindexConfig build() {
+      super.settingsComparisonMode = super.settingsComparison.comparisonId();
       if (super.exists) {
         /* Consider mapping changes */
         final Map<String, Object> currentProperties =
@@ -1377,8 +1491,9 @@ public class ReindexConfig {
 
     /**
      * True when {@code target} has every field {@code current} has, those fields match, and any
-     * extra target keys are new names under a {@code properties} map. A new {@code type} or a
-     * changed parameter is not an addition.
+     * extra target keys are new names under a {@code properties} map, or a {@code dynamic: false}
+     * that stops an object from inferring new fields. A new {@code type} or any other changed
+     * parameter is not an addition.
      */
     @SuppressWarnings("unchecked")
     private static boolean equalsAllowingAddedProperties(Object current, Object target) {
@@ -1397,7 +1512,9 @@ public class ReindexConfig {
           return false;
         }
         if (!inCurrent && inTarget) {
-          if (!PROPERTIES.equals(key)) {
+          // Closing an object is applied in place and leaves the fields it already inferred as
+          // they are, so an index built before the model entries were closed needs no reindex.
+          if (!PROPERTIES.equals(key) && !closesDynamicMapping(key, targetMap.get(key))) {
             return false;
           }
           continue;
@@ -1411,6 +1528,10 @@ public class ReindexConfig {
         }
       }
       return true;
+    }
+
+    private static boolean closesDynamicMapping(String key, Object value) {
+      return "dynamic".equals(key) && (Boolean.FALSE.equals(value) || "false".equals(value));
     }
 
     @SuppressWarnings("unchecked")

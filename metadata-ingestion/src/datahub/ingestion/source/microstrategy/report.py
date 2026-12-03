@@ -90,6 +90,11 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # carry but GET /api/model/metrics/{id} did.
     report_derived_metric_models_resolved: int = 0
     report_derived_metric_models_absent: int = 0
+    view_report_cube_edges: int = 0
+    cube_sql_views_scanned: int = 0
+    dashboard_dataset_edges_covered_by_charts: int = 0
+    cube_sql_connection_unresolved: int = 0
+    report_sql_connection_unresolved: int = 0
     # Modeling-service report instances opened so the Modeling definition
     # could be read against them (resolve_report_metrics_via_instance).
     report_model_instances_created: int = 0
@@ -159,6 +164,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     prompted_reports_answered: int = 0
     prompted_reports_without_defaults: int = 0
     prompted_reports_still_prompted: int = 0
+    # Dashboards whose prompts were answered so their visualizations could be
+    # read, and visualizations left unread because prompts stayed unanswered.
+    dashboard_prompts_answered: int = 0
+    visualizations_prompt_blocked: int = 0
     # Report Services document datasets read through report instances
     # (extract_document_dataset_sql_lineage): datasets given a SQL view, those
     # whose view parsed into at least one warehouse upstream, datasets served
@@ -209,6 +218,7 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     # Neither is emitted: such a URN never joins the warehouse dataset.
     sql_upstreams_skipped_unqualified: int = 0
     semantic_model_tables_without_warehouse_name: int = 0
+    semantic_model_column_lineage_fields: int = 0
     sql_statements_parsed: int = 0
     report_sql_fetched: int = 0
     schema_resolver: SchemaResolverReport = field(default_factory=SchemaResolverReport)
@@ -455,6 +465,26 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.report_derived_metric_models_resolved += 1
 
+    def report_report_sql_connection_unresolved(self) -> None:
+        with self._lock:
+            self.report_sql_connection_unresolved += 1
+
+    def report_cube_sql_connection_unresolved(self) -> None:
+        with self._lock:
+            self.cube_sql_connection_unresolved += 1
+
+    def report_dashboard_dataset_edges_covered_by_charts(self, count: int) -> None:
+        with self._lock:
+            self.dashboard_dataset_edges_covered_by_charts += count
+
+    def report_cube_sql_views_scanned(self) -> None:
+        with self._lock:
+            self.cube_sql_views_scanned += 1
+
+    def report_view_report_cube_edge(self) -> None:
+        with self._lock:
+            self.view_report_cube_edges += 1
+
     def report_report_derived_metric_model_absent(self) -> None:
         with self._lock:
             self.report_derived_metric_models_absent += 1
@@ -627,6 +657,14 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
         with self._lock:
             self.prompted_reports_without_defaults += 1
 
+    def report_dashboard_prompts_answered(self) -> None:
+        with self._lock:
+            self.dashboard_prompts_answered += 1
+
+    def report_visualization_prompt_blocked(self) -> None:
+        with self._lock:
+            self.visualizations_prompt_blocked += 1
+
     def report_document_dataset_sql_view_scanned(self) -> None:
         with self._lock:
             self.document_dataset_sql_views_scanned += 1
@@ -720,6 +758,10 @@ class MicroStrategyReport(StaleEntityRemovalSourceReport):
     def report_semantic_model_table_without_warehouse_name(self) -> None:
         with self._lock:
             self.semantic_model_tables_without_warehouse_name += 1
+
+    def report_semantic_model_column_lineage_fields(self, count: int) -> None:
+        with self._lock:
+            self.semantic_model_column_lineage_fields += count
 
     def report_sql_parse_executed(self, statements: int) -> None:
         with self._lock:

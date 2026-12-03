@@ -9,6 +9,7 @@ from datahub_core_mcp_tools.entity_cleaning import (
     sanitize_and_truncate_description,
     truncate_descriptions,
 )
+from datahub_core_mcp_tools.token_estimator import estimate_dict_tokens
 
 DATASET = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sales.orders,PROD)"
 
@@ -133,6 +134,32 @@ def test_column_text_is_a_preview_unless_the_column_was_targeted() -> None:
     assert preview["schemaMetadata"]["fields"][0]["description"].endswith("chars]")
     assert len(preview["schemaMetadata"]["fields"][0]["description"]) < 150
     assert full["schemaMetadata"]["fields"][0]["description"] == long_text
+
+
+def test_a_named_preview_that_no_longer_fits_the_share_is_left_out() -> None:
+    long_text = "word " * 1000
+    columns = [
+        {"fieldPath": "net_revenue_a", "description": long_text},
+        {"fieldPath": "net_revenue_b", "description": long_text},
+    ]
+    one_preview = clean_get_entities_response(_schema_entity(columns[:1]))[
+        "schemaMetadata"
+    ]["fields"][0]
+    # Room for one preview and not two, and below the whole-entity budget.
+    budget = estimate_dict_tokens(one_preview) + 1
+
+    schema = clean_get_entities_response(
+        _schema_entity(columns),
+        selected_columns=["net_revenue"],
+        full_text_columns=["net_revenue_a", "net_revenue_b"],
+        schema_token_budget=budget,
+    )["schemaMetadata"]
+
+    (kept,) = schema["fields"]
+    assert kept["fieldPath"] == "net_revenue_a"
+    assert kept["description"].endswith("chars]")
+    assert schema["matchedColumns"] == 2
+    assert schema["schemaFieldsTruncated"]["includedFields"] == 1
 
 
 def test_the_schema_budget_keeps_at_least_one_column_and_says_what_it_cut() -> None:
