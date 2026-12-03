@@ -17,7 +17,7 @@
 services:
   datahub-gms-debug:
     env_file:
-      - ../../env/docker/variants/onnx/gms.env
+      - ../../env/docker/variants/onnx/shared.env
     environment:
       ONNX_EMBEDDING_MODEL_DIR: /datahub/models/snowflake_arctic_embed_s
     volumes:
@@ -34,7 +34,7 @@ services:
   # provider bean (flags on, model missing). It mirrors the GMS service exactly.
   system-update-debug:
     env_file:
-      - ../../env/docker/variants/onnx/system-update.env
+      - ../../env/docker/variants/onnx/shared.env
     environment:
       ONNX_EMBEDDING_MODEL_DIR: /datahub/models/snowflake_arctic_embed_s
     volumes:

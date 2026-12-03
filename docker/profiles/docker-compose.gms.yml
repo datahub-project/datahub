@@ -1,8 +1,8 @@
 #################################
 # Common Environment Variables
 #################################
-# Datastore, graph, search and Kafka wiring lives in env/docker/<service>.env (MySQL,
-# Elasticsearch graph, OpenSearch) and env/docker/variants/{postgres,cassandra,neo4j}/.
+# Datastore, graph, search and Kafka wiring lives in env/docker/shared/ and env/docker/<service>.env
+# (MySQL, Elasticsearch graph, OpenSearch) and env/docker/variants/{postgres,cassandra,neo4j}/.
 # The schema registry URL stays here: it interpolates DATAHUB_GMS_BASE_PATH, which also stays in
 # environment: (x-datahub-common below), so both read the same shell value.
 x-kafka-env: &kafka-env
@@ -86,6 +86,10 @@ x-datahub-system-update-service: &datahub-system-update-service
   env_file:
     - path: ../../env/docker/all.env
       required: false
+    - ../../env/docker/shared/datastore.env
+    - ../../env/docker/shared/search.env
+    - ../../env/docker/shared/neo4j.env
+    - ../../env/docker/shared/indexing.env
     - ../../env/docker/system-update.env
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
@@ -146,6 +150,10 @@ x-datahub-system-update-service-dev: &datahub-system-update-service-dev
   env_file:
     - path: ../../env/docker/all.env
       required: false
+    - ../../env/docker/shared/datastore.env
+    - ../../env/docker/shared/search.env
+    - ../../env/docker/shared/neo4j.env
+    - ../../env/docker/shared/indexing.env
     - ../../env/docker/system-update.env
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
@@ -201,6 +209,10 @@ x-datahub-gms-service: &datahub-gms-service
     - ../../env/common/gms.env
     - path: ../../env/docker/all.env
       required: false
+    - ../../env/docker/shared/datastore.env
+    - ../../env/docker/shared/search.env
+    - ../../env/docker/shared/neo4j.env
+    - ../../env/docker/shared/indexing.env
     - ../../env/docker/gms.env
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
@@ -231,7 +243,7 @@ x-datahub-gms-service: &datahub-gms-service
     DATAHUB_OBJECT_STORAGE_URI: ${DATAHUB_OBJECT_STORAGE_URI:-file:///tmp/datahub-object-storage}
     MCP_CONSUMER_BATCH_ENABLED: ${MCP_CONSUMER_BATCH_ENABLED:-true}
     # Same value as system-update, which writes it onto the index. Unset, it stays at 3s instead of
-    # the image default of 60s. The timeseries interval is in env/docker/gms.env.
+    # the image default of 60s. The timeseries interval is in env/docker/shared/indexing.env.
     ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_USAGE_SECONDS:-3}
     # Optional log shipping to a Loki-push-compatible aggregator (dormant when empty)
     LOG_AGGREGATOR_ENDPOINT: ${LOG_AGGREGATOR_ENDPOINT:-}
@@ -260,6 +272,10 @@ x-datahub-gms-service-dev: &datahub-gms-service-dev
     - ../../env/common/gms.env
     - path: ../../env/docker/all.env
       required: false
+    - ../../env/docker/shared/datastore.env
+    - ../../env/docker/shared/search.env
+    - ../../env/docker/shared/neo4j.env
+    - ../../env/docker/shared/indexing.env
     - ../../env/docker/gms.env
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
@@ -317,6 +333,9 @@ x-datahub-mae-consumer-service: &datahub-mae-consumer-service
   env_file:
     - path: ../../env/docker/all.env
       required: false
+    - ../../env/docker/shared/datastore.env
+    - ../../env/docker/shared/search.env
+    - ../../env/docker/shared/neo4j.env
     - ../../env/docker/mae-consumer.env
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
@@ -356,6 +375,9 @@ x-datahub-mae-consumer-service-dev: &datahub-mae-consumer-service-dev
   env_file:
     - path: ../../env/docker/all.env
       required: false
+    - ../../env/docker/shared/datastore.env
+    - ../../env/docker/shared/search.env
+    - ../../env/docker/shared/neo4j.env
     - ../../env/docker/mae-consumer.env
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
@@ -406,6 +428,8 @@ x-datahub-mce-consumer-service: &datahub-mce-consumer-service
   env_file:
     - path: ../../env/docker/all.env
       required: false
+    - ../../env/docker/shared/datastore.env
+    - ../../env/docker/shared/search.env
     - ../../env/docker/mce-consumer.env
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
@@ -468,12 +492,16 @@ x-datahub-mce-consumer-service-dev: &datahub-mce-consumer-service-dev
 x-env-files-system-update-postgres: &env-files-system-update-postgres
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/system-update.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
     required: false
-  - path: ../../env/docker/variants/postgres/system-update.env
+  - path: ../../env/docker/variants/postgres/shared.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -496,12 +524,16 @@ x-env-files-system-update-postgres: &env-files-system-update-postgres
 x-env-files-system-update-postgres-debug: &env-files-system-update-postgres-debug
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/system-update.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
     required: false
-  - path: ../../env/docker/variants/postgres/system-update.env
+  - path: ../../env/docker/variants/postgres/shared.env
     required: false
   - path: ../../env/docker/variants/debug/system-update.env
     required: false
@@ -526,14 +558,18 @@ x-env-files-system-update-postgres-debug: &env-files-system-update-postgres-debu
 x-env-files-system-update-cassandra-neo4j: &env-files-system-update-cassandra-neo4j
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/system-update.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
     required: false
-  - path: ../../env/docker/variants/cassandra/system-update.env
+  - path: ../../env/docker/variants/cassandra/shared.env
     required: false
-  - path: ../../env/docker/variants/neo4j/system-update.env
+  - path: ../../env/docker/variants/neo4j/shared.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -556,12 +592,16 @@ x-env-files-system-update-cassandra-neo4j: &env-files-system-update-cassandra-ne
 x-env-files-system-update-cassandra-debug: &env-files-system-update-cassandra-debug
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/system-update.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
     required: false
-  - path: ../../env/docker/variants/cassandra/system-update.env
+  - path: ../../env/docker/variants/cassandra/shared.env
     required: false
   - path: ../../env/docker/variants/debug/system-update.env
     required: false
@@ -586,12 +626,16 @@ x-env-files-system-update-cassandra-debug: &env-files-system-update-cassandra-de
 x-env-files-system-update-neo4j-debug: &env-files-system-update-neo4j-debug
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/system-update.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
     required: false
-  - path: ../../env/docker/variants/neo4j/system-update.env
+  - path: ../../env/docker/variants/neo4j/shared.env
     required: false
   - path: ../../env/docker/variants/debug/system-update.env
     required: false
@@ -616,12 +660,16 @@ x-env-files-system-update-neo4j-debug: &env-files-system-update-neo4j-debug
 x-env-files-system-update-localstack-debug: &env-files-system-update-localstack-debug
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/system-update.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/system-update.env
     required: false
-  - path: ../../env/docker/variants/localstack/system-update.env
+  - path: ../../env/docker/variants/localstack/shared.env
     required: false
   - path: ../../env/docker/variants/debug/system-update.env
     required: false
@@ -649,12 +697,16 @@ x-env-files-gms-postgres: &env-files-gms-postgres
   - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/gms.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
-  - path: ../../env/docker/variants/postgres/gms.env
+  - path: ../../env/docker/variants/postgres/shared.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -680,12 +732,16 @@ x-env-files-gms-postgres-debug: &env-files-gms-postgres-debug
   - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/gms.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
-  - path: ../../env/docker/variants/postgres/gms.env
+  - path: ../../env/docker/variants/postgres/shared.env
     required: false
   - path: ../../env/docker/variants/debug/gms.env
     required: false
@@ -713,12 +769,16 @@ x-env-files-gms-localstack-debug: &env-files-gms-localstack-debug
   - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/gms.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
-  - path: ../../env/docker/variants/localstack/gms.env
+  - path: ../../env/docker/variants/localstack/shared.env
     required: false
   - path: ../../env/docker/variants/debug/gms.env
     required: false
@@ -746,14 +806,18 @@ x-env-files-gms-cassandra-neo4j: &env-files-gms-cassandra-neo4j
   - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/gms.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
-  - path: ../../env/docker/variants/cassandra/gms.env
+  - path: ../../env/docker/variants/cassandra/shared.env
     required: false
-  - path: ../../env/docker/variants/neo4j/gms.env
+  - path: ../../env/docker/variants/neo4j/shared.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -779,12 +843,16 @@ x-env-files-gms-cassandra-debug: &env-files-gms-cassandra-debug
   - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/gms.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
-  - path: ../../env/docker/variants/cassandra/gms.env
+  - path: ../../env/docker/variants/cassandra/shared.env
     required: false
   - path: ../../env/docker/variants/debug/gms.env
     required: false
@@ -812,12 +880,16 @@ x-env-files-gms-neo4j-debug: &env-files-gms-neo4j-debug
   - ../../env/common/gms.env
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
+  - ../../env/docker/shared/indexing.env
   - ../../env/docker/gms.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
     required: false
-  - path: ../../env/docker/variants/neo4j/gms.env
+  - path: ../../env/docker/variants/neo4j/shared.env
     required: false
   - path: ../../env/docker/variants/debug/gms.env
     required: false
@@ -842,12 +914,15 @@ x-env-files-gms-neo4j-debug: &env-files-gms-neo4j-debug
 x-env-files-mae-consumer-postgres: &env-files-mae-consumer-postgres
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
   - ../../env/docker/mae-consumer.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/mae-consumer.env
     required: false
-  - path: ../../env/docker/variants/postgres/mae-consumer.env
+  - path: ../../env/docker/variants/postgres/shared.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -870,12 +945,15 @@ x-env-files-mae-consumer-postgres: &env-files-mae-consumer-postgres
 x-env-files-mae-consumer-postgres-debug: &env-files-mae-consumer-postgres-debug
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
+  - ../../env/docker/shared/neo4j.env
   - ../../env/docker/mae-consumer.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/mae-consumer.env
     required: false
-  - path: ../../env/docker/variants/postgres/mae-consumer.env
+  - path: ../../env/docker/variants/postgres/shared.env
     required: false
   - path: ../../env/docker/variants/debug/mae-consumer.env
     required: false
@@ -900,12 +978,14 @@ x-env-files-mae-consumer-postgres-debug: &env-files-mae-consumer-postgres-debug
 x-env-files-mce-consumer-postgres: &env-files-mce-consumer-postgres
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/datastore.env
+  - ../../env/docker/shared/search.env
   - ../../env/docker/mce-consumer.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/mce-consumer.env
     required: false
-  - path: ../../env/docker/variants/postgres/mce-consumer.env
+  - path: ../../env/docker/variants/postgres/shared.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -1132,7 +1212,7 @@ services:
     environment:
       <<: *datahub-system-update-dev-env
       ELASTICSEARCH_IMPLEMENTATION: elasticsearch
-      # The shared search anchor hashes schema-field ids for OpenSearch 3. Elasticsearch keeps the Java default.
+      # env/docker/shared/datastore.env hashes schema-field ids for OpenSearch 3. Elasticsearch keeps the Java default.
       ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED: 'false'
     depends_on:
       mysql:
@@ -1465,7 +1545,7 @@ services:
     environment:
       <<: *datahub-gms-dev-env
       ELASTICSEARCH_IMPLEMENTATION: elasticsearch
-      # The shared search anchor hashes schema-field ids for OpenSearch 3. Elasticsearch keeps the Java default.
+      # env/docker/shared/datastore.env hashes schema-field ids for OpenSearch 3. Elasticsearch keeps the Java default.
       ELASTICSEARCH_INDEX_DOC_IDS_SCHEMA_FIELD_HASH_ID_ENABLED: 'false'
     depends_on:
       system-update-debug-elasticsearch:

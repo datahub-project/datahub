@@ -10,6 +10,7 @@ x-datahub-actions-service: &datahub-actions-service
   env_file:
     - path: ../../env/docker/all.env
       required: false
+    - ../../env/docker/shared/search.env
     - ../../env/docker/actions.env
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
       required: false
@@ -60,6 +61,7 @@ x-datahub-actions-quickstart-service: &datahub-actions-quickstart-service
 x-env-files-actions-postgres: &env-files-actions-postgres
   - path: ../../env/docker/all.env
     required: false
+  - ../../env/docker/shared/search.env
   - ../../env/docker/actions.env
   - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/all.env
     required: false

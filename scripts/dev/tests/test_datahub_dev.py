@@ -615,6 +615,10 @@ def test_dev_env_uses_recorded_job_as_absolute_dir(monkeypatch):
     assert env["DATAHUB_ENV_JOB_DIR"] == str(datahub_dev.REPO_ROOT / "smoke-test/env")
     assert datahub_dev._docker_layer_order(datahub_dev._get_instance()) == [
         "env/common/gms.env",
+        "env/docker/shared/datastore.env",
+        "env/docker/shared/search.env",
+        "env/docker/shared/neo4j.env",
+        "env/docker/shared/indexing.env",
         "env/docker/gms.env",
         "smoke-test/env/gms.env",
         "smoke-test/env/docker/all.env",

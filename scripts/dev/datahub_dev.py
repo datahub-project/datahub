@@ -1873,6 +1873,12 @@ def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
     if job_dir is not None:
         folders += [job_dir, job_dir / mode, job_dir / "docker"]
     files = [f / f"{name}.env" for f in folders for name in ("all", "gms")]
+    # Compose lists GMS's env/docker/shared/ group files right before env/docker/gms.env.
+    service_file = files.index(REPO_ROOT / "env/docker/gms.env")
+    files[service_file:service_file] = [
+        REPO_ROOT / "env/docker/shared" / f"{group}.env"
+        for group in ("datastore", "search", "neo4j", "indexing")
+    ]
     files.append(DEV_ENV_FILE)
     return [os.path.relpath(f, REPO_ROOT) for f in files if f.exists()]
 
