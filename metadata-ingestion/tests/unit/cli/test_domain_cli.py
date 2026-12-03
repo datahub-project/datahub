@@ -42,6 +42,9 @@ def graph() -> Iterator[MagicMock]:
         }
 
     graph.get_entity_raw.side_effect = get_entity_raw
+    graph.get_aspect_with_version.side_effect = lambda urn, aspect_type: (
+        DataHubGraph.get_aspect_with_version(graph, urn, aspect_type)
+    )
     with (
         patch("datahub.cli.specific.domain_cli.get_default_graph") as get_default_graph,
         patch("datahub.upgrade.upgrade.check_upgrade_post"),
@@ -409,6 +412,55 @@ def test_set_parent_fails_when_the_domain_changed_since_it_was_read(
 
     assert result.exit_code != 0
     assert "changed since it was read" in result.output
+
+
+def test_upsert_checks_the_name_under_the_requested_parent_not_the_stored_one(
+    graph: MagicMock, write_yaml: Callable[[str], str]
+) -> None:
+    # from_yaml validates the URN parent, so emit must still check the name under it.
+    def get_aspect(urn: str, aspect_type: type) -> DomainPropertiesClass:
+        if urn == "urn:li:domain:marketing":
+            return DomainPropertiesClass(
+                name="Marketing", parentDomain="urn:li:domain:root"
+            )
+        if urn == "urn:li:domain:emea-marketing":
+            return DomainPropertiesClass(
+                name="Marketing", parentDomain="urn:li:domain:sales"
+            )
+        return DomainPropertiesClass(name=urn)
+
+    graph.get_aspect.side_effect = get_aspect
+    graph.get_urns_by_filter.return_value = [
+        "urn:li:domain:marketing",
+        "urn:li:domain:emea-marketing",
+    ]
+
+    result = _invoke(
+        [
+            "upsert",
+            "-f",
+            write_yaml("id: marketing\nparent_domain: urn:li:domain:sales\n"),
+        ]
+    )
+
+    assert result.exit_code != 0
+    assert "already exists under urn:li:domain:sales" in result.output
+    graph.emit.assert_not_called()
+
+
+def test_set_description_reports_a_rejected_write_without_the_retry_hint(
+    graph: MagicMock,
+) -> None:
+    graph.get_aspect.return_value = DomainPropertiesClass(name="Marketing")
+    graph.emit.side_effect = OperationalError(
+        "Unauthorized to perform this action", {"status": 403}
+    )
+
+    result = _invoke(["set_description", "--urn", "marketing", "--description", "d"])
+
+    assert result.exit_code != 0
+    assert "Unauthorized" in result.output
+    assert "changed since it was read" not in result.output
 
 
 def test_set_description_from_markdown_file(graph: MagicMock, tmp_path: Path) -> None:

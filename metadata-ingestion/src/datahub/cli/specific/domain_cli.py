@@ -11,7 +11,6 @@ from datahub.api.entities.domain.domain import (
     Domain,
     assert_unique_sibling_name,
     find_domain_urns,
-    get_domain_properties_with_version,
     validate_parent_domain,
 )
 from datahub.cli.specific.dataproduct_cli import (
@@ -157,7 +156,7 @@ def _domain_properties(
 ) -> Tuple[DomainPropertiesClass, str]:
     # A full write of the stored aspect rather than a patch, so servers without
     # the domainProperties patch template accept it.
-    properties, version = get_domain_properties_with_version(graph, urn)
+    properties, version = graph.get_aspect_with_version(urn, DomainPropertiesClass)
     if properties is None:
         raise click.ClickException(f"Domain {urn} has no domainProperties aspect.")
     return properties, version
@@ -177,10 +176,12 @@ def _write_domain_properties(
             emit_mode=EmitMode.SYNC_PRIMARY,
         )
     except OperationalError as e:
-        raise click.ClickException(
-            f"Could not update {urn}; if it was changed since it was read, run the "
-            f"command again. {e}"
-        ) from e
+        if DataHubGraph.is_version_conflict(e):
+            raise click.ClickException(
+                f"Could not update {urn}: it was changed since it was read. Run the "
+                f"command again. {e}"
+            ) from e
+        raise click.ClickException(f"Could not update {urn}. {e}") from e
 
 
 @domain.command(name="set_description")

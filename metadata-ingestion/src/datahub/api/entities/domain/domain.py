@@ -1,10 +1,9 @@
 import logging
 import time
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Set, Union
 
 from pydantic import field_validator, model_validator
-from requests import HTTPError
 from ruamel.yaml import YAML
 
 import datahub.emitter.mce_builder as builder
@@ -17,7 +16,6 @@ from datahub.configuration.common import ConfigModel
 from datahub.emitter.generic_emitter import Emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
-from datahub.emitter.serialization_helper import post_json_transform
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.filters import RawSearchFilterRule
 from datahub.metadata.schema_classes import (
@@ -158,33 +156,6 @@ def validate_parent_domain(
     if not graph.exists(parent_urn):
         raise ValueError(f"Parent domain {parent_urn} does not exist.")
     assert_parent_is_not_descendant(graph, child_urn, parent_urn)
-
-
-def get_domain_properties_with_version(
-    graph: DataHubGraph, urn: str
-) -> Tuple[Optional[DomainPropertiesClass], str]:
-    """The stored ``domainProperties`` and the version to send as ``If-Version-Match``.
-
-    A full write of an aspect read moments earlier would otherwise overwrite a
-    change another writer made in between. The version follows the server's
-    ``ConditionalWriteValidator``, as ``DataHubGraph.add_structured_property_values``
-    does; ``"-1"`` asserts that the aspect does not exist yet.
-    """
-    aspect_name = DomainPropertiesClass.ASPECT_NAME
-    try:
-        raw = graph.get_entity_raw(urn, aspects=[aspect_name])
-    except HTTPError as e:
-        if e.response is not None and e.response.status_code == 404:
-            return None, "-1"
-        raise
-    envelope = raw.get("aspects", {}).get(aspect_name)
-    if not envelope:
-        return None, "-1"
-    version = (envelope.get("systemMetadata") or {}).get("version")
-    if version is None:
-        version = str(max(1, envelope.get("version") or 0))
-    properties = DomainPropertiesClass.from_obj(post_json_transform(envelope["value"]))
-    return properties, version
 
 
 class Domain(ConfigModel):
@@ -395,16 +366,21 @@ class Domain(ConfigModel):
         existing_links: Optional[InstitutionalMemoryClass] = None
         version: Optional[str] = None
         if isinstance(emitter, DataHubGraph):
-            existing, version = get_domain_properties_with_version(emitter, self.urn)
+            existing, version = emitter.get_aspect_with_version(
+                self.urn, DomainPropertiesClass
+            )
             if self.institutional_memory is not None:
                 existing_links = emitter.get_aspect(self.urn, InstitutionalMemoryClass)
             if upsert and existing is None:
                 logger.info(f"Domain {self.urn} does not exist, will create.")
                 upsert = False
             parent = self._resolved_parent_domain_urn
-            if parent and parent != self._validated_parent_domain_urn:
-                validate_parent_domain(emitter, self.urn, parent)
+            if parent:
+                # from_yaml may already have checked this parent against the graph.
+                if parent != self._validated_parent_domain_urn:
+                    validate_parent_domain(emitter, self.urn, parent)
             elif upsert and existing is not None:
+                # No parent requested: an upsert keeps the stored one.
                 parent = existing.parentDomain
             assert_unique_sibling_name(
                 emitter, self.urn, self._effective_name(existing), parent

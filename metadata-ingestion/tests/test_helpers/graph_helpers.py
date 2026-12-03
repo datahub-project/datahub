@@ -201,6 +201,9 @@ class MockDataHubGraphWithSearch(MockDataHubGraph):
     def get_entity_raw(
         self, entity_urn: str, aspects: Optional[List[str]] = None
     ) -> Dict[str, Any]:
+        if aspects is not None:
+            # As DataHubGraph.get_entity_raw does, so callers can't pass an empty list here.
+            assert aspects, "if provided, aspects must be a non-empty list"
         stored = self.entity_graph.get(entity_urn, {})
         return {
             "aspects": {
