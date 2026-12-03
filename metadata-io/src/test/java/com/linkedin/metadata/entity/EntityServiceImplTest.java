@@ -35,6 +35,7 @@ import static org.testng.Assert.fail;
 
 import com.codahale.metrics.Counter;
 import com.datahub.authorization.config.ViewAuthorizationConfiguration;
+import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Owner;
@@ -54,10 +55,14 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpUserInfo;
 import com.linkedin.metadata.AspectGenerationUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
+import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.datahubusage.DataHubUsageEventType;
@@ -102,6 +107,7 @@ import jakarta.persistence.EntityNotFoundException;
 import java.net.URISyntaxException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -111,6 +117,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nonnull;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -2081,7 +2088,8 @@ public class EntityServiceImplTest {
 
     RollbackResult result =
         service.deleteAspectWithoutMCL(
-            opContext,
+            TestOperationContexts.systemContextNoSearchAuthorization(
+                registryWatchingStructuredPropertyDelete()),
             propertyUrn.toString(),
             STRUCTURED_PROPERTY_KEY_ASPECT_NAME,
             Collections.emptyMap(),
@@ -2219,6 +2227,62 @@ public class EntityServiceImplTest {
     return TestOperationContexts.userContextNoSearchAuthorization(testEntityRegistry);
   }
 
+  /**
+   * The test registry has no Spring side effects. In GMS, PropertyDefinitionDeleteSideEffect
+   * watches the key and propertyDefinition on DELETE, which is what makes a hard delete capture the
+   * definition before the rows are wiped.
+   */
+  private EntityRegistry registryWatchingStructuredPropertyDelete() {
+    AspectPluginConfig config =
+        AspectPluginConfig.builder()
+            .className("structuredPropertyDeleteWatcher")
+            .enabled(true)
+            .supportedOperations(List.of("DELETE"))
+            .supportedEntityAspectNames(
+                List.of(
+                    AspectPluginConfig.EntityAspectName.builder()
+                        .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
+                        .aspectName(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)
+                        .build(),
+                    AspectPluginConfig.EntityAspectName.builder()
+                        .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
+                        .aspectName(STRUCTURED_PROPERTY_KEY_ASPECT_NAME)
+                        .build()))
+            .build();
+    MCPSideEffect watcher =
+        new MCPSideEffect() {
+          @Nonnull
+          @Override
+          public AspectPluginConfig getConfig() {
+            return config;
+          }
+
+          @Override
+          public MCPSideEffect setConfig(@Nonnull AspectPluginConfig ignored) {
+            return this;
+          }
+
+          @Override
+          protected Stream<ChangeMCP> applyMCPSideEffect(
+              @Nonnull OperationFingerprint operationContext,
+              Collection<ChangeMCP> changeMCPS,
+              @Nonnull RetrieverContext retrieverContext) {
+            return Stream.empty();
+          }
+
+          @Override
+          protected Stream<MCPItem> postMCPSideEffect(
+              @Nonnull OperationFingerprint operationContext,
+              Collection<MCLItem> mclItems,
+              @Nonnull RetrieverContext retrieverContext) {
+            return Stream.empty();
+          }
+        };
+    EntityRegistry registry = spy(testEntityRegistry);
+    doReturn(List.of(watcher)).when(registry).getAllMCPSideEffects();
+    return registry;
+  }
+
   @Test
   public void testHardDeleteActiveStructuredPropertyRejected() {
     AspectDao dao = mock(AspectDao.class);
@@ -2298,7 +2362,8 @@ public class EntityServiceImplTest {
 
     RollbackResult result =
         service.deleteAspectWithoutMCL(
-            newUserContext(),
+            TestOperationContexts.userContextNoSearchAuthorization(
+                registryWatchingStructuredPropertyDelete()),
             GUARDED_PROPERTY_URN.toString(),
             STRUCTURED_PROPERTY_KEY_ASPECT_NAME,
             Collections.emptyMap(),
