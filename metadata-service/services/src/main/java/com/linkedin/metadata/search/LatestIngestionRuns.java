@@ -11,4 +11,10 @@ public class LatestIngestionRuns {
   @Nonnull Urn latestRun;
   @Nullable Urn latestSuccessfulRun;
   @Nullable Urn latestFailedRun;
+
+  /**
+   * The request time of {@link #latestSuccessfulRun} as indexed, so it is known even when the run's
+   * input aspect can no longer be read.
+   */
+  @Nullable Long latestSuccessfulRunRequestedAtMillis;
 }

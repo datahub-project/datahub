@@ -37,8 +37,6 @@ import com.linkedin.metadata.search.LatestIngestionRuns;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchService;
-import com.linkedin.metadata.search.utils.QueryUtils;
-import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import com.linkedin.util.Pair;
@@ -68,7 +66,6 @@ import lombok.extern.slf4j.Slf4j;
 public class BackfillIngestionSourceRunEventsStep implements UpgradeStep {
 
   private static final String UPGRADE_ID = "BackfillIngestionSourceRunEventsStep_V1";
-  private static final String LAST_RUN_FIELD_NAME = "lastRunRequestedAtMillis";
   private static final Urn UPGRADE_ID_URN = BootstrapStep.getUpgradeUrn(UPGRADE_ID);
   // Sources are written as the scroll walks them, so the cursor must not depend on score.
   private static final List<SortCriterion> SCROLL_SORT =
@@ -158,11 +155,9 @@ public class BackfillIngestionSourceRunEventsStep implements UpgradeStep {
                         .setSkipAggregates(true)),
             List.of(INGESTION_SOURCE_ENTITY_NAME),
             "*",
-            // Sources with a summary are kept current by the hook. A forced reprocess rewrites
-            // every source, which also repairs a status the hook failed to record.
-            reprocessEnabled
-                ? null
-                : QueryUtils.newFilter(CriterionUtils.buildNotExistsCriterion(LAST_RUN_FIELD_NAME)),
+            // Every source, including ones the hook already wrote a summary for: that summary may
+            // hold only the runs seen since deploy, and the summary merge keeps it correct.
+            null,
             SCROLL_SORT,
             scrollId,
             null,
@@ -175,27 +170,45 @@ public class BackfillIngestionSourceRunEventsStep implements UpgradeStep {
     try {
       List<MetadataChangeProposal> proposals =
           proposals(entitySearchService.getLatestIngestionRuns(opContext, sourceUrns));
-      if (!proposals.isEmpty()) {
-        // The proposals are for unrelated sources, so one rejected proposal (e.g. for a source
-        // deleted since it was read) must not cost the rest of the page.
-        AspectsBatchImpl batch =
-            AspectsBatchImpl.builder()
-                .mcps(proposals, auditStamp, opContext.getRetrieverContext())
-                .buildSkippingRejected(opContext);
-        for (Pair<MetadataChangeProposal, Exception> rejected : batch.getRejectedProposals()) {
-          log.warn(
-              "Skipped a {} for ingestion source {}",
-              rejected.getFirst().getAspectName(),
-              rejected.getFirst().getEntityUrn(),
-              rejected.getSecond());
-        }
-        entityService.ingestProposal(opContext, batch, false);
-      }
+      // As in the hook, summaries and events are separate writes, summaries first: a batch mixing
+      // a versioned and a timeseries aspect is not one transaction, and the summary is what the
+      // source list reads.
+      ingest(auditStamp, aspects(proposals, INGESTION_SOURCE_RUN_SUMMARY_ASPECT_NAME));
+      ingest(auditStamp, aspects(proposals, INGESTION_SOURCE_RUN_EVENT_ASPECT_NAME));
     } catch (RuntimeException e) {
       log.warn("Failed to backfill run summaries for ingestion sources {}", sourceUrns, e);
       failedSources.addAll(sourceUrns);
     }
     return page.getScrollId();
+  }
+
+  @Nonnull
+  private static List<MetadataChangeProposal> aspects(
+      @Nonnull List<MetadataChangeProposal> proposals, @Nonnull String aspectName) {
+    return proposals.stream()
+        .filter(proposal -> aspectName.equals(proposal.getAspectName()))
+        .collect(Collectors.toList());
+  }
+
+  private void ingest(
+      @Nonnull AuditStamp auditStamp, @Nonnull List<MetadataChangeProposal> proposals) {
+    if (proposals.isEmpty()) {
+      return;
+    }
+    // The proposals are for unrelated sources, so one rejected proposal (e.g. for a source
+    // deleted since it was read) must not cost the rest of the page.
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(proposals, auditStamp, opContext.getRetrieverContext())
+            .buildSkippingRejected(opContext);
+    for (Pair<MetadataChangeProposal, Exception> rejected : batch.getRejectedProposals()) {
+      log.warn(
+          "Skipped a {} for ingestion source {}",
+          rejected.getFirst().getAspectName(),
+          rejected.getFirst().getEntityUrn(),
+          rejected.getSecond());
+    }
+    entityService.ingestProposal(opContext, batch, false);
   }
 
   @Nonnull

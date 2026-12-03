@@ -297,6 +297,17 @@ class BigQueryUsageState(Closeable):
         )
 
 
+def _describe_audit_event(audit_event: AuditEvent) -> str:
+    if audit_event.query_event and audit_event.query_event.job_name:
+        return f"job {audit_event.query_event.job_name}"
+    read_event = audit_event.read_event
+    if read_event and read_event.jobName:
+        return f"job {read_event.jobName}"
+    if read_event:
+        return f"read of {read_event.resource} at {read_event.timestamp}"
+    return "audit event without a job"
+
+
 class BigQueryUsageExtractor:
     """
     This plugin extracts the following:
@@ -480,10 +491,11 @@ class BigQueryUsageExtractor:
                     )
 
             except Exception as e:
+                # The exception text can quote event values, so only DEBUG gets it.
+                logger.debug("Unable to store usage event", exc_info=True)
                 self.report.warning(
                     message="Unable to store usage event",
-                    context=f"{audit_event}",
-                    exc=e,
+                    context=f"{_describe_audit_event(audit_event)}: {type(e).__name__}",
                 )
 
         logger.info(f"Total number of events aggregated = {num_aggregated}.")
@@ -505,10 +517,10 @@ class BigQueryUsageExtractor:
                         yield operational_wu
                         self.report.num_operational_stats_workunits_emitted += 1
                 except Exception as e:
+                    logger.debug("Unable to generate operation workunit", exc_info=True)
                     self.report.warning(
                         message="Unable to generate operation workunit",
-                        context=f"{audit_event}",
-                        exc=e,
+                        context=f"{_describe_audit_event(audit_event)}: {type(e).__name__}",
                     )
 
     def _generate_usage_workunits(
@@ -807,9 +819,12 @@ class BigQueryUsageExtractor:
 
         if event is None:
             logger.warning(
+                f"{getattr(entry, 'log_name', None)}-{getattr(entry, 'insert_id', None)} "
                 f"Unable to parse {type(entry)} missing read {missing_read_entry}, "
-                f"missing query {missing_query_entry} missing v2 {missing_query_entry_v2} for {entry}"
+                f"missing query {missing_query_entry} missing v2 {missing_query_entry_v2}"
             )
+            # The entry holds the query text and the user, so only DEBUG gets it.
+            logger.debug(f"Unparsed log entry: {entry}")
             return None
 
         return AuditEvent.create(event)
@@ -846,8 +861,9 @@ class BigQueryUsageExtractor:
             logger.warning(
                 f"{audit_metadata['logName']}-{audit_metadata['insertId']} "
                 f"Unable to parse audit metadata missing QueryEvent keys:{str(missing_query_event)} "
-                f"ReadEvent keys: {str(missing_read_event)} for {audit_metadata}"
+                f"ReadEvent keys: {str(missing_read_event)}"
             )
+            logger.debug(f"Unparsed audit metadata: {audit_metadata}")
             return None
 
         return AuditEvent.create(event)
@@ -905,10 +921,10 @@ class BigQueryUsageExtractor:
                     self.report.num_usage_parsed_log_entries[project_id] += 1
                     yield event
             except Exception as e:
+                logger.debug("Unable to parse usage log entry", exc_info=True)
                 self.report.warning(
                     message="Unable to parse usage log entry",
-                    context=f"`{entry}` for project {project_id}",
-                    exc=e,
+                    context=f"log entry for project {project_id}: {type(e).__name__}",
                 )
 
     def _generate_filter(self, corrected_start_time, corrected_end_time):

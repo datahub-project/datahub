@@ -7,6 +7,9 @@ import static com.linkedin.metadata.Constants.INGESTION_INFO_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.INGESTION_SOURCE_RUN_EVENT_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.INGESTION_SOURCE_RUN_SUMMARY_ASPECT_NAME;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
@@ -24,14 +27,15 @@ import com.linkedin.metadata.entity.AspectUtils;
 import com.linkedin.metadata.ingestion.IngestionSourceRunEvents;
 import com.linkedin.metadata.kafka.hook.MetadataChangeLogHook;
 import com.linkedin.metadata.search.EntitySearchService;
+import com.linkedin.metadata.search.LatestIngestionRuns;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
+import java.io.IOException;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -67,6 +71,8 @@ public class IngestionSourceRunEventHook implements MetadataChangeLogHook {
   private static final Set<ChangeType> SUPPORTED_CHANGE_TYPES =
       Set.of(ChangeType.UPSERT, ChangeType.CREATE, ChangeType.CREATE_ENTITY);
   private static final String FAILURE_METRIC = "ingestionSourceRunEvent_failure";
+  private static final JsonFactory JSON_FACTORY = new JsonFactory();
+  private static final String STATUS_FIELD = "status";
 
   private final SystemEntityClient systemEntityClient;
   private final EntitySearchService entitySearchService;
@@ -150,10 +156,16 @@ public class IngestionSourceRunEventHook implements MetadataChangeLogHook {
           : null;
     }
     if (EXECUTION_REQUEST_RESULT_ASPECT_NAME.equals(event.getAspectName())) {
+      // The executor rewrites a running result every few seconds; only a status change is an
+      // event. The statuses are compared first, so those rewrites skip deserializing the report.
+      String status = resultStatus(event.getAspect());
+      if (status != null
+          && event.getPreviousAspectValue() != null
+          && status.equals(resultStatus(event.getPreviousAspectValue()))) {
+        return null;
+      }
       ExecutionRequestResult result = aspect(event, false, ExecutionRequestResult.class);
       ExecutionRequestResult previous = aspect(event, true, ExecutionRequestResult.class);
-      // The executor rewrites a running result every few seconds; only a status change is an
-      // event.
       return previous == null || !Objects.equals(previous.getStatus(), result.getStatus())
           ? new RunChange(event.getEntityUrn(), null, result)
           : null;
@@ -174,6 +186,11 @@ public class IngestionSourceRunEventHook implements MetadataChangeLogHook {
         change -> {
           if (change.input() != null) {
             inputs.put(change.executionRequest(), change.input());
+          } else if (!inputs.containsKey(change.executionRequest())) {
+            // A request removed since, or a cached miss that has since been written.
+            log.debug(
+                "Skipping execution request {}: its input could not be read",
+                change.executionRequest());
           }
         });
 
@@ -261,27 +278,21 @@ public class IngestionSourceRunEventHook implements MetadataChangeLogHook {
     if (rollbacks.isEmpty()) {
       return successes;
     }
-    Map<Urn, Urn> latestSuccesses = new HashMap<>();
-    entitySearchService
-        .getLatestIngestionRuns(
+    // The request time comes from the index, so a replacement whose input aspect has since been
+    // removed still counts.
+    Map<Urn, LatestIngestionRuns> latestRuns =
+        entitySearchService.getLatestIngestionRuns(
             operationContext,
             rollbacks.stream().map(change -> sourceUrn(change, inputs)).collect(Collectors.toSet()),
-            rollbacks.stream().map(RunChange::executionRequest).collect(Collectors.toSet()))
-        .forEach(
-            (sourceUrn, runs) -> {
-              if (runs.getLatestSuccessfulRun() != null) {
-                latestSuccesses.put(sourceUrn, runs.getLatestSuccessfulRun());
-              }
-            });
-    Map<Urn, ExecutionRequestInput> successInputs =
-        executionRequestInputs(operationContext, new HashSet<>(latestSuccesses.values()));
+            rollbacks.stream().map(RunChange::executionRequest).collect(Collectors.toSet()));
     for (RunChange rollback : rollbacks) {
-      Urn latestSuccess = latestSuccesses.get(sourceUrn(rollback, inputs));
-      ExecutionRequestInput replacement =
-          latestSuccess != null ? successInputs.get(latestSuccess) : null;
-      if (replacement != null) {
+      LatestIngestionRuns runs = latestRuns.get(sourceUrn(rollback, inputs));
+      if (runs != null
+          && runs.getLatestSuccessfulRun() != null
+          && runs.getLatestSuccessfulRunRequestedAtMillis() != null) {
         successes.put(
-            rollback.executionRequest(), Pair.of(latestSuccess, replacement.getRequestedAt()));
+            rollback.executionRequest(),
+            Pair.of(runs.getLatestSuccessfulRun(), runs.getLatestSuccessfulRunRequestedAtMillis()));
       }
     }
     return successes;
@@ -355,6 +366,35 @@ public class IngestionSourceRunEventHook implements MetadataChangeLogHook {
     return value != null
         ? GenericRecordUtils.deserializeAspect(value.getValue(), value.getContentType(), clazz)
         : null;
+  }
+
+  /**
+   * The top-level {@code status} of a JSON result, read by streaming so the report is not
+   * deserialized. Null when the value is not JSON or has no status, and the caller then
+   * deserializes the whole result.
+   */
+  @Nullable
+  @VisibleForTesting
+  static String resultStatus(@Nullable GenericAspect value) {
+    if (value == null || !GenericRecordUtils.JSON.equals(value.getContentType())) {
+      return null;
+    }
+    try (JsonParser parser = JSON_FACTORY.createParser(value.getValue().copyBytes())) {
+      if (parser.nextToken() != JsonToken.START_OBJECT) {
+        return null;
+      }
+      while (parser.nextToken() == JsonToken.FIELD_NAME) {
+        String field = parser.currentName();
+        JsonToken token = parser.nextToken();
+        if (STATUS_FIELD.equals(field)) {
+          return token == JsonToken.VALUE_STRING ? parser.getText() : null;
+        }
+        parser.skipChildren();
+      }
+      return null;
+    } catch (IOException e) {
+      return null;
+    }
   }
 
   /**

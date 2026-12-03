@@ -77,6 +77,22 @@ public class IngestionSourceRunEventsTest {
   }
 
   @Test
+  public void testBackfillCompletesAPartialSummaryTheHookWrote() {
+    // The hook saw only a failed run before the backfill reached the source.
+    DataHubIngestionSourceRunSummary stored = summary(RUN, 500L, "FAILURE");
+    DataHubIngestionSourceRunSummary backfilled =
+        withSuccess(summary(RUN, 500L, "FAILURE"), SUCCESS_RUN, 300L);
+
+    IngestionSourceRunEvents.merge(stored, backfilled);
+
+    assertEquals(backfilled.getLastExecutionRequest(), RUN);
+    assertEquals(backfilled.getLastRunStatus(), "FAILURE");
+    assertEquals(backfilled.getLastSuccessfulExecutionRequest(), SUCCESS_RUN);
+    assertEquals(backfilled.getLastSuccessfulRunRequestedAtMillis(), Long.valueOf(300L));
+    assertEquals(backfilled.getLastFailedRunRequestedAtMillis(), Long.valueOf(500L));
+  }
+
+  @Test
   public void testOlderRunKeepsTheLatestRunButRecordsItsOutcome() {
     DataHubIngestionSourceRunSummary stored =
         withSuccess(summary(RUN, 200L, "RUNNING"), SUCCESS_RUN, 150L);
