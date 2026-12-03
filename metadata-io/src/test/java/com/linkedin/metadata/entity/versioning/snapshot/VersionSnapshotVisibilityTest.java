@@ -5,7 +5,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
-import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 
@@ -82,15 +81,29 @@ public class VersionSnapshotVisibilityTest {
   }
 
   @Test
-  public void testADeniedResolutionBecomesTheSameAsAMissingUrn() {
+  public void testAHiddenVersionLooksLikeAMissingOne() {
     final OperationContext ctx = contextDenying(Set.of(SNAPSHOT), true);
 
-    final ResolvedVersion hidden =
-        VersionSnapshotVisibility.visibleOrAbsent(ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT));
+    // A label the caller may not see comes back as a label that does not exist: echoed, no entity.
+    assertEquals(
+        VersionSnapshotVisibility.visibleOrAbsent(
+            ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT), "1"),
+        new ResolvedVersion(LIVE, "1", null));
+    // "latest" never echoes the hidden snapshot's label.
+    assertEquals(
+        VersionSnapshotVisibility.visibleOrAbsent(
+            ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT), "latest"),
+        VersionSnapshotVisibility.absent(LIVE));
+  }
 
-    assertEquals(hidden, VersionSnapshotVisibility.absent(LIVE));
-    assertNull(hidden.label());
-    assertNull(hidden.entityUrn());
+  @Test
+  public void testAHiddenLiveUrnLooksLikeAMissingOne() {
+    final OperationContext ctx = contextDenying(Set.of(LIVE), true);
+
+    assertEquals(
+        VersionSnapshotVisibility.visibleOrAbsent(
+            ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT), "1"),
+        VersionSnapshotVisibility.absent(LIVE));
   }
 
   @Test
@@ -98,7 +111,7 @@ public class VersionSnapshotVisibilityTest {
     final ResolvedVersion resolved = new ResolvedVersion(LIVE, "1", SNAPSHOT);
 
     assertSame(
-        VersionSnapshotVisibility.visibleOrAbsent(contextDenying(Set.of(), true), resolved),
+        VersionSnapshotVisibility.visibleOrAbsent(contextDenying(Set.of(), true), resolved, "1"),
         resolved);
   }
 }
