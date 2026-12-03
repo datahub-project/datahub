@@ -880,6 +880,21 @@ public class VersionSnapshotManagerTest {
                 limited.createVersionSnapshot(userContext, other, server("HEAD")).label(), "1"));
   }
 
+  @Test
+  public void testCreateIsRefusedOnCassandra() {
+    final VersionSnapshotManager onCassandra =
+        new VersionSnapshotManager(
+            entityService,
+            systemContext,
+            snapshotRules,
+            new VersionSnapshotLimits(5000, 50000, 200000, 5000, true));
+
+    assertEquals(
+        codeOf(() -> onCassandra.createVersionSnapshot(userContext, HEAD, server("HEAD"))),
+        Code.UNSUPPORTED_BACKEND);
+    assertNothingWritten();
+  }
+
   // ---- feature flag ----
 
   @Test
@@ -926,6 +941,32 @@ public class VersionSnapshotManagerTest {
     assertEquals(manager.resolveVersion(HEAD, "1").entityUrn(), snapshot);
     assertNull(manager.resolveVersion(HEAD, "9").entityUrn());
     assertEquals(codeOf(() -> manager.resolveVersion(snapshot, "HEAD")), Code.NOT_LIVE);
+  }
+
+  @Test
+  public void testResolveIgnoresARegularVersionInTheSnapshotSet() {
+    final Urn regular = snapshotUrn("1");
+    existing.add(regular);
+    stored
+        .computeIfAbsent(regular, k -> new HashMap<>())
+        .put(VERSION_PROPERTIES_ASPECT_NAME, versionProperties("1", "AAAAAAAB", false, SERVER));
+    headInSet(regular, null, SERVER);
+
+    assertNull(manager.resolveVersion(HEAD, "1").entityUrn());
+    assertEquals(manager.resolveVersion(HEAD, "latest").entityUrn(), HEAD);
+  }
+
+  @Test
+  public void testAsOfTimestampIsTheSnapshotsCreationTime() {
+    final Urn snapshot = addSnapshot("1", "AAAAAAAB", SERVER);
+    final VersionProperties vp =
+        new VersionProperties(stored.get(snapshot).get(VERSION_PROPERTIES_ASPECT_NAME).data())
+            .setMetadataCreatedTimestamp(new AuditStamp().setTime(NOW).setActor(HEAD));
+    stored.get(snapshot).put(VERSION_PROPERTIES_ASPECT_NAME, new Aspect(vp.data()));
+    headInSet(snapshot, 1L, SERVER);
+
+    assertEquals(service.snapshotAsOfTimestamp(snapshot), Optional.of(NOW));
+    assertTrue(service.snapshotAsOfTimestamp(HEAD).isEmpty());
   }
 
   @Test
