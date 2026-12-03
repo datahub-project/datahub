@@ -81,6 +81,7 @@ public class TagTypeAspectAllowlistTest {
     assertTrue(fetched.contains(DEPRECATION_ASPECT_NAME));
     assertTrue(fetched.contains(OWNERSHIP_ASPECT_NAME));
     assertTrue(fetched.contains(STATUS_ASPECT_NAME));
+    assertTrue(fetched.contains(STRUCTURED_PROPERTIES_ASPECT_NAME));
 
     Tag tag = results.get(0).getData();
     assertEquals(tag.getDescription(), "desc");

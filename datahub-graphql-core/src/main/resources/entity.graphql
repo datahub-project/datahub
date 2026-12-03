@@ -5304,6 +5304,12 @@ type Tag implements Entity {
   status: Status @aspectMapping(aspects: ["status"])
 
   """
+  Structured properties applied to the Tag
+  """
+  structuredProperties: StructuredProperties
+    @aspectMapping(aspects: ["structuredProperties"])
+
+  """
   Granular API for querying edges extending from this entity
   """
   relationships(input: RelationshipsInput!): EntityRelationshipsResult

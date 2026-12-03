@@ -33,3 +33,4 @@ extend type Metric implements HasStructuredProperties
 extend type Repository implements HasStructuredProperties
 extend type SchemaFieldEntity implements HasStructuredProperties
 extend type SemanticModel implements HasStructuredProperties
+extend type Tag implements HasStructuredProperties
