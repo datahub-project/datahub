@@ -28,6 +28,7 @@ from databricks.sdk import WorkspaceClient
 from databricks.sdk.core import DatabricksError
 from databricks.sdk.errors import OperationFailed
 from databricks.sdk.service.catalog import TableType
+from typing_extensions import LiteralString
 
 from datahub.api.entities.external.unity_catalog_external_entites import UnityCatalogTag
 from datahub.emitter.mce_builder import (
@@ -211,6 +212,15 @@ from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_fie
 from datahub.utilities.urns.urn import guess_entity_type
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+_METRIC_VIEW_SKIPPED: LiteralString = (
+    "The metric view was skipped: it is emitted neither as a semantic model nor "
+    "as a `Metric View` dataset, so its type does not change between runs. With "
+    "stateful ingestion, the semantic model, metrics and logical datasets a "
+    "previous run ingested for it are kept rather than removed as stale; a "
+    "`Metric View` dataset from a run that emitted metric views as datasets is "
+    "removed."
+)
 
 
 # Databricks external lineage can return object-storage paths with a trailing
@@ -2448,23 +2458,18 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         """Skip a metric view that cannot be emitted as a semantic model.
 
         ``error`` is the mapping failure, or None when the view's YAML could not
-        be read (already reported on load).
+        be read: the load warning already says the view was skipped.
         """
         mapper = self._metric_view_semantic_model_mapper
         assert mapper is not None
         self.report.num_metric_views_semantic_model_failed += 1
-        self.report.warning(
-            title="Metric view could not be mapped to a semantic model",
-            message="The metric view was skipped: it is emitted neither as a "
-            "semantic model nor as a `Metric View` dataset, so its type does not "
-            "change between runs. With stateful ingestion, the semantic model, "
-            "metrics and logical datasets a previous run ingested for it are kept "
-            "rather than removed as stale; a `Metric View` dataset from a run that "
-            "emitted metric views as datasets is removed.",
-            context=table.ref.qualified_table_name
-            + ("" if error is not None else ": its YAML could not be read"),
-            exc=error,
-        )
+        if error is not None:
+            self.report.warning(
+                title="Metric view could not be mapped to a semantic model",
+                message=_METRIC_VIEW_SKIPPED,
+                context=table.ref.qualified_table_name,
+                exc=error,
+            )
         kept = self._carry_forward_checkpoint_urns(mapper.view_urn_matcher(table.ref))
         mapper.settle_unmapped_view(table.ref, kept)
 
@@ -2485,13 +2490,21 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
         entries.extend(BrowsePathEntryClass(id=urn, urn=urn) for urn in container_urns)
         return entries
 
+    def _unreadable_metric_view_consequence(self) -> LiteralString:
+        if self._metric_view_semantic_model_mapper is not None:
+            return _METRIC_VIEW_SKIPPED
+        return (
+            "The metric view is emitted as a `Metric View` dataset without what "
+            "its YAML declares: no metric view properties and no lineage to its "
+            "source tables."
+        )
+
     def _load_metric_view_spec(self, table: Table) -> Optional[MetricViewSpec]:
         if not table.view_definition:
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
                 message="Metric view has no YAML body: view_definition is empty. "
-                "Nothing is read from its YAML; see the metric view sections of "
-                "the source docs for what that means in each mode.",
+                + self._unreadable_metric_view_consequence(),
                 context=table.ref.qualified_table_name,
             )
             return None
@@ -2501,8 +2514,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             self.report.num_metric_views_yaml_parse_failures += 1
             self.report.warning(
                 message="Metric view YAML failed to parse. "
-                "Nothing is read from its YAML; see the metric view sections of "
-                "the source docs for what that means in each mode.",
+                + self._unreadable_metric_view_consequence(),
                 context=table.ref.qualified_table_name,
                 exc=e,
             )
@@ -2511,8 +2523,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             self.report.num_metric_views_yaml_shape_invalid += 1
             self.report.warning(
                 message="Metric view YAML is not a mapping. "
-                "Nothing is read from its YAML; see the metric view sections of "
-                "the source docs for what that means in each mode.",
+                + self._unreadable_metric_view_consequence(),
                 context=f"{table.ref.qualified_table_name}: top-level type is "
                 f"{type(spec).__name__!r}, expected dict",
             )

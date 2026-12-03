@@ -1045,11 +1045,15 @@ def test_failed_view_is_skipped_and_carried_forward(
         for w in source.report.warnings
         if w.title == "Metric view could not be mapped to a semantic model"
     ]
-    assert len(failures) == 1
     if kind == "mapping":
+        assert len(failures) == 1
         assert any(
             _MappingFailure.__name__ in context for context in failures[0].context
         )
+    else:
+        # The parse warning already says the view was skipped.
+        assert not failures
+        assert source.report.num_metric_views_yaml_parse_failures == 1
     assert sorted(current.state.urns) == failing_urns
 
 
@@ -1200,9 +1204,8 @@ def test_unreadable_yaml_is_skipped_not_emitted_as_a_dataset(
     assert not workunits
     assert source.report.num_metric_views_yaml_parse_failures == 1
     assert source.report.num_metric_views_semantic_model_failed == 1
-    assert "Metric view could not be mapped to a semantic model" in _report_titles(
-        source
-    )
+    # The parse warning already says the view was skipped; no second warning.
+    assert len(source.report.warnings) == 1
 
 
 @pytest.mark.parametrize("kind", FAILURE_KINDS)
