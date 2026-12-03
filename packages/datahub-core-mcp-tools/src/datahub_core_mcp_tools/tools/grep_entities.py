@@ -16,11 +16,12 @@ from typing import Annotated, Any, Dict, Optional, TypedDict
 
 import re2  # type: ignore[import-untyped]
 from fastmcp.exceptions import ToolError
+from loguru import logger
 from pydantic import Field
 
 from .. import arg_validation
 from ..graphql_helpers import GREP_OUTPUT_CHAR_BUDGET
-from ..read_backend import get_read_backend
+from ..read_backend import ReadBackend, get_read_backend
 from ..result_policy import (
     POLICY_DOCUMENT_SUBTYPE,
     configuration_response,
@@ -30,7 +31,13 @@ from ..result_policy import (
 from ..version_requirements import read_only
 from .documents import RE2_MAX_REPEAT, clamp_repetitions, re2_error_text
 
-_ID_KEYS = ("fieldPath", "urn", "tag", "name", "key")
+_ID_KEYS = ("fieldPath", "urn", "propertyUrn", "tag", "name", "key")
+# An entity's structuredProperties aspect holds only property URNs and values; the
+# display name and description live on each property's definition. Without them a
+# search for "Update Frequency" or "schedule" cannot find the property.
+#
+# Definitions read per request, so an entity with many properties takes a few.
+_DEFINITION_BATCH = 50
 
 
 def _list_item_label(item: Any) -> str | None:
@@ -64,6 +71,9 @@ class _ValueEntry:
     value: str
     start: int
     value_start: int
+    # How much of the value a pattern is run against. Less than the whole value for a
+    # line that repeats text other entries already hold.
+    searched: int
 
 
 @dataclass(frozen=True)
@@ -158,7 +168,9 @@ def _fit_excerpt(
     return best
 
 
-def _index_stream(aspects: Dict[str, Any]) -> _Stream:
+def _index_stream(
+    aspects: Dict[str, Any], searched: Optional[Dict[str, int]] = None
+) -> _Stream:
     entries: list[tuple[str, str]] = []
     for aspect_name in sorted(aspects):
         _flatten_to_stream(aspects[aspect_name], aspect_name, entries)
@@ -169,7 +181,11 @@ def _index_stream(aspects: Dict[str, Any]) -> _Stream:
         line = f"{path}: {value}"
         indexed.append(
             _ValueEntry(
-                path=path, value=value, start=offset, value_start=offset + len(path) + 2
+                path=path,
+                value=value,
+                start=offset,
+                value_start=offset + len(path) + 2,
+                searched=(searched or {}).get(path, len(value)),
             )
         )
         lines.append(line)
@@ -180,6 +196,75 @@ def _index_stream(aspects: Dict[str, Any]) -> _Stream:
 def _build_stream(aspects: Dict[str, Any]) -> str:
     """Flatten all aspects into one searchable text stream."""
     return _index_stream(aspects).text
+
+
+def _name_structured_properties(
+    aspects: Dict[str, Any], backend: ReadBackend
+) -> Dict[str, int]:
+    """Add a ``property`` line to each structured property, in place.
+
+    The line holds the display name, the definition's description and the values, so a
+    snippet around a match on any of them shows all three. Returns, by path, how much
+    of each line to search: the name and description only. The values stay their own
+    entries, so an anchored pattern such as `^weekly$` matches one and a value is
+    never matched twice.
+    """
+    searched: Dict[str, int] = {}
+    entries = (aspects.get("structuredProperties") or {}).get("properties")
+    if not isinstance(entries, list):
+        return searched
+    named = [
+        entry
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("propertyUrn"), str)
+    ]
+    if not named:
+        return searched
+    urns = list(dict.fromkeys(entry["propertyUrn"] for entry in named))
+    definitions: Dict[str, Any] = {}
+    try:
+        for start in range(0, len(urns), _DEFINITION_BATCH):
+            definitions.update(
+                backend.structured_property_definitions(
+                    urns[start : start + _DEFINITION_BATCH]
+                )
+            )
+    except Exception as e:
+        # The entity's own aspects are still searchable without the names, and the
+        # names that were read are still used.
+        logger.warning(f"Could not read structured property definitions: {e}")
+    for entry in named:
+        # A value is a bare scalar or a one-key union such as {"string": "x"}.
+        values = [
+            v
+            for item in entry.get("values") or []
+            for v in (item.values() if isinstance(item, dict) else [item])
+            if isinstance(v, (str, int, float))
+        ]
+        # The flattener keeps strings only, so numbers get an entry of their own,
+        # whether or not the property's definition could be read.
+        numbers = [
+            str(v)
+            for v in values
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        ]
+        if numbers:
+            entry["numericValues"] = numbers
+        definition = definitions.get(entry["propertyUrn"]) or {}
+        name = definition.get("displayName") or definition.get("qualifiedName")
+        if not isinstance(name, str) or not name:
+            continue
+        description = definition.get("description")
+        about = (
+            f" ({description})" if isinstance(description, str) and description else ""
+        )
+        label = f"{name}{about}"
+        entry["property"] = f"{label}: {'; '.join(str(v) for v in values)}"
+        searched[
+            f"structuredProperties.properties[propertyUrn={entry['propertyUrn']}]"
+            ".property"
+        ] = len(label)
+    return searched
 
 
 @read_only
@@ -222,6 +307,8 @@ def grep_entities(
     has searched: "lines". There ^ anchors at the start of the path, $ at the end
     of the value, and patterns cannot span entries. If any value matches, paths
     are not searched; search a path term in a separate call.
+
+    Structured properties are searchable by name, description and value.
 
     Returns matches with path, snippet, position, and snippet_start, plus
     matchCount and streamLength. Snippets come from a deterministic "path: value"
@@ -303,7 +390,7 @@ def grep_entities(
     if reader.get("withheld"):
         return reader
 
-    indexed = _index_stream(aspects)
+    indexed = _index_stream(aspects, _name_structured_properties(aspects, backend))
     stream = indexed.text
     stream_length = len(stream)
 
@@ -324,7 +411,8 @@ def grep_entities(
     # Decided over the whole stream, ignoring the cursor, so every page of one
     # search reads the same text.
     search_lines = not any(
-        regex.search(entry.value) is not None for entry in indexed.entries
+        regex.search(entry.value[: entry.searched]) is not None
+        for entry in indexed.entries
     )
     if search_lines:
         out["searched"] = "lines"
@@ -352,7 +440,7 @@ def grep_entities(
             text = stream[entry.start : entry.value_start + len(entry.value)]
             base = entry.start
         else:
-            text, base = entry.value, entry.value_start
+            text, base = entry.value[: entry.searched], entry.value_start
         # Search the entire original text, including on continuation. Slicing
         # at the cursor would lose clipped literals and change ^ / word boundaries.
         for match in regex.finditer(text):

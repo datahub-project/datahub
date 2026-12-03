@@ -231,6 +231,27 @@ public class ReindexConfigTest {
   }
 
   @Test
+  void testClosingModelEntriesOfAnExistingSidecarIsAppliedInPlace() {
+    // A V2 sidecar built before its model entries were closed carries no dynamic parameter on
+    // them. Closing them is applied in place; it must not reindex every existing sidecar.
+    Map<String, Object> fields = Map.of("sourceTextSha256", Map.of(TYPE_KEY, "keyword"));
+    Map<String, Object> current = sidecarMappings(Map.of(PROPERTIES_KEY, fields));
+    Map<String, Object> target = sidecarMappings(Map.of("dynamic", false, PROPERTIES_KEY, fields));
+
+    ReindexConfig config = embeddingReindexConfig(TEST_INDEX_NAME, current, target, true);
+
+    Assert.assertTrue(config.requiresApplyMappings());
+    Assert.assertTrue(config.isPureMappingsAddition());
+    Assert.assertFalse(config.requiresReindex());
+  }
+
+  private static Map<String, Object> sidecarMappings(Map<String, Object> modelEntry) {
+    return Map.of(
+        PROPERTIES_KEY,
+        Map.of("embeddings", Map.of(PROPERTIES_KEY, Map.of("model_a", modelEntry))));
+  }
+
+  @Test
   void testNewEmbeddingProfileKeyOnV3RequiresReindexAndBackfill() {
     Map<String, Object> modelA = embeddingModelMapping("knn_vector");
     Map<String, Object> current = embeddingMappings(Map.of("model_a", modelA));
