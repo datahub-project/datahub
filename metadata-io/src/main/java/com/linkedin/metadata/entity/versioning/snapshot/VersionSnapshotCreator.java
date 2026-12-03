@@ -56,6 +56,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
@@ -180,6 +181,7 @@ final class VersionSnapshotCreator {
     final EntitySpec spec = support.entitySpec(liveUrn);
     final SnapshotRule rule = rule(spec);
     final LiveState live = readLiveState(primary, liveUrn, spec);
+    checkAuthorizedVersionSet(liveUrn, live, request.authorizedVersionSet());
     final boolean callerMode = checkLabelMode(live, request);
 
     final Target target = target(primary, liveUrn, spec, rule, live, request, callerMode);
@@ -273,6 +275,28 @@ final class VersionSnapshotCreator {
               liveUrn, vp.getVersionSet()));
     }
     return new LiveState(vp, set);
+  }
+
+  /**
+   * Refuses the create when HEAD's version set is not the one the API authorized, e.g. a concurrent
+   * first snapshot started the set after the check. From here on the set row is written create-only
+   * or compare-and-set, so it can't change under this create unnoticed.
+   */
+  private static void checkAuthorizedVersionSet(
+      @Nonnull Urn liveUrn,
+      @Nonnull LiveState live,
+      @Nullable VersionSnapshotRequest.AuthorizedVersionSet authorized) {
+    if (authorized == null) {
+      return;
+    }
+    final Urn current =
+        live.headProperties() != null ? live.headProperties().getVersionSet() : null;
+    if (!Objects.equals(current, authorized.urn())) {
+      throw new VersionSnapshotException(
+          Code.HEAD_MODIFIED,
+          String.format(
+              "the version set of %s changed after the create was authorized; retry", liveUrn));
+    }
   }
 
   /**

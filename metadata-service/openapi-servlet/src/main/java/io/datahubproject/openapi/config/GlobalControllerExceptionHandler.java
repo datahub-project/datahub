@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.throttle.ThrottleResponseHeaderWriter;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import graphql.parser.InvalidSyntaxException;
@@ -84,6 +85,17 @@ public class GlobalControllerExceptionHandler extends DefaultHandlerExceptionRes
   @ExceptionHandler({ConversionFailedException.class, ConversionNotSupportedException.class})
   public ResponseEntity<String> handleConflict(RuntimeException ex) {
     return new ResponseEntity<>(sanitizeExceptionMessage(ex.getMessage()), HttpStatus.BAD_REQUEST);
+  }
+
+  @ExceptionHandler(VersionSnapshotException.class)
+  public static ResponseEntity<VersionSnapshotErrorResponses.ErrorBody>
+      handleVersionSnapshotException(VersionSnapshotException e) {
+    final HttpStatus status = VersionSnapshotErrorResponses.statusOf(e);
+    if (status.is5xxServerError()) {
+      log.error("Version snapshot call failed with {}", e.getCode(), e);
+      recordErrorOnSpan(e, status.value());
+    }
+    return VersionSnapshotErrorResponses.of(e, sanitizeExceptionMessage(e.getMessage()));
   }
 
   @ExceptionHandler({IllegalArgumentException.class, InvalidUrnException.class})

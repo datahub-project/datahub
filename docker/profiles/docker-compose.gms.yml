@@ -207,6 +207,8 @@ x-datahub-gms-service: &datahub-gms-service
     ALTERNATE_MCP_VALIDATION: ${ALTERNATE_MCP_VALIDATION:-true}
     STRICT_URN_VALIDATION_ENABLED: ${STRICT_URN_VALIDATION_ENABLED:-true}
     ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
+    # Version snapshots; off until released. The smoke quickstart turns it on.
+    ENTITY_SNAPSHOTTING_ENABLED: ${ENTITY_SNAPSHOTTING_ENABLED:-false}
     THEME_V2_DEFAULT: ${THEME_V2_DEFAULT:-true}
     METADATA_SERVICE_AUTH_ENABLED: ${METADATA_SERVICE_AUTH_ENABLED:-true}
     # DataHub's built-in MCP server (/mcp, settings page, home module); off until released.
@@ -257,6 +259,8 @@ x-datahub-gms-service-dev: &datahub-gms-service-dev
     LINEAGE_SEARCH_CACHE_ENABLED: false
     SHOW_BROWSE_V2: true
     ENTITY_VERSIONING_ENABLED: ${ENTITY_VERSIONING_ENABLED:-true}
+    # Version snapshots; off until released. The smoke quickstart turns it on.
+    ENTITY_SNAPSHOTTING_ENABLED: ${ENTITY_SNAPSHOTTING_ENABLED:-false}
     METADATA_SERVICE_AUTH_ENABLED: ${METADATA_SERVICE_AUTH_ENABLED:-true}
     # DataHub's built-in MCP server (/mcp, settings page, home module); off until released.
     MCP_SERVER_ENABLED: ${MCP_SERVER_ENABLED:-false}
