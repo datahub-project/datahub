@@ -15,11 +15,11 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### dbt Ingestion - column lineage keeps the model's column casing - ([#20242](https://github.com/datahub-project/datahub/pull/20242))
-**(Ingestion / dbt)** On target platforms with case-insensitive column names (Such as BigQuery
-or Snowflake), downstream column URNs in dbt column-level lineage now use the casing of the model's
+### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
+**(Ingestion / dbt)** On target platforms with case-insensitive column names (such as BigQuery
+or Snowflake), dbt column-level lineage now restores known, unambiguous downstream column names to match the
 schema instead of being lowercased. Before, those edges pointed at fields that don't exist in the schema,
-so the lineage tab didn't show column edges for them. This only apply when `convert_column_urns_to_lowercase`
+so the lineage tab didn't show column edges for them. This only applies when `convert_column_urns_to_lowercase`
 is set to `false`.
 **Action**: none. The corrected lineage appears on the next ingestion run.
 
