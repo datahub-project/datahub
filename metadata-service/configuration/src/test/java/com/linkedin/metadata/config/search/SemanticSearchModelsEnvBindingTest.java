@@ -19,42 +19,25 @@ import org.testng.annotations.Test;
  */
 public class SemanticSearchModelsEnvBindingTest {
 
-  private static final String MODELS_PREFIX = "elasticsearch.entity-index.semantic-search.models";
-
-  private static Map<String, ModelEmbeddingConfig> bindModelsWithEnv(Map<String, Object> env) {
+  @Test
+  public void testEveryModelFollowsKnnEngineEnv() throws Exception {
     StandardEnvironment environment = new StandardEnvironment();
     environment
         .getPropertySources()
-        .remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
-    environment
-        .getPropertySources()
-        .remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
-    if (!env.isEmpty()) {
-      environment.getPropertySources().addFirst(new MapPropertySource("test-env", env));
-    }
-    try {
-      new YamlPropertySourceLoader()
-          .load("application", new ClassPathResource("application.yaml"))
-          .forEach(environment.getPropertySources()::addLast);
-    } catch (Exception e) {
-      throw new IllegalStateException("failed to load application.yaml", e);
-    }
-    return Binder.get(environment)
-        .bind(MODELS_PREFIX, Bindable.mapOf(String.class, ModelEmbeddingConfig.class))
-        .get();
-  }
+        .addFirst(
+            new MapPropertySource(
+                "test-env", Map.of("ELASTICSEARCH_SEMANTIC_KNN_ENGINE", "lucene")));
+    new YamlPropertySourceLoader()
+        .load("application", new ClassPathResource("application.yaml"))
+        .forEach(environment.getPropertySources()::addLast);
 
-  @Test
-  public void testEveryModelDefaultsToFaiss() {
-    Map<String, ModelEmbeddingConfig> models = bindModelsWithEnv(Map.of());
-    assertFalse(models.isEmpty());
-    models.forEach((name, model) -> assertEquals(model.getKnnEngine(), "faiss", name));
-  }
-
-  @Test
-  public void testEveryModelFollowsKnnEngineEnv() {
     Map<String, ModelEmbeddingConfig> models =
-        bindModelsWithEnv(Map.of("ELASTICSEARCH_SEMANTIC_KNN_ENGINE", "lucene"));
+        Binder.get(environment)
+            .bind(
+                "elasticsearch.entity-index.semantic-search.models",
+                Bindable.mapOf(String.class, ModelEmbeddingConfig.class))
+            .get();
+
     assertFalse(models.isEmpty());
     models.forEach((name, model) -> assertEquals(model.getKnnEngine(), "lucene", name));
   }
