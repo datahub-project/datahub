@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Semantic search: `ELASTICSEARCH_SEMANTIC_KNN_ENGINE` applies to every model
+### Semantic search: `ELASTICSEARCH_SEMANTIC_KNN_ENGINE` applies to every model ([#21865](https://github.com/datahub-project/datahub/pull/21865))
 
 **Affected config:** deployments with semantic search on that set `ELASTICSEARCH_SEMANTIC_KNN_ENGINE`.
 
