@@ -86,9 +86,9 @@ Learn more: [Ask DataHub in Teams](../../managed-datahub/teams/saas-teams-app.md
 
 ### Your Own Application or Agent
 
-You can chat with Ask DataHub, or with a custom DataHub agent, from your own code. Create a conversation over GraphQL, send messages, and stream the replies.
+You can chat with Ask DataHub, or with a custom DataHub agent, from your own code or within your own wrapper application. Simple create a conversation over GraphQL, send messages, and stream the replies.
 
-Learn more: [Ask DataHub Chat API](../../api/tutorials/ai-chat.md)
+Learn more here: [Ask DataHub Chat API](../../api/tutorials/ai-chat.md)
 
 ## Customize Ask DataHub
 
