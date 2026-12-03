@@ -52,6 +52,7 @@ import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.versioning.BatchResolveItem;
 import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.EntityVersioningServiceImpl;
+import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.SnapshotRule;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException.Code;
@@ -63,6 +64,7 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistryException;
 import com.linkedin.metadata.models.registry.MergedEntityRegistry;
 import com.linkedin.metadata.search.ScrollResult;
+import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.search.SearchServiceSearchRetriever;
@@ -1052,6 +1054,25 @@ public class VersionSnapshotManagerTest {
     }
     expectThrows(
         IllegalArgumentException.class, () -> service.batchResolveVersions(userContext, items));
+  }
+
+  @Test
+  public void testListCurrentVersionsTreatsARegularLatestAsHead() {
+    final Urn regular = snapshotUrn("1");
+    existing.add(regular);
+    stored
+        .computeIfAbsent(regular, k -> new HashMap<>())
+        .put(VERSION_PROPERTIES_ASPECT_NAME, versionProperties("1", "AAAAAAAB", false, SERVER));
+    headInSet(regular, null, SERVER);
+    when(searchService.scrollAcrossEntities(
+            any(OperationContext.class), anyList(), any(), any(), anyList(), any(), any(), any()))
+        .thenReturn(
+            new ScrollResult()
+                .setEntities(new SearchEntityArray(List.of(new SearchEntity().setEntity(HEAD)))));
+
+    assertEquals(
+        service.listCurrentVersions(userContext, "dataset", 10, null).results(),
+        List.of(new ResolvedVersion(HEAD, "HEAD", HEAD)));
   }
 
   @Test
