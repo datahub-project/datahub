@@ -1,11 +1,5 @@
-# Note: The following entity types are not currently included:
-# - DataJob
-# - DataFlow
-# - ML entities (MLModel, MLModelGroup, MLFeature, MLFeatureTable, MLPrimaryKey)
-# - Tag
-# - StructuredProperty
-# - CorpUser
-# - CorpGroup
+# Note: ML entities (MLModel, MLModelGroup, MLFeature, MLFeatureTable, MLPrimaryKey)
+# get no name: their urns already carry it.
 
 fragment SearchEntityInfo on Entity {
   urn
@@ -20,6 +14,10 @@ fragment SearchEntityInfo on Entity {
       lastModified {
         time
       }
+    }
+    # The logical model or ODCS contract this table implements.
+    logicalParent {
+      urn
     }
   }
   ... on Document {
@@ -81,6 +79,69 @@ fragment SearchEntityInfo on Entity {
       lastModified {
         time
       }
+    }
+  }
+  ... on DataFlow {
+    properties {
+      name
+    }
+  }
+  ... on DataJob {
+    properties {
+      name
+    }
+  }
+  ... on Notebook {
+    info {
+      title
+    }
+  }
+  ... on BusinessAttribute {
+    properties {
+      name
+    }
+  }
+  ... on Tag {
+    properties {
+      name
+    }
+  }
+  ... on CorpUser {
+    properties {
+      displayName
+    }
+    editableProperties {
+      displayName
+    }
+  }
+  ... on CorpGroup {
+    properties {
+      displayName
+    }
+  }
+  ... on StructuredPropertyEntity {
+    definition {
+      displayName
+    }
+  }
+  ... on Application {
+    properties {
+      name
+    }
+  }
+  ... on Repository { #[since oss=1.10.0 cloud=2.1.0]
+    properties {
+      name
+    }
+  }
+  ... on Api { #[since oss=1.9.0 cloud=2.1.0]
+    properties {
+      name
+    }
+  }
+  ... on Role {
+    properties {
+      name
     }
   }
 }

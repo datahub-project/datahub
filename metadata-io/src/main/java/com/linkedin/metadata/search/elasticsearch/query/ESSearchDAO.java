@@ -19,6 +19,7 @@ import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.config.ConfigUtils;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
+import com.linkedin.metadata.config.search.SearchConfiguration;
 import com.linkedin.metadata.config.search.SearchServiceConfiguration;
 import com.linkedin.metadata.config.search.custom.CustomSearchConfiguration;
 import com.linkedin.metadata.ingestion.IngestionSourceRunEvents;
@@ -96,6 +97,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -778,15 +780,96 @@ public class ESSearchDAO {
         : result;
   }
 
+  boolean defersMatchedFieldSource() {
+    SearchConfiguration search = searchConfiguration.getSearch();
+    return search != null && search.getV3() != null && search.getV3().isDeferMatchedFieldSource();
+  }
+
   @Nonnull
   private SearchResult applyHighlightCarry(
       @Nonnull OperationContext opContext, @Nonnull SearchResult result) {
     SearchFlags flags = opContext.getSearchContext().getSearchFlags();
     boolean explain = flags != null && Boolean.TRUE.equals(flags.isIncludeExplain());
     if (result.getEntities() != null) {
-      HighlightCarry.apply(result.getEntities(), explain);
+      HighlightCarry.apply(
+          result.getEntities(),
+          explain,
+          matchedFieldSources(opContext, HighlightCarry.lateFetch(result.getEntities())));
     }
     return result;
+  }
+
+  /**
+   * Reads the matched-field source of the final page's late-fetch rows in one request. A failure
+   * returns no sources, so those rows report only their named-query matches and the search still
+   * returns its page.
+   */
+  @VisibleForTesting
+  @Nonnull
+  Map<HighlightCarry.DocumentKey, Map<String, Object>> matchedFieldSources(
+      @Nonnull OperationContext opContext, @Nonnull HighlightCarry.LateFetch lateFetch) {
+    if (lateFetch.isEmpty()) {
+      return Map.of();
+    }
+    List<HighlightCarry.DocumentKey> documents = lateFetch.documents().stream().distinct().toList();
+    Map<String, List<String>> idsByIndex =
+        documents.stream()
+            .collect(
+                Collectors.groupingBy(
+                    HighlightCarry.DocumentKey::index,
+                    LinkedHashMap::new,
+                    Collectors.mapping(HighlightCarry.DocumentKey::id, Collectors.toList())));
+    // Each clause pairs an index with only its own ids, so the hit count equals the page's
+    // document count and stays under index.max_result_window however many indices the page spans.
+    BoolQueryBuilder query = QueryBuilders.boolQuery().minimumShouldMatch(1);
+    idsByIndex.forEach(
+        (index, ids) ->
+            query.should(
+                QueryBuilders.boolQuery()
+                    .filter(QueryBuilders.termQuery("_index", index))
+                    .filter(QueryBuilders.idsQuery().addIds(ids.toArray(String[]::new)))));
+    SearchRequest request =
+        new SearchRequest(idsByIndex.keySet().toArray(String[]::new))
+            .source(
+                new SearchSourceBuilder()
+                    .query(query)
+                    .size(documents.size())
+                    .fetchSource(lateFetch.paths().toArray(new String[0]), null));
+    try {
+      return opContext.withSpan(
+          "matchedFieldSourceFetch",
+          () -> {
+            SearchResponse response;
+            try {
+              response =
+                  searchClient(opContext, request)
+                      .search(opContext, request, RequestOptions.DEFAULT);
+            } catch (IOException e) {
+              throw new ESQueryException("Matched-field source fetch failed", e);
+            }
+            Map<HighlightCarry.DocumentKey, Map<String, Object>> byDocument = new HashMap<>();
+            for (SearchHit hit : response.getHits().getHits()) {
+              Map<String, Object> source = hit.getSourceAsMap();
+              if (source != null) {
+                byDocument.put(new HighlightCarry.DocumentKey(hit.getIndex(), hit.getId()), source);
+              }
+            }
+            return byDocument;
+          },
+          MetricUtils.DROPWIZARD_NAME,
+          MetricUtils.name(this.getClass(), "matchedFieldSourceFetch"));
+    } catch (RuntimeException e) {
+      log.warn(
+          "Matched-field source fetch for {} page rows failed; reporting named-query matches only",
+          lateFetch.documents().size(),
+          e);
+      opContext
+          .getMetricUtils()
+          .ifPresent(
+              metricUtils ->
+                  metricUtils.increment(ESSearchDAO.class, "matchedFieldSourceFetchFailed", 1));
+      return Map.of();
+    }
   }
 
   @VisibleForTesting

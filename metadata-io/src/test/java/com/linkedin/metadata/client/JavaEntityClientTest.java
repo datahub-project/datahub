@@ -134,7 +134,8 @@ public class JavaEntityClientTest {
         new ReliableHardDelete(_entityService, reliableHardDelete),
         dispatcher,
         100,
-        overLimit);
+        overLimit,
+        List::of);
   }
 
   /** Without the service (system-update, tests): today's code. */
