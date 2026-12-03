@@ -1,11 +1,13 @@
 import logging
 import time
+from typing import Dict, Iterator, List
 
 import pytest
 import requests
 import time_machine
 
 from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.source.nifi import NifiProcessorProvenanceEventAnalyzer
 from datahub.testing import mce_helpers
 from tests.test_helpers import fs_helpers
 from tests.test_helpers.docker_helpers import wait_for_port
@@ -13,6 +15,81 @@ from tests.test_helpers.docker_helpers import wait_for_port
 pytestmark = pytest.mark.integration_batch_3
 
 FROZEN_TIME = "2021-12-03 12:00:00"
+
+CLUSTER_API_URL = "http://localhost:9080/nifi-api"
+
+
+def _processors(api_url: str, group_id: str = "root") -> Iterator[Dict]:
+    flow = requests.get(f"{api_url}/flow/process-groups/{group_id}", timeout=30).json()[
+        "processGroupFlow"
+    ]["flow"]
+    for processor in flow["processors"]:
+        yield processor["component"]
+    for child in flow["processGroups"]:
+        yield from _processors(api_url, child["id"])
+
+
+def _has_provenance_event(api_url: str, processor_id: str, event_type: str) -> bool:
+    # The same search the source submits, so a hit here means the source will see it.
+    query = requests.post(
+        f"{api_url}/provenance",
+        json={
+            "provenance": {
+                "request": {
+                    "maxResults": 1,
+                    "summarize": False,
+                    "searchTerms": {
+                        "ProcessorID": {"value": processor_id},
+                        "EventType": {"value": event_type},
+                    },
+                }
+            }
+        },
+        timeout=30,
+    ).json()["provenance"]
+    try:
+        for _ in range(50):
+            if query["finished"]:
+                return bool(query["results"].get("provenanceEvents"))
+            time.sleep(0.2)
+            query = requests.get(
+                f"{api_url}/provenance/{query['id']}", timeout=30
+            ).json()["provenance"]
+        return False
+    finally:
+        requests.delete(f"{api_url}/provenance/{query['id']}", timeout=30)
+
+
+def _wait_for_lineage_provenance(api_url: str, timeout: float) -> None:
+    """Wait until every running processor whose lineage the source reads from
+    provenance has an event of the type the source searches for. Input and output
+    datasets come only from those events, so ingesting before they are indexed
+    emits jobs with no lineage."""
+    known = NifiProcessorProvenanceEventAnalyzer.KNOWN_INGRESS_EGRESS_PROCESORS
+    deadline = time.monotonic() + timeout
+    while True:
+        pending: List[Dict]
+        try:
+            pending = [
+                processor
+                for processor in _processors(api_url)
+                if processor["type"] in known
+                and processor["state"] == "RUNNING"
+                and not _has_provenance_event(
+                    api_url, processor["id"], known[processor["type"]]
+                )
+            ]
+        except requests.RequestException as e:
+            logging.info(f"NiFi API not ready: {e}")
+            pending = [{"name": "<NiFi API unreachable>", "type": ""}]
+        if not pending:
+            return
+        if time.monotonic() >= deadline:
+            pytest.fail(
+                f"No provenance events after {timeout:.0f}s for: "
+                + ", ".join(f"{p['name']} ({p['type']})" for p in pending)
+            )
+        time.sleep(5)
 
 
 @pytest.fixture(scope="module")
@@ -109,23 +186,7 @@ def test_nifi_ingest_standalone(
 
 @time_machine.travel(FROZEN_TIME, tick=True)
 def test_nifi_ingest_cluster(loaded_nifi, pytestconfig, tmp_path, test_resources_dir):
-    # Wait for nifi cluster to execute all lineage processors, max wait time 180 seconds
-    url = "http://localhost:9080/nifi-api/flow/process-groups/root"
-    for i in range(36):
-        logging.info("waiting...")
-        time.sleep(5)
-        resp = requests.get(url)
-        if resp.status_code != 200:
-            continue
-        else:
-            pgs = resp.json()["processGroupFlow"]["flow"]["processGroups"]
-            statuses = [pg["status"] for pg in pgs]
-            status = next(s for s in statuses if s["name"] == "Cluster_Site_S3_to_S3")
-            if status["aggregateSnapshot"]["flowFilesSent"] >= 1:
-                logging.info(f"Waited for time {i * 5} seconds")
-                # Wait an additional 10 seconds to ensure all provenance events are captured
-                time.sleep(10)
-                break
+    _wait_for_lineage_provenance(CLUSTER_API_URL, timeout=300)
     test_resources_dir = pytestconfig.rootpath / "tests/integration/nifi"
     # Run the metadata ingestion pipeline.
     with fs_helpers.isolated_filesystem(tmp_path):
