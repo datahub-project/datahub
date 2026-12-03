@@ -1,3 +1,4 @@
+import warnings
 from typing import List, Optional, Union
 
 from typing_extensions import Self
@@ -6,6 +7,7 @@ from datahub.emitter.mcp_patch_builder import (
     UNIT_SEPARATOR,
     MetadataPatchProposal,
 )
+from datahub.errors import DataHubDeprecationWarning
 from datahub.metadata.schema_classes import (
     StructuredPropertiesClass,
     StructuredPropertyValueAssignmentClass,
@@ -24,6 +26,16 @@ _PROPERTIES_APK = {"properties": ["propertyUrn"]}
 _PROPERTIES_SOURCE_KEY_FIELDS = ["propertyUrn", f"attribution{UNIT_SEPARATOR}source"]
 
 
+def _warn_attribution_source_ignored() -> None:
+    warnings.warn(
+        "attribution_source is deprecated and ignored: it is not recorded on the stored value."
+        " To record an attribution, pass it on the assignment to set_structured_property_manual.",
+        DataHubDeprecationWarning,
+        # Point at the caller of set_/add_structured_property, not at this module.
+        stacklevel=3,
+    )
+
+
 class HasStructuredPropertiesPatch(MetadataPatchProposal):
     def set_structured_property(
         self,
@@ -33,17 +45,21 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
     ) -> Self:
         """Add or update a structured property.
 
-        Replaces the property's existing entry, whoever wrote it.
+        Replaces any existing value of the property, including one set by another source or in
+        the UI.
 
         Args:
             key: the name of the property (either bare or urn form)
             value: the value of the property (for multi-valued properties, this can be a list)
-            attribution_source: Not recorded on the entry. To record an attribution, pass it on
-                the assignment to ``set_structured_property_manual``.
+            attribution_source: Deprecated and ignored; passing it emits a
+                ``DataHubDeprecationWarning``. To record an attribution, pass it on the
+                assignment to ``set_structured_property_manual``.
 
         Returns:
             The patch builder instance.
         """
+        if attribution_source is not None:
+            _warn_attribution_source_ignored()
         property_urn = make_structured_property_urn(key)
         self._add_patch(
             StructuredPropertiesClass.ASPECT_NAME,
@@ -109,11 +125,14 @@ class HasStructuredPropertiesPatch(MetadataPatchProposal):
         Args:
             key: the name of the property (either bare or urn form)
             value: the value of the property (for multi-valued properties, pass a list; it replaces the existing values)
+            attribution_source: Deprecated and ignored, as in ``set_structured_property``.
 
         Returns:
             The patch builder instance.
         """
-        return self.set_structured_property(key, value, attribution_source)
+        if attribution_source is not None:
+            _warn_attribution_source_ignored()
+        return self.set_structured_property(key, value)
 
     def set_structured_property_manual(
         self, property: StructuredPropertyValueAssignmentClass

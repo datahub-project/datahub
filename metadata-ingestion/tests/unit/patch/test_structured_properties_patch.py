@@ -8,6 +8,7 @@ from datahub.emitter.mcp_builder import (
     add_structured_properties_to_entity_wu,
 )
 from datahub.emitter.mcp_patch_builder import UNIT_SEPARATOR
+from datahub.errors import DataHubDeprecationWarning
 from datahub.metadata.schema_classes import (
     MetadataAttributionClass,
     StructuredPropertyValueAssignmentClass,
@@ -160,8 +161,13 @@ def _payloads(builder: DatasetPatchBuilder) -> list:
     "write",
     [
         lambda b: b.set_structured_property(str(PROP_A), "x"),
-        lambda b: b.set_structured_property(
-            str(PROP_A), "x", attribution_source=SOURCE
+        pytest.param(
+            lambda b: b.set_structured_property(
+                str(PROP_A), "x", attribution_source=SOURCE
+            ),
+            marks=pytest.mark.filterwarnings(
+                "ignore::datahub.errors.DataHubDeprecationWarning"
+            ),
         ),
         lambda b: b.add_structured_property(str(PROP_A), "x"),
         lambda b: b.set_structured_property_manual(_assignment(str(PROP_A), ["x"])),
@@ -278,3 +284,20 @@ def test_source_scoped_removes_among_writes_to_other_properties_stay_two_request
         ("remove", f"/properties/urn:li:structuredProperty:removed{i}/{SOURCE}")
         for i in range(10)
     ]
+
+
+@pytest.mark.parametrize(
+    "method", ["set_structured_property", "add_structured_property"]
+)
+def test_attribution_source_on_a_write_is_deprecated(method: str) -> None:
+    with pytest.warns(DataHubDeprecationWarning, match="attribution_source"):
+        getattr(DatasetPatchBuilder(ENTITY_URN), method)(
+            str(PROP_A), "x", attribution_source=SOURCE
+        )
+
+
+@pytest.mark.filterwarnings("error::datahub.errors.DataHubDeprecationWarning")
+def test_write_without_attribution_source_does_not_warn() -> None:
+    DatasetPatchBuilder(ENTITY_URN).set_structured_property(
+        str(PROP_A), "x"
+    ).add_structured_property(str(PROP_B), "y").build()
