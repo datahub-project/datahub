@@ -91,6 +91,11 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // HEAD (the live entity of a snapshot-style set) is never latest and its isLatest stays unset.
+    if (VersionSnapshotMarker.isHead(versionProperties)) {
+      return Stream.empty();
+    }
+
     // One read of the stored set feeds both its properties and the precondition version.
     final Urn versionSetUrn = versionProperties.getVersionSet();
     final SystemAspect storedSetAspect =
@@ -104,22 +109,8 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
             : RecordUtils.toRecordTemplate(
                 VersionSetProperties.class, storedSetAspect.getRecordTemplate().data());
 
-    // HEAD (the live entity of a snapshot-style set) is never latest and its isLatest stays unset.
-    // It is decided from the set, not from the label: connector-managed sets may carry a version
-    // labelled "HEAD" that behaves like any other.
-    final Urn head = VersioningSideEffectSupport.headOf(versionSetProperties, batch, versionSetUrn);
-    if (entityUrn.equals(head)) {
-      return Stream.empty();
-    }
-    if (VersioningSideEffectSupport.isSnapshot(versionProperties) && head == null) {
-      throw new IllegalStateException(
-          String.format(
-              "Snapshot %s of version set %s has no HEAD in its batch or on the stored set",
-              entityUrn, versionSetUrn));
-    }
-
     if (versionSetProperties == null) {
-      return createVersionSet(versionProperties, changeMCP, head, retrieverContext);
+      return createVersionSet(versionProperties, changeMCP, batch, retrieverContext);
     }
 
     // Version set exists -- only update if there is a new latest
@@ -128,28 +119,30 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
-    // In a snapshot-style set "latest" may name HEAD (no snapshot yet); HEAD is never demoted.
-    final boolean prevLatestIsHead = prevLatest.equals(head);
     VersionProperties prevLatestVersionProperties = null;
-    if (!prevLatestIsHead) {
-      Aspect prevLatestVersionPropertiesAspect =
-          retrieverContext
-              .getAspectRetriever()
-              .getLatestAspectObject(
-                  operationFingerprint, prevLatest, VERSION_PROPERTIES_ASPECT_NAME);
-      if (prevLatestVersionPropertiesAspect != null) {
-        prevLatestVersionProperties =
-            RecordUtils.toRecordTemplate(
-                VersionProperties.class, prevLatestVersionPropertiesAspect.data());
-        if (!supersedes(versionProperties, prevLatestVersionProperties)) {
-          // A member linked below latest gets an explicit isLatest=false (snapshot-style sets).
-          if (versionSetProperties.hasHead() && !versionProperties.hasIsLatest()) {
+    final Aspect prevLatestVersionPropertiesAspect =
+        retrieverContext
+            .getAspectRetriever()
+            .getLatestAspectObject(
+                operationFingerprint, prevLatest, VERSION_PROPERTIES_ASPECT_NAME);
+    if (prevLatestVersionPropertiesAspect != null) {
+      final VersionProperties prevLatestProperties =
+          RecordUtils.toRecordTemplate(
+              VersionProperties.class, prevLatestVersionPropertiesAspect.data());
+      // In a snapshot-style set "latest" may name HEAD (no snapshot yet); HEAD is never demoted,
+      // so any snapshot supersedes it.
+      if (!VersionSnapshotMarker.isHead(prevLatestProperties)) {
+        if (!supersedes(versionProperties, prevLatestProperties)) {
+          // A snapshot linked below latest gets an explicit isLatest=false.
+          if (VersioningSideEffectSupport.isSnapshot(versionProperties)
+              && !versionProperties.hasIsLatest()) {
             return Stream.of(
                 buildIsLatestChange(
                     entityUrn, versionProperties, false, changeMCP, retrieverContext));
           }
           return Stream.empty();
         }
+        prevLatestVersionProperties = prevLatestProperties;
       }
     }
 
@@ -183,7 +176,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
       @Nonnull SystemAspect storedSetAspect,
       @Nonnull VersionSetProperties stored,
       @Nonnull VersionProperties trigger) {
-    if (!stored.hasHead() || !VersioningSideEffectSupport.isSnapshot(trigger)) {
+    if (!VersioningSideEffectSupport.isSnapshot(trigger)) {
       return Map.of();
     }
     return Map.of(
@@ -204,7 +197,7 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
   private static Stream<ChangeMCP> createVersionSet(
       @Nonnull VersionProperties versionProperties,
       ChangeMCP changeMCP,
-      @Nullable Urn head,
+      @Nonnull Collection<ChangeMCP> batch,
       @Nonnull RetrieverContext retrieverContext) {
     Urn entityUrn = changeMCP.getUrn();
     Urn versionSetUrn = versionProperties.getVersionSet();
@@ -236,7 +229,14 @@ public class VersionPropertiesSideEffect extends MCPSideEffect {
             .setLatest(entityUrn);
     if (VersioningSideEffectSupport.isSnapshot(versionProperties)) {
       // First snapshot: record HEAD, the naming rule and the label high-water mark on the set.
-      versionSetPropertiesWithNewLatest.setHead(head);
+      versionSetPropertiesWithNewLatest.setHead(
+          VersioningSideEffectSupport.headInBatch(batch, versionSetUrn)
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          String.format(
+                              "First snapshot %s of version set %s has no HEAD in its batch",
+                              entityUrn, versionSetUrn))));
       applySnapshotFields(versionSetPropertiesWithNewLatest, versionProperties, changeMCP);
     }
     // A snapshot creates the set create-only: when two first snapshots race, the loser fails its

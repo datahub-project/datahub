@@ -88,6 +88,14 @@ After upgrading, `search.template.clauses.unmatchableMinimum` counts searches wh
 
 **Rollback:** a release without this change ignores the key again, and it drops a request's whole `clauses`, `filter` and `must` included, when the request empties the clauses' `should` under a minimum.
 
+### Version labels `HEAD` and `latest` are reserved
+
+Linking an entity to a version set (`linkAssetVersion`, or writing `versionProperties` directly)
+with the version label `HEAD` or `latest`, in any letter case, is now rejected. DataHub uses these
+labels for version snapshots: `HEAD` marks the live entity of a snapshot set, and `latest` looks up
+its newest snapshot. **Action:** if you label versions `HEAD` or `latest`, choose another label.
+Versions already stored with these labels are not changed.
+
 ### Audit events search requires Get Analytics ([#21734](https://github.com/datahub-project/datahub/pull/21734))
 
 `POST /openapi/v1/events/audit/search` now requires the **Get Analytics** privilege
