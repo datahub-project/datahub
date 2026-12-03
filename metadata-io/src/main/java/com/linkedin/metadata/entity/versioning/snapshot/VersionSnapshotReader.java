@@ -344,7 +344,10 @@ final class VersionSnapshotReader {
         continue;
       }
       final Urn latest = latestOf.get(hit);
-      final VersionProperties latestVp = latest == null ? null : latestProperties.get(latest);
+      final VersionProperties candidate = latest == null ? null : latestProperties.get(latest);
+      // Same rule as resolving "latest": only a snapshot counts, otherwise HEAD is current.
+      final VersionProperties latestVp =
+          candidate != null && VersioningSideEffectSupport.isSnapshot(candidate) ? candidate : null;
       rows.add(
           latestVp == null
               ? new ResolvedVersion(hit, VersionSnapshotMarker.HEAD_LABEL, hit)
