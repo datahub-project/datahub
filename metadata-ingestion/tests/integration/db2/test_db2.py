@@ -1,3 +1,4 @@
+import gc
 import logging
 import os
 import platform
@@ -155,12 +156,21 @@ def db2_runner(docker_compose_runner, pytestconfig, test_resources_dir):
         statements = _split_statements(open(setup_filename).read())
 
         engine = sqlalchemy.create_engine(DB2_URL)
-        with engine.begin() as conn:
-            for statement in statements:
-                logger.info("Executing SQL: " + statement)
-                conn.execute(sqlalchemy.text(statement))
+        try:
+            with engine.begin() as conn:
+                for statement in statements:
+                    logger.info("Executing SQL: " + statement)
+                    conn.execute(sqlalchemy.text(statement))
+        finally:
+            engine.dispose()
 
         yield docker_services
+
+        # The source's engines keep pooled ibm_db connections that are only closed
+        # when garbage-collected. If that happens after the container is gone, CI
+        # showed the pytest process stuck in garbage collection for 30+ minutes.
+        # Collect them while the server still answers.
+        gc.collect()
 
 
 @pytest.mark.parametrize(
