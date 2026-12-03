@@ -18,10 +18,12 @@ import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityServiceAspectRetriever;
 import com.linkedin.metadata.entity.RollbackResult;
@@ -365,7 +367,11 @@ public class EntityVersioningServiceTest {
     VersionSetProperties versionSetProps =
         new VersionSetProperties()
             .setVersioningScheme(VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB)
-            .setLatest(TEST_DATASET_URN);
+            .setLatest(TEST_DATASET_URN)
+            .setHead(TEST_DATASET_URN_3)
+            .setUrnKeyField("name")
+            .setLastServerLabel(2L)
+            .setCustomProperties(new StringMap(Map.of("owner", "team-a")));
     SystemAspect mockVersionSetPropsAspect = mock(SystemAspect.class);
     when(mockVersionSetPropsAspect.getRecordTemplate()).thenReturn(versionSetProps);
     when(mockVersionSetPropsAspect.getSystemMetadataVersion()).thenReturn(Optional.of(1L));
@@ -375,9 +381,8 @@ public class EntityVersioningServiceTest {
             eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
         .thenReturn(mockVersionSetPropsAspect);
 
-    // Mock graph retriever response
+    // Search returns the versions below the unlinked one, highest first
     SearchEntityArray relatedEntities = new SearchEntityArray();
-    relatedEntities.add(new SearchEntity().setEntity(TEST_DATASET_URN));
     relatedEntities.add(new SearchEntity().setEntity(TEST_DATASET_URN_2));
 
     ScrollResult scrollResult =
@@ -421,7 +426,16 @@ public class EntityVersioningServiceTest {
             anyMap(),
             eq(true),
             eq(true));
-    verify(mockEntityService).ingestProposal(eq(mockOpContext), any(), eq(false));
+    ArgumentCaptor<AspectsBatch> batchCaptor = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(mockEntityService).ingestProposal(eq(mockOpContext), batchCaptor.capture(), eq(false));
+    // Only latest changes; custom properties and the server-managed fields survive.
+    VersionSetProperties written =
+        batchCaptor.getValue().getMCPItems().get(0).getAspect(VersionSetProperties.class);
+    assertEquals(written.getLatest(), TEST_DATASET_URN_2);
+    assertEquals(written.getHead(), TEST_DATASET_URN_3);
+    assertEquals(written.getUrnKeyField(), "name");
+    assertEquals(written.getLastServerLabel(), Long.valueOf(2L));
+    assertEquals(written.getCustomProperties().get("owner"), "team-a");
     verify(mockEntityService, never())
         .deleteAspect(
             eq(mockOpContext),
