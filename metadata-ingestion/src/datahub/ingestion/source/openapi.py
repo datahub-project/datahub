@@ -751,7 +751,7 @@ class APISource(Source, ABC):
         if not schema_metadata.fields:
             # Zero fields is not a successful extraction. It is only reported once
             # the example-data and live-API fallbacks have also failed.
-            self._spec_schemas_without_fields.add(dataset_name)
+            self._spec_schemas_without_fields.add(endpoint_k)
             return None
         # self.report.info already logs this at INFO level -- a separate
         # logger.info call here would just duplicate it.
@@ -1095,7 +1095,7 @@ class APISource(Source, ABC):
 
             # Check if we could have made an API call but didn't due to missing credentials
             method = endpoint_dets.get("method", "").lower()
-            if dataset_name in self._spec_schemas_without_fields:
+            if endpoint_k in self._spec_schemas_without_fields:
                 title = "Schema Extracted With No Fields"
                 message = (
                     "OpenAPI spec schema resolved but produced no extractable fields"

@@ -1277,6 +1277,12 @@ def _shallow_schema_copy(schema: object) -> object:
     return dict(schema) if isinstance(schema, dict) else schema
 
 
+def _declares_properties(schema: object) -> bool:
+    return isinstance(schema, dict) and bool(
+        isinstance(schema.get("properties"), dict) and schema["properties"]
+    )
+
+
 def _promote_pattern_properties_to_additional(
     resolved_schema: Dict[str, Any],
 ) -> Dict[str, Any]:
@@ -1297,12 +1303,12 @@ def _promote_pattern_properties_to_additional(
     if isinstance(existing_additional, dict):
         return resolved_schema
     # Empty properties: {} has no named fields to protect.
-    if resolved_schema.get("properties"):
+    if _declares_properties(resolved_schema):
         return resolved_schema
     # Union branches with named fields are kept over the map value type: dropping
     # the union below would lose those fields.
     if any(
-        isinstance(branch, dict) and branch.get("properties")
+        _declares_properties(branch)
         for union_key in ("oneOf", "anyOf", "allOf")
         if isinstance(resolved_schema.get(union_key), list)
         for branch in resolved_schema[union_key]

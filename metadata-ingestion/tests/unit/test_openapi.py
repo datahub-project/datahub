@@ -2256,6 +2256,17 @@ class TestAPISourceSchemaExtraction(unittest.TestCase):
         self.assertIn("id", resolved["properties"])
         self.assertNotIn("additionalProperties", resolved)
 
+    def test_pattern_properties_promoted_when_union_properties_are_malformed(self):
+        schema = {
+            "type": "object",
+            "patternProperties": {"^x": {"type": "string"}},
+            "oneOf": [{"properties": "not-a-dict"}, {"properties": ["a"]}],
+        }
+
+        resolved = resolve_schema_references(schema, _EMPTY_OPENAPI_SW)
+
+        self.assertEqual(resolved["additionalProperties"], {"type": "string"})
+
     def test_merge_allof_properties_malformed_existing_discarded(self):
         # A malformed non-dict "properties" already on merged_schema (e.g.
         # left by an earlier malformed allOf member) must be discarded
@@ -4963,6 +4974,36 @@ class TestAPISourceSchemaExtraction(unittest.TestCase):
                 for f in self.source.report.warnings
             )
         )
+
+    def test_zero_field_spec_schema_is_tracked_per_endpoint_path(self):
+        zero_fields = {
+            "get": {
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {"type": "object", "properties": {}}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        sw_dict = {
+            "openapi": "3.0.0",
+            "paths": {"/users/{id}": zero_fields, "/users/id": {"get": {}}},
+        }
+        endpoint_dets = {"method": "get", "description": "", "tags": []}
+        list(self.source._process_endpoint("/users/{id}", endpoint_dets, sw_dict, {}))
+        list(self.source._process_endpoint("/users/id", endpoint_dets, sw_dict, {}))
+
+        contexts = [
+            context
+            for w in self.source.report.warnings
+            if w.title == "Schema Extracted With No Fields"
+            for context in w.context
+        ]
+        self.assertEqual(contexts, ["Endpoint Type: /users/{id}, Name: users.id"])
 
     def test_zero_field_spec_schema_not_reported_when_example_data_succeeds(self):
         endpoint_spec = {
