@@ -6,7 +6,9 @@ import static org.testng.Assert.assertEquals;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.entity.versioning.SnapshotRule;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyWritableAspects;
 import java.util.Optional;
 import org.testng.annotations.Test;
@@ -18,7 +20,7 @@ public class VersionSnapshotPolicyWritableAspectsTest {
 
   @Test
   public void testInvalidPolicyFallsBackToImplicitWritableAspects() {
-    final VersionSnapshotPolicyProvider provider = mock(VersionSnapshotPolicyProvider.class);
+    final VersionSnapshotRules provider = mock(VersionSnapshotRules.class);
     when(provider.rule("dataset"))
         .thenThrow(
             new VersionSnapshotException(
@@ -26,16 +28,16 @@ public class VersionSnapshotPolicyWritableAspectsTest {
 
     assertEquals(
         new VersionSnapshotPolicyWritableAspects(() -> provider).writableAspects(SNAPSHOT),
-        VersionSnapshotPolicy.IMPLICIT_WRITABLE_ASPECTS);
+        SnapshotRule.IMPLICIT_WRITABLE_ASPECTS);
   }
 
   @Test
   public void testTypeWithoutPolicyGetsImplicitWritableAspects() {
-    final VersionSnapshotPolicyProvider provider = mock(VersionSnapshotPolicyProvider.class);
+    final VersionSnapshotRules provider = mock(VersionSnapshotRules.class);
     when(provider.rule("dataset")).thenReturn(Optional.empty());
 
     assertEquals(
         new VersionSnapshotPolicyWritableAspects(() -> provider).writableAspects(SNAPSHOT),
-        VersionSnapshotPolicy.IMPLICIT_WRITABLE_ASPECTS);
+        SnapshotRule.IMPLICIT_WRITABLE_ASPECTS);
   }
 }

@@ -1,8 +1,8 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
 import com.linkedin.common.urn.Urn;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotPolicy;
-import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotPolicyProvider;
+import com.linkedin.metadata.entity.versioning.SnapshotRule;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import java.util.Set;
 import java.util.function.Supplier;
 import javax.annotation.Nonnull;
@@ -10,20 +10,20 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Writable aspects of a snapshot as the version snapshot policy defines them for its entity type.
- * The provider is supplied lazily because it reads through the entity client, which is built after
+ * The rules are supplied lazily because it reads through the entity client, which is built after
  * the plugins. A type the policy no longer covers gets the implicit set ({@code status}).
  */
 @Slf4j
 public class VersionSnapshotPolicyWritableAspects implements VersionSnapshotWritableAspects {
 
-  private final Supplier<VersionSnapshotPolicyProvider> policyProvider;
+  private final Supplier<VersionSnapshotRules> snapshotRules;
 
   /**
-   * @param policyProvider supplies the policy provider on first use
+   * @param snapshotRules supplies the snapshot rules on first use
    */
   public VersionSnapshotPolicyWritableAspects(
-      @Nonnull Supplier<VersionSnapshotPolicyProvider> policyProvider) {
-    this.policyProvider = policyProvider;
+      @Nonnull Supplier<VersionSnapshotRules> snapshotRules) {
+    this.snapshotRules = snapshotRules;
   }
 
   /**
@@ -36,18 +36,18 @@ public class VersionSnapshotPolicyWritableAspects implements VersionSnapshotWrit
   @Override
   public Set<String> writableAspects(@Nonnull Urn snapshotUrn) {
     try {
-      return policyProvider
+      return snapshotRules
           .get()
           .rule(snapshotUrn.getEntityType())
-          .map(VersionSnapshotPolicy.EntityRule::writableAspects)
-          .orElse(VersionSnapshotPolicy.IMPLICIT_WRITABLE_ASPECTS);
+          .map(SnapshotRule::writableAspects)
+          .orElse(SnapshotRule.IMPLICIT_WRITABLE_ASPECTS);
     } catch (RuntimeException e) {
       log.warn(
           "Could not resolve the version snapshot policy; only the implicit aspects are writable"
               + " on {}: {}",
           snapshotUrn,
           e.getMessage());
-      return VersionSnapshotPolicy.IMPLICIT_WRITABLE_ASPECTS;
+      return SnapshotRule.IMPLICIT_WRITABLE_ASPECTS;
     }
   }
 }
