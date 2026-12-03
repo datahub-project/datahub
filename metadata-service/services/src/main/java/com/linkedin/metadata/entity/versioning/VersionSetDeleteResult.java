@@ -20,4 +20,9 @@ public record VersionSetDeleteResult(
     @Nullable Urn headUrn,
     @Nonnull List<Urn> deletedSnapshots,
     int deletedColumnCopies,
-    boolean headDeleted) {}
+    boolean headDeleted) {
+
+  public VersionSetDeleteResult {
+    deletedSnapshots = List.copyOf(deletedSnapshots);
+  }
+}

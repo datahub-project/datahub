@@ -9,7 +9,8 @@ import javax.annotation.Nonnull;
  *
  * @param aspect the aspect (on the snapshot or one of its column copies) holding the reference
  * @param from the reference as it was on HEAD
- * @param to the reference as written on the snapshot (equal to {@code from} unless PINNED)
+ * @param to the reference as written on the snapshot (the latest snapshot when PINNED or STALE;
+ *     equal to {@code from} when LIVE)
  * @param status what happened to it
  */
 public record PinnedReference(
