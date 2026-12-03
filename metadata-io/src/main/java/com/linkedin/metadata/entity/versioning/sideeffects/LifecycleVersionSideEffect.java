@@ -19,6 +19,7 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
@@ -148,16 +149,15 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
     VersionProperties vp = new VersionProperties(vpAspect.data());
-    // One read of the stored set serves the HEAD check, the sibling walk and the set update.
-    final VersionSetProperties storedSet =
-        fetchVersionSet(operationContext, vp.getVersionSet(), retrieverContext);
-    final Urn head = storedSet != null && storedSet.hasHead() ? storedSet.getHead() : null;
-    // HEAD is never latest: a stage change on it must not demote or promote anything. Head sets
-    // are otherwise handled like any other set: a user-driven soft delete (stage change) of the
-    // latest snapshot promotes the next visible snapshot.
-    if (item.getUrn().equals(head)) {
+    // HEAD is never latest: a stage change on it must not demote or promote anything. Snapshot
+    // sets are otherwise handled like any other set: a user-driven soft delete (stage change) of
+    // the latest snapshot promotes the next visible snapshot.
+    if (VersionSnapshotMarker.isHead(vp)) {
       return Stream.empty();
     }
+    // One read of the stored set serves the sibling walk and the set update.
+    final VersionSetProperties storedSet =
+        fetchVersionSet(operationContext, vp.getVersionSet(), retrieverContext);
 
     boolean newIsHidden = isHiddenStage(operationContext, newStageUrn, retrieverContext);
     boolean prevIsHidden = isHiddenStage(operationContext, prevStageUrn, retrieverContext);
@@ -202,14 +202,10 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
     Urn bestCandidateUrn = null;
     VersionProperties bestCandidateVp = null;
 
-    final Urn head = storedSet != null && storedSet.hasHead() ? storedSet.getHead() : null;
     for (SearchEntity sibling : siblings) {
       Urn siblingUrn = sibling.getEntity();
       if (siblingUrn.equals(entityUrn)) {
         continue; // skip — this entity is going hidden
-      }
-      if (siblingUrn.equals(head)) {
-        continue; // HEAD is never latest
       }
       Status siblingStatus = getSiblingStatus(operationContext, siblingUrn, retrieverContext);
       Urn siblingStageUrn =
@@ -222,9 +218,12 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
                 .getAspectRetriever()
                 .getLatestAspectObject(
                     operationContext, siblingUrn, VERSION_PROPERTIES_ASPECT_NAME);
-        if (candidateVpAspect != null) {
+        final VersionProperties candidateVp =
+            candidateVpAspect == null ? null : new VersionProperties(candidateVpAspect.data());
+        // HEAD is never latest.
+        if (candidateVp != null && !VersionSnapshotMarker.isHead(candidateVp)) {
           bestCandidateUrn = siblingUrn;
-          bestCandidateVp = new VersionProperties(candidateVpAspect.data());
+          bestCandidateVp = candidateVp;
           break;
         }
       }
@@ -392,9 +391,8 @@ public class LifecycleVersionSideEffect extends MCPSideEffect {
       }
     }
     byUrn.putIfAbsent(entityUrn, new VersionedSibling(entityUrn, entityVp));
-    final Urn head = storedSet != null && storedSet.hasHead() ? storedSet.getHead() : null;
     return byUrn.values().stream()
-        .filter(s -> !s.urn().equals(head))
+        .filter(s -> !VersionSnapshotMarker.isHead(s.versionProperties()))
         .sorted(
             Comparator.comparing(
                     (VersionedSibling s) -> s.versionProperties().getSortId(),

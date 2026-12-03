@@ -1,19 +1,16 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
-import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
-import com.linkedin.entity.Aspect;
-import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import java.util.Collection;
+import java.util.Optional;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -23,67 +20,33 @@ public final class VersioningSideEffectSupport {
   private VersioningSideEffectSupport() {}
 
   /**
-   * The HEAD of a version set, decided from the set and never from a version label: a set
-   * maintained by connectors may legitimately contain a version labelled "HEAD". The stored set
-   * names its head; for the first snapshot the set does not exist yet, so HEAD is the item of the
-   * same batch labelled HEAD that travels with a snapshot of the same set. Null when the set has no
-   * head.
+   * HEAD's URN when HEAD's versionProperties for {@code versionSetUrn} travel in {@code batch}: the
+   * first snapshot of an entity writes HEAD's label in the same batch that creates the set.
+   *
+   * @param batch the items of the transaction
+   * @param versionSetUrn the set whose HEAD is wanted
    */
-  @Nullable
-  public static Urn headOf(
-      @Nullable VersionSetProperties stored,
-      @Nonnull Collection<ChangeMCP> batch,
-      @Nonnull Urn versionSetUrn) {
-    if (stored != null && stored.hasHead()) {
-      return stored.getHead();
-    }
-    if (stored != null) {
-      return null;
-    }
-    boolean batchHasSnapshot = false;
-    Urn labelledHead = null;
-    for (ChangeMCP item : batch) {
-      final VersionProperties vp = versionPropertiesOf(item, versionSetUrn);
-      if (isSnapshot(vp)) {
-        batchHasSnapshot = true;
-      } else if (vp != null
-          && vp.hasVersion()
-          && VersionSnapshotMarker.HEAD_LABEL.equals(vp.getVersion().getVersionTag())) {
-        labelledHead = item.getUrn();
-      }
-    }
-    return batchHasSnapshot ? labelledHead : null;
+  @Nonnull
+  public static Optional<Urn> headInBatch(
+      @Nonnull Collection<ChangeMCP> batch, @Nonnull Urn versionSetUrn) {
+    return batch.stream()
+        .filter(item -> VERSION_PROPERTIES_ASPECT_NAME.equals(item.getAspectName()))
+        .filter(
+            item -> {
+              final VersionProperties vp = item.getAspect(VersionProperties.class);
+              return vp != null
+                  && versionSetUrn.equals(vp.getVersionSet())
+                  && VersionSnapshotMarker.isHead(vp);
+            })
+        .map(ChangeMCP::getUrn)
+        .findFirst();
   }
 
-  @Nullable
-  private static VersionProperties versionPropertiesOf(
-      @Nonnull ChangeMCP item, @Nonnull Urn versionSetUrn) {
-    if (!VERSION_PROPERTIES_ASPECT_NAME.equals(item.getAspectName())) {
-      return null;
-    }
-    final VersionProperties vp = item.getAspect(VersionProperties.class);
-    return vp != null && versionSetUrn.equals(vp.getVersionSet()) ? vp : null;
-  }
-
-  /** The head recorded on the stored set of {@code versionSetUrn}, or null. */
-  @Nullable
-  public static Urn storedHeadOf(
-      @Nonnull OperationFingerprint operationContext,
-      @Nonnull AspectRetriever aspectRetriever,
-      @Nullable Urn versionSetUrn) {
-    if (versionSetUrn == null) {
-      return null;
-    }
-    final Aspect aspect =
-        aspectRetriever.getLatestAspectObject(
-            operationContext, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
-    if (aspect == null) {
-      return null;
-    }
-    final VersionSetProperties stored = new VersionSetProperties(aspect.data());
-    return stored.hasHead() ? stored.getHead() : null;
-  }
-
+  /**
+   * True when {@code vp} belongs to a version snapshot.
+   *
+   * @param vp versionProperties of an entity, or null when it has none
+   */
   public static boolean isSnapshot(@Nullable VersionProperties vp) {
     return vp != null && Boolean.TRUE.equals(vp.isIsSnapshot());
   }
