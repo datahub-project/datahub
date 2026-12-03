@@ -110,6 +110,16 @@ class _JoinColumns:
     to_columns: List[str]
 
 
+@dataclass(frozen=True)
+class _MeasureExpressions:
+    # semanticFieldAnnotation applies aggregationFunction on top of the field's
+    # expression, so the field holds the pre-aggregation SQL and the Metric the
+    # whole aggregate. LookML fallbacks are the same text in both places.
+    field: DialectExpressionInput
+    metric: DialectExpressionInput
+    aggregation: Optional[str]
+
+
 class LookMLSemanticModelMapper:
     def __init__(
         self, *, config: LookMLSourceConfig, report: LookMLSourceReport
@@ -237,7 +247,12 @@ class LookMLSemanticModelMapper:
                         platform_instance=platform_detail.platform_instance,
                         name=field.label or field.name,
                         description=field.description or None,
-                        expression=fields[field.name].expression,
+                        expression=self._measure_expressions(
+                            field,
+                            view,
+                            alias,
+                            explore_measure_context=explore_measure_context,
+                        ).metric,
                         upstream_datasets=[str(dataset.urn)],
                     )
                 )
@@ -330,11 +345,14 @@ class LookMLSemanticModelMapper:
         explore_measure_context: Optional[Tuple[str, ...]] = None,
     ) -> SemanticFieldInput:
         is_measure = field.field_type == ViewFieldType.MEASURE
+        aggregation: Optional[str] = None
         if is_measure:
             native_type = _MEASURE_NON_NUMERIC_TYPES.get(field.type, "number")
-            expression = self._measure_expression(
+            measure = self._measure_expressions(
                 field, view, alias, explore_measure_context=explore_measure_context
             )
+            expression = measure.field
+            aggregation = measure.aggregation
         else:
             native_type = _DIMENSION_NATIVE_TYPES.get(field.type, "string")
             expression = self._dimension_expression(field, view, alias)
@@ -349,9 +367,7 @@ class LookMLSemanticModelMapper:
             description=field.description or field.label or None,
             is_part_of_key=field.is_primary_key,
             is_time_dimension=not is_measure and field.type in _TIME_DIMENSION_TYPES,
-            aggregation_function=(
-                _AGGREGATION_FUNCTIONS.get(field.type) if is_measure else None
-            ),
+            aggregation_function=aggregation,
             expression=expression,
         )
 
@@ -365,51 +381,62 @@ class LookMLSemanticModelMapper:
             return DialectExpressionInput(expression=sql, dialect=DialectClass.OTHER)
         return self._sql(resolved, view)
 
-    def _measure_expression(
+    def _measure_expressions(
         self,
         field: ViewField,
         view: LookMLSemanticView,
         alias: str,
         *,
         explore_measure_context: Optional[Tuple[str, ...]] = None,
-    ) -> DialectExpressionInput:
-        # A filtered measure rendered without its filters would be a different
-        # number under the same name, so it keeps its LookML instead.
-        def native_lookml() -> DialectExpressionInput:
-            return DialectExpressionInput(
+    ) -> _MeasureExpressions:
+        # A filtered measure, or one under an Explore's sql_always_where/having,
+        # rendered without that condition would be a different number under the
+        # same name, so it keeps its LookML instead.
+        def native_lookml() -> _MeasureExpressions:
+            native = DialectExpressionInput(
                 expression=_lookml_measure_text(field, explore_measure_context),
                 dialect=DialectClass.OTHER,
             )
+            return _MeasureExpressions(
+                field=native,
+                metric=native,
+                aggregation=_AGGREGATION_FUNCTIONS.get(field.type),
+            )
 
-        if field.filters:
+        if field.filters or explore_measure_context:
             return native_lookml()
         if field.type == "count":
-            # Looker counts distinct primary keys so join fan-out does not inflate it.
             key = view.primary_key()
             if key is None:
-                compiled = self._sql("COUNT(*)", view)
-                if explore_measure_context:
-                    return native_lookml()
-                return compiled
+                # `*` so the COUNT aggregation reads as COUNT(*).
+                return self._aggregate("*", "COUNT({})", "COUNT", view)
             key_sql = self._resolve_sql(
                 key.sql or f"${{TABLE}}.{key.name}", view, alias, depth=0
             )
             if key_sql is None:
                 return native_lookml()
-            compiled = self._sql(f"COUNT(DISTINCT {key_sql})", view)
-            if explore_measure_context:
-                return native_lookml()
-            return compiled
+            # Looker counts distinct primary keys so join fan-out does not inflate it.
+            return self._aggregate(
+                key_sql, "COUNT(DISTINCT {})", "COUNT_DISTINCT", view
+            )
         template = _AGGREGATE_TEMPLATES.get(field.type)
         if template is None or not field.sql:
             return native_lookml()
         inner = self._resolve_sql(field.sql, view, alias, depth=0)
         if inner is None:
             return native_lookml()
-        compiled = self._sql(template.format(inner), view)
-        if explore_measure_context:
-            return native_lookml()
-        return compiled
+        return self._aggregate(
+            inner, template, _AGGREGATION_FUNCTIONS[field.type], view
+        )
+
+    def _aggregate(
+        self, inner: str, template: str, aggregation: str, view: LookMLSemanticView
+    ) -> _MeasureExpressions:
+        return _MeasureExpressions(
+            field=self._sql(inner, view),
+            metric=self._sql(template.format(inner), view),
+            aggregation=aggregation,
+        )
 
     @staticmethod
     def _sql(expression: str, view: LookMLSemanticView) -> DialectExpressionInput:

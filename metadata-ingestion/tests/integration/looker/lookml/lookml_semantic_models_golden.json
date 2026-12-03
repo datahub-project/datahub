@@ -2546,11 +2546,11 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "COUNT(DISTINCT orders.id)"
+                        "expression": "orders.id"
                     }
                 ]
             },
-            "aggregationFunction": "COUNT"
+            "aggregationFunction": "COUNT_DISTINCT"
         }
     },
     "systemMetadata": {
@@ -2571,7 +2571,7 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "SUM(orders.amount_cents / 100.0)"
+                        "expression": "orders.amount_cents / 100.0"
                     }
                 ]
             },
@@ -2972,11 +2972,11 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "COUNT(DISTINCT customers.id)"
+                        "expression": "customers.id"
                     }
                 ]
             },
-            "aggregationFunction": "COUNT"
+            "aggregationFunction": "COUNT_DISTINCT"
         }
     },
     "systemMetadata": {
@@ -3270,11 +3270,11 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "COUNT(DISTINCT buyer.id)"
+                        "expression": "buyer.id"
                     }
                 ]
             },
-            "aggregationFunction": "COUNT"
+            "aggregationFunction": "COUNT_DISTINCT"
         }
     },
     "systemMetadata": {
@@ -3618,7 +3618,7 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "SUM(order_items.quantity)"
+                        "expression": "order_items.quantity"
                     }
                 ]
             },
@@ -5003,11 +5003,11 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "COUNT(DISTINCT orders.id)"
+                        "expression": "orders.id"
                     }
                 ]
             },
-            "aggregationFunction": "COUNT"
+            "aggregationFunction": "COUNT_DISTINCT"
         }
     },
     "systemMetadata": {
@@ -5028,7 +5028,7 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "SUM(orders.amount_cents / 100.0)"
+                        "expression": "orders.amount_cents / 100.0"
                     }
                 ]
             },
@@ -5452,11 +5452,11 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "COUNT(DISTINCT customers.id)"
+                        "expression": "customers.id"
                     }
                 ]
             },
-            "aggregationFunction": "COUNT"
+            "aggregationFunction": "COUNT_DISTINCT"
         }
     },
     "systemMetadata": {
@@ -5777,11 +5777,11 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "COUNT(DISTINCT buyer.id)"
+                        "expression": "buyer.id"
                     }
                 ]
             },
-            "aggregationFunction": "COUNT"
+            "aggregationFunction": "COUNT_DISTINCT"
         }
     },
     "systemMetadata": {
@@ -6125,7 +6125,7 @@
                 "dialects": [
                     {
                         "dialect": "SNOWFLAKE",
-                        "expression": "SUM(order_items.quantity)"
+                        "expression": "order_items.quantity"
                     }
                 ]
             },

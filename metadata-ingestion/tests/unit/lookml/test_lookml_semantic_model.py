@@ -1,5 +1,5 @@
 import pathlib
-from typing import Dict, List, Optional, Sequence, Set, Tuple, Type, TypeVar
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Type, TypeVar, Union
 from unittest.mock import MagicMock
 
 import pytest
@@ -26,6 +26,7 @@ from datahub.metadata.schema_classes import (
 )
 
 _A = TypeVar("_A")
+_Dialect = Union[str, DialectClass]
 
 
 def _dimension(
@@ -159,6 +160,32 @@ def _field_name(schema_field_urn: str) -> str:
     return schema_field_urn.rsplit(",", 1)[1].rstrip(")")
 
 
+def _field_expressions(
+    mcps: List[MetadataChangeProposalWrapper],
+) -> Dict[str, Tuple[_Dialect, str, Optional[str]]]:
+    return {
+        _field_name(urn): (
+            annotation.expression.dialects[0].dialect,
+            annotation.expression.dialects[0].expression,
+            annotation.aggregationFunction,
+        )
+        for urn, annotation in _aspects(mcps, SemanticFieldAnnotationClass).items()
+    }
+
+
+def _metric_expressions(
+    mcps: List[MetadataChangeProposalWrapper],
+) -> Dict[str, Tuple[_Dialect, str]]:
+    return {
+        info.name: (
+            info.expression.dialects[0].dialect,
+            info.expression.dialects[0].expression,
+        )
+        for info in _aspects(mcps, MetricInfoClass).values()
+        if info.expression is not None
+    }
+
+
 @pytest.mark.parametrize(
     "metric_tag, expected",
     [
@@ -195,15 +222,9 @@ def test_explore_sql_always_clauses_keep_measure_lookml(
         "sql_always_where": "${TABLE}.is_active",
         "sql_always_having": "SUM(${TABLE}.amount) > 0",
     }
-    mcps, _ = _emit(_config(tmp_path), explore, {"orders": ORDERS})
+    mcps, _ = _emit(_config(tmp_path, "*"), explore, {"orders": ORDERS})
 
-    expressions = {
-        _field_name(urn): (
-            annotation.expression.dialects[0].dialect,
-            annotation.expression.dialects[0].expression,
-        )
-        for urn, annotation in _aspects(mcps, SemanticFieldAnnotationClass).items()
-    }
+    expressions = _field_expressions(mcps)
     other = DialectClass.OTHER
     revenue = expressions["revenue"]
     assert revenue[0] == other
@@ -212,6 +233,7 @@ def test_explore_sql_always_clauses_keep_measure_lookml(
     assert "sql_always_where: ${TABLE}.is_active ;;" in revenue[1]
     assert "sql_always_having: SUM(${TABLE}.amount) > 0 ;;" in revenue[1]
     assert expressions["count"][0] == other
+    assert _metric_expressions(mcps)["revenue"] == (other, revenue[1])
 
 
 def test_explore_always_filter_does_not_force_measure_lookml(
@@ -225,55 +247,50 @@ def test_explore_always_filter_does_not_force_measure_lookml(
     }
     mcps, _ = _emit(_config(tmp_path), explore, {"orders": ORDERS})
 
-    expressions = {
-        _field_name(urn): (
-            annotation.expression.dialects[0].dialect,
-            annotation.expression.dialects[0].expression,
-        )
-        for urn, annotation in _aspects(mcps, SemanticFieldAnnotationClass).items()
-    }
-    assert expressions["revenue"][0] == DialectClass.ANSI_SQL
-    assert expressions["revenue"][1] == "SUM(orders.price * orders.qty)"
+    assert _field_expressions(mcps)["revenue"] == (
+        DialectClass.ANSI_SQL,
+        "orders.price * orders.qty",
+        "SUM",
+    )
 
 
 def test_measures_render_as_sql_unless_they_need_lookml(tmp_path: pathlib.Path) -> None:
-    mcps, _ = _emit(_config(tmp_path), {"name": "orders"}, {"orders": ORDERS})
+    mcps, _ = _emit(_config(tmp_path, "*"), {"name": "orders"}, {"orders": ORDERS})
 
-    expressions = {
-        _field_name(urn): (
-            annotation.expression.dialects[0].dialect,
-            annotation.expression.dialects[0].expression,
-        )
-        for urn, annotation in _aspects(mcps, SemanticFieldAnnotationClass).items()
-    }
+    fields = _field_expressions(mcps)
+    metrics = _metric_expressions(mcps)
     ansi = DialectClass.ANSI_SQL
-    assert expressions["amount"] == (ansi, "orders.price * orders.qty")
-    assert expressions["count"] == (ansi, "COUNT(DISTINCT orders.id)")
-    assert expressions["revenue"] == (ansi, "SUM(orders.price * orders.qty)")
-    assert expressions["revenue_plus_one"] == (
+    assert fields["amount"] == (ansi, "orders.price * orders.qty", None)
+    # The field holds the pre-aggregation SQL and aggregationFunction applies on
+    # top of it; the Metric holds the whole aggregate.
+    assert fields["count"] == (ansi, "orders.id", "COUNT_DISTINCT")
+    assert metrics["count"] == (ansi, "COUNT(DISTINCT orders.id)")
+    assert fields["revenue"] == (ansi, "orders.price * orders.qty", "SUM")
+    assert metrics["revenue"] == (ansi, "SUM(orders.price * orders.qty)")
+    assert fields["revenue_plus_one"] == (
         ansi,
-        "AVG((orders.price * orders.qty) + 1)",
+        "(orders.price * orders.qty) + 1",
+        "AVG",
     )
+    assert metrics["revenue_plus_one"] == (ansi, "AVG((orders.price * orders.qty) + 1)")
     # A filter, another view's field or Liquid would change the number if dropped.
     for name in ("completed", "customer_reach", "templated"):
-        assert expressions[name][0] == DialectClass.OTHER
-    assert "internal" not in expressions
-    assert "id" not in expressions
+        assert fields[name][0] == DialectClass.OTHER
+        assert metrics[name] == fields[name][:2]
+    assert "internal" not in fields
+    assert "id" not in fields
 
 
 def test_count_measure_without_primary_key_uses_count_star(
     tmp_path: pathlib.Path,
 ) -> None:
-    mcps, _ = _emit(_config(tmp_path), {"name": "events"}, {"events": EVENTS_NO_PK})
+    mcps, _ = _emit(
+        _config(tmp_path, "*"), {"name": "events"}, {"events": EVENTS_NO_PK}
+    )
 
-    expressions = {
-        _field_name(urn): (
-            annotation.expression.dialects[0].dialect,
-            annotation.expression.dialects[0].expression,
-        )
-        for urn, annotation in _aspects(mcps, SemanticFieldAnnotationClass).items()
-    }
-    assert expressions["event_count"] == (DialectClass.ANSI_SQL, "COUNT(*)")
+    ansi = DialectClass.ANSI_SQL
+    assert _field_expressions(mcps)["event_count"] == (ansi, "*", "COUNT")
+    assert _metric_expressions(mcps)["event_count"] == (ansi, "COUNT(*)")
 
 
 def test_joins_become_relationships(tmp_path: pathlib.Path) -> None:
