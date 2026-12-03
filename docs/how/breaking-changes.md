@@ -36,7 +36,9 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   `upstream_datasets` is left out. Before, writing a `Metric` to update only its description
   or owners also removed the metrics it derives from and the datasets it reads. Now a left-out
   argument keeps what DataHub has. If your script relied on the clearing, pass
-  `derived_from=[]` or `upstream_datasets=[]`.
+  `derived_from=[]` or `upstream_datasets=[]`. One exception: passing `upstream_fields`
+  without `upstream_datasets` replaces the upstream datasets with the datasets of those
+  columns, so pass `upstream_datasets` with the full list when the metric reads others too.
 - `Metric.upstream_datasets` now returns `None` when no upstream datasets are set, instead of
   an empty list: on a `Metric` created without `upstream_datasets`, or read from DataHub with
   none stored. If your script loops over it, use `metric.upstream_datasets or []`.

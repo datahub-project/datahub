@@ -284,7 +284,7 @@ class Metric(
             self.set_expression(expression)
         if ai_context is not None:
             self.set_ai_context(ai_context)
-        # Unset lineage arguments leave DataHub's values alone; as_mcps still
+        # Unset lineage arguments leave DataHub's values alone; _extra_mcps still
         # makes sure metricRelationships exists (see _ensure_relationships_patch).
         if derived_from is not None:
             self.set_derived_from(derived_from)
@@ -570,8 +570,8 @@ class Metric(
 
         It creates the aspect with defaults if DataHub has none and changes
         nothing otherwise, so the metric is listed as top-level in its model.
-        ``as_workunits`` and the entity client send it. If you emit
-        ``as_mcps()`` yourself, emit this too.
+        ``as_workunits`` and the entity client send it; ``as_mcps`` does not,
+        so emit ``as_workunits()`` rather than ``as_mcps()``.
         """
         if (
             change_type == ChangeTypeClass.CREATE

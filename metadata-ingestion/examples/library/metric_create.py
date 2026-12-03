@@ -36,10 +36,10 @@ average_order_value = Metric(
     expression="total_revenue / COUNT(orders.order_id)",
     # Metric-to-metric lineage.
     derived_from=[total_revenue.urn],
-    # The metric hierarchy and non-lineage links. These share one aspect with
-    # derived_from, so the producer that owns them passes all three.
-    parent_metric=total_revenue.urn,
-    related_metrics=[],
+    # Non-lineage links to other metrics. They share one aspect with
+    # derived_from and parent_metric, so the producer that owns a metric's
+    # relationships passes them together.
+    related_metrics=[total_revenue.urn],
     upstream_fields=[SchemaFieldUrn(orders, "order_id")],
 )
 

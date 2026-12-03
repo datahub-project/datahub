@@ -28,7 +28,6 @@ import json
 from typing import Any, List
 
 from datahub.emitter.mce_builder import make_dataset_urn
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.metadata.schema_classes import (
     DialectClass,
     ERModelRelationshipCardinalityClass,
@@ -174,15 +173,14 @@ def build_graph() -> tuple[SemanticModel, List[Entity]]:
 def main() -> None:
     model, entities = build_graph()
 
-    all_mcps: list[MetadataChangeProposalWrapper] = []
-    all_mcps.extend(model.as_mcps())
-    for entity in entities:
-        all_mcps.extend(entity.as_mcps())
-
-    records: list[dict[str, Any]] = [dict(mcp.to_obj()) for mcp in all_mcps]
+    # as_workunits, not as_mcps: a Metric also sends a patch that makes sure
+    # its metricRelationships aspect exists, and only as_workunits includes it.
+    records: list[dict[str, Any]] = []
+    for entity in [model, *entities]:
+        records.extend(dict(wu.metadata.to_obj()) for wu in entity.as_workunits())
     with open("semantic_model_create.json", "w") as f:
         json.dump(records, f, indent=2, default=str)
-    print(f"Wrote {len(all_mcps)} MCPs to semantic_model_create.json")
+    print(f"Wrote {len(records)} MCPs to semantic_model_create.json")
 
     # When emitting to a live server instead of a file, call the opt-in
     # preflight helper first to get a clear error on an unsupported server:
