@@ -65,8 +65,9 @@ logger = logging.getLogger(__name__)
 
 
 def _new_edge_stamp() -> models.AuditStampClass:
-    # Stamp the edge a metric route adds. The patch only touches that edge, so
-    # the other edges on the server keep their own stamps.
+    # Stamp the edge a metric route adds. The patch keeps the other edges on
+    # the server and their stamps. The column-to-metric route also rewrites
+    # the column's parent dataset edge, which gets this stamp too.
     return models.AuditStampClass(time=int(time.time() * 1000), actor=DEFAULT_ACTOR_URN)
 
 
