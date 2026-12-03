@@ -32,9 +32,14 @@ These changes affect scripts that use the Python SDK (`datahub.sdk`):
   metric URNs or `Metric` entities, as does the new `remove_derived_from`. Passing any other
   string, such as a dataset URN, raises an error instead of writing an invalid edge. To
   record the datasets a metric reads, use `upstream_datasets`.
-- `Metric.upstream_datasets` now returns `None` when a metric read from DataHub has no
-  upstream datasets stored, instead of an empty list. A new `Metric` still returns an empty
-  list. If your script loops over it, use `metric.upstream_datasets or []`.
+- `Metric(...)` no longer clears a metric's lineage when `derived_from` or
+  `upstream_datasets` is left out. Before, writing a `Metric` to update only its description
+  or owners also removed the metrics it derives from and the datasets it reads. Now a left-out
+  argument keeps what DataHub has. If your script relied on the clearing, pass
+  `derived_from=[]` or `upstream_datasets=[]`.
+- `Metric.upstream_datasets` now returns `None` when no upstream datasets are set, instead of
+  an empty list: on a `Metric` created without `upstream_datasets`, or read from DataHub with
+  none stored. If your script loops over it, use `metric.upstream_datasets or []`.
 
 ### MicroStrategy: prompted dashboards are answered and read ([#21797](https://github.com/datahub-project/datahub/pull/21797))
 

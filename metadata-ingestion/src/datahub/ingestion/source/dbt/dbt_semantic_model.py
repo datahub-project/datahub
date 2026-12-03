@@ -1045,6 +1045,8 @@ class DbtSemanticModelMapper:
             upstream_fields=[
                 SchemaFieldUrn(dataset_urn, self._column_path(measure.name))
             ],
+            # A simple metric derives from no metric: [] clears stale edges.
+            derived_from=[],
             extra_aspects=[
                 SubTypesClass(typeNames=[_metric_subtype(METRIC_TYPE_SIMPLE)]),
                 *self._common_aspects(),

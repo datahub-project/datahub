@@ -8,6 +8,7 @@ upstreams), aiContext-only-when-non-empty, and ``metricUpstreams`` for
 Metric → SMD table and column lineage.
 """
 
+import json
 import pathlib
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -18,9 +19,11 @@ from datahub.errors import InvalidUpstreamUrnError, SdkUsageError
 from datahub.metadata.schema_classes import (
     AiContextClass,
     AuditStampClass,
+    ChangeTypeClass,
     DerivedMetricInputClass,
     DialectClass,
     EdgeClass,
+    MetadataChangeProposalClass,
     MetricExpressionClass,
     MetricInfoClass,
     MetricRelationshipsClass,
@@ -78,17 +81,10 @@ def test_metric_urn_and_core_aspects() -> None:
     assert info.semanticModel == model_urn
     # No expression provided -> omitted (never fabricated).
     assert info.expression is None
-    # metricRelationships always emitted, even with empty derivedFrom.
-    assert "metricRelationships" in aspects
-    rels = aspects["metricRelationships"]
-    assert isinstance(rels, MetricRelationshipsClass)
-    assert rels.derivedFrom == []
-    assert rels.parentMetric is None
-    # metricUpstreams always emitted (empty clears stale upstreams on re-emit).
-    assert "metricUpstreams" in aspects
-    upstreams = aspects["metricUpstreams"]
-    assert isinstance(upstreams, MetricUpstreamsClass)
-    assert upstreams.datasetUpstreams == []
+    # Lineage not given: left alone in DataHub. metricRelationships only gets
+    # the patch that makes sure it exists.
+    assert not isinstance(aspects["metricRelationships"], MetricRelationshipsClass)
+    assert "metricUpstreams" not in aspects
     # No aiContext when none provided.
     assert "aiContext" not in aspects
 
@@ -224,17 +220,65 @@ def test_metric_expression_omitted_when_absent() -> None:
     assert info.expression is None
 
 
-def test_metric_relationships_always_emitted() -> None:
-    metric = Metric(
-        platform="snowflake",
-        path="analytics",
-        id="total_revenue",
-        semantic_model="urn:li:semanticModel:(urn:li:dataPlatform:snowflake,analytics,orders_model)",
+def test_metadata_only_metric_leaves_lineage_alone() -> None:
+    # Updating a metric's metadata must not clear lineage stored in DataHub.
+    metric = _metric(description="Updated description.")
+    mcps = metric.as_mcps()
+    assert all(
+        not isinstance(m.aspect, (MetricRelationshipsClass, MetricUpstreamsClass))
+        for m in mcps
     )
+    # An empty patch makes sure metricRelationships exists, so the metric is
+    # listed as top-level, without changing an existing one.
+    (patch,) = [m for m in mcps if m.aspectName == "metricRelationships"]
+    assert isinstance(patch, MetadataChangeProposalClass)
+    assert patch.changeType == ChangeTypeClass.PATCH
+    assert json.loads(patch.aspect.value)["patch"] == []  # type: ignore[union-attr]
+    assert any(
+        isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "metricRelationships"
+        for wu in metric.as_workunits()
+    )
+
+
+def test_create_writes_default_relationships() -> None:
+    # A CREATE is for a new metric, so the default aspect is written directly.
+    (rels,) = [
+        m.aspect
+        for m in _metric().as_mcps(ChangeTypeClass.CREATE)
+        if m.aspectName == "metricRelationships"
+    ]
+    assert rels == MetricRelationshipsClass()
+
+
+def test_explicit_empty_lists_clear_lineage() -> None:
+    aspects = _aspects_by_name(_metric(derived_from=[], upstream_datasets=[]))
+    assert aspects["metricRelationships"] == MetricRelationshipsClass()
+    assert aspects["metricUpstreams"].datasetUpstreams == []
+
+
+def test_parent_and_related_metrics() -> None:
+    parent = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,orders)"
+    other = "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,margin)"
+    metric = _metric(parent_metric=parent, related_metrics=[other, other])
+    assert metric.parent_metric == parent
+    assert metric.related_metrics == [other]
     rels = _aspects_by_name(metric)["metricRelationships"]
-    assert isinstance(rels, MetricRelationshipsClass)
+    assert rels.parentMetric == parent
     assert rels.derivedFrom == []
-    assert rels.parentMetric is None
+
+    metric.add_related_metric(parent)
+    metric.remove_related_metric(other)
+    assert metric.related_metrics == [parent]
+    metric.set_parent_metric(None)
+    assert metric.parent_metric is None
+
+    with pytest.raises(InvalidUpstreamUrnError):
+        metric.set_parent_metric(_ORDERS)
+    with pytest.raises(InvalidUpstreamUrnError):
+        metric.set_parent_metric(metric.urn)
+    with pytest.raises(InvalidUpstreamUrnError):
+        metric.add_related_metric(_ORDERS)
 
 
 def test_metric_derived_from_records_destination_urns() -> None:
@@ -502,7 +546,7 @@ def _metric(**kwargs: Any) -> Metric:
 
 def test_field_upstreams_written_only_when_given() -> None:
     # Omitted: left unset (an upsert replaces the whole aspect anyway).
-    upstreams = _aspects_by_name(_metric())["metricUpstreams"]
+    upstreams = _aspects_by_name(_metric(upstream_datasets=[]))["metricUpstreams"]
     assert upstreams.datasetUpstreams == []
     assert upstreams.fieldUpstreams is None
     # An explicit empty list is kept, to state "no columns".
@@ -635,12 +679,16 @@ def test_remove_on_hydrated_metric_without_aspect_emits_nothing(
 ) -> None:
     # A hydrated metric whose server copy lacks the aspect: materializing an
     # empty one would clear the server's edges on upsert.
-    metric = _metric()
+    metric = _metric(derived_from=[], upstream_datasets=[])
     aspects = dict(metric._aspects)
     aspects.pop(aspect_name)
     hydrated = Metric._new_from_graph(metric.urn, aspects)
     remove(hydrated)
-    assert aspect_name not in _aspects_by_name(hydrated)
+    # Only the no-op patch for metricRelationships may be emitted.
+    assert not isinstance(
+        _aspects_by_name(hydrated).get(aspect_name),
+        (MetricRelationshipsClass, MetricUpstreamsClass),
+    )
 
 
 def test_derived_from_accepts_metric_entity() -> None:

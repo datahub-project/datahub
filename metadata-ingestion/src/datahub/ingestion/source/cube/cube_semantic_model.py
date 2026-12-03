@@ -379,6 +379,8 @@ class CubeSemanticModelMapper:
             # dataset's schema is built from these same cube members, so the
             # field always exists there.
             upstream_fields=[SchemaFieldUrn(logical_urn, member.name)],
+            # Cube owns these metrics: [] clears stale metric-to-metric edges.
+            derived_from=[],
         )
 
     def _relationships(
