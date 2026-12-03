@@ -123,6 +123,33 @@ class TestExploreFromDict:
         ]
         assert "Could not find extended explore missing" in caplog.text
 
+    def test_extended_explore_resolves_explicit_from_and_join_from(self) -> None:
+        includes = [ProjectInclude(BASE_PROJECT_NAME, "views.lkml")]
+        model_explores = {
+            "base": {
+                "name": "base",
+                "from": "orders",
+            },
+        }
+        explore = LookerExplore.from_dict(
+            "sales",
+            {
+                "name": "child_extended",
+                "extends__all": [["base"]],
+                "from": "products",
+                "joins": [{"from": "regions", "name": "region_info"}],
+            },
+            includes,
+            self._loader({"views.lkml": ["orders", "products", "regions"]}),
+            LookMLSourceReport(),
+            model_explores,
+        )
+        assert explore.upstream_views is not None
+        resolved = [v.include for v in explore.upstream_views]
+        assert "products" in resolved
+        assert "regions" in resolved
+        assert "child_extended" not in resolved
+
     def test_unresolvable_view_is_logged_and_skipped(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:

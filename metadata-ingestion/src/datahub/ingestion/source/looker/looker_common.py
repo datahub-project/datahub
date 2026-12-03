@@ -1126,8 +1126,6 @@ class LookerExplore:
         model_explores_map: Dict[str, dict],
     ) -> "LookerExplore":
         view_names: Set[str] = set()
-        # Views this explore names itself (an explicit base view and its joins),
-        # which an extending explore adds on top of what it inherits.
         own_view_names: Set[str] = set()
         joins = None
         join_definitions: List[LookerExploreJoin] = []
@@ -1180,8 +1178,6 @@ class LookerExplore:
                     logger.warning(
                         f"Could not find extended explore {extended_explore} for explore {dict['name']} in model {model_name}"
                     )
-            # The implicit base (the explore's own name) is skipped: an extending
-            # explore without from/view_name usually has no view of that name.
             names_to_resolve = own_view_names
         else:
             names_to_resolve = view_names
