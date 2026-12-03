@@ -20,11 +20,13 @@ import com.linkedin.datahub.graphql.generated.Notebook;
 import com.linkedin.datahub.graphql.generated.PageModuleScope;
 import com.linkedin.datahub.graphql.generated.PlatformType;
 import com.linkedin.datahub.graphql.types.common.mappers.OperationMapper;
+import com.linkedin.datahub.graphql.types.corpuser.mappers.CorpUserStatusMapper;
 import com.linkedin.datahub.graphql.types.dataplatform.mappers.DataPlatformMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.IntendedUseMapper;
 import com.linkedin.datahub.graphql.types.mlmodel.mappers.MLFeaturePropertiesMapper;
 import com.linkedin.datahub.graphql.types.module.PageModuleVisibilityMapper;
 import com.linkedin.datahub.graphql.types.notebook.mappers.NotebookMapper;
+import com.linkedin.datahub.graphql.types.query.QueryMapper;
 import com.linkedin.dataplatform.DataPlatformInfo;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
@@ -45,6 +47,10 @@ import com.linkedin.notebook.NotebookCellArray;
 import com.linkedin.notebook.NotebookCellType;
 import com.linkedin.notebook.NotebookContent;
 import com.linkedin.notebook.TextCell;
+import com.linkedin.query.QueryLanguage;
+import com.linkedin.query.QueryProperties;
+import com.linkedin.query.QuerySource;
+import com.linkedin.query.QueryStatement;
 import java.util.List;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
@@ -94,6 +100,10 @@ public class NewerVersionEnumValuesMappersTest {
     Notebook notebook = NotebookMapper.map(null, newerNotebook());
     assertEquals(notebook.getContent().getCells().size(), 1);
     assertEquals(notebook.getContent().getCells().get(0).getTextCell().getCellId(), "known");
+
+    // The source and language are required, so the query's properties are left out.
+    assertNull(QueryMapper.map(null, newerQuery("source")).getProperties());
+    assertNull(QueryMapper.map(null, newerQuery("language")).getProperties());
   }
 
   @Test
@@ -114,6 +124,23 @@ public class NewerVersionEnumValuesMappersTest {
     assertThrows(IllegalArgumentException.class, () -> PageModuleVisibilityMapper.map(visibility));
     EntityResponse notebook = newerNotebook();
     assertThrows(IllegalArgumentException.class, () -> NotebookMapper.map(null, notebook));
+    EntityResponse query = newerQuery("language");
+    assertThrows(IllegalArgumentException.class, () -> QueryMapper.map(null, query));
+  }
+
+  @Test
+  public void testUserStatusFromNewerVersion() {
+    com.linkedin.identity.CorpUserStatus status =
+        new com.linkedin.identity.CorpUserStatus()
+            .setStatus("STATUS_FROM_NEWER_BUILD")
+            .setLastModified(
+                new AuditStamp().setTime(1L).setActor(UrnUtils.getUrn("urn:li:corpuser:a")));
+    // The status field is optional, so it shows as null.
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    assertNull(CorpUserStatusMapper.map(null, status));
+
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    assertThrows(IllegalArgumentException.class, () -> CorpUserStatusMapper.map(null, status));
   }
 
   private static Operation newerOperation() {
@@ -180,6 +207,28 @@ public class NewerVersionEnumValuesMappersTest {
     return new EntityResponse()
         .setUrn(UrnUtils.getUrn("urn:li:notebook:(querybook,1)"))
         .setEntityName(Constants.NOTEBOOK_ENTITY_NAME)
+        .setAspects(aspects);
+  }
+
+  /** A query whose source, or statement language, only a newer version defines. */
+  private static EntityResponse newerQuery(String newerField) {
+    AuditStamp stamp = new AuditStamp().setTime(1L).setActor(UrnUtils.getUrn("urn:li:corpuser:a"));
+    QueryProperties properties =
+        new QueryProperties()
+            .setSource(QuerySource.MANUAL)
+            .setStatement(new QueryStatement().setValue("SELECT 1").setLanguage(QueryLanguage.SQL))
+            .setCreated(stamp)
+            .setLastModified(stamp);
+    if (newerField.equals("source")) {
+      properties.data().put("source", NEWER);
+    } else {
+      properties.getStatement().data().put("language", NEWER);
+    }
+    EnvelopedAspectMap aspects = new EnvelopedAspectMap();
+    aspects.put(Constants.QUERY_PROPERTIES_ASPECT_NAME, envelope(properties));
+    return new EntityResponse()
+        .setUrn(UrnUtils.getUrn("urn:li:query:test"))
+        .setEntityName(Constants.QUERY_ENTITY_NAME)
         .setAspects(aspects);
   }
 
