@@ -1788,7 +1788,11 @@ zstandard==0.25.0 ; python_full_version >= '3.11' and python_full_version < '3.1
     # via
     #   pyiceberg
     #   trino
-zstd==1.5.6.7 ; python_full_version >= '3.11' and python_full_version < '3.14'
+zstd==1.5.6.1 ; python_full_version == '3.12.*' and sys_platform == 'linux'
+    # via
+    #   acryl-datahub
+    #   asynch
+zstd==1.5.6.7 ; python_full_version == '3.11.*' or python_full_version == '3.13.*' or (python_full_version == '3.12.*' and sys_platform != 'linux')
     # via
     #   acryl-datahub
     #   asynch

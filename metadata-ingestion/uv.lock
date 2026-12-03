@@ -4,7 +4,8 @@ requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and sys_platform == 'linux'",
+    "python_full_version == '3.12.*' and ((platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
@@ -237,7 +238,8 @@ all = [
     { name = "ujson" },
     { name = "wcmatch" },
     { name = "websocket-client" },
-    { name = "zstd" },
+    { name = "zstd", version = "1.5.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
+    { name = "zstd", version = "1.5.6.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version != '3.12.*' or sys_platform != 'linux'" },
 ]
 athena = [
     { name = "cachetools" },
@@ -321,7 +323,8 @@ clickhouse = [
     { name = "sqlalchemy" },
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
-    { name = "zstd" },
+    { name = "zstd", version = "1.5.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
+    { name = "zstd", version = "1.5.6.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version != '3.12.*' or sys_platform != 'linux'" },
 ]
 clickhouse-usage = [
     { name = "cachetools" },
@@ -330,7 +333,8 @@ clickhouse-usage = [
     { name = "sqlalchemy" },
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
-    { name = "zstd" },
+    { name = "zstd", version = "1.5.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
+    { name = "zstd", version = "1.5.6.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version != '3.12.*' or sys_platform != 'linux'" },
 ]
 cockroachdb = [
     { name = "boto3" },
@@ -672,7 +676,8 @@ dev = [
     { name = "uvicorn" },
     { name = "wcmatch" },
     { name = "websocket-client" },
-    { name = "zstd" },
+    { name = "zstd", version = "1.5.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
+    { name = "zstd", version = "1.5.6.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version != '3.12.*' or sys_platform != 'linux'" },
 ]
 dlt = [
     { name = "dlt" },
@@ -874,7 +879,8 @@ docs = [
     { name = "uvicorn" },
     { name = "wcmatch" },
     { name = "websocket-client" },
-    { name = "zstd" },
+    { name = "zstd", version = "1.5.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
+    { name = "zstd", version = "1.5.6.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version != '3.12.*' or sys_platform != 'linux'" },
 ]
 doris = [
     { name = "boto3" },
@@ -1174,7 +1180,8 @@ integration-tests = [
     { name = "ujson" },
     { name = "vcrpy" },
     { name = "wcmatch" },
-    { name = "zstd" },
+    { name = "zstd", version = "1.5.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
+    { name = "zstd", version = "1.5.6.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version != '3.12.*' or sys_platform != 'linux'" },
 ]
 json-schema = [
     { name = "requests" },
@@ -3061,12 +3068,18 @@ requires-dist = [
     { name = "websocket-client", marker = "extra == 'dev'", specifier = "<2.0.0" },
     { name = "websocket-client", marker = "extra == 'docs'", specifier = "<2.0.0" },
     { name = "websocket-client", marker = "extra == 'qlik-sense'", specifier = "<2.0.0" },
-    { name = "zstd", marker = "extra == 'all'", specifier = "<1.5.6.8" },
-    { name = "zstd", marker = "extra == 'clickhouse'", specifier = "<1.5.6.8" },
-    { name = "zstd", marker = "extra == 'clickhouse-usage'", specifier = "<1.5.6.8" },
-    { name = "zstd", marker = "extra == 'dev'", specifier = "<1.5.6.8" },
-    { name = "zstd", marker = "extra == 'docs'", specifier = "<1.5.6.8" },
-    { name = "zstd", marker = "extra == 'integration-tests'", specifier = "<1.5.6.8" },
+    { name = "zstd", marker = "python_full_version == '3.12.*' and sys_platform == 'linux' and extra == 'all'", specifier = "<1.5.6.2" },
+    { name = "zstd", marker = "python_full_version == '3.12.*' and sys_platform == 'linux' and extra == 'clickhouse'", specifier = "<1.5.6.2" },
+    { name = "zstd", marker = "python_full_version == '3.12.*' and sys_platform == 'linux' and extra == 'clickhouse-usage'", specifier = "<1.5.6.2" },
+    { name = "zstd", marker = "python_full_version == '3.12.*' and sys_platform == 'linux' and extra == 'dev'", specifier = "<1.5.6.2" },
+    { name = "zstd", marker = "python_full_version == '3.12.*' and sys_platform == 'linux' and extra == 'docs'", specifier = "<1.5.6.2" },
+    { name = "zstd", marker = "python_full_version == '3.12.*' and sys_platform == 'linux' and extra == 'integration-tests'", specifier = "<1.5.6.2" },
+    { name = "zstd", marker = "(python_full_version != '3.12.*' or sys_platform != 'linux') and extra == 'all'", specifier = "<1.5.6.8" },
+    { name = "zstd", marker = "(python_full_version != '3.12.*' or sys_platform != 'linux') and extra == 'clickhouse'", specifier = "<1.5.6.8" },
+    { name = "zstd", marker = "(python_full_version != '3.12.*' or sys_platform != 'linux') and extra == 'clickhouse-usage'", specifier = "<1.5.6.8" },
+    { name = "zstd", marker = "(python_full_version != '3.12.*' or sys_platform != 'linux') and extra == 'dev'", specifier = "<1.5.6.8" },
+    { name = "zstd", marker = "(python_full_version != '3.12.*' or sys_platform != 'linux') and extra == 'docs'", specifier = "<1.5.6.8" },
+    { name = "zstd", marker = "(python_full_version != '3.12.*' or sys_platform != 'linux') and extra == 'integration-tests'", specifier = "<1.5.6.8" },
 ]
 provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "gitlab-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
 
@@ -3477,7 +3490,8 @@ dependencies = [
     { name = "lz4" },
     { name = "pytz" },
     { name = "tzlocal" },
-    { name = "zstd" },
+    { name = "zstd", version = "1.5.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
+    { name = "zstd", version = "1.5.6.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version != '3.12.*' or sys_platform != 'linux'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/67/e7/c759d9202de046b2ca280fbfc1524063988f90ad8d4ee7a805ca7140c86e/asynch-0.2.5.tar.gz", hash = "sha256:e8e1656c81a1a156df20334e4c08d5832b02f38166dffc979235336309608543", size = 59288, upload-time = "2024-10-17T08:24:35.366Z" }
 wheels = [
@@ -5483,7 +5497,8 @@ name = "feast"
 version = "0.47.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and sys_platform == 'linux'",
+    "python_full_version == '3.12.*' and ((platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
@@ -8509,7 +8524,8 @@ name = "numpy"
 version = "1.26.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and sys_platform == 'linux'",
+    "python_full_version == '3.12.*' and ((platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
@@ -8918,7 +8934,8 @@ name = "pandas"
 version = "2.1.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and sys_platform == 'linux'",
+    "python_full_version == '3.12.*' and ((platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
@@ -11637,7 +11654,8 @@ source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and sys_platform == 'linux'",
+    "python_full_version == '3.12.*' and ((platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
@@ -13763,8 +13781,47 @@ wheels = [
 
 [[package]]
 name = "zstd"
+version = "1.5.6.1"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version == '3.12.*' and sys_platform == 'linux'",
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7a/5a/3f3a689ac99940e3218490aa996a68e7ed86841c5a98c544eeeb8bffca54/zstd-1.5.6.1.tar.gz", hash = "sha256:64a01e79d8d9592cd35f9de2ebc0376e0f94dc8150d6e3ae891a55f190d3490e", size = 643831, upload-time = "2024-12-31T11:26:28.99Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4b/47/09528913c334f408a6bc03703a1f13be5593b2d7c00c19f6ad64a371b476/zstd-1.5.6.1-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:b75fe9d8af12dd9235f6d932d8601195fd82b818a0c5780ce28cd068cdad885b", size = 1764797, upload-time = "2024-12-31T11:40:25.888Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/b7/b16b3cadf1958c59097180484485eda2f2e1623d2c8d10bec8e588a98ea3/zstd-1.5.6.1-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:55aaff3a5b3ec1fa9fa000b8bb7926e1c129aa0597096d19be9635998eac0a33", size = 1797368, upload-time = "2024-12-31T11:40:21.669Z" },
+    { url = "https://files.pythonhosted.org/packages/42/44/7e12c1a9f41bc18daaa3edd4713569d71a4e0e69360b0e8befd0e7544397/zstd-1.5.6.1-cp310-cp310-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:58c7e6441005b3c05e32ea62da034ef427ede4f74d59593a98a8d3d067abbb30", size = 1643006, upload-time = "2024-12-31T11:40:37.45Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/6e/110d44db099030efdf07703cbea84827e7d845d35558e6cdf671e24d4c34/zstd-1.5.6.1-cp310-cp310-musllinux_1_1_i686.whl", hash = "sha256:70e9892f8902bc48b596f393d4d2a3ff2ca7755783f3137069c85e0517b8d8da", size = 1832133, upload-time = "2024-12-31T11:40:16.87Z" },
+    { url = "https://files.pythonhosted.org/packages/65/ba/0e60f2cc8ee89066ab809cdcc365a58f8a163403aa5644d5527d4bfa651f/zstd-1.5.6.1-cp310-cp310-musllinux_1_1_x86_64.whl", hash = "sha256:f7203e02d33932a6f37622a94ea72f50310e91e2f21d30e8ecc2ae9e67329b53", size = 1941830, upload-time = "2024-12-31T11:40:31.293Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/aa/ff5a9681f0e9142b69bcd182c669ae8550db31e7dc5330c764495b288389/zstd-1.5.6.1-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:d5f3e3881058262d29ee05a981e11545cc13b722eaa40ce58b2108a14796bd93", size = 1707178, upload-time = "2024-12-31T11:40:13.811Z" },
+    { url = "https://files.pythonhosted.org/packages/29/9c/4236411cbe1a09582d2ea08c6f5092133ce938506f664b781ef8a1bb2390/zstd-1.5.6.1-cp311-cp311-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:2498c1e02398b724249d648e11de196ceca112d1e37270af4ddf359bc29ef10a", size = 1764876, upload-time = "2024-12-31T11:40:46.574Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/a2/627d107573bb382842a5e58611d025c4020cb868acef73257d406ae54320/zstd-1.5.6.1-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:de1f2b7326ca6d3c998c0ea9efc8d92fc716e11a3d02dd977c20be8694ab0cc5", size = 1797617, upload-time = "2024-12-31T11:40:49.766Z" },
+    { url = "https://files.pythonhosted.org/packages/27/02/31750f23ec8a8da9ef2c778f0eefbc40da204f0ec033cd2e186738307dd9/zstd-1.5.6.1-cp311-cp311-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:63ebd8a3efc876afa6b1a930f15853d3e691e5652441487c26cea5ed49e9b239", size = 1643231, upload-time = "2024-12-31T11:40:54.944Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/c8/09e34d938be66b44aa2c72b144d0b886f470fc49159f651a46e77f4929ec/zstd-1.5.6.1-cp311-cp311-musllinux_1_1_i686.whl", hash = "sha256:22e6829cbf1994999e281ffe749f110d4544861566e3f0a5e3c93d63f52cbab0", size = 1832238, upload-time = "2024-12-31T11:40:53.311Z" },
+    { url = "https://files.pythonhosted.org/packages/89/ad/e077c94c9f79d142ada68b27e84058d5ce4329702eae1e6f35e3b02a4a22/zstd-1.5.6.1-cp311-cp311-musllinux_1_1_x86_64.whl", hash = "sha256:472a4d546afaf58bf0e35f388ac330b60b6aaf94713d3b7cf1c6753ff1b4d10c", size = 1941898, upload-time = "2024-12-31T11:40:51.427Z" },
+    { url = "https://files.pythonhosted.org/packages/56/66/194a611a6ac47a561b382a552024e8d24a8497892e4aedf73bbc3b3527b2/zstd-1.5.6.1-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:d36c1ba71ba155a653f21d67d038fd1a887b343ed65f1660b3911ece5b934d33", size = 1707349, upload-time = "2024-12-31T11:40:35.135Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/63/037805623850d0f6980ef5c039bfc21cdde0c516a2a97d3548e7856860e1/zstd-1.5.6.1-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:1ebd16e902398161c0de066c65a7ee36eb0a3b91087eafb75e48a120a955de61", size = 1765033, upload-time = "2024-12-31T11:41:07.424Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/35/afcb694e0739beecd06f69c2f8b9602996468cd186ddb2a5b8b715564ebd/zstd-1.5.6.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:17917107e3a2766629646b21dde257e085408086b95a4a1fd62153e77784fcc2", size = 1797709, upload-time = "2024-12-31T11:41:00.81Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/45/4dbdcbdee23d2dd25de9ed665a05c9019d0ffd41bfd64f2158808685ff49/zstd-1.5.6.1-cp312-cp312-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:ea5039f112334b43f894e74333ec6b6b9ebcf4926db75136ecfd17f938d4a0d8", size = 1643589, upload-time = "2024-12-31T11:41:09.063Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/ac/48bac92e584a3b0e0af4be36a9a8aa8182c205b96bab0655f314aa6c23c1/zstd-1.5.6.1-cp312-cp312-musllinux_1_1_i686.whl", hash = "sha256:2644cbd2b0cfe4a7492a71bb89c780c27f0a461984e443855624e6fe3d1c29e6", size = 1832054, upload-time = "2024-12-31T11:41:05.808Z" },
+    { url = "https://files.pythonhosted.org/packages/06/d8/05e97e1ded7d9f4f08d081ee2076a734e2f65b86317080ed6fad03e242a3/zstd-1.5.6.1-cp312-cp312-musllinux_1_1_x86_64.whl", hash = "sha256:136b6ead97209b0309e50751da171a056a95e9b742b4cbfd11d8bab68d379533", size = 1942292, upload-time = "2024-12-31T11:41:02.523Z" },
+    { url = "https://files.pythonhosted.org/packages/10/ea/c6cf42eb62df8b4889a9e0f61471dc0b06ac01b6ca81fd7dbbbb2d304875/zstd-1.5.6.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:4396d9317ee2e9032466bf006b6254d17ab5a71c6d904fa6b2bc2ab377903cb1", size = 1707229, upload-time = "2024-12-31T11:41:04.153Z" },
+]
+
+[[package]]
+name = "zstd"
 version = "1.5.6.7"
 source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version == '3.12.*' and ((platform_machine != 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux'))",
+    "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
 sdist = { url = "https://files.pythonhosted.org/packages/92/a7/5f4c6c2a62dd88f58133e333af1c251dd08f98d48445f650889d85e43b7b/zstd-1.5.6.7.tar.gz", hash = "sha256:b3fa8f6bfb5e116b950ad633edccae4f65055a213ab4c00c1d4397f4b257b697", size = 649577, upload-time = "2025-04-02T18:28:58.514Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/fc/b4/37d54cb46cd3ee1680d8464bd343ca372a58d243ff9132cb65a4042df3a2/zstd-1.5.6.7-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:60a2b68ac60e25a4587e49017fadb3ba99934e2afc97c2298f31b22a3737c6b0", size = 258038, upload-time = "2025-04-02T19:04:10.292Z" },
