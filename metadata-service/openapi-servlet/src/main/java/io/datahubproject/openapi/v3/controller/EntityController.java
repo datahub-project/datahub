@@ -51,6 +51,7 @@ import com.linkedin.metadata.entity.versioning.VersionPropertiesInput;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSupport;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotVisibility;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.query.SliceOptions;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -689,16 +690,32 @@ public class EntityController
       throw new UnauthorizedException(
           authentication.getActor().toUrnStr() + " is unauthorized to " + READ + " entities.");
     }
+    List<VersionSnapshotApiSupport.BatchItemResult> results =
+        VersionSnapshotApiSupport.batchResolve(opContext, entityVersioningService, items);
+    // As in resolveVersion: a snapshot the caller may not read looks the same as a missing one.
+    Map<Urn, Boolean> readable = new HashMap<>();
     return ResponseEntity.ok(
-        VersionSnapshotApiSupport.batchResolve(opContext, entityVersioningService, items).stream()
+        results.stream()
             .map(
-                r ->
-                    new BatchResolveItemResponse(
-                        r.urn(),
-                        r.requestedVersion(),
-                        r.resolved() != null ? toResponse(r.resolved()) : null,
-                        r.errorCode(),
-                        r.errorMessage()))
+                r -> {
+                  ResolvedVersion resolved = r.resolved();
+                  if (resolved != null
+                      && resolved.entityUrn() != null
+                      && !resolved.entityUrn().equals(resolved.liveUrn())
+                      && !readable.computeIfAbsent(
+                          resolved.entityUrn(),
+                          target ->
+                              EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                                  opContext, READ, ImmutableSet.of(target)))) {
+                    resolved = VersionSnapshotVisibility.absent(resolved.liveUrn());
+                  }
+                  return new BatchResolveItemResponse(
+                      r.urn(),
+                      r.requestedVersion(),
+                      resolved != null ? toResponse(resolved) : null,
+                      r.errorCode(),
+                      r.errorMessage());
+                })
             .collect(Collectors.toList()));
   }
 
