@@ -5,7 +5,9 @@ import pytest
 from fastmcp import Client, FastMCP
 
 from datahub_core_mcp_tools.mcp_instructions import (
+    CLIENT_INSTRUCTIONS_CAP_CHARS,
     INTRO,
+    MEMORY_INSTRUCTION,
     InstructionSize,
     build_instructions,
 )
@@ -202,7 +204,9 @@ def test_instruction_sizes() -> None:
     served = ["search", "get_entities", "get_me"]
 
     assert build_instructions(InstructionSize.NONE, served) is None
-    assert build_instructions(InstructionSize.SMALL, served) == INTRO
+    assert build_instructions(InstructionSize.SMALL, served) == (
+        f"{INTRO}\n\n{MEMORY_INSTRUCTION}"
+    )
 
     large = build_instructions(InstructionSize.LARGE, served)
     assert large is not None and large.startswith(INTRO)
@@ -228,6 +232,64 @@ def test_large_instructions_name_only_served_tools() -> None:
     assert "`get_me`" in large
     for absent in ("search", "get_lineage", "add_tags", "empty search"):
         assert absent not in large
+
+
+def test_lineage_route_adds_the_path_tool_only_when_served() -> None:
+    both = build_instructions(
+        InstructionSize.LARGE, ["get_lineage", "get_lineage_paths_between"]
+    )
+    only_lineage = build_instructions(InstructionSize.LARGE, ["get_lineage"])
+
+    assert both is not None and only_lineage is not None
+    assert (
+        "- What depends on X, where X comes from, or whether A feeds B: "
+        "`get_lineage`, then `get_lineage_paths_between` for A to B." in both
+    )
+    assert "get_lineage_paths_between" not in only_lineage
+    assert "whether A feeds B: `get_lineage`." in only_lineage
+
+
+@pytest.mark.parametrize(
+    "served, carries_line",
+    [
+        (["search"], True),
+        (["get_entities"], True),
+        (["get_me", "get_lineage"], False),
+    ],
+)
+def test_memory_line_needs_a_catalog_read_tool(
+    served: list[str], carries_line: bool
+) -> None:
+    for size in (InstructionSize.SMALL, InstructionSize.LARGE):
+        text = build_instructions(size, served)
+        assert text is not None
+        assert (MEMORY_INSTRUCTION in text) is carries_line
+    assert MEMORY_INSTRUCTION not in (
+        build_instructions(InstructionSize.NONE, served, "Be brief.") or ""
+    )
+
+
+def test_memory_line_follows_custom_text_and_drops_out_when_it_cannot_fit() -> None:
+    served = ["search"]
+    short = build_instructions(InstructionSize.SMALL, served, "A")
+    assert short is not None and short.endswith(f"\n\nA\n\n{MEMORY_INSTRUCTION}")
+
+    room = CLIENT_INSTRUCTIONS_CAP_CHARS - len(short)
+    # Fits under the cut without the memory line but not with it.
+    custom = "A" * (1 + room + 1)
+    text = build_instructions(InstructionSize.SMALL, served, custom)
+    assert text == f"{INTRO}\n\n{custom}"
+    assert len(text) <= CLIENT_INSTRUCTIONS_CAP_CHARS
+
+
+def test_the_largest_default_surface_stays_under_the_client_cut() -> None:
+    from datahub_core_mcp_tools.mcp_instructions import _ROUTES
+
+    served = {step.tool for route in _ROUTES for step in route.steps} | {"search"}
+    text = build_instructions(InstructionSize.LARGE, sorted(served))
+
+    assert text is not None and MEMORY_INSTRUCTION in text
+    assert len(text) <= CLIENT_INSTRUCTIONS_CAP_CHARS
 
 
 def test_custom_instructions_come_last() -> None:
