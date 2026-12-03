@@ -159,8 +159,9 @@ public final class VersionSnapshotResolvers {
 
   /**
    * resolveVersion: resolves the label from primary storage with the caller's context, then loads
-   * the entity through its type. When the caller may not see the live URN or what it resolved to,
-   * the result is null, exactly as for a URN that does not exist.
+   * the entity through its type. When the caller may not see the live URN, or a label it resolved
+   * to, the result is null, exactly as for a URN or label that does not exist; a hidden latest
+   * resolves to HEAD, as for an entity with no snapshot yet.
    */
   @RequiredArgsConstructor
   public static class ResolveVersionResolver implements DataFetcher<CompletableFuture<Entity>> {

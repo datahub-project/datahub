@@ -596,8 +596,9 @@ public class EntityController
       description =
           "Needs read rights on the live entity (403 otherwise, before any lookup). The resolved"
               + " label is in the X-DataHub-Version header. Unlike GraphQL resolveVersion, which"
-              + " returns null, nothing to return is a 404: a missing entity, an unknown label, and"
-              + " a version the caller may not read or view all look the same.")
+              + " returns null, nothing to return is a 404. A version the caller may not read or view"
+              + " is answered as if it did not exist: a label is a 404 like an unknown label, and"
+              + " latest is HEAD, as for an entity with no snapshot yet.")
   @ApiResponse(responseCode = "200", description = "The entity at that version")
   @ApiResponse(responseCode = "403", description = "Missing read rights on the live entity")
   @ApiResponse(responseCode = "404", description = "No such entity or version, or not readable")
@@ -630,14 +631,19 @@ public class EntityController
       throw new UnauthorizedException(
           authentication.getActor().toUrnStr() + " is unauthorized to " + READ + " entities.");
     }
-    ResolvedVersion resolved =
+    ResolvedVersion found =
         VersionSnapshotApiSupport.resolve(opContext, entityVersioningService, entityUrn, version);
+    // A version the caller may not read is answered as if it had never been created, so its
+    // existence does not leak: an unknown label (404), or HEAD for latest.
+    ResolvedVersion resolved =
+        found.entityUrn() != null
+                && !found.entityUrn().equals(entityUrn)
+                && !EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                    opContext, READ, ImmutableSet.of(found.entityUrn()))
+            ? VersionSnapshotVisibility.hiddenVersion(entityUrn, version)
+            : found;
     Urn target = resolved.entityUrn();
-    // A version the caller may not read is reported as missing, so its existence does not leak.
-    if (target == null
-        || (!target.equals(entityUrn)
-            && !EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
-                opContext, READ, ImmutableSet.of(target)))) {
+    if (target == null) {
       return ResponseEntity.notFound().build();
     }
     return buildEntityList(opContext, List.of(target), Set.of(), withSystemMetadata, true).stream()
@@ -662,9 +668,10 @@ public class EntityController
       summary = "Resolve many (urn, version) pairs",
       description =
           "Needs read rights on every live entity named (403 otherwise). One result per item in"
-              + " request order; a bad item fails only itself. An item the caller may not view"
-              + " looks the same as one that does not exist: resolved with no version and no"
-              + " entity.")
+              + " request order; a bad item fails only itself. An item the caller may not view or"
+              + " read looks the same as one that does not exist: a hidden live entity resolves"
+              + " with no version and no entity; a hidden label resolves with that label and no"
+              + " entity, like an unknown label; a hidden latest resolves to HEAD.")
   @ApiResponse(responseCode = "200", description = "One result per requested item")
   @ApiResponse(responseCode = "400", description = "A null item or more items than the maximum")
   @ApiResponse(responseCode = "403", description = "Missing read rights on a live entity")
