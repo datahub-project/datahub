@@ -3,6 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from datahub.configuration.common import ConfigModel
 from datahub.configuration.source_common import PlatformInstanceConfigMixin
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import DatabaseKey, SchemaKey, gen_containers
@@ -10,6 +11,7 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import Source, SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import WorkunitProcessorContext
+from datahub.ingestion.source.bigquery_v2.bigquery_config import BigQueryV2Config
 from datahub.ingestion.workunit_processors import auto_platform_instance_first
 from datahub.ingestion.workunit_processors.auto_platform_instance_first import (
     AutoPlatformInstanceFirstProcessor,
@@ -19,6 +21,9 @@ from datahub.metadata.schema_classes import (
     ContainerClass,
     ContainerPropertiesClass,
     DataPlatformInstanceClass,
+    MetadataChangeEventClass,
+    MLModelPropertiesClass,
+    MLModelSnapshotClass,
     StatusClass,
 )
 
@@ -26,6 +31,8 @@ _A = "urn:li:container:a"
 _B = "urn:li:container:b"
 _C = "urn:li:container:c"
 _DATASET = "urn:li:dataset:(urn:li:dataPlatform:snowflake,inst.db.s.t,PROD)"
+_RUN = "urn:li:dataProcessInstance:run1"
+_MODEL = "urn:li:mlModel:(urn:li:dataPlatform:mlflow,m,PROD)"
 
 
 def _wu(urn: str, aspect: object) -> MetadataWorkUnit:
@@ -35,20 +42,23 @@ def _wu(urn: str, aspect: object) -> MetadataWorkUnit:
     ).as_workunit()
 
 
-def _dpi(urn: str) -> MetadataWorkUnit:
-    return _wu(
-        urn,
-        DataPlatformInstanceClass(
-            platform="urn:li:dataPlatform:snowflake",
-            instance="urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,inst)",
-        ),
+def _instance() -> DataPlatformInstanceClass:
+    return DataPlatformInstanceClass(
+        platform="urn:li:dataPlatform:snowflake",
+        instance="urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,inst)",
     )
+
+
+def _dpi(urn: str) -> MetadataWorkUnit:
+    return _wu(urn, _instance())
 
 
 def _run(stream: List[MetadataWorkUnit]) -> List[str]:
     processor = AutoPlatformInstanceFirstProcessor.create(MagicMock())
     return [
-        f"{wu.get_urn()}:{wu.metadata.aspectName}"  # type: ignore[union-attr]
+        f"{wu.get_urn()}:mce"
+        if isinstance(wu.metadata, MetadataChangeEventClass)
+        else f"{wu.get_urn()}:{wu.metadata.aspectName}"
         for wu in processor.process(stream)
     ]
 
@@ -144,6 +154,37 @@ def test_held_workunits_are_capped(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
+def test_entity_that_never_gets_an_instance_is_released_after_a_few_workunits() -> None:
+    # dbt model-run DataProcessInstances never carry a dataPlatformInstance.
+    stream = [
+        _wu(_A, ContainerPropertiesClass(name="a")),
+        *[_wu(_RUN, StatusClass(removed=False)) for _ in range(6)],
+        _dpi(_A),
+    ]
+
+    # Released at its 6th workunit, not held until the cap or the stream end.
+    assert _run(stream) == [
+        *[f"{_RUN}:status"] * 6,
+        f"{_A}:dataPlatformInstance",
+        f"{_A}:containerProperties",
+    ]
+
+
+def test_mce_carrying_the_instance_releases_its_entity() -> None:
+    mce = MetadataWorkUnit(
+        id="model-mce",
+        mce=MetadataChangeEventClass(
+            proposedSnapshot=MLModelSnapshotClass(
+                urn=_MODEL,
+                aspects=[MLModelPropertiesClass(name="m"), _instance()],
+            )
+        ),
+    )
+    stream = [_wu(_MODEL, StatusClass(removed=False)), mce]
+
+    assert _run(stream) == [f"{_MODEL}:mce", f"{_MODEL}:status"]
+
+
 class _ContainerSource(Source):
     def __init__(self, ctx: PipelineContext) -> None:
         super().__init__(ctx)
@@ -197,23 +238,21 @@ def test_child_container_gets_platform_instance_first_and_keeps_browse_path() ->
     )
 
 
-def _ctx(**config: object) -> WorkunitProcessorContext:
-    return WorkunitProcessorContext(
-        source_report=SourceReport(),
-        pipeline_context=PipelineContext(run_id="dpi-first"),
-        source_config=MagicMock(spec=list(config), **config),
-        platform=None,
+def _enabled(source_config: ConfigModel) -> bool:
+    return AutoPlatformInstanceFirstProcessor.should_enable(
+        WorkunitProcessorContext(
+            source_report=SourceReport(),
+            pipeline_context=PipelineContext(run_id="dpi-first"),
+            source_config=source_config,
+            platform=None,
+        )
     )
 
 
 def test_enabled_only_when_the_source_writes_a_platform_instance() -> None:
-    assert not AutoPlatformInstanceFirstProcessor.should_enable(_ctx())
-    assert not AutoPlatformInstanceFirstProcessor.should_enable(
-        _ctx(platform_instance=None)
-    )
-    assert AutoPlatformInstanceFirstProcessor.should_enable(
-        _ctx(platform_instance="inst")
-    )
-    assert AutoPlatformInstanceFirstProcessor.should_enable(
-        _ctx(include_data_platform_instance=True)
-    )
+    assert not _enabled(MagicMock(spec=[]))
+    assert not _enabled(PlatformInstanceConfigMixin())
+    assert _enabled(PlatformInstanceConfigMixin(platform_instance="inst"))
+    # BigQuery writes the instance from include_data_platform_instance instead.
+    assert not _enabled(BigQueryV2Config())
+    assert _enabled(BigQueryV2Config(include_data_platform_instance=True))

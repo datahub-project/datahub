@@ -8,7 +8,10 @@ from datahub.ingestion.api.workunit_processor import (
     WorkunitProcessorContext,
     WorkunitProcessorReport,
 )
-from datahub.metadata.schema_classes import MetadataChangeEventClass
+from datahub.metadata.schema_classes import (
+    DataPlatformInstanceClass,
+    MetadataChangeEventClass,
+)
 from datahub.utilities.urns.urn import guess_entity_type
 
 _DATA_PLATFORM_INSTANCE = "dataPlatformInstance"
@@ -34,12 +37,22 @@ _INSTANCE_FROM_ASPECT_ENTITY_TYPES = frozenset(
 # workunits, so an entity's instance normally arrives well within this window.
 _MAX_HELD_WORKUNITS = 1000
 
+# Every in-repo emitter that writes the instance writes it within an entity's
+# first 6 workunits (gen_containers 3-4, DataProcessInstance.generate_mcp 3,
+# vertexai experiment runs up to 6). Entities that never get one, such as dbt
+# model-run DataProcessInstances, are released at this point instead of waiting
+# for _MAX_HELD_WORKUNITS.
+# ponytail: fixed limit; an emitter that writes the instance later than its
+# 6th workunit loses the reordering, so raise this if one appears.
+_MAX_HELD_PER_ENTITY = 6
+
 
 def _is_platform_instance(wu: MetadataWorkUnit) -> bool:
-    return (
-        not isinstance(wu.metadata, MetadataChangeEventClass)
-        and wu.metadata.aspectName == _DATA_PLATFORM_INSTANCE
-    )
+    if isinstance(wu.metadata, MetadataChangeEventClass):
+        # An MCE writes all its aspects in one request, so one that carries the
+        # instance creates the entity with it.
+        return wu.get_aspect_of_type(DataPlatformInstanceClass) is not None
+    return wu.metadata.aspectName == _DATA_PLATFORM_INSTANCE
 
 
 @dataclass
@@ -47,8 +60,6 @@ class AutoPlatformInstanceFirstProcessorReport(WorkunitProcessorReport):
     """Report for AutoPlatformInstanceFirstProcessor metrics."""
 
     num_reordered: int = 0  # Entities whose dataPlatformInstance was moved up
-    # Entities released without a dataPlatformInstance, at the cap or stream end
-    num_released_without_platform_instance: int = 0
 
 
 class AutoPlatformInstanceFirstProcessor(
@@ -67,8 +78,12 @@ class AutoPlatformInstanceFirstProcessor(
     dataPlatformInstance arrives and are emitted right after it; later workunits
     for the entity pass through. Holding is per URN, so it also works when a
     threaded source interleaves entities. An entity whose instance hasn't arrived
-    is released in its original order once more than _MAX_HELD_WORKUNITS
-    workunits are held (oldest entity first), or at the end of the stream.
+    is released in its original order once it has _MAX_HELD_PER_ENTITY held
+    workunits, once more than _MAX_HELD_WORKUNITS workunits are held in all
+    (oldest entity first), or at the end of the stream.
+
+    If the run stops early (sink failure, interrupt), the workunits still held
+    are never emitted: a generator can't reliably flush when it is closed.
     """
 
     @classmethod
@@ -98,6 +113,11 @@ class AutoPlatformInstanceFirstProcessor(
                 else:
                     held[urn].append(wu)
                     num_held += 1
+                    if len(held[urn]) >= _MAX_HELD_PER_ENTITY:
+                        pending = held.pop(urn)
+                        num_held -= len(pending)
+                        released.add(urn)
+                        yield from pending
             elif (
                 urn in released
                 or guess_entity_type(urn) not in _INSTANCE_FROM_ASPECT_ENTITY_TYPES
@@ -114,9 +134,7 @@ class AutoPlatformInstanceFirstProcessor(
                 oldest, pending = held.popitem(last=False)
                 num_held -= len(pending)
                 released.add(oldest)
-                self.report.num_released_without_platform_instance += 1
                 yield from pending
 
         for pending in held.values():
-            self.report.num_released_without_platform_instance += 1
             yield from pending
