@@ -12,6 +12,8 @@ from datahub.metadata.schema_classes import (
     AuditStampClass,
     ChangeTypeClass,
     DomainPropertiesClass,
+    InstitutionalMemoryClass,
+    InstitutionalMemoryMetadataClass,
     OwnerClass,
     OwnershipClass,
     OwnershipTypeClass,
@@ -166,13 +168,34 @@ def test_upsert_patches_name_description_and_parent() -> None:
     } in ops
 
 
-def test_upsert_without_display_name_keeps_existing_name() -> None:
+def test_upsert_of_a_stored_domain_writes_the_merged_aspect() -> None:
+    # A full write, not a patch, so servers without the patch template accept it.
+    created = AuditStampClass(time=1, actor="urn:li:corpuser:admin")
+    existing = DomainPropertiesClass(
+        name="Marketing",
+        description="Old",
+        parentDomain="urn:li:domain:root",
+        created=created,
+        customProperties={"team": "growth"},
+    )
     domain = Domain(id="urn:li:domain:marketing", description="New description")
 
-    ops = _patch_ops(list(domain.generate_mcp(upsert=True)))
+    mcps = list(domain.generate_mcp(upsert=True, existing=existing))
 
-    assert {"op": "add", "path": "/description", "value": "New description"} in ops
-    assert not any(op["path"] == "/name" for op in ops)
+    assert not _patch_ops(mcps)
+    assert _aspects(mcps)["domainProperties"] == DomainPropertiesClass(
+        name="Marketing",
+        description="New description",
+        parentDomain="urn:li:domain:root",
+        created=created,
+        customProperties={"team": "growth"},
+    )
+
+
+def test_upsert_patch_without_display_name_is_rejected() -> None:
+    # Without the stored aspect, a patch could create a domain with no name.
+    with pytest.raises(ValueError, match="display_name"):
+        list(Domain(id="marketing", description="d").generate_mcp(upsert=True))
 
 
 def test_resolves_parent_by_name(
@@ -246,19 +269,21 @@ def test_from_yaml_rejects_unusable_parent(
     yaml_file = _write_yaml(tmp_path, f"id: child\nparent_domain: {parent_domain}\n")
 
     with pytest.raises(ValueError, match=error):
-        Domain.from_yaml(yaml_file, graph)
+        Domain.from_yaml(yaml_file, graph).emit(graph, upsert=True)
+    assert graph.emitted == []
 
 
 @pytest.mark.parametrize(
     "parent_domain", ["urn:li:domain:grandchild", "Grandchild", "urn:li:domain:root"]
 )
-def test_from_yaml_rejects_nesting_under_a_descendant(
+def test_emit_rejects_nesting_under_a_descendant(
     tmp_path: Path, hierarchy_graph: MockDataHubGraphWithSearch, parent_domain: str
 ) -> None:
     yaml_file = _write_yaml(tmp_path, f"id: root\nparent_domain: {parent_domain}\n")
 
     with pytest.raises(ValueError, match="descendants"):
-        Domain.from_yaml(yaml_file, hierarchy_graph)
+        Domain.from_yaml(yaml_file, hierarchy_graph).emit(hierarchy_graph, upsert=True)
+    assert hierarchy_graph.emitted == []
 
 
 def test_cycle_check_stops_on_a_cycle_already_in_the_hierarchy(tmp_path: Path) -> None:
@@ -279,7 +304,9 @@ def test_cycle_check_stops_on_a_cycle_already_in_the_hierarchy(tmp_path: Path) -
     )
     yaml_file = _write_yaml(tmp_path, "id: c\nparent_domain: urn:li:domain:a\n")
 
-    assert Domain.from_yaml(yaml_file, graph).resolved_parent_domain_urn == (
+    Domain.from_yaml(yaml_file, graph).emit(graph, upsert=True)
+
+    assert _aspects(graph.emitted)["domainProperties"].parentDomain == (
         "urn:li:domain:a"
     )
 
@@ -482,15 +509,48 @@ def test_empty_owners_and_links_clear_them() -> None:
         list(
             Domain.model_validate(
                 {"id": "x", "owners": [], "institutional_memory": {"elements": []}}
-            ).generate_mcp(upsert=True)
+            ).generate_mcp(upsert=False)
         )
     )
     assert emitted["ownership"].owners == []
     assert emitted["institutionalMemory"].elements == []
 
-    omitted = _aspects(list(Domain(id="x").generate_mcp(upsert=True)))
+    omitted = _aspects(list(Domain(id="x").generate_mcp(upsert=False)))
     assert "ownership" not in omitted
     assert "institutionalMemory" not in omitted
+
+
+def test_links_already_stored_keep_their_create_stamp() -> None:
+    stored = AuditStampClass(time=1, actor="urn:li:corpuser:admin")
+    domain = Domain.model_validate(
+        {
+            "id": "x",
+            "institutional_memory": {
+                "elements": [
+                    {"url": "https://wiki/a", "description": "A"},
+                    {"url": "https://wiki/b", "description": "B"},
+                ]
+            },
+        }
+    )
+
+    links = _aspects(
+        list(
+            domain.generate_mcp(
+                upsert=False,
+                existing_links=InstitutionalMemoryClass(
+                    elements=[
+                        InstitutionalMemoryMetadataClass(
+                            url="https://wiki/a", description="old", createStamp=stored
+                        )
+                    ]
+                ),
+            )
+        )
+    )["institutionalMemory"].elements
+
+    assert links[0].createStamp == stored
+    assert links[1].createStamp != stored
 
 
 def test_from_datahub_raises_when_no_properties() -> None:

@@ -17,7 +17,8 @@ from datahub.cli.specific.dataproduct_cli import (
     _get_owner_urn,
 )
 from datahub.emitter.mce_builder import make_domain_urn, validate_ownership_type
-from datahub.ingestion.graph.client import get_default_graph
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.ingestion.graph.client import DataHubGraph, get_default_graph
 from datahub.ingestion.graph.config import ClientMode
 from datahub.metadata.schema_classes import (
     DomainPropertiesClass,
@@ -57,8 +58,9 @@ def _mutate(file: Path, upsert: bool) -> None:
 @click.option("-f", "--file", required=True, type=click.Path(exists=True))
 @upgrade.check_upgrade
 def upsert(file: Path) -> None:
-    """Create a Domain, or patch the name, description and parent the YAML sets
-    on an existing one. Owners and links in the YAML replace the existing ones."""
+    """Create a Domain, or change only the name, description and parent the YAML
+    sets on an existing one. Owners and links in the YAML replace the existing
+    ones rather than being merged with them."""
     _mutate(file, upsert=True)
 
 
@@ -146,6 +148,15 @@ def delete(urn: str, file: Path) -> None:
         click.secho(f"Domain {domain_urn} deleted")
 
 
+def _domain_properties(graph: DataHubGraph, urn: str) -> DomainPropertiesClass:
+    # A full write of the stored aspect rather than a patch, so servers without
+    # the domainProperties patch template accept it.
+    properties = graph.get_aspect(urn, DomainPropertiesClass)
+    if properties is None:
+        raise click.ClickException(f"Domain {urn} has no domainProperties aspect.")
+    return properties
+
+
 @domain.command(name="set_description")
 @click.option("--urn", required=True, type=str)
 @click.option("--description", required=False, type=str)
@@ -176,12 +187,11 @@ def set_description(urn: str, description: str, md_file: Path) -> None:
         with open(md_file) as fp:
             description = fp.read()
 
-    patch: DomainPatchBuilder = Domain.get_patch_builder(urn)
-    patch.set_description(description)
     with get_default_graph(ClientMode.CLI) as graph:
         _abort_if_non_existent_urn(graph, urn, "set description")
-        for mcp in patch.build():
-            graph.emit(mcp)
+        properties = _domain_properties(graph, urn)
+        properties.description = description
+        graph.emit(MetadataChangeProposalWrapper(entityUrn=urn, aspect=properties))
 
 
 @domain.command(name="set_parent")
@@ -197,28 +207,21 @@ def set_description(urn: str, description: str, md_file: Path) -> None:
 def set_parent(urn: str, parent: str) -> None:
     """Re-parent a Domain (or promote it to a top-level Domain)."""
     urn = make_domain_urn(urn)
-    patch: DomainPatchBuilder = Domain.get_patch_builder(urn)
     with get_default_graph(ClientMode.CLI) as graph:
         _abort_if_non_existent_urn(graph, urn, "set parent")
-        current = graph.get_aspect(urn, DomainPropertiesClass)
+        properties = _domain_properties(graph, urn)
         parent_urn = make_domain_urn(parent) if parent else None
-        # JSON Patch rejects removing a field that isn't there.
-        if parent_urn is None and (not current or not current.parentDomain):
+        if parent_urn is None and not properties.parentDomain:
             click.secho(f"Domain {urn} is already a top-level domain.")
             return
         try:
             if parent_urn:
                 validate_parent_domain(graph, urn, parent_urn)
-            if current:
-                assert_unique_sibling_name(graph, urn, current.name, parent_urn)
+            assert_unique_sibling_name(graph, urn, properties.name, parent_urn)
         except ValueError as e:
             raise click.ClickException(str(e)) from e
-        if parent_urn:
-            patch.set_parent_domain(parent_urn)
-        else:
-            patch.remove_parent_domain()
-        for mcp in patch.build():
-            graph.emit(mcp)
+        properties.parentDomain = parent_urn
+        graph.emit(MetadataChangeProposalWrapper(entityUrn=urn, aspect=properties))
 
 
 @domain.command(name="add_owner", help="Add an owner to a Domain")

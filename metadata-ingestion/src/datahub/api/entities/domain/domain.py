@@ -221,18 +221,24 @@ class Domain(ConfigModel):
         )
 
     def generate_mcp(
-        self, upsert: bool, existing: Optional[DomainPropertiesClass] = None
+        self,
+        upsert: bool,
+        existing: Optional[DomainPropertiesClass] = None,
+        existing_links: Optional[InstitutionalMemoryClass] = None,
     ) -> Iterable[Union[MetadataChangeProposalWrapper, MetadataChangeProposalClass]]:
         """Emit the MCP stream that materializes this Domain in DataHub.
 
-        ``upsert=True`` patches ``domainProperties`` (name, description and
-        parent, when set) so server-side fields like ``created`` survive; it
-        needs an existing domain or a ``display_name``, since ``name`` is
-        required. ``upsert=False`` writes the full ``domainProperties`` aspect;
-        pass the stored aspect as ``existing`` to keep its ``created`` stamp,
-        custom properties and, without a ``display_name``, its name.
-        Owners and links are written as whole aspects in both modes.
-        :meth:`emit` to a :class:`DataHubGraph` does both for you.
+        ``upsert=True`` only changes the name, description and parent the YAML
+        sets. With the stored aspect as ``existing`` it writes the merged
+        ``domainProperties``; without it, it writes a patch, which needs a
+        ``display_name`` (``name`` is required for a new domain) and a server
+        recent enough to have the ``domainProperties`` patch template.
+        ``upsert=False`` writes the full aspect, keeping the ``created`` stamp,
+        custom properties and, without a ``display_name``, the name of
+        ``existing``. Owners and links the YAML sets replace the stored ones in
+        both modes; links whose URL is already in ``existing_links`` keep their
+        stored ``createStamp``. :meth:`emit` to a :class:`DataHubGraph` reads
+        both for you.
         """
         if self.parent_domain and self._resolved_parent_domain_urn is None:
             raise ValueError(
@@ -246,7 +252,14 @@ class Domain(ConfigModel):
         if self._resolved_parent_domain_urn == self.urn:
             raise ValueError(f"Domain {self.urn} cannot be its own parent.")
 
-        if upsert:
+        if upsert and existing is None:
+            if self.display_name is None:
+                raise ValueError(
+                    f"Cannot upsert {self.urn} without a display_name unless the "
+                    "stored domainProperties is passed as existing: a patch can't "
+                    "create the domain without its required name. Set display_name "
+                    "or emit through a DataHubGraph."
+                )
             patch = DomainPatchBuilder(self.urn)
             # Only patch the name when the YAML sets one, so an upsert never
             # renames an existing Domain to its raw id.
@@ -257,6 +270,25 @@ class Domain(ConfigModel):
             if self._resolved_parent_domain_urn is not None:
                 patch.set_parent_domain(self._resolved_parent_domain_urn)
             yield from patch.build()
+        elif upsert and existing is not None:
+            # A merged full write rather than a patch, so older servers without
+            # the domainProperties patch template accept it.
+            yield MetadataChangeProposalWrapper(
+                entityUrn=self.urn,
+                aspect=DomainPropertiesClass(
+                    name=self._effective_name(existing),
+                    description=(
+                        self.description
+                        if self.description is not None
+                        else existing.description
+                    ),
+                    parentDomain=(
+                        self._resolved_parent_domain_urn or existing.parentDomain
+                    ),
+                    created=existing.created,
+                    customProperties=existing.customProperties,
+                ),
+            )
         else:
             yield MetadataChangeProposalWrapper(
                 entityUrn=self.urn,
@@ -283,6 +315,10 @@ class Domain(ConfigModel):
             and self.institutional_memory.elements is not None
         ):
             create_stamp = self._mint_auditstamp("yaml")
+            stored_stamps = {
+                link.url: link.createStamp
+                for link in (existing_links.elements if existing_links else [])
+            }
             yield MetadataChangeProposalWrapper(
                 entityUrn=self.urn,
                 aspect=InstitutionalMemoryClass(
@@ -290,7 +326,7 @@ class Domain(ConfigModel):
                         InstitutionalMemoryMetadataClass(
                             url=element.url,
                             description=element.description,
-                            createStamp=create_stamp,
+                            createStamp=stored_stamps.get(element.url, create_stamp),
                         )
                         for element in self.institutional_memory.elements or []
                     ]
@@ -311,15 +347,18 @@ class Domain(ConfigModel):
     ) -> None:
         """Emit this Domain.
 
-        When ``emitter`` is a :class:`DataHubGraph`, the parent and the name's
-        uniqueness under it are checked first, a full replace keeps the stored
-        ``created`` stamp and custom properties, and an upsert of a domain
-        that does not exist yet writes the full aspect instead, since a patch
-        alone may leave it without the required ``name``.
+        When ``emitter`` is a :class:`DataHubGraph`, the parent (it must exist
+        and must not be the domain or one of its descendants) and the name's
+        uniqueness under it are checked first, and the stored
+        ``domainProperties`` and links are read so that no patch is needed
+        (see :meth:`generate_mcp`).
         """
         existing: Optional[DomainPropertiesClass] = None
+        existing_links: Optional[InstitutionalMemoryClass] = None
         if isinstance(emitter, DataHubGraph):
             existing = emitter.get_aspect(self.urn, DomainPropertiesClass)
+            if self.institutional_memory is not None:
+                existing_links = emitter.get_aspect(self.urn, InstitutionalMemoryClass)
             if upsert and existing is None:
                 logger.info(f"Domain {self.urn} does not exist, will create.")
                 upsert = False
@@ -331,7 +370,9 @@ class Domain(ConfigModel):
             assert_unique_sibling_name(
                 emitter, self.urn, self._effective_name(existing), parent
             )
-        for mcp in self.generate_mcp(upsert=upsert, existing=existing):
+        for mcp in self.generate_mcp(
+            upsert=upsert, existing=existing, existing_links=existing_links
+        ):
             emitter.emit(mcp, callback)
 
     @classmethod
@@ -343,8 +384,8 @@ class Domain(ConfigModel):
         """Load a Domain from a YAML file.
 
         ``graph`` is required when ``parent_domain`` is a name or id rather
-        than a URN. When a graph is given, the parent must exist and must not
-        be the domain or one of its descendants.
+        than a URN. The parent is checked when the domain is emitted to a
+        :class:`DataHubGraph`.
         """
         with open(file) as fp:
             parsed_domain = cls.parse_obj_allow_extras(YAML(typ="rt").load(fp))
@@ -361,10 +402,6 @@ class Domain(ConfigModel):
                 )
             parsed_domain._resolved_parent_domain_urn = _resolve_parent_domain_name(
                 parsed_domain.parent_domain, graph
-            )
-        if graph is not None and parsed_domain._resolved_parent_domain_urn:
-            validate_parent_domain(
-                graph, parsed_domain.urn, parsed_domain._resolved_parent_domain_urn
             )
         return parsed_domain
 

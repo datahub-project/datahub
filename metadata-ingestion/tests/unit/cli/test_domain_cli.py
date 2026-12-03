@@ -50,6 +50,17 @@ def _patch_ops(graph: MagicMock, aspect_name: str) -> List[dict]:
     return ops
 
 
+def _written_properties(graph: MagicMock) -> List[DomainPropertiesClass]:
+    # Full aspect writes only: patches of domainProperties need a newer server.
+    assert not _patch_ops(graph, "domainProperties")
+    return [
+        mcp.aspect
+        for mcp in _emitted(graph)
+        if isinstance(mcp, MetadataChangeProposalWrapper)
+        and isinstance(mcp.aspect, DomainPropertiesClass)
+    ]
+
+
 def _hierarchy(
     parents: Dict[str, str],
 ) -> Callable[..., Optional[DomainPropertiesClass]]:
@@ -98,17 +109,29 @@ def test_upsert_creates_missing_domain_with_full_aspect(
     ] == ["Marketing"]
 
 
-def test_upsert_patches_an_existing_domain(
+def test_upsert_merges_into_an_existing_domain(
     graph: MagicMock, write_yaml: Callable[[str], str]
 ) -> None:
-    graph.get_aspect.return_value = DomainPropertiesClass(name="Marketing")
+    created = AuditStampClass(time=1, actor="urn:li:corpuser:admin")
+    graph.get_aspect.return_value = DomainPropertiesClass(
+        name="Marketing",
+        description="Old",
+        parentDomain="urn:li:domain:root",
+        created=created,
+        customProperties={"team": "growth"},
+    )
 
     result = _invoke(["upsert", "-f", write_yaml("id: marketing\ndescription: New\n")])
 
     assert result.exit_code == 0, result.output
-    assert all(mcp.changeType == ChangeTypeClass.PATCH for mcp in _emitted(graph))
-    assert _patch_ops(graph, "domainProperties") == [
-        {"op": "add", "path": "/description", "value": "New"}
+    assert _written_properties(graph) == [
+        DomainPropertiesClass(
+            name="Marketing",
+            description="New",
+            parentDomain="urn:li:domain:root",
+            created=created,
+            customProperties={"team": "growth"},
+        )
     ]
 
 
@@ -294,8 +317,8 @@ def test_set_parent_moves_under_an_unrelated_domain(graph: MagicMock) -> None:
     result = _invoke(["set_parent", "--urn", "marketing", "--parent", "sales"])
 
     assert result.exit_code == 0, result.output
-    assert _patch_ops(graph, "domainProperties") == [
-        {"op": "add", "path": "/parentDomain", "value": "urn:li:domain:sales"}
+    assert [p.parentDomain for p in _written_properties(graph)] == [
+        "urn:li:domain:sales"
     ]
 
 
@@ -330,8 +353,8 @@ def test_set_parent_without_parent_makes_domain_top_level(graph: MagicMock) -> N
     result = _invoke(["set_parent", "--urn", "marketing"])
 
     assert result.exit_code == 0, result.output
-    assert [(op["op"], op["path"]) for op in _patch_ops(graph, "domainProperties")] == [
-        ("remove", "/parentDomain")
+    assert _written_properties(graph) == [
+        DomainPropertiesClass(name="Marketing", parentDomain=None)
     ]
 
 
@@ -345,6 +368,9 @@ def test_clearing_absent_parent_emits_nothing(graph: MagicMock) -> None:
 
 
 def test_set_description_from_markdown_file(graph: MagicMock, tmp_path: Path) -> None:
+    graph.get_aspect.return_value = DomainPropertiesClass(
+        name="Marketing", customProperties={"team": "growth"}
+    )
     md_file = tmp_path / "description.md"
     md_file.write_text("# Marketing\nOwns brand assets.")
 
@@ -353,12 +379,12 @@ def test_set_description_from_markdown_file(graph: MagicMock, tmp_path: Path) ->
     )
 
     assert result.exit_code == 0, result.output
-    assert _patch_ops(graph, "domainProperties") == [
-        {
-            "op": "add",
-            "path": "/description",
-            "value": "# Marketing\nOwns brand assets.",
-        }
+    assert _written_properties(graph) == [
+        DomainPropertiesClass(
+            name="Marketing",
+            description="# Marketing\nOwns brand assets.",
+            customProperties={"team": "growth"},
+        )
     ]
 
 
