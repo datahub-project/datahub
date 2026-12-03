@@ -8,6 +8,7 @@ import com.linkedin.metadata.aspect.ReadItem;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPObserver;
+import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.mxe.SystemMetadata;
@@ -257,7 +258,33 @@ public interface AspectsBatch {
       @Nonnull RetrieverContext retrieverContext) {
     return retrieverContext.getAspectRetriever().getEntityRegistry().getAllMCPSideEffects().stream()
         .flatMap(
-            mcpSideEffect -> mcpSideEffect.postApply(operationContext, items, retrieverContext));
+            mcpSideEffect ->
+                postApplyIsolated(mcpSideEffect, operationContext, items, retrieverContext));
+  }
+
+  /**
+   * Runs after the write has committed, so a failing hook must not fail the write or drop the other
+   * hooks' side effects. The hook's stream is drained here because it may be lazy and throw only
+   * when consumed.
+   */
+  private static Stream<MCPItem> postApplyIsolated(
+      @Nonnull MCPSideEffect mcpSideEffect,
+      @Nonnull OperationFingerprint operationContext,
+      Collection<MCLItem> items,
+      @Nonnull RetrieverContext retrieverContext) {
+    try (Stream<MCPItem> sideEffects =
+        mcpSideEffect.postApply(operationContext, items, retrieverContext)) {
+      return sideEffects.collect(Collectors.toList()).stream();
+    } catch (VirtualMachineError e) {
+      throw e;
+    } catch (Throwable t) {
+      log.error(
+          "Post-commit MCPSideEffect {} failed; its side effects are skipped, the write and other"
+              + " side effects continue.",
+          mcpSideEffect.getClass().getName(),
+          t);
+      return Stream.empty();
+    }
   }
 
   default void applyMCPObservers(Collection<? extends BatchItem> items) {
