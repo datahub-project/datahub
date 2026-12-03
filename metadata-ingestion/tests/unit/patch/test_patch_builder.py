@@ -141,6 +141,24 @@ def test_patches_on_the_same_tag_under_different_keys_keep_call_order():
     ]
 
 
+def test_patch_on_the_whole_aspect_goes_out_with_the_other_patches():
+    """A patch with an empty path names no array item; it joins the request of its key and
+    keeps its place after the patches before it."""
+    patcher = DatasetPatchBuilder(
+        make_dataset_urn(platform="hive", name="t", env="PROD")
+    )
+    patcher._add_patch(
+        "datasetProperties", "add", path=("customProperties", "k"), value="v"
+    )
+    patcher._add_patch(
+        "datasetProperties", "add", path=(), value={"customProperties": {}}
+    )
+
+    (mcp,) = patcher.build()
+    payload = json.loads(mcp.aspect.value)  # type: ignore[union-attr]
+    assert [op["path"] for op in payload] == ["/customProperties/k", "/"]
+
+
 def test_institutional_memory_by_url_and_label():
     url = "https://github.com/org/repo/blob/main/a.lkml"
     patcher = (

@@ -9,9 +9,11 @@ import static org.testng.Assert.assertTrue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.mxe.MetadataChangeProposal;
 import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Map;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -200,5 +202,34 @@ public class StructuredPropertiesPatchBuilderTest {
           "remove /properties/urn:li:structuredProperty:io.acryl.removed" + i + "/" + source);
     }
     assertEquals(ops, List.of(writes, removes));
+  }
+
+  @Test
+  public void testBuildAllWithoutOperationsThrows() {
+    assertThrows(IllegalArgumentException.class, builder::buildAll);
+  }
+
+  @Test
+  public void testGetJsonPatchUsesTheSourceKeyForSourceScopedRemovesAlone() throws Exception {
+    Urn propertyUrn = Urn.createFromString(TEST_PROPERTY_URN);
+    Urn source = Urn.createFromString("urn:li:dataHubAction:test");
+
+    GenericJsonPatch patch = builder.removeProperty(propertyUrn, source).getJsonPatch();
+
+    assertEquals(
+        patch.getArrayPrimaryKeys(),
+        Map.of("properties", List.of("propertyUrn", "attribution\u241fsource")));
+    assertEquals(patch.getPatch().size(), 1);
+  }
+
+  @Test
+  public void testGetJsonPatchRejectsSourceScopedRemovesAlongWithOtherOperations()
+      throws Exception {
+    Urn propertyUrn = Urn.createFromString(TEST_PROPERTY_URN);
+    builder
+        .setStringProperty(propertyUrn, "value")
+        .removeProperty(propertyUrn, Urn.createFromString("urn:li:dataHubAction:test"));
+
+    assertThrows(IllegalStateException.class, builder::getJsonPatch);
   }
 }
