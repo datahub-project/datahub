@@ -89,11 +89,11 @@ public class VersionSnapshotVisibilityTest {
         VersionSnapshotVisibility.visibleOrAbsent(
             ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT), "1"),
         new ResolvedVersion(LIVE, "1", null));
-    // "latest" never echoes the hidden snapshot's label.
+    // A hidden latest snapshot looks like a set with no snapshot yet: latest is HEAD.
     assertEquals(
         VersionSnapshotVisibility.visibleOrAbsent(
             ctx, new ResolvedVersion(LIVE, "1", SNAPSHOT), "latest"),
-        VersionSnapshotVisibility.absent(LIVE));
+        new ResolvedVersion(LIVE, "HEAD", LIVE));
   }
 
   @Test

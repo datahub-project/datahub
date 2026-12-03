@@ -89,7 +89,10 @@ public final class VersionSnapshotApiSupport {
 
   /**
    * Resolves one pair. The live URN is checked first, so a caller who may not view it learns
-   * nothing from the service; a target the caller may not view comes back as absent.
+   * nothing from the service and gets what a missing URN gets (no label, no entity). A target the
+   * caller may not view is answered as if it had never been created ({@link
+   * VersionSnapshotVisibility#hiddenVersion}): a label is echoed with no entity, and latest is
+   * HEAD.
    */
   @Nonnull
   public static ResolvedVersion resolve(
