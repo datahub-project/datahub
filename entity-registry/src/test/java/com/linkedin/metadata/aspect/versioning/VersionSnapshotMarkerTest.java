@@ -5,6 +5,8 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
@@ -75,5 +77,24 @@ public class VersionSnapshotMarkerTest {
     sm.setProperties(new StringMap(Map.of(VersionSnapshotMarker.HEAD_KEY, "not a urn")));
 
     assertNull(VersionSnapshotMarker.headOf(sm));
+  }
+
+  @Test
+  public void testIsHeadReadsTheLabel() {
+    assertTrue(VersionSnapshotMarker.isHead(labelled("HEAD")));
+    assertFalse(VersionSnapshotMarker.isHead(labelled("2")));
+    assertFalse(VersionSnapshotMarker.isHead(new VersionProperties()));
+    assertFalse(VersionSnapshotMarker.isHead(null));
+  }
+
+  @Test
+  public void testReservedLabelsIgnoreCase() {
+    assertTrue(VersionSnapshotMarker.isReservedLabel("head"));
+    assertTrue(VersionSnapshotMarker.isReservedLabel("Latest"));
+    assertFalse(VersionSnapshotMarker.isReservedLabel("1.2.0"));
+  }
+
+  private static VersionProperties labelled(String label) {
+    return new VersionProperties().setVersion(new VersionTag().setVersionTag(label));
   }
 }
