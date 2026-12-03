@@ -248,17 +248,15 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
             {!!sideControlDirections.length && (
                 <SideControlsWrapper>
                     {sideControlDirections.map((direction) =>
-                        isExpanded[direction] ? (
-                            fetchStatus[direction] === FetchStatus.COMPLETE && (
-                                <ContractLineageControl key={direction} urn={urn} direction={direction} />
-                            )
+                        isExpanded[direction] && fetchStatus[direction] === FetchStatus.COMPLETE ? (
+                            <ContractLineageControl key={direction} urn={urn} direction={direction} />
                         ) : (
                             <ExpandLineageButton
                                 key={direction}
                                 urn={urn}
                                 type={type}
                                 direction={direction}
-                                display
+                                display={!isExpanded[direction]}
                                 fetchStatus={fetchStatus}
                                 ignoreSchemaFieldStatus={ignoreSchemaFieldStatus}
                             />
