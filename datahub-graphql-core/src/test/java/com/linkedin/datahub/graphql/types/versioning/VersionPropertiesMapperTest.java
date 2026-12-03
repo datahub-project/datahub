@@ -11,10 +11,13 @@ import org.testng.annotations.Test;
 public class VersionPropertiesMapperTest {
 
   private static VersionProperties props(final boolean isSnapshot) {
+    return props("1.2.0").setIsSnapshot(isSnapshot);
+  }
+
+  private static VersionProperties props(final String label) {
     return new VersionProperties()
         .setVersionSet(UrnUtils.getUrn("urn:li:versionSet:(abc,dataset)"))
-        .setVersion(new VersionTag().setVersionTag("1.2.0"))
-        .setIsSnapshot(isSnapshot)
+        .setVersion(new VersionTag().setVersionTag(label))
         .setSortId("AAAAAAAA");
   }
 
@@ -22,5 +25,11 @@ public class VersionPropertiesMapperTest {
   public void testSnapshotFlagIsMapped() {
     assertTrue(VersionPropertiesMapper.map(null, props(true)).getIsSnapshot());
     assertFalse(VersionPropertiesMapper.map(null, props(false)).getIsSnapshot());
+  }
+
+  @Test
+  public void testHeadIsTheVersionLabelledHead() {
+    assertTrue(VersionPropertiesMapper.map(null, props("HEAD")).getIsHead());
+    assertFalse(VersionPropertiesMapper.map(null, props("1.2.0")).getIsHead());
   }
 }
