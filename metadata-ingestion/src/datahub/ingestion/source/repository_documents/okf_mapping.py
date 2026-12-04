@@ -98,6 +98,8 @@ def resolve_aliases(
         if is_empty(values.get(key)):
             resolved[key] = values[alias]
             continue
+        if values[key] == values[alias]:
+            continue
         report.okf_conflicting_alias_keys += 1
         report.warning(
             title="Conflicting OKF alias keys",

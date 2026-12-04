@@ -120,6 +120,23 @@ def test_date_only_timestamps_are_the_start_of_the_day_in_utc() -> None:
     assert not report.warnings
 
 
+@pytest.mark.parametrize(
+    "value, millis",
+    [
+        ("2026-09-23T10:00:00.5+00:00", _millis(2026, 9, 23) + 36_000_500),
+        ("2026-09-23 10:00:00z", _millis(2026, 9, 23) + 36_000_000),
+        ("2026-09-23T12:00:00.1234567+02:00", _millis(2026, 9, 23) + 36_000_123),
+    ],
+)
+def test_rfc3339_date_times_read_the_same_on_every_python(
+    value: str, millis: int
+) -> None:
+    report = RepositoryDocumentsSourceReport()
+    properties = _properties(f'stale_after: "{value}"\n', report)
+    assert properties.staleAfter == millis
+    assert not report.warnings
+
+
 def test_generated_without_time_is_kept_and_incomplete_verified_are_dropped() -> None:
     report = RepositoryDocumentsSourceReport()
     properties = _properties(
@@ -147,7 +164,17 @@ def test_verified_without_complete_entries_is_omitted() -> None:
 
 
 @pytest.mark.parametrize(
-    "value", ["not-a-date", "2026-09-23T00:00:00", "2026-13-40", "42"]
+    "value",
+    [
+        "not-a-date",
+        "2026-09-23T00:00:00",
+        "2026-13-40",
+        "42",
+        "2026-09-23X10:00:00+00:00",
+        "2026-09-23T10Z",
+        "20260923T100000Z",
+        "2026-W39-3T00:00Z",
+    ],
 )
 def test_unreadable_stale_after_is_flagged_and_preserved(value: str) -> None:
     report = RepositoryDocumentsSourceReport()

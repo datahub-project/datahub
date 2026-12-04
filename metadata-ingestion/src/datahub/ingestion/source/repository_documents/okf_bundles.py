@@ -104,7 +104,8 @@ def discover_bundles(
     A bundle root is a directory in ``explicit_roots`` or one whose
     ``index.md`` has frontmatter. ``okf_version`` is optional, but an
     ``index.md`` without it inside another bundle is that bundle's folder
-    index, not a nested bundle, and one under a dot-folder is not a bundle.
+    index, not a nested bundle. No ``index.md`` under a dot-folder inside a
+    bundle defines one, and outside bundles only a versioned one does.
     """
     bundles = {_key(root): _bundle(location, _key(root)) for root in explicit_roots}
     # Ancestor indexes can sit outside path_prefix or the max_files slice.
@@ -117,6 +118,10 @@ def discover_bundles(
     # Outer indexes first, so a nested unversioned index sees its bundle.
     for path in sorted(candidates, key=lambda path: (path.count("/"), path)):
         root = _key(str(PurePosixPath(path).parent))
+        if is_excluded_from_bundle(path, bundles):
+            # A dot-folder inside a bundle is not part of it, so it cannot
+            # hold a nested bundle either, versioned or not.
+            continue
         content = fetch(path)
         if content is None:
             report.warning(
@@ -143,7 +148,6 @@ def discover_bundles(
                     "directory is imported as an OKF bundle."
                 ),
                 context=f"path={path}",
-                log=False,
             )
         bundles[root] = _bundle(location, root, version)
     return bundles

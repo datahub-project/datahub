@@ -318,6 +318,19 @@ def test_dot_files_and_folders_are_not_part_of_a_bundle() -> None:
     assert source.report.okf_dot_paths_excluded == 3
 
 
+def test_a_versioned_index_in_a_dot_folder_does_not_nest_a_bundle() -> None:
+    source = _source(
+        {
+            "index.md": '---\nokf_version: "0.3"\n---\nRoot',
+            ".archive/index.md": '---\nokf_version: "0.3"\n---\nArchive',
+            ".archive/old.md": "---\ntype: Guide\n---\nOld",
+            "mau.md": "---\ntype: Guide\n---\nMAU",
+        }
+    )
+    assert set(_concepts(source)) == {"mau.md"}
+    assert source.report.okf_dot_paths_excluded == 2
+
+
 def test_dot_paths_outside_bundles_and_in_a_configured_root_are_kept() -> None:
     source = _source(
         {
