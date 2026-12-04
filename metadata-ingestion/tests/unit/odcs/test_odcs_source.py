@@ -623,8 +623,11 @@ def _graph_with_deprecation(note: str) -> MagicMock:
     return graph
 
 
-def test_draft_contract_keeps_an_earlier_deprecation(tmp_path: pathlib.Path) -> None:
-    body = _VALID_CONTRACT_BODY.replace("status: active", "status: draft")
+@pytest.mark.parametrize("status", ["draft", "production"])
+def test_contract_not_yet_active_keeps_an_earlier_deprecation(
+    tmp_path: pathlib.Path, status: str
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", f"status: {status}")
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
     graph = _graph_with_deprecation("ODCS contract test-contract-1 is deprecated")
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
@@ -917,25 +920,48 @@ def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> 
     list(src.get_workunits_internal())
 
     assert any(
-        w.title == "ODCS contract id used by more than one file"
+        w.title == "ODCS schema entries share a data contract urn"
         for w in src.report.warnings
     )
 
 
-def test_contract_ids_that_share_a_urn_are_reported(tmp_path: pathlib.Path) -> None:
+def test_ids_differing_only_by_encoding_get_separate_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
     _write(
         tmp_path / "a.odcs.yaml",
         _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a/b"),
     )
     _write(
         tmp_path / "b.odcs.yaml",
-        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: ' a%2Fb'"),
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a%2Fb"),
     )
     src = _make_source(tmp_path, data_contract_urn="id")
-    list(src.get_workunits_internal())
+    workunits = list(src.get_workunits_internal())
 
+    assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
+        "urn:li:dataContract:a%2Fb/t",
+        "urn:li:dataContract:a%252Fb/t",
+    }
+    assert not any(
+        w.title == "ODCS schema entries share a data contract urn"
+        for w in src.report.warnings
+    )
+
+
+def test_oversized_contract_is_emitted_without_its_raw_text(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(odcs_source, "MAX_RAW_CONTRACT_BYTES", 10)
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+
+    [props] = _aspects_of(
+        list(src.get_workunits_internal()), DataContractPropertiesClass
+    )
+    assert props.rawContract is None
     assert any(
-        w.title == "ODCS contract id used by more than one file"
+        w.title == "ODCS contract too large to store in full"
         for w in src.report.warnings
     )
 
@@ -1111,6 +1137,37 @@ def test_failed_table_lookup_keeps_the_logical_dataset(tmp_path: pathlib.Path) -
 
     assert _aspects_of(workunits, DatasetPropertiesClass)
     assert src.report.physical_first_bindings == 0
+
+
+def test_link_written_this_run_is_not_cleared(tmp_path: pathlib.Path) -> None:
+    """A one-server entry does not clear a link another contract wrote to the
+    same table earlier in the run."""
+    two_servers = _VALID_CONTRACT_BODY.replace(
+        "id: test-contract-1", "id: other-contract"
+    ).replace(
+        "schema:\n",
+        "  - server: events\n    type: kafka\n    host: kafka.example.internal\nschema:\n",
+        1,
+    )
+    _write(tmp_path / "a.odcs.yaml", two_servers)
+    _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
+    own_logical = "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        LogicalParentClass(parent=EdgeClass(destinationUrn=own_logical))
+        if aspect_cls is LogicalParentClass
+        else None
+    )
+    src = _make_source(
+        tmp_path, graph=graph, data_contract_urn="id", bind_to_physical_dataset=True
+    )
+
+    links = _aspects_of(list(src.get_workunits_internal()), LogicalParentClass)
+    assert [link.parent.destinationUrn for link in links if link.parent] == [
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,other-contract.t,PROD)"
+    ]
+    assert all(link.parent is not None for link in links)
 
 
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:
