@@ -2,6 +2,7 @@ package datahub.spark.conf;
 
 import com.typesafe.config.Config;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import java.util.Arrays;
 import java.util.LinkedList;
 import java.util.List;
@@ -29,8 +30,15 @@ public class SparkLineageConf {
       SparkAppContext sparkAppContext,
       DatahubEmitterConfig datahubEmitterConfig) {
     SparkLineageConfBuilder builder = SparkLineageConf.builder();
+    // The registry snapshot is served by GMS, so only a REST emitter knows where to read it.
+    PlatformInstanceRegistry registry =
+        datahubEmitterConfig instanceof RestDatahubEmitterConfig rest
+                && SparkConfigParser.isResolvePlatformInstancesFromRegistry(sparkConfig)
+            ? PlatformInstanceRegistryLoader.load(rest.getRestEmitterConfig())
+            : null;
     DatahubOpenlineageConfig datahubOpenlineageConfig =
-        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(sparkConfig, sparkAppContext);
+        SparkConfigParser.sparkConfigToDatahubOpenlineageConf(
+            sparkConfig, sparkAppContext, registry);
     builder.openLineageConf(datahubOpenlineageConfig);
     builder.coalesceEnabled(SparkConfigParser.isCoalesceEnabled(sparkConfig));
     builder.logMcps(SparkConfigParser.isLogMcps(sparkConfig));

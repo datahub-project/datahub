@@ -43,6 +43,7 @@ import com.linkedin.dataset.Upstream;
 import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.domain.Domains;
+import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.schema.MapType;
 import com.linkedin.schema.MySqlDDL;
 import com.linkedin.schema.NullType;
@@ -60,6 +61,7 @@ import io.datahubproject.openlineage.dataset.DatahubJob;
 import io.datahubproject.openlineage.dataset.HdfsPathDataset;
 import io.datahubproject.openlineage.dataset.HdfsPlatform;
 import io.datahubproject.openlineage.dataset.PathSpec;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.datahubproject.openlineage.utils.DatahubUtils;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineageClientUtils;
@@ -77,6 +79,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -277,6 +280,20 @@ public class OpenLineageToDataHub {
     }
     String platformInstance = getPlatformInstance(mappingConfig, platform, connectionDetail);
     FabricType env = getEnv(mappingConfig, platform, connectionDetail);
+    PlatformInstanceRegistry registry = mappingConfig.getPlatformInstanceRegistry();
+    if (registry != null && connectionKey != null) {
+      Optional<PlatformInstanceRegistry.Claim> claim =
+          lookupClaim(registry, connectionKey, platform, datasetName);
+      if (claim.isPresent() && platformInstance == null) {
+        platformInstance = claim.get().instance();
+        if (isEnvDefaulted(mappingConfig, platform, connectionDetail)) {
+          env = claimEnv(claim.get(), env);
+        }
+      } else if (claim.isPresent() && !platformInstance.equals(claim.get().instance())) {
+        reportDrift(
+            loggableNamespace(connectionKey, platform), platformInstance, claim.get().instance());
+      }
+    }
     DatasetUrn urn = DatahubUtils.createDatasetUrn(platform, platformInstance, datasetName, env);
     return Optional.of(urn);
   }
@@ -310,6 +327,73 @@ public class OpenLineageToDataHub {
       return olNamespace;
     }
     return null;
+  }
+
+  private static Optional<PlatformInstanceRegistry.Claim> lookupClaim(
+      PlatformInstanceRegistry registry, String namespace, String platform, String datasetName) {
+    // The database is the first segment of the dataset name; a claim scoped to it wins over the
+    // claim for the whole connection.
+    int dot = datasetName.indexOf('.');
+    String scope = dot > 0 ? datasetName.substring(0, dot) : null;
+    try {
+      return registry.lookup(namespace, platform, scope);
+    } catch (RuntimeException e) {
+      // The registry only ever adds an instance; failing to read it must not fail the dataset.
+      log.warn(
+          "Platform instance registry lookup failed for {}: {}",
+          loggableNamespace(namespace, platform),
+          e.getClass().getSimpleName());
+      return Optional.empty();
+    }
+  }
+
+  // OpenLineage namespaces can carry user:password@ (e.g. from a JDBC URL). The normalized key
+  // keeps only platform and host, so it is what gets logged.
+  private static String loggableNamespace(String namespace, String platform) {
+    try {
+      String normalized = ConnectionKeys.normalizeNamespace(namespace, platform);
+      return normalized != null ? normalized : "<namespace without a connection key>";
+    } catch (RuntimeException e) {
+      return "<unparseable namespace>";
+    }
+  }
+
+  private static boolean isEnvDefaulted(
+      DatahubOpenlineageConfig mappingConfig, String platform, ConnectionInstanceDetail detail) {
+    if (mappingConfig.isEnvExplicit() || (detail != null && detail.getEnv().isPresent())) {
+      return false;
+    }
+    List<PathSpec> pathSpecs =
+        mappingConfig.getPathSpecs() == null ? null : mappingConfig.getPathSpecs().get(platform);
+    return pathSpecs == null || pathSpecs.stream().noneMatch(spec -> spec.getEnv().isPresent());
+  }
+
+  private static FabricType claimEnv(PlatformInstanceRegistry.Claim claim, FabricType fallback) {
+    if (claim.env() == null) {
+      return fallback;
+    }
+    try {
+      return FabricType.valueOf(claim.env());
+    } catch (IllegalArgumentException e) {
+      return fallback;
+    }
+  }
+
+  // Bounded so a long-running GMS does not grow it without limit; past the bound drift is only
+  // logged at debug.
+  private static final Set<String> REPORTED_DRIFT = ConcurrentHashMap.newKeySet();
+  private static final int MAX_REPORTED_DRIFT = 1000;
+
+  private static void reportDrift(String namespace, String configured, String claimed) {
+    String message =
+        String.format(
+            "%s: configured platform instance '%s', registry claim '%s'",
+            namespace, configured, claimed);
+    if (REPORTED_DRIFT.size() < MAX_REPORTED_DRIFT && REPORTED_DRIFT.add(message)) {
+      log.warn("Platform instance drift (config wins) {}", message);
+    } else {
+      log.debug("Platform instance drift (config wins) {}", message);
+    }
   }
 
   private static FabricType getEnv(

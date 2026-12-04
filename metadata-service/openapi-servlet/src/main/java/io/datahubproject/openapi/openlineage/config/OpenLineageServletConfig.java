@@ -1,9 +1,11 @@
 package io.datahubproject.openapi.openlineage.config;
 
 import com.linkedin.common.FabricType;
+import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import io.datahubproject.openapi.openlineage.mapping.RunEventMapper;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -12,9 +14,13 @@ import org.springframework.context.annotation.Configuration;
 public class OpenLineageServletConfig {
 
   private final DatahubOpenlineageProperties properties;
+  private final ObjectProvider<PlatformInstanceRegistryCache> registryCache;
 
-  public OpenLineageServletConfig(DatahubOpenlineageProperties properties) {
+  public OpenLineageServletConfig(
+      DatahubOpenlineageProperties properties,
+      ObjectProvider<PlatformInstanceRegistryCache> registryCache) {
     this.properties = properties;
+    this.registryCache = registryCache;
   }
 
   @Bean
@@ -46,6 +52,10 @@ public class OpenLineageServletConfig {
           "Using env '{}' as DataFlow cluster (platformInstance not specified)", platformInstance);
     }
 
+    // Absent in slim contexts (tests, tools) that build this config without the entity service.
+    PlatformInstanceRegistryCache cache =
+        properties.isResolvePlatformInstancesFromRegistry() ? registryCache.getIfAvailable() : null;
+
     DatahubOpenlineageConfig datahubOpenlineageConfig =
         DatahubOpenlineageConfig.builder()
             .platformInstance(platformInstance)
@@ -58,6 +68,9 @@ public class OpenLineageServletConfig {
             .captureColumnLevelLineage(properties.isCaptureColumnLevelLineage())
             .usePatch(properties.isUsePatch())
             .fabricType(fabricType)
+            .envExplicit(envValue != null && !envValue.isEmpty())
+            .platformInstanceRegistry(
+                cache == null ? null : new CachedPlatformInstanceRegistry(cache))
             .orchestrator(properties.getOrchestrator())
             .domains(properties.getDomains())
             .parentJobUrn(null)
