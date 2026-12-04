@@ -60,8 +60,10 @@ are the one addition (see [Glossary terms](#glossary-terms)).
   stays with them.
 - A contract with exactly one server gets no logical dataset. When an entry stops having one,
   a `logicalParent` link an earlier run wrote from the table to it is cleared.
-- Give every quality rule an `id`. Rules without one are reported, because their assertion
-  history only survives while the rule's name and position stay the same.
+- A rule without an `id` is keyed on what it checks (its schema entry, column and check,
+  without its name, description or annotations), so renaming or reordering it keeps its
+  history, but changing the check starts a new one. These rules are reported; give each an
+  `id` to keep one history through any edit.
 - `bind_to_physical_dataset` requires `data_contract_urn: id`, so the contract can't replace a
   hand-written one on the table, and `emit_logical_parent`, the switch for writing onto
   physical datasets.
@@ -220,7 +222,8 @@ whether or not a physical table resolves.
   rule's `authoritativeDefinitions`.
 - Assertion urns come from the contract id, the rule's `id` and the target dataset, so
   renaming or reordering rules keeps them. A rule without an `id` is keyed on its name and
-  position instead, so renaming or reordering it gives it a new urn.
+  position instead on the logical dataset, so renaming or reordering it gives it a new urn;
+  with physical binding it is keyed on what it checks (see [Choosing a mapping](#choosing-a-mapping)).
 - Uniqueness is only checked through a rule (`metric: duplicateValues` with `mustBe: 0`);
   property `unique: true` isn't mapped.
 

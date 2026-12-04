@@ -4246,3 +4246,38 @@ def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> No
         "odcs.repo": "https://github.com/acme/contracts",
         "odcs.commit": commit,
     }
+
+
+def _bound_assertion_urns(tmp_path: pathlib.Path, rule_yaml: str) -> Set[str]:
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n            metric: nullValues\n            mustBe: 0\n",
+        rule_yaml,
+    )
+    src = _physical_first_source(tmp_path, body)
+    return {
+        _mcp(wu).entityUrn or ""
+        for wu in src.get_workunits_internal()
+        if isinstance(_mcp(wu).aspect, AssertionInfoClass)
+        and _mcp(wu).aspect.fieldAssertion is not None
+    }
+
+
+def test_bound_rule_without_id_keeps_its_urn_through_a_rename(
+    tmp_path: pathlib.Path,
+) -> None:
+    first = _bound_assertion_urns(
+        tmp_path / "a",
+        "          - name: no nulls\n            metric: nullValues\n            mustBe: 0\n",
+    )
+    renamed = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - name: id is always set\n            description: renamed\n"
+        "            metric: nullValues\n            mustBe: 0\n",
+    )
+    changed = _bound_assertion_urns(
+        tmp_path / "c",
+        "          - name: no nulls\n            metric: nullValues\n            mustBeLessThan: 5\n",
+    )
+
+    assert first and first == renamed
+    assert changed != first
