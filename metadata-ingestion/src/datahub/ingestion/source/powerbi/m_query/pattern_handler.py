@@ -94,6 +94,33 @@ def is_fabric_sql_endpoint_host(server: Optional[str]) -> bool:
 _MSSQL_QUALIFIED_NAME_PARTS = 3
 
 
+def _split_mssql_qualified_name(
+    name_parts: List[str], database: str
+) -> Optional[Tuple[str, str, str]]:
+    """``(database, schema, table)`` from an mssql dataset name split on dots.
+
+    URN names join the parts with dots unescaped, so a bracketed table name
+    containing a dot (``[v1.data]``) adds segments. With exactly three
+    segments, or a platform-instance prefix and no dotted table, the last
+    three are the parts. Otherwise the connected database anchors the split
+    (schema follows it, the rest is the table); None when it does not
+    appear, as the parts cannot be told apart."""
+    key = database.strip().lower()
+    for index, part in enumerate(name_parts):
+        if part.lower() == key and index + 2 < len(name_parts):
+            return (
+                part,
+                name_parts[index + 1],
+                ".".join(name_parts[index + 2 :]),
+            )
+    if len(name_parts) <= _MSSQL_QUALIFIED_NAME_PARTS + 1:
+        database_name, schema_name, table_name = name_parts[
+            -_MSSQL_QUALIFIED_NAME_PARTS:
+        ]
+        return database_name, schema_name, table_name
+    return None
+
+
 # First enum entry wins when multiple PowerBI names share a DataHub platform
 # (e.g. Databricks / DatabricksMultiCloud both map to "databricks").
 _DATAHUB_PLATFORM_TO_PAIR: Dict[str, DataPlatformPair] = {}
@@ -1862,13 +1889,15 @@ class MSSqlLineage(TwoStepDataAccessPattern):
                     schema=MSSqlLineage.DEFAULT_SCHEMA,
                 )
             if is_fabric_sql_endpoint_host(server):
-                self._add_fabric_endpoint_references_from_urns(lineage, server)
+                self._add_fabric_endpoint_references_from_urns(
+                    lineage, server, database
+                )
             return lineage
 
         # It is a regular case of MS-SQL
         logger.debug("Handling with regular case")
         lineage = self.two_level_access_pattern(data_access_func_detail)
-        if lineage.upstreams and is_fabric_sql_endpoint_host(server):
+        if is_fabric_sql_endpoint_host(server):
             self._add_fabric_endpoint_reference_from_navigation(
                 lineage, server, database, data_access_func_detail.identifier_accessor
             )
@@ -1890,6 +1919,11 @@ class MSSqlLineage(TwoStepDataAccessPattern):
                 server, "the navigation step has no Item"
             )
             return
+        if not lineage.upstreams:
+            self._report_fabric_endpoint_shape_unsupported(
+                server, "the navigation step resolved no table"
+            )
+            return
         lineage.fabric_endpoint_references.append(
             FabricSqlEndpointReference(
                 server=server,
@@ -1903,7 +1937,7 @@ class MSSqlLineage(TwoStepDataAccessPattern):
         )
 
     def _add_fabric_endpoint_references_from_urns(
-        self, lineage: Lineage, server: str
+        self, lineage: Lineage, server: str, database: str
     ) -> None:
         """A native query (``[Query=...]``) over a Fabric endpoint: one
         reference per table the SQL parser resolved, read back from the
@@ -1915,13 +1949,19 @@ class MSSqlLineage(TwoStepDataAccessPattern):
                     server, f"the query table {upstream.urn} is not database-qualified"
                 )
                 continue
-            database, schema_name, table_name = name_parts[
-                -_MSSQL_QUALIFIED_NAME_PARTS:
-            ]
+            parts = _split_mssql_qualified_name(name_parts, database)
+            if parts is None:
+                self._report_fabric_endpoint_shape_unsupported(
+                    server,
+                    f"the query table {upstream.urn} has a dotted name outside "
+                    "the connected database, so its parts are ambiguous",
+                )
+                continue
+            database_name, schema_name, table_name = parts
             lineage.fabric_endpoint_references.append(
                 FabricSqlEndpointReference(
                     server=server,
-                    database=database,
+                    database=database_name,
                     schema_name=schema_name,
                     table_name=table_name,
                     mssql_urn=upstream.urn,

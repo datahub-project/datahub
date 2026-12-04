@@ -85,6 +85,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.fabric_resolver import (
     FabricItem,
     FabricLroTimeoutError,
     ItemDefinition,
+    LakehouseSqlEndpoint,
     is_unsupported_item_error,
 )
 from datahub.ingestion.source.powerbi.rest_api_wrapper.report_definition_parser import (
@@ -1648,11 +1649,15 @@ class PowerBiAPI:
                     artifact_type=FABRIC_ARTIFACT_LAKEHOUSE,
                     workspace_id=workspace.id,
                 )
-                endpoint_id = self._lakehouse_sql_endpoint_id(workspace, item)
-                if endpoint_id:
+                endpoint = self._lakehouse_sql_endpoint(workspace, item)
+                if endpoint is not None:
                     self.reporter.fabric_lakehouse_endpoints_registered += 1
-                    artifacts[endpoint_id] = FabricArtifact(
-                        id=endpoint_id,
+                    if endpoint.connection_string:
+                        workspace.fabric_sql_endpoint_hosts.add(
+                            endpoint.connection_string.strip().lower()
+                        )
+                    artifacts[endpoint.id] = FabricArtifact(
+                        id=endpoint.id,
                         name=item.display_name,
                         artifact_type=FABRIC_ARTIFACT_SQL_ANALYTICS_ENDPOINT,
                         workspace_id=workspace.id,
@@ -1679,11 +1684,11 @@ class PowerBiAPI:
                 )
         return artifacts
 
-    def _lakehouse_sql_endpoint_id(
+    def _lakehouse_sql_endpoint(
         self, workspace: Workspace, item: FabricItem
-    ) -> Optional[str]:
+    ) -> Optional[LakehouseSqlEndpoint]:
         try:
-            return self._require_fabric_resolver().get_lakehouse_sql_endpoint_id(
+            endpoint = self._require_fabric_resolver().get_lakehouse_sql_endpoint(
                 workspace_id=workspace.id, lakehouse_id=item.id
             )
         except Exception as e:
@@ -1693,11 +1698,19 @@ class PowerBiAPI:
             self.reporter.fabric_lakehouse_endpoints_unresolved += 1
             self.reporter.warning(
                 title="Fabric Endpoint Not Resolved",
-                message="Lakehouse properties could not be fetched, so its SQL analytics endpoint is unknown; DirectLake tables and Sql.Database queries over it will have no OneLake lineage.",
+                message="Lakehouse properties could not be fetched, so its SQL analytics endpoint id is unknown; DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage (queries that name the lakehouse by display name still resolve).",
                 context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
                 exc=e,
             )
             return None
+        if endpoint is None:
+            self.reporter.fabric_lakehouse_endpoints_unresolved += 1
+            self.reporter.warning(
+                title="Fabric Endpoint Not Resolved",
+                message="Lakehouse properties name no SQL analytics endpoint (it may still be provisioning); DirectLake tables and Sql.Database queries that name the endpoint by id will have no OneLake lineage.",
+                context=f"workspace={workspace.name}, lakehouse={item.display_name} id={item.id}",
+            )
+        return endpoint
 
     @staticmethod
     def _entity_partition_source(

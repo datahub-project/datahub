@@ -259,13 +259,26 @@ def test_list_items_follows_continuation_token(
     ]
 
 
-def test_lakehouse_sql_endpoint_id(resolver: FabricDefinitionResolver) -> None:
+def test_lakehouse_sql_endpoint(resolver: FabricDefinitionResolver) -> None:
     url = f"{FABRIC_BASE_URL}/workspaces/{WORKSPACE}/lakehouses/lh"
     with requests_mock.Mocker() as m:
-        m.get(url, json={"properties": {"sqlEndpointProperties": {"id": "ep"}}})
-        assert resolver.get_lakehouse_sql_endpoint_id(WORKSPACE, "lh") == "ep"
+        m.get(
+            url,
+            json={
+                "properties": {
+                    "sqlEndpointProperties": {
+                        "id": "ep",
+                        "connectionString": "abc.datawarehouse.fabric.microsoft.com",
+                    }
+                }
+            },
+        )
+        endpoint = resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh")
+        assert endpoint is not None
+        assert endpoint.id == "ep"
+        assert endpoint.connection_string == "abc.datawarehouse.fabric.microsoft.com"
         m.get(url, json={"properties": {}})
-        assert resolver.get_lakehouse_sql_endpoint_id(WORKSPACE, "lh") is None
+        assert resolver.get_lakehouse_sql_endpoint(WORKSPACE, "lh") is None
 
 
 def test_binary_parts_are_skipped_without_being_reported(

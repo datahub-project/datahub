@@ -377,6 +377,54 @@ def test_display_name_shared_by_lakehouse_and_warehouse_is_ambiguous() -> None:
     assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID)]
 
 
+def test_display_name_on_another_workspace_host_is_not_resolved() -> None:
+    """Display names are only unique within a workspace: with the
+    workspace's endpoint host known, a same-named item reached through
+    another workspace's host is not this workspace's item."""
+    mapper = _mapper()
+    workspace = _workspace(_lakehouse_with_endpoint())
+    workspace.fabric_sql_endpoint_hosts = {ENDPOINT_HOST}
+    other_host = f"other-workspace{FABRIC_SQL_ENDPOINT_HOST_SUFFIX}"
+
+    lineage = _lineage(mapper, workspace, _m_query(other_host, "Claims_Lakehouse"))
+    assert lineage["upstreams"] == [
+        "urn:li:dataset:(urn:li:dataPlatform:mssql,claims_lakehouse.dbo.claims,PROD)"
+    ]
+    assert _report(mapper).fabric_endpoint_references_unresolved == 1
+
+    lineage = _lineage(mapper, workspace, _m_query(ENDPOINT_HOST, "Claims_Lakehouse"))
+    assert lineage["upstreams"] == [_onelake_urn(LAKEHOUSE_ID)]
+
+
+def test_navigation_without_a_table_reports_shape() -> None:
+    mapper = _mapper()
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse()]),
+        _m_query(ENDPOINT_HOST, WAREHOUSE_ID, navigation="Source"),
+    )
+
+    assert lineage["upstreams"] == []
+    assert _report(mapper).fabric_endpoint_m_shapes_unsupported == 1
+
+
+def test_native_query_table_with_a_dot_in_its_name_is_swapped() -> None:
+    mapper = _mapper()
+    lineage = _lineage(
+        mapper,
+        _workspace([_warehouse()]),
+        _m_query(
+            ENDPOINT_HOST,
+            "Claims_Warehouse",
+            navigation="Source",
+            record=', [Query="SELECT claim_id FROM dbo.[v1.claims]"]',
+        ),
+    )
+
+    assert lineage["upstreams"] == [_onelake_urn(WAREHOUSE_ID, table="dbo.v1.claims")]
+    assert _report(mapper).fabric_endpoint_m_shapes_unsupported == 0
+
+
 def test_non_fabric_sql_server_is_untouched() -> None:
     mapper = _mapper()
     lineage = _lineage(

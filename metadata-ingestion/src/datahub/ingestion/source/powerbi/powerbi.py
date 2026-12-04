@@ -943,10 +943,11 @@ class Mapper:
                     reference_key not in self.__counted_fabric_endpoint_references
                 )
                 self.__counted_fabric_endpoint_references.add(reference_key)
-                match = self._fabric_endpoint_match(workspace, reference.database)
+                match = self._fabric_endpoint_match(workspace, reference)
                 if match.ambiguous:
-                    if first_sighting:
-                        self.__reporter.fabric_endpoint_references_ambiguous += 1
+                    if not first_sighting:
+                        continue
+                    self.__reporter.fabric_endpoint_references_ambiguous += 1
                     self._warn_fabric_endpoint_reference(
                         title="Fabric Endpoint Name Ambiguous",
                         message="A Sql.Database query names a Fabric SQL analytics endpoint by display name, and several Lakehouses or Warehouses of the workspace share that name; the table keeps a generic mssql upstream instead of guessing the OneLake table.",
@@ -956,8 +957,9 @@ class Mapper:
                     )
                     continue
                 if not match.item_ids:
-                    if first_sighting:
-                        self.__reporter.fabric_endpoint_references_unresolved += 1
+                    if not first_sighting:
+                        continue
+                    self.__reporter.fabric_endpoint_references_unresolved += 1
                     self._warn_fabric_endpoint_reference(
                         title="Fabric Endpoint Not Resolved",
                         message="A Sql.Database query reads a Fabric SQL analytics endpoint that is not a Lakehouse or Warehouse of its workspace (for example an item in a workspace outside the workspace patterns, or one whose properties could not be fetched); the table keeps a generic mssql upstream instead of the OneLake table.",
@@ -1016,17 +1018,23 @@ class Mapper:
 
     @staticmethod
     def _fabric_endpoint_match(
-        workspace: powerbi_data_classes.Workspace, database: str
+        workspace: powerbi_data_classes.Workspace,
+        reference: datahub.ingestion.source.powerbi.m_query.data_classes.FabricSqlEndpointReference,
     ) -> FabricEndpointMatch:
         """The OneLake item(s) behind the endpoint a ``Sql.Database`` query
         named: by endpoint id first (as DirectLake's shared expression
         writes it), else by item display name (as Power BI Desktop writes
         it). A name shared by several items is ambiguous rather than a
-        guess."""
-        key = database.strip().lower()
+        guess. Display names are only unique within a workspace, so when the
+        workspace's endpoint host is known a name only matches on that host:
+        a query on another workspace's endpoint is left unresolved."""
+        key = reference.database.strip().lower()
         by_id = [a for a in workspace.fabric_artifacts.values() if a.id.lower() == key]
         if by_id:
             return FabricEndpointMatch(item_ids=Mapper._physical_item_ids(by_id))
+        hosts = workspace.fabric_sql_endpoint_hosts
+        if hosts and reference.server.strip().lower() not in hosts:
+            return FabricEndpointMatch(item_ids=[])
         by_name = [
             a for a in workspace.fabric_artifacts.values() if a.name.lower() == key
         ]
