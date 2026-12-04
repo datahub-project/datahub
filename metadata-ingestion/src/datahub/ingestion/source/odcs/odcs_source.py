@@ -48,11 +48,13 @@ from datahub.ingestion.source.odcs.odcs_constants import ODCS_ACTOR, VARIABLE_MA
 from datahub.ingestion.source.odcs.odcs_mapper import (
     PhysicalBinding,
     RefusalKind,
+    contract_urn_part,
     dataset_deprecation,
     duplicate_latency_slas,
     has_object_placeholder,
     has_object_reference,
     is_contract_deprecated_or_retired,
+    is_contract_pending,
     is_contract_retired,
     is_odcs_deprecation,
     iter_schema_rules,
@@ -82,6 +84,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     unplaced_sla_entries,
     unresolved_term_references,
     unstorable_authoritative_definition_urls,
+    urn_encoded_length,
 )
 from datahub.ingestion.source.odcs.odcs_models import (
     KNOWN_UNMAPPED_AUTHDEF_FIELDS,
@@ -1240,9 +1243,13 @@ class ODCSSource(StatefulIngestionSourceBase):
                 not self.config.verify_physical_urns_exist
                 or self._physical_urn_exists(binding.physical_urn)
             )
+            # A lookup that failed is not proof the table exists, so the entry
+            # keeps its logical dataset rather than risk losing it.
             bound_urn = (
                 binding.physical_urn
-                if self.config.bind_to_physical_dataset and physical_usable
+                if self.config.bind_to_physical_dataset
+                and physical_usable
+                and binding.physical_urn not in self._urn_verify_failed
                 else None
             )
             target_urn = bound_urn or binding.logical_urn
@@ -1297,6 +1304,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                         "physical table itself.",
                         context=f"file={source_uri} contract={contract.id} "
                         f"status={contract.status}",
+                        log=False,
                     )
                 if self.config.emit_domain_association and contract.domain:
                     self.report.info(
@@ -1304,6 +1312,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                         message="Domains are only set on logical datasets, and a "
                         "one-server contract bound to its physical table has none.",
                         context=f"file={source_uri} contract={contract.id}",
+                        log=False,
                     )
                 continue
             # Best-effort, opt-in feature: a failure here must not drop the rest
@@ -1377,7 +1386,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
         self._check_owner_resolution(logical_mcps, source_uri)
         self._check_term_resolution(logical_mcps, source_uri)
-        if dataset_deprecation(contract, schema_entry) is None:
+        # A draft or proposed contract is not in force, so it does not lift
+        # the deprecation an earlier deprecated or retired version set.
+        if dataset_deprecation(
+            contract, schema_entry
+        ) is None and not is_contract_pending(contract):
             cleared = self._cleared_odcs_deprecation(contract, logical_urn)
             if cleared is not None:
                 yield cleared.as_workunit()
@@ -2156,6 +2169,12 @@ class ODCSSource(StatefulIngestionSourceBase):
                 contract, physical_urn, assertions, is_primary_source=False
             )
 
+    def _urn_confirmed(self, urn: str) -> bool:
+        """Whether DataHub confirmed the urn exists; a failed lookup is not."""
+        return (
+            bool(self._urn_exists_in_graph(urn)) and urn not in self._urn_verify_failed
+        )
+
     def _retire_contracts(
         self,
         contract: ODCSContract,
@@ -2179,7 +2198,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 if physical_urn is not None and self._physical_contract_enabled
                 else None
             )
-            if shared_urn is not None and self._urn_exists_in_graph(shared_urn):
+            if shared_urn is not None and self._urn_confirmed(shared_urn):
                 self.report.warning(
                     title="Retired ODCS contract still has a data contract on its table",
                     message="The contract on the physical table uses the urn a "
@@ -2188,7 +2207,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                     context=f"file={source_uri} contract={contract.id} urn={shared_urn}",
                 )
         # Only a contract that exists is deleted, so none is created just to be removed.
-        if self._urn_exists_in_graph(owned_urn):
+        if self._urn_confirmed(owned_urn):
             yield MetadataChangeProposalWrapper(
                 entityUrn=owned_urn, aspect=StatusClass(removed=True)
             ).as_workunit()
@@ -2208,7 +2227,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract_urn = odcs_data_contract_id_urn(
             contract, binding.schema_entry.name, self.config.data_contract_urn_prefix
         )
-        prior_file = self._seen_contract_ids.setdefault(contract.id, source_uri)
+        prior_file = self._seen_contract_ids.setdefault(
+            contract_urn_part(contract.id), source_uri
+        )
         if prior_file != source_uri:
             self.report.warning(
                 title="ODCS contract id used by more than one file",
@@ -2217,10 +2238,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "unique id.",
                 context=f"id={contract.id} files={prior_file}, {source_uri}",
             )
-        if len(contract_urn.encode("utf-8")) > MAX_URN_BYTES:
+        if urn_encoded_length(contract_urn) > MAX_URN_BYTES:
             self.report.warning(
                 title="ODCS data contract urn too long",
-                message=f"DataHub urns are limited to {MAX_URN_BYTES} bytes, so no "
+                message=f"DataHub urns are limited to {MAX_URN_BYTES} bytes once "
+                "URL-encoded, so no "
                 "data contract was emitted for this schema entry. Its dataset and "
                 "assertions were. Shorten the contract id, schema name or prefix.",
                 context=f"file={source_uri} urn={contract_urn}",
