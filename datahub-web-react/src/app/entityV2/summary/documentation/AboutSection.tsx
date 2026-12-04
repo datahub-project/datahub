@@ -1,4 +1,4 @@
-import { Button, Text, Tooltip } from '@components';
+import { Button, Text, Tooltip, spacing } from '@components';
 import { PencilSimpleLine } from '@phosphor-icons/react/dist/csr/PencilSimpleLine';
 import queryString from 'query-string';
 import React, { useEffect, useRef, useState } from 'react';
@@ -8,7 +8,11 @@ import styled from 'styled-components';
 
 import DescriptionViewer from '@app/entityV2/summary/documentation/DescriptionViewer';
 import EditDescriptionModal from '@app/entityV2/summary/documentation/EditDescriptionModal';
-import { useDescriptionUtils } from '@app/entityV2/summary/documentation/useDescriptionUtils';
+import {
+    FallbackDescription,
+    getShownFallbackDescription,
+    useDescriptionUtils,
+} from '@app/entityV2/summary/documentation/useDescriptionUtils';
 import { useDocumentationPermission } from '@app/entityV2/summary/documentation/useDocumentationPermission';
 import RelatedSection from '@app/entityV2/summary/links/RelatedSection';
 import { Editor } from '@app/sharedV2/editor/Editor';
@@ -42,12 +46,25 @@ const DescriptionContainer = styled.div`
     max-width: 100%;
 `;
 
+const FallbackWrapper = styled.div`
+    display: flex;
+    flex-direction: column;
+    gap: ${spacing.xxsm};
+    margin-top: ${spacing.xxsm};
+`;
+
+// Fallback descriptions are plain text (e.g. YAML block scalars), so keep their line breaks.
+const PreservedLines = styled(Text)`
+    white-space: pre-wrap;
+`;
+
 interface Props {
     hideLinksButton: boolean;
     hideEditDescription?: boolean;
+    fallbackDescription?: FallbackDescription;
 }
 
-export default function AboutSection({ hideLinksButton, hideEditDescription }: Props) {
+export default function AboutSection({ hideLinksButton, hideEditDescription, fallbackDescription }: Props) {
     const { t } = useTranslation('entity.profile.summary');
     const history = useHistory();
     const { search, pathname } = useLocation();
@@ -64,6 +81,8 @@ export default function AboutSection({ hideLinksButton, hideEditDescription }: P
         handleDescriptionUpdate,
         emptyDescriptionText,
     } = useDescriptionUtils();
+
+    const shownFallback = getShownFallbackDescription(displayedDescription, fallbackDescription);
 
     useEffect(() => {
         setShowDescriptionModal(isEditingDescription);
@@ -127,12 +146,23 @@ export default function AboutSection({ hideLinksButton, hideEditDescription }: P
             </SectionHeaderWrapper>
             <DescriptionContainer>
                 <DescriptionViewer>
-                    <StyledEditor
-                        content={displayedDescription}
-                        placeholder={emptyDescriptionText}
-                        dataTestId="description-viewer"
-                        readOnly
-                    />
+                    {shownFallback ? (
+                        <FallbackWrapper data-testid="fallback-description">
+                            <PreservedLines size="md" color="text">
+                                {shownFallback.text}
+                            </PreservedLines>
+                            <Text size="sm" color="textTertiary">
+                                {shownFallback.sourceLabel}
+                            </Text>
+                        </FallbackWrapper>
+                    ) : (
+                        <StyledEditor
+                            content={displayedDescription}
+                            placeholder={emptyDescriptionText}
+                            dataTestId="description-viewer"
+                            readOnly
+                        />
+                    )}
                 </DescriptionViewer>
             </DescriptionContainer>
             {!hideLinksButton && <RelatedSection hideLinksButton={hideLinksButton} />}
