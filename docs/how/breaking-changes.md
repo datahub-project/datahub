@@ -15,6 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
+
+**(Ingestion / dbt)** On target platforms with case-insensitive column names (such as BigQuery
+or Snowflake), dbt column-level lineage now restores known, unambiguous downstream column names to match the
+schema instead of being lowercased. Before, those edges pointed at fields that don't exist in the schema,
+so the lineage tab didn't show column edges for them. This only applies when `convert_column_urns_to_lowercase`
+is set to `false`.
+**Action**: none. The corrected lineage appears on the next ingestion run.
+
 ### Search V2 entity indices are rebuilt once to drop stored embeddings
 
 The V2 search indices (for example `datasetindex_v2` and `documentindex_v2`) no longer hold embedding vectors. Only the `*_semantic` indices do, and semantic search reads only those. Before, the vectors were also written to the V2 index. On Elasticsearch 8 that made writes fail with `doesn't support indexing multiple values` for entities whose text split into more than one chunk, and left those documents out of the V2 index. OpenSearch accepted the writes and kept the unused copy. If `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX` is `true`, the upgrade rebuilds each V2 index that still holds the vectors, once, and removes them. You do not need to change anything, and semantic search is not affected. Plan the upgrade for a quiet period on large deployments. If the setting is `false`, new writes stop adding vectors, and the old ones stay until the index is rebuilt for another reason.
