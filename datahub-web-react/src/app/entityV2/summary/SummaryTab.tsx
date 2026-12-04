@@ -2,7 +2,8 @@ import React from 'react';
 import styled from 'styled-components';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
-import AboutSection, { AboutFallbackDescription } from '@app/entityV2/summary/documentation/AboutSection';
+import AboutSection from '@app/entityV2/summary/documentation/AboutSection';
+import { FallbackDescription } from '@app/entityV2/summary/documentation/useDescriptionUtils';
 import PropertiesHeader from '@app/entityV2/summary/properties/PropertiesHeader';
 import { StyledDivider } from '@app/entityV2/summary/styledComponents';
 import { PageTemplateProvider } from '@app/homeV3/context/PageTemplateContext';
@@ -24,7 +25,7 @@ interface Props {
     /** Optional content rendered between PropertiesHeader and AboutSection. */
     preContent?: React.ReactNode;
     /** Read-only description from another source, shown in About while there is no DataHub description. */
-    fallbackDescription?: AboutFallbackDescription;
+    fallbackDescription?: FallbackDescription;
 }
 
 export default function SummaryTab({ properties }: { properties?: Props }) {

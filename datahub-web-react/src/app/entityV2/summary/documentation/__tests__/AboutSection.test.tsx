@@ -108,6 +108,18 @@ describe('AboutSection', () => {
             expect(screen.queryByTestId('description-viewer')).not.toBeInTheDocument();
         });
 
+        it('ignores a fallback that is only whitespace', () => {
+            setEntityData({});
+            render(
+                <MemoryRouter initialEntries={[`/glossaryTerm/${URN}/Summary`]}>
+                    <CustomThemeProvider>
+                        <AboutSection hideLinksButton fallbackDescription={{ ...FALLBACK, text: '  \n' }} />
+                    </CustomThemeProvider>
+                </MemoryRouter>,
+            );
+            expect(screen.queryByTestId('fallback-description')).not.toBeInTheDocument();
+        });
+
         it('shows the DataHub description instead when one exists', () => {
             setEntityData({ editableProperties: { description: DESCRIPTION } });
             render(viewTree());

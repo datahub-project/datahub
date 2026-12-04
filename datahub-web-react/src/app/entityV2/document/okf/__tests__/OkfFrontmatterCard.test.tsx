@@ -38,11 +38,11 @@ function buildOkf(overrides: Partial<OkfProperties> = {}): OkfProperties {
     };
 }
 
-function renderCard(okfProperties?: OkfProperties | null) {
+function renderCard(okfProperties?: OkfProperties | null, hideDescription?: boolean) {
     return render(
         <MockedProvider mocks={[]}>
             <TestPageContainer>
-                <OkfFrontmatterCard okfProperties={okfProperties} />
+                <OkfFrontmatterCard okfProperties={okfProperties} hideDescription={hideDescription} />
             </TestPageContainer>
         </MockedProvider>,
     );
@@ -82,13 +82,7 @@ describe('OkfFrontmatterCard', () => {
     });
 
     it('leaves the description out when the page shows it elsewhere', () => {
-        render(
-            <MockedProvider mocks={[]}>
-                <TestPageContainer>
-                    <OkfFrontmatterCard okfProperties={buildOkf()} hideDescription />
-                </TestPageContainer>
-            </MockedProvider>,
-        );
+        renderCard(buildOkf(), true);
         expect(screen.getByTestId('okf-frontmatter-card')).toBeInTheDocument();
         expect(screen.queryByText('How MAU is defined.')).not.toBeInTheDocument();
     });

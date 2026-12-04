@@ -8,7 +8,11 @@ import styled from 'styled-components';
 
 import DescriptionViewer from '@app/entityV2/summary/documentation/DescriptionViewer';
 import EditDescriptionModal from '@app/entityV2/summary/documentation/EditDescriptionModal';
-import { useDescriptionUtils } from '@app/entityV2/summary/documentation/useDescriptionUtils';
+import {
+    FallbackDescription,
+    getShownFallbackDescription,
+    useDescriptionUtils,
+} from '@app/entityV2/summary/documentation/useDescriptionUtils';
 import { useDocumentationPermission } from '@app/entityV2/summary/documentation/useDocumentationPermission';
 import RelatedSection from '@app/entityV2/summary/links/RelatedSection';
 import { Editor } from '@app/sharedV2/editor/Editor';
@@ -42,7 +46,7 @@ const DescriptionContainer = styled.div`
     max-width: 100%;
 `;
 
-const FallbackDescription = styled.div`
+const FallbackWrapper = styled.div`
     display: flex;
     flex-direction: column;
     gap: ${spacing.xxsm};
@@ -54,16 +58,10 @@ const PreservedLines = styled(Text)`
     white-space: pre-wrap;
 `;
 
-/** A read-only description from another source, shown only while the entity has no DataHub description. */
-export type AboutFallbackDescription = {
-    text: string;
-    sourceLabel: string;
-};
-
 interface Props {
     hideLinksButton: boolean;
     hideEditDescription?: boolean;
-    fallbackDescription?: AboutFallbackDescription;
+    fallbackDescription?: FallbackDescription;
 }
 
 export default function AboutSection({ hideLinksButton, hideEditDescription, fallbackDescription }: Props) {
@@ -84,8 +82,7 @@ export default function AboutSection({ hideLinksButton, hideEditDescription, fal
         emptyDescriptionText,
     } = useDescriptionUtils();
 
-    // A DataHub-written description always wins over the fallback.
-    const shownFallback = !displayedDescription && fallbackDescription?.text ? fallbackDescription : undefined;
+    const shownFallback = getShownFallbackDescription(displayedDescription, fallbackDescription);
 
     useEffect(() => {
         setShowDescriptionModal(isEditingDescription);
@@ -150,14 +147,14 @@ export default function AboutSection({ hideLinksButton, hideEditDescription, fal
             <DescriptionContainer>
                 <DescriptionViewer>
                     {shownFallback ? (
-                        <FallbackDescription data-testid="fallback-description">
+                        <FallbackWrapper data-testid="fallback-description">
                             <PreservedLines size="md" color="text">
                                 {shownFallback.text}
                             </PreservedLines>
                             <Text size="sm" color="textTertiary">
                                 {shownFallback.sourceLabel}
                             </Text>
-                        </FallbackDescription>
+                        </FallbackWrapper>
                     ) : (
                         <StyledEditor
                             content={displayedDescription}

@@ -112,7 +112,8 @@ export default function DocumentStatusProperty(props: PropertyComponentProps) {
     return (
         <BaseProperty
             {...props}
-            values={optimisticStatus || okfStatus ? [optimisticStatus ?? okfStatus] : []}
+            // renderValue reads the state itself; a single value only keeps BaseProperty from showing "-".
+            values={optimisticStatus || okfStatus ? [true] : []}
             renderValue={renderValue}
             maxValues={1}
         />
