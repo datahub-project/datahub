@@ -1859,7 +1859,10 @@ def cmd_env_list(args: argparse.Namespace) -> int:
 
 
 def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
-    """Existing env files compose reads for GMS, lowest precedence first, repo-relative."""
+    """Existing env files compose reads for datahub-gms-debug, lowest precedence first, repo-relative.
+
+    start only runs debug profiles, so the debug variant is the one variant file that applies.
+    """
     mode, job_dir = _docker_env_layers(instance)
     folders = [
         REPO_ROOT / "env/common",
@@ -1879,6 +1882,8 @@ def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
         REPO_ROOT / "env/docker/shared" / f"{group}.env"
         for group in ("datastore", "search", "neo4j", "indexing")
     ]
+    mode_file = files.index(REPO_ROOT / "env/docker" / mode / "gms.env")
+    files.insert(mode_file + 1, REPO_ROOT / "env/docker/variants/debug/gms.env")
     files.append(DEV_ENV_FILE)
     return [os.path.relpath(f, REPO_ROOT) for f in files if f.exists()]
 
