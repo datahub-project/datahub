@@ -136,6 +136,7 @@ def _make_mapper(
     # Pinned rather than inherited: these tests assert exact field paths, so they
     # must not follow the ambient default that the flag-on sweep flips.
     preserve_column_case: bool = False,
+    column_lineage: bool = False,
 ) -> SnowflakeSemanticModelMapper:
     config = SnowflakeV2Config.model_validate(
         {
@@ -147,6 +148,7 @@ def _make_mapper(
             "platform_instance": platform_instance,
             "include_view_definitions": include_view_definitions,
             "extract_tags_as_structured_properties": extract_tags_as_structured_properties,
+            "semantic_views": {"enabled": True, "column_lineage": column_lineage},
         }
     )
     report = SnowflakeV2Report()
@@ -929,7 +931,7 @@ def test_view_scoped_metric_qualified_by_quoted_table_emits_smd_upstream():
     # Quoted logical table "Orders" is stored with that spelling in
     # logical_dataset_urns. Looking up ORDERS (unconditional upper) would miss
     # and drop a real Metric → SMD edge for a fact/dimension column ref.
-    mapper = _make_mapper(preserve_column_case=True)
+    mapper = _make_mapper(preserve_column_case=True, column_lineage=True)
     semantic_view = _make_semantic_view(
         column_occurrences={
             "amount": [
@@ -2895,7 +2897,7 @@ def _metric_upstreams(
 
 
 def test_table_bound_metric_emits_field_upstreams_for_its_facts():
-    mapper = _make_mapper()
+    mapper = _make_mapper(column_lineage=True)
     semantic_view = _make_semantic_view(
         column_occurrences={
             "AMOUNT": [
@@ -2940,7 +2942,7 @@ def test_table_bound_metric_emits_field_upstreams_for_its_facts():
 def test_table_bound_metric_cross_table_ref_adds_that_tables_dataset():
     # A table-bound metric may aggregate a fact of a related table. Its dataset
     # is added to datasetUpstreams so the column edge is kept rather than dropped.
-    mapper = _make_mapper()
+    mapper = _make_mapper(column_lineage=True)
     semantic_view = _make_semantic_view(
         column_occurrences={
             "AMOUNT": [
@@ -2985,7 +2987,7 @@ def test_table_bound_metric_cross_table_ref_adds_that_tables_dataset():
 def test_name_that_is_a_fact_on_one_table_and_a_metric_on_another():
     # REVENUE is a fact on ORDERS and a metric on RETURNS; AMOUNT is nothing on
     # RETURNS. Refs are resolved per table, so only ORDERS.REVENUE is a column.
-    mapper = _make_mapper()
+    mapper = _make_mapper(column_lineage=True)
     semantic_view = _make_semantic_view(
         column_occurrences={
             "REVENUE": [
@@ -3046,7 +3048,7 @@ def test_name_that_is_a_fact_on_one_table_and_a_metric_on_another():
 def test_metric_over_base_table_columns_keeps_dataset_edge_without_warning():
     # Snowflake metrics may read base-table columns that are no fact or
     # dimension, qualified or not (`COUNT(c_custkey)`). Valid views must not warn.
-    mapper = _make_mapper()
+    mapper = _make_mapper(column_lineage=True)
     semantic_view = _make_semantic_view(
         column_occurrences={
             "AMOUNT": [
@@ -3084,7 +3086,7 @@ def test_metric_refs_on_a_table_without_a_dataset_are_counted_not_warned():
     # MISSING has no base table at all. A ref to a collided table's metric is
     # still a metric ref, never a column ref; a ref to a fact of either table has
     # no dataset to land on. Neither warns here: the collision does.
-    mapper = _make_mapper()
+    mapper = _make_mapper(column_lineage=True)
     semantic_view = _make_semantic_view(
         column_occurrences={
             "AMOUNT": [
@@ -3132,3 +3134,149 @@ def test_metric_refs_on_a_table_without_a_dataset_are_counted_not_warned():
     # the refs without a dataset are an info entry.
     assert len(mapper.report.warnings) == 1
     assert len(mapper.report.infos) == 1
+
+
+def _orders_metric_view(expression: str) -> SnowflakeSemanticView:
+    return _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "M": [
+                _col(
+                    "M",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression=expression,
+                )
+            ],
+        },
+    )
+
+
+def _orders_metric_urn(mapper: SnowflakeSemanticModelMapper, name: str) -> str:
+    return mapper.identifiers.gen_metric_urn(
+        name, "Sales_Analytics", _SCHEMA, _DB, logical_table="ORDERS"
+    )
+
+
+def test_metric_field_upstreams_need_semantic_views_column_lineage():
+    # Column edges and their counters follow semantic_views.column_lineage, as
+    # the other semantic-model connectors do; dataset edges do not.
+    mapper = _make_mapper(column_lineage=False)
+    semantic_view = _orders_metric_view(
+        "SUM(amount) + COUNT(o_custkey) + SUM(customers.discount) + MISSING.x"
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    datasets, fields = _metric_upstreams(workunits, _orders_metric_urn(mapper, "M"))
+    assert datasets == sorted(
+        [
+            _logical_dataset_urn(mapper, "ORDERS"),
+            _logical_dataset_urn(mapper, "CUSTOMERS"),
+        ]
+    )
+    assert fields == []
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 0
+    assert (
+        mapper.report.num_semantic_view_metric_field_refs_without_logical_dataset == 0
+    )
+    assert not mapper.report.infos
+
+
+def test_unqualified_ref_to_a_same_table_metric_is_derived_from():
+    # Snowflake lets a name go unqualified when it is not ambiguous, so `cnt`
+    # in an ORDERS metric is ORDERS.CNT.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _make_semantic_view(
+        column_occurrences={
+            "AMOUNT": [
+                _col("AMOUNT", "NUMBER", SemanticViewColumnSubtype.FACT, "ORDERS")
+            ],
+            "TOTAL": [
+                _col(
+                    "TOTAL",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="SUM(orders.amount)",
+                )
+            ],
+            "CNT": [
+                _col(
+                    "CNT",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="COUNT(*)",
+                )
+            ],
+            "AVG_VALUE": [
+                _col(
+                    "AVG_VALUE",
+                    "NUMBER",
+                    SemanticViewColumnSubtype.METRIC,
+                    table_name="ORDERS",
+                    expression="total / cnt",
+                )
+            ],
+        },
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    avg_urn = _orders_metric_urn(mapper, "AVG_VALUE")
+    relationships = _aspects_for(workunits, avg_urn, MetricRelationshipsClass)
+    assert [d.destinationUrn for d in relationships[0].derivedFrom] == sorted(
+        [_orders_metric_urn(mapper, "CNT"), _orders_metric_urn(mapper, "TOTAL")]
+    )
+    _, fields = _metric_upstreams(workunits, avg_urn)
+    assert fields == []
+
+
+def test_metric_refs_are_counted_once_per_resolved_column_and_skip_stars():
+    # `o_custkey` and `orders.o_custkey` in an ORDERS metric are one column, and
+    # `customers.*` names no column at all.
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _orders_metric_view(
+        "COUNT(o_custkey) + COUNT(orders.o_custkey) + COUNT(customers.*)"
+    )
+
+    workunits = _gen(mapper, semantic_view)
+
+    datasets, _ = _metric_upstreams(workunits, _orders_metric_urn(mapper, "M"))
+    assert datasets == [_logical_dataset_urn(mapper, "ORDERS")]
+    assert mapper.report.num_semantic_view_metric_field_refs_to_base_table_columns == 1
+
+
+def test_blank_metric_expression_is_neither_emitted_nor_parsed():
+    mapper = _make_mapper(column_lineage=True)
+    semantic_view = _orders_metric_view("   ")
+
+    workunits = _gen(mapper, semantic_view)
+
+    info = _aspects_for(workunits, _orders_metric_urn(mapper, "M"), MetricInfoClass)
+    assert info[0].expression is None
+    assert mapper.report.num_semantic_view_metric_expr_parse_failures == 0
+    assert not mapper.report.warnings
+
+
+def test_semantic_model_and_metric_share_the_ingestion_actor():
+    mapper = _make_mapper()
+    semantic_view = _orders_metric_view("SUM(amount)")
+
+    workunits = _gen(mapper, semantic_view)
+
+    model_info = next(
+        wu.metadata.aspect
+        for wu in workunits
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, SemanticModelInfoClass)
+    )
+    metric_info = _aspects_for(
+        workunits, _orders_metric_urn(mapper, "M"), MetricInfoClass
+    )[0]
+    assert model_info.created is not None and metric_info.created is not None
+    assert model_info.created.actor == metric_info.created.actor

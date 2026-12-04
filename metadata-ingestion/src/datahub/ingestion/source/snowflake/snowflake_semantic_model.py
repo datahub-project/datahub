@@ -80,7 +80,10 @@ from datahub.utilities.registries.domain_registry import DomainRegistry
 
 logger = logging.getLogger(__name__)
 
-_UNKNOWN_ACTOR_URN = "urn:li:corpuser:unknown"
+# Snowflake reports no actor for semantic views. Same actor as the SDK's
+# DEFAULT_ACTOR_URN (datahub.sdk._utils), which stamps the metrics, so the
+# semantic model and its metrics agree.
+_INGESTION_ACTOR_URN = "urn:li:corpuser:__ingestion"
 
 
 @dataclass(frozen=True)
@@ -909,6 +912,7 @@ class SnowflakeSemanticModelMapper:
             table_columns=table_columns,
             refs=refs,
             context=f"{semantic_view.name}.{occurrence.name}",
+            include_fields=self.config.semantic_views.column_lineage,
         )
         tags = semantic_view.column_tags.get(occurrence.name, [])
         tags_as_properties = self.config.extract_tags_as_structured_properties
@@ -989,10 +993,11 @@ class SnowflakeSemanticModelMapper:
         an unparseable expression yields no refs, so no expression-derived
         edges.
         """
-        if not occurrence.expression:
+        expression = _non_blank_expression(occurrence)
+        if expression is None:
             return []
         try:
-            parsed = sqlglot.parse_one(occurrence.expression, dialect="snowflake")
+            parsed = sqlglot.parse_one(expression, dialect="snowflake")
         except sqlglot.errors.SqlglotError as e:
             # Catch the SqlglotError base, not just ParseError: parse_one tokenizes
             # first and can raise TokenError (e.g. an unclosed quote), which would
@@ -1009,12 +1014,13 @@ class SnowflakeSemanticModelMapper:
             self.report.num_semantic_view_metric_expr_parse_failures += 1
             return []
         # De-duplicated on the folded spelling, so `SUM(T.X) / COUNT(t.x)` is
-        # one ref and is counted and reported once.
+        # one ref. A qualified star (`COUNT(t.*)`) parses as a Column over a Star;
+        # it names no column, so it is not a ref.
         return list(
             dict.fromkeys(
                 fold_column_ref(column)
                 for column in parsed.find_all(sqlglot.expressions.Column)
-                if column.name
+                if column.name and not isinstance(column.this, sqlglot.expressions.Star)
             )
         )
 
@@ -1025,6 +1031,7 @@ class SnowflakeSemanticModelMapper:
         table_columns: "Dict[Tuple[str, str], SemanticViewColumnMetadata]",
         refs: List[FoldedColumnRef],
         context: str,
+        include_fields: bool,
     ) -> _MetricUpstreamUrns:
         """Resolve the Semantic Model Datasets and their fields a metric reads.
 
@@ -1042,20 +1049,28 @@ class SnowflakeSemanticModelMapper:
         other ref reads the table's base-table column directly (Snowflake
         rejects an expression whose refs resolve nowhere), which has no logical
         field to point at, so only its dataset edge is kept.
+
+        Column edges, and the report counters about them, are produced only when
+        ``include_fields`` (``semantic_views.column_lineage``) is set; dataset
+        edges do not depend on it.
         """
         dataset_urns: Set[str] = set()
         field_urns: Set[str] = set()
         without_dataset: List[str] = []
         base_table_columns: List[str] = []
+        # `x` and `ORDERS.x` in an ORDERS metric are one column: count it once.
+        seen: Set[Tuple[str, str]] = set()
         if logical_table is not None and logical_table in logical_dataset_urns:
             dataset_urns.add(logical_dataset_urns[logical_table])
         for ref in refs:
             parent_table = ref.table if ref.table is not None else logical_table
             if parent_table is None:
                 continue
-            column = table_columns.get(
-                (parent_table, self.identifiers.column_identity_key(ref.name))
-            )
+            name_key = self.identifiers.column_identity_key(ref.name)
+            if (parent_table, name_key) in seen:
+                continue
+            seen.add((parent_table, name_key))
+            column = table_columns.get((parent_table, name_key))
             if (
                 column is not None
                 and column.subtype == SemanticViewColumnSubtype.METRIC
@@ -1063,9 +1078,12 @@ class SnowflakeSemanticModelMapper:
                 continue
             dataset_urn = logical_dataset_urns.get(parent_table)
             if dataset_urn is None:
-                without_dataset.append(ref.display())
+                if include_fields:
+                    without_dataset.append(ref.display())
                 continue
             dataset_urns.add(dataset_urn)
+            if not include_fields:
+                continue
             if column is None:
                 base_table_columns.append(ref.display())
                 continue
@@ -1080,14 +1098,14 @@ class SnowflakeSemanticModelMapper:
             self.report.num_semantic_view_metric_field_refs_without_logical_dataset += (
                 len(without_dataset)
             )
-            # Info, not a warning: the root cause (a logical table without a base
-            # table, or two that collide on one dataset) is reported where the
-            # logical datasets are built.
+            # Info, not a warning: a collided logical table is reported where the
+            # logical datasets are built; the message names the other cause.
             self.report.info(
                 title="Semantic view metric column refs on a table without a dataset",
                 message="A metric expression referenced columns of a logical table "
                 "that has no Semantic Model Dataset, so no lineage was emitted for "
-                "those references.",
+                "those references. The table may be missing from the view's table "
+                "list, or it may differ from another logical table only by case.",
                 context=f"{context}: {sorted(without_dataset)}",
             )
         if base_table_columns:
@@ -1125,9 +1143,12 @@ class SnowflakeSemanticModelMapper:
         # and leaves a view-scoped derived metric unqualified. So:
         #   - qualified TABLE.NAME resolves to a table-bound metric iff (TABLE, NAME)
         #     is a known metric; otherwise it is a fact/dimension column ref, skipped.
-        #   - unqualified NAME resolves to a view-scoped metric; ambiguous names
-        #     (also a column) are omitted - derivedFrom is isLineage:true, so a wrong
-        #     edge is worse than a missing one. sqlglot skips string literals.
+        #   - unqualified NAME in a table-bound metric resolves to a metric of the
+        #     same logical table first: Snowflake lets a name go unqualified when
+        #     it is not ambiguous.
+        #   - otherwise unqualified NAME resolves to a view-scoped metric; ambiguous
+        #     names (also a column) are omitted - derivedFrom is isLineage:true, so
+        #     a wrong edge is worse than a missing one. sqlglot skips string literals.
         if not refs:
             return []
         self_urn = self.identifiers.gen_metric_urn(
@@ -1141,11 +1162,18 @@ class SnowflakeSemanticModelMapper:
         edges: Set[str] = set()
         for ref in refs:
             name_key = self.identifiers.column_identity_key(ref.name)
+            metric_table = ref.table
             if ref.table is not None:
                 metric = table_bound_metrics.get((ref.table, name_key))
                 if metric is None:
                     # Qualified fact/dimension column reference, not a metric.
                     continue
+            elif (
+                logical_table is not None
+                and (logical_table, name_key) in table_bound_metrics
+            ):
+                metric = table_bound_metrics[(logical_table, name_key)]
+                metric_table = logical_table
             else:
                 # A name that is both a metric and a dimension/fact column of the
                 # same view is genuinely ambiguous, so it gets no edge.
@@ -1161,7 +1189,7 @@ class SnowflakeSemanticModelMapper:
                 semantic_view.name,
                 schema_name,
                 db_name,
-                logical_table=ref.table,
+                logical_table=metric_table,
             )
             if dest_urn == self_urn:
                 continue
@@ -1349,13 +1377,14 @@ class SnowflakeSemanticModelMapper:
     ) -> Optional[MetricExpressionClass]:
         # MetricInfo.expression is optional - omit it rather than fabricating a
         # name. A blank expression is omitted too: the SDK rejects it.
-        if not (occurrence.expression and occurrence.expression.strip()):
+        expression = _non_blank_expression(occurrence)
+        if expression is None:
             return None
         return MetricExpressionClass(
             dialects=[
                 DialectExpressionClass(
                     dialect=DialectClass.SNOWFLAKE,
-                    expression=occurrence.expression,
+                    expression=expression,
                 )
             ]
         )
@@ -1437,7 +1466,18 @@ class SnowflakeSemanticModelMapper:
     def _audit_stamp(time_millis: Optional[int]) -> Optional[AuditStampClass]:
         if time_millis is None:
             return None
-        return AuditStampClass(time=time_millis, actor=_UNKNOWN_ACTOR_URN)
+        return AuditStampClass(time=time_millis, actor=_INGESTION_ACTOR_URN)
+
+
+def _non_blank_expression(occurrence: SemanticViewColumnMetadata) -> Optional[str]:
+    """The column's expression, or ``None`` when it is missing or blank.
+
+    Emitting and parsing the expression both go through this, so a blank one is
+    neither emitted nor reported as a parse failure.
+    """
+    if occurrence.expression and occurrence.expression.strip():
+        return occurrence.expression
+    return None
 
 
 def _base_type(data_type: str) -> str:

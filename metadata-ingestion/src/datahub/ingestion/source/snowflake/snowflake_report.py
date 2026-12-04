@@ -161,7 +161,8 @@ class SnowflakeV2Report(
     # Metric-expression column refs (deduplicated per metric, summed over metrics)
     # whose logical table has no Semantic Model Dataset (no base table, or
     # collided onto another table's dataset), so neither a dataset nor a column
-    # upstream could be emitted for them.
+    # upstream could be emitted for them. Counted only with
+    # semantic_views.column_lineage, like the counter below.
     num_semantic_view_metric_field_refs_without_logical_dataset: int = 0
     # Metric-expression column refs (deduplicated per metric, summed over metrics)
     # that are neither a fact, a dimension nor a metric of their logical table,

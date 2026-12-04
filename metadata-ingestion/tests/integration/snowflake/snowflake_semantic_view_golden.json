@@ -3505,11 +3505,11 @@
             "description": "Sales semantic view",
             "created": {
                 "time": 1654473600000,
-                "actor": "urn:li:corpuser:unknown"
+                "actor": "urn:li:corpuser:__ingestion"
             },
             "lastModified": {
                 "time": 1654473600000,
-                "actor": "urn:li:corpuser:unknown"
+                "actor": "urn:li:corpuser:__ingestion"
             },
             "datasets": [],
             "relationships": [
@@ -4111,11 +4111,11 @@
             "name": "Total_Amount",
             "created": {
                 "time": 1654473600000,
-                "actor": "urn:li:corpuser:unknown"
+                "actor": "urn:li:corpuser:__ingestion"
             },
             "lastModified": {
                 "time": 1654473600000,
-                "actor": "urn:li:corpuser:unknown"
+                "actor": "urn:li:corpuser:__ingestion"
             },
             "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,test_db.test_schema,sales_model)",
             "expression": {
@@ -4247,11 +4247,11 @@
             "name": "Double_Amount",
             "created": {
                 "time": 1654473600000,
-                "actor": "urn:li:corpuser:unknown"
+                "actor": "urn:li:corpuser:__ingestion"
             },
             "lastModified": {
                 "time": 1654473600000,
-                "actor": "urn:li:corpuser:unknown"
+                "actor": "urn:li:corpuser:__ingestion"
             },
             "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,test_db.test_schema,sales_model)",
             "expression": {
