@@ -32,6 +32,7 @@ from datahub.metadata.schema_classes import (
     DataContractStatusClass,
     DataProductPropertiesClass,
     DatasetPropertiesClass,
+    DeprecationClass,
     DomainPropertiesClass,
     DomainsClass,
     EdgeClass,
@@ -541,6 +542,64 @@ def test_data_contract_state_pending_when_status_not_active(
 
     status = _aspects_of(workunits, DataContractStatusClass)
     assert status and status[0].state == DataContractStateClass.PENDING
+
+
+def _status_run(
+    tmp_path: pathlib.Path, status: str, graph: Optional[Any] = None
+) -> Tuple[ODCSSource, List]:
+    body = _VALID_CONTRACT_BODY.replace("status: active", f"status: {status}")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, graph=graph, path=str(contract_file))
+    return src, list(src.get_workunits_internal())
+
+
+def test_deprecated_contract_is_active_and_deprecates_its_dataset(
+    tmp_path: pathlib.Path,
+) -> None:
+    _, workunits = _status_run(tmp_path, "deprecated")
+
+    [status] = _aspects_of(workunits, DataContractStatusClass)
+    assert status.state == DataContractStateClass.ACTIVE
+    [deprecation] = _aspects_of(workunits, DeprecationClass)
+    assert deprecation.deprecated is True
+    assert "test-contract-1 is deprecated" in deprecation.note
+
+
+def test_retired_contract_emits_no_data_contract(tmp_path: pathlib.Path) -> None:
+    src, workunits = _status_run(tmp_path, "retired")
+
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    assert src.report.data_contracts_skipped_retired == 1
+    [deprecation] = _aspects_of(workunits, DeprecationClass)
+    assert deprecation.deprecated is True
+
+
+@pytest.mark.parametrize(
+    "existing_note, cleared",
+    [
+        ("ODCS contract test-contract-1 is deprecated", True),
+        ("Replaced by the orders_v2 table", False),
+    ],
+)
+def test_reactivated_contract_clears_only_its_own_deprecation(
+    tmp_path: pathlib.Path, existing_note: str, cleared: bool
+) -> None:
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
+        DeprecationClass(
+            deprecated=True, note=existing_note, actor="urn:li:corpuser:datahub"
+        )
+        if aspect_cls is DeprecationClass
+        else None
+    )
+    _, workunits = _status_run(tmp_path, "active", graph=graph)
+
+    deprecations = _aspects_of(workunits, DeprecationClass)
+    if cleared:
+        assert [d.deprecated for d in deprecations] == [False]
+    else:
+        assert not deprecations
 
 
 def test_data_contract_logical_only_without_binding(tmp_path: pathlib.Path) -> None:
@@ -1922,6 +1981,28 @@ def _link_conflict_warnings(src: ODCSSource) -> List:
     ]
 
 
+def _existing_link(result: object) -> Any:
+    """A get_aspect side effect that answers only logicalParent reads, with
+    `result` (raised when it is an exception)."""
+
+    def get_aspect(urn: str, aspect_cls: type) -> Any:
+        if aspect_cls is not LogicalParentClass:
+            return None
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return get_aspect
+
+
+def _link_reads(graph: MagicMock) -> List:
+    return [
+        call
+        for call in graph.get_aspect.call_args_list
+        if call.args[1] is LogicalParentClass
+    ]
+
+
 def test_cross_run_conflict_warns_and_still_emits(tmp_path: pathlib.Path) -> None:
     """A logicalParent written by a PRIOR run for a different contract would be
     silently overwritten (logicalParent is single-valued and physical URNs are
@@ -1931,8 +2012,8 @@ def test_cross_run_conflict_warns_and_still_emits(tmp_path: pathlib.Path) -> Non
     graph = MagicMock()
     graph.exists.return_value = True
     other_logical = "urn:li:dataset:(urn:li:dataPlatform:odcs,other-contract.t,PROD)"
-    graph.get_aspect.return_value = LogicalParentClass(
-        parent=EdgeClass(destinationUrn=other_logical)
+    graph.get_aspect.side_effect = _existing_link(
+        LogicalParentClass(parent=EdgeClass(destinationUrn=other_logical))
     )
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
     workunits = list(src.get_workunits_internal())
@@ -1951,8 +2032,8 @@ def test_cross_run_same_contract_relink_is_silent(tmp_path: pathlib.Path) -> Non
     same_logical = "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.return_value = LogicalParentClass(
-        parent=EdgeClass(destinationUrn=same_logical)
+    graph.get_aspect.side_effect = _existing_link(
+        LogicalParentClass(parent=EdgeClass(destinationUrn=same_logical))
     )
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
     list(src.get_workunits_internal())
@@ -1979,7 +2060,7 @@ def test_link_conflict_check_failure_is_reported(tmp_path: pathlib.Path) -> None
     contract_file.write_text(_VALID_CONTRACT_BODY, encoding="utf-8")
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.side_effect = _existing_link(RuntimeError("gms hiccup"))
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
     workunits = list(src.get_workunits_internal())
     assert _aspects_of(workunits, LogicalParentClass)
@@ -2002,11 +2083,11 @@ def test_link_conflict_check_failure_reported_once_per_urn(
     )
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.side_effect = _existing_link(RuntimeError("gms hiccup"))
     src = _make_source(tmp_path, graph=graph)
     list(src.get_workunits_internal())
     assert src.report.physical_urns_link_check_failed == 1
-    assert graph.get_aspect.call_count == 1
+    assert len(_link_reads(graph)) == 1
 
 
 def test_link_conflict_check_skipped_after_verify_failure(
@@ -2018,10 +2099,11 @@ def test_link_conflict_check_skipped_after_verify_failure(
     contract_file.write_text(_VALID_CONTRACT_BODY, encoding="utf-8")
     graph = MagicMock()
     graph.exists.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.return_value = None
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
     workunits = list(src.get_workunits_internal())
     assert _aspects_of(workunits, LogicalParentClass)
-    graph.get_aspect.assert_not_called()
+    assert not _link_reads(graph)
     assert src.report.physical_urns_link_check_failed == 1
     assert not any(
         "existing logicalParent" in str(getattr(w, "title", ""))

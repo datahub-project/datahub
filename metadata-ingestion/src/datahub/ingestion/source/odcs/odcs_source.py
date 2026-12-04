@@ -50,6 +50,8 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     duplicate_latency_slas,
     has_object_placeholder,
     has_object_reference,
+    is_contract_retired,
+    is_odcs_deprecation,
     iter_schema_rules,
     odcs_data_contract_id_urn,
     odcs_to_assertion_mcps,
@@ -121,6 +123,7 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
 from datahub.metadata.schema_classes import (
     AiContextClass,
     DataProductPropertiesClass,
+    DeprecationClass,
     DomainPropertiesClass,
     DomainsClass,
     GlossaryTermKeyClass,
@@ -323,6 +326,7 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     data_contracts_emitted: int = 0
     data_contracts_skipped_no_assertions: int = 0
     data_contracts_skipped_invalid_urn: int = 0
+    data_contracts_skipped_retired: int = 0
     physical_first_bindings: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
@@ -1331,6 +1335,10 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
         self._check_owner_resolution(logical_mcps, source_uri)
         self._check_term_resolution(logical_mcps, source_uri)
+        if not any(isinstance(mcp.aspect, DeprecationClass) for mcp in logical_mcps):
+            cleared = self._cleared_odcs_deprecation(contract, logical_urn)
+            if cleared is not None:
+                yield cleared.as_workunit()
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"
             if is_field and isinstance(mcp.aspect, AiContextClass):
@@ -1578,6 +1586,33 @@ class ODCSSource(StatefulIngestionSourceBase):
         # The contract owns the field's synonyms: they replace the existing ones.
         existing.synonyms = contract_ai.synonyms
         return existing
+
+    def _cleared_odcs_deprecation(
+        self, contract: ODCSContract, logical_urn: str
+    ) -> Optional[MetadataChangeProposalWrapper]:
+        """Un-deprecates a logical dataset that an earlier run deprecated from
+        this contract, now that the contract no longer says so. A deprecation
+        someone set in DataHub is left alone."""
+        graph = self.ctx.graph
+        if graph is None:
+            return None
+        try:
+            existing = graph.get_aspect(logical_urn, DeprecationClass)
+        except Exception as e:
+            self.report.warning(
+                title="Could not read the deprecation of an ODCS dataset",
+                message="If an earlier run deprecated this dataset from its "
+                "contract, it stays deprecated until a later run can check.",
+                context=logical_urn,
+                exc=e,
+            )
+            return None
+        if existing is None or not is_odcs_deprecation(contract, existing):
+            return None
+        return MetadataChangeProposalWrapper(
+            entityUrn=logical_urn,
+            aspect=DeprecationClass(deprecated=False, note="", actor=existing.actor),
+        )
 
     def _emit_assertions(
         self,
@@ -1927,6 +1962,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         # physical contract collides with the hand-authored SDK urn, so it is
         # non-primary — ODCS never soft-deletes a contract on a dataset it does
         # not own.
+        if is_contract_retired(contract):
+            # No contract is in force, so none is emitted; stale removal
+            # soft-deletes the one an earlier run emitted.
+            self.report.data_contracts_skipped_retired += 1
+            return
         contract_urn, contract_mcps = odcs_to_data_contract_mcps(
             contract=contract,
             entity_urn=entity_urn,

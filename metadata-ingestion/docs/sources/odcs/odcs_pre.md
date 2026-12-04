@@ -61,6 +61,13 @@ how to disable replication.
   the bound physical table. The physical write is always non-primary because the contract URN
   matches the hand-authored SDK convention exactly — enabling it makes ODCS the owner of that
   table's contract — and it requires `emit_logical_parent`.
+- **Contract status follows the ODCS `status`.** `active` and `deprecated` contracts are
+  active in DataHub, since a deprecated contract is still in force until it is retired, and
+  `proposed` and `draft` ones are pending. A `deprecated` or `retired` contract also marks its
+  logical `odcs` dataset deprecated, and a `retired` contract emits no data contract, so stale
+  removal soft-deletes the one an earlier run emitted. When a contract becomes active again,
+  the deprecation ODCS set is cleared (with a DataHub connection); a deprecation set by hand in
+  DataHub is left alone. The ODCS status itself stays in the `odcs.status` property.
 - **Contract URNs can follow the ODCS `id`.** By default a contract URN is derived from the
   dataset it governs, so two contracts on one table become one entity. Set
   `data_contract_urn: id` to use `urn:li:dataContract:<id>`, or `data_contract_urn: prefixed`
