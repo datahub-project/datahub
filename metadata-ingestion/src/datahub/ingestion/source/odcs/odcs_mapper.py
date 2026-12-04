@@ -30,7 +30,6 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.odcs.odcs_config import (
-    ILLEGAL_URN_ID_CHARACTERS,
     LOWERCASE_BY_DEFAULT_PLATFORMS,
     ODCS_PLATFORM,
     SERVER_TYPE_TO_PLATFORM,
@@ -167,6 +166,7 @@ from datahub.metadata.schema_classes import (
     VolumeAssertionTypeClass,
 )
 from datahub.metadata.urns import (
+    DataContractUrn,
     DataProductUrn,
     DatasetUrn,
     DomainUrn,
@@ -2349,21 +2349,14 @@ def odcs_data_contract_urn(entity_urn: str) -> str:
 
 def odcs_data_contract_id_urn(
     contract: ODCSContract, schema_name: str, prefix: Optional[str]
-) -> Optional[str]:
-    """The contract urn keyed on the ODCS `id`, or None when the id or schema
-    name holds a character DataHub does not allow in urns.
+) -> str:
+    """The contract urn keyed on the ODCS `id` and schema entry.
 
-    A contract with several schema entries governs several tables, so each gets
-    its own urn with the schema name appended.
+    The schema name is always part of it, so an entry keeps its urn when the
+    contract gains or loses another entry.
     """
-    parts = [contract.id]
-    if len(contract.schema_ or []) > 1:
-        parts.append(schema_name)
-    if any(c in part for part in parts for c in ILLEGAL_URN_ID_CHARACTERS):
-        return None
-    if prefix:
-        parts.insert(0, prefix)
-    return f"urn:li:dataContract:{'/'.join(parts)}"
+    parts = [prefix, contract.id, schema_name] if prefix else [contract.id, schema_name]
+    return DataContractUrn("/".join(parts)).urn()
 
 
 def odcs_to_data_contract_mcps(
