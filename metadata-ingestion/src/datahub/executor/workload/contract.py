@@ -1,0 +1,484 @@
+"""A host-independent contract for a unit of work.
+
+A workload is usually built once per process with `Workload.create`, then runs many
+requests. Each `run` call gets a `WorkloadRequest` and a `WorkloadContext`, and either
+returns a `WorkloadOutput` (success) or raises (failure). A host never calls `run`
+itself: it hands the workload to a `datahub.executor.workload.runner.WorkloadRunner`,
+which reports each run as a `WorkloadResult`: a status and, unless the run succeeded,
+a classified error.
+
+Example, run in this process with `InProcessWorkloadRunner`::
+
+    class Echo(Workload):
+        @classmethod
+        def create(cls, config: WorkloadConfig, resources: WorkloadResources) -> "Echo":
+            return cls(config.max_concurrency)
+
+        def __init__(self, max_concurrency: int) -> None:
+            self._max_concurrency = max_concurrency
+
+        def describe(self) -> WorkloadInfo:
+            return WorkloadInfo(
+                name="echo", version="1.0", tasks=frozenset({"echo"}),
+                max_concurrency=self._max_concurrency,
+            )
+
+        def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
+            ctx.raise_if_cancelled()
+            return WorkloadOutput(outcome="ok", details=dict(request.args))
+
+    config = WorkloadConfig(executor_id="default", max_concurrency=2)
+    runner = InProcessWorkloadRunner(Echo.create(config, WorkloadResources()))
+    result = runner.run_sync(WorkloadRequest(task="echo", exec_id="1", args={"a": 1}))
+    assert result.succeeded and result.details == {"a": 1}
+    runner.close()
+
+Status, retry class, error layer and code fields are open strings, so a reader accepts
+values a newer writer adds. The `StrEnum` classes below name the values this version
+produces; the fields stay typed `str`, so a value outside them is still accepted.
+Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields; the types that can
+cross a process to a reader (`WorkloadResult`, `WorkloadError`, `WorkloadInfo`) ignore
+them. A field added to an input later has a default, and a writer sends it only to a
+reader that supports it.
+"""
+
+import threading
+import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Final,
+    FrozenSet,
+    Mapping,
+    Optional,
+    Sequence,
+)
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing_extensions import Self
+
+from datahub.configuration.env_vars import get_debug
+from datahub.executor.request.execution_request import ExecutionRequest
+from datahub.utilities.str_enum import StrEnum
+
+if TYPE_CHECKING:
+    from datahub.ingestion.graph.config import DatahubClientConfig
+    from datahub.secret.secret_store import SecretStore
+
+JsonDict = Dict[str, Any]
+"""A mapping whose values must be JSON-safe. Not checked in-process."""
+
+
+class WorkloadStatus(StrEnum):
+    """Values of `WorkloadResult.status`. An unknown value means not succeeded."""
+
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    REJECTED = "REJECTED"
+    """Refused before any work started; the run had no side effects."""
+    CANCELLED = "CANCELLED"
+
+
+class RetryClass(StrEnum):
+    """Values of `WorkloadError.retry`: whether the same request may be retried."""
+
+    NEVER = "never"
+    """The same request cannot succeed."""
+    SAFE = "safe"
+    """No writes happened, or only idempotent ones."""
+    IF_IDEMPOTENT = "if_idempotent"
+    """May be transient, but writes may have happened: retry only idempotent work."""
+
+
+class ErrorLayer(StrEnum):
+    """Values of `WorkloadError.layer`: who is at fault. A workload may add its own."""
+
+    REQUEST = "request"
+    WORKLOAD = "workload"
+    PLATFORM = "platform"
+
+
+class ErrorCode(StrEnum):
+    """The codes `InProcessWorkloadRunner` and `WorkloadCancelled` produce.
+
+    Workloads and other runners add their own. In `RUNTIME_*` codes, the runtime is the
+    runner that runs the workload.
+    """
+
+    INVALID_REQUEST = "INVALID_REQUEST"
+    """REJECTED: the task is not one of `WorkloadInfo.tasks`. Layer request, retry never."""
+    RUNTIME_BUSY = "RUNTIME_BUSY"
+    """REJECTED: every slot is in use. Layer platform, retry safe."""
+    RUNTIME_UNAVAILABLE = "RUNTIME_UNAVAILABLE"
+    """REJECTED: the runner is closing or closed. Layer platform, retry safe."""
+    CANCELLED = "CANCELLED"
+    """CANCELLED: the run stopped because it was cancelled. Layer platform, retry safe."""
+    UNHANDLED_ERROR = "UNHANDLED_ERROR"
+    """FAILED: `run` raised an exception that is not a `WorkloadException`.
+    Layer workload, retry if_idempotent. The message is the exception's `str()`, not
+    masked or truncated."""
+    INVALID_OUTPUT = "INVALID_OUTPUT"
+    """FAILED: `run` returned something that is not a `WorkloadOutput`.
+    Layer workload, retry never."""
+
+
+class CancelReason(StrEnum):
+    """Values of `WorkloadContext.cancel_reason`."""
+
+    REQUESTED = "requested"
+    """`WorkloadRunner.cancel` was called for the run."""
+    SHUTDOWN = "shutdown"
+    """`WorkloadRunner.cancel_all` was called."""
+    ABANDONED = "abandoned"
+    """The caller awaiting `WorkloadRunner.run_async` left after the run started."""
+
+
+class WorkloadRequest(BaseModel):
+    """One run of one task. Unknown fields are rejected (see the module docstring)."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
+    )
+
+    task: str = Field(
+        min_length=1, description="The operation to run; one of `WorkloadInfo.tasks`."
+    )
+    exec_id: str = Field(
+        min_length=1,
+        description="Identifies the run. Several runs may share one id (`WorkloadRunner.cancel`).",
+    )
+    executor_id: str = Field(
+        default="default",
+        description="The executor the request was sent to, as in `ExecutionRequest.executor_id`.",
+    )
+    args: JsonDict = Field(default_factory=dict)
+    attempt: int = Field(
+        default=1, ge=1, description="1 for the first attempt of this run."
+    )
+    nominal_time_ms: Optional[int] = Field(
+        default=None,
+        description="The scheduled time this run stands for, in epoch milliseconds, if any.",
+    )
+
+    @classmethod
+    def from_execution_request(
+        cls, request: ExecutionRequest, *, attempt: int = 1
+    ) -> Self:
+        """Build a request from an `ExecutionRequest`: `name` becomes `task`.
+
+        A request without an `exec_id` gets a new random one. `progress_callback` and
+        `start_time` are not carried over.
+        """
+        return cls(
+            task=request.name,
+            exec_id=request.exec_id
+            if request.exec_id is not None
+            else str(uuid.uuid4()),
+            executor_id=request.executor_id,
+            args=request.args,
+            attempt=attempt,
+        )
+
+    def to_execution_request(self) -> ExecutionRequest:
+        """The `ExecutionRequest` for code that takes one: `task` becomes `name`.
+
+        `attempt` and `nominal_time_ms` are not carried over.
+        """
+        return ExecutionRequest(
+            executor_id=self.executor_id,
+            exec_id=self.exec_id,
+            name=self.task,
+            args=dict(self.args),
+        )
+
+
+class WorkloadError(BaseModel):
+    """A classified failure. Match on `code`, never on `message`."""
+
+    model_config = ConfigDict(
+        extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
+    )
+
+    code: str
+    message: str
+    layer: str = Field(
+        description="An `ErrorLayer` value or one the workload defines; each code has one layer."
+    )
+    retry: str = Field(
+        description="A `RetryClass` value; each code has one retry class."
+    )
+    details: JsonDict = Field(default_factory=dict)
+
+
+class WorkloadOutput(BaseModel):
+    """What a successful `Workload.run` returns. In-process only; unknown fields are rejected."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
+    )
+
+    outcome: Optional[str] = Field(
+        default=None,
+        description="A workload-defined label for what happened, e.g. a domain-level result.",
+    )
+    report: Optional[JsonDict] = Field(
+        default=None,
+        description="The run's structured report, for the host to store or show.",
+    )
+    details: JsonDict = Field(
+        default_factory=dict,
+        description="Other workload-defined values, under keys the workload documents.",
+    )
+
+
+_NOT_SUCCEEDED: Final = frozenset(
+    {WorkloadStatus.FAILED, WorkloadStatus.REJECTED, WorkloadStatus.CANCELLED}
+)
+
+
+class WorkloadResult(BaseModel):
+    """What `WorkloadRunner` reports for one run.
+
+    For the known statuses, `error` is set exactly when the run did not succeed.
+    Unknown fields are ignored.
+    """
+
+    model_config = ConfigDict(
+        extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
+    )
+
+    exec_id: str
+    task: str
+    attempt: int
+    status: str = Field(description="A `WorkloadStatus` value.")
+    outcome: Optional[str] = None
+    error: Optional[WorkloadError] = None
+    report: Optional[JsonDict] = None
+    details: JsonDict = Field(default_factory=dict)
+    workload_version: str
+    duration_ms: int
+
+    @model_validator(mode="after")
+    def _error_iff_not_succeeded(self) -> Self:
+        if self.status == WorkloadStatus.SUCCEEDED and self.error is not None:
+            raise ValueError("a SUCCEEDED result cannot have an error")
+        if self.status in _NOT_SUCCEEDED and self.error is None:
+            raise ValueError(f"a {self.status} result needs an error")
+        return self
+
+    @property
+    def succeeded(self) -> bool:
+        return self.status == WorkloadStatus.SUCCEEDED
+
+
+class WorkloadException(Exception):
+    """Raise from `Workload.run` or `Workload.create` to fail with a classified error.
+
+    `rejected=True` means the request was refused before any work started; the run
+    is then REJECTED instead of FAILED. Raises pydantic's `ValidationError` if the
+    fields do not make a valid `WorkloadError`. `code`, `message`, `layer`, `retry` and
+    `details` read from `error`.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        layer: str,
+        retry: str,
+        details: Optional[Mapping[str, Any]] = None,
+        rejected: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.error = WorkloadError(
+            code=code,
+            message=message,
+            layer=layer,
+            retry=retry,
+            details=dict(details or {}),
+        )
+        self.rejected = rejected
+
+    @property
+    def code(self) -> str:
+        return self.error.code
+
+    @property
+    def message(self) -> str:
+        return self.error.message
+
+    @property
+    def layer(self) -> str:
+        return self.error.layer
+
+    @property
+    def retry(self) -> str:
+        return self.error.retry
+
+    @property
+    def details(self) -> JsonDict:
+        return self.error.details
+
+
+class WorkloadCancelled(WorkloadException):
+    """Raise to stop a run because it was cancelled; the run is then CANCELLED.
+
+    CANCELLED is safe to retry, so raise this only while the run has made no writes,
+    or only idempotent ones. After other writes, raise a `WorkloadException` with the
+    retry class that fits instead.
+    """
+
+    def __init__(self, message: str = "cancelled") -> None:
+        super().__init__(
+            ErrorCode.CANCELLED,
+            message,
+            layer=ErrorLayer.PLATFORM,
+            retry=RetryClass.SAFE,
+        )
+
+
+class WorkloadContext:
+    """What a run can read and check while it runs: its identity and cancellation.
+
+    Not constructed directly: a runner builds it, with a `ContextControl` to cancel
+    it; tests use `datahub.testing.workload_conformance.make_context`. Every method can be
+    called from any thread. Cancellation is cooperative: a run that wants to stop early
+    checks `is_cancelled` or calls `raise_if_cancelled` at points where stopping is
+    safe.
+    """
+
+    def __init__(self, request: WorkloadRequest) -> None:
+        self._request = request
+        self._lock = threading.Lock()
+        self._cancel_reason: Optional[str] = None
+
+    @property
+    def exec_id(self) -> str:
+        return self._request.exec_id
+
+    @property
+    def task(self) -> str:
+        return self._request.task
+
+    @property
+    def attempt(self) -> int:
+        return self._request.attempt
+
+    def is_cancelled(self) -> bool:
+        return self._cancel_reason is not None
+
+    @property
+    def cancel_reason(self) -> Optional[str]:
+        """A `CancelReason` value once cancelled, else None. The first reason stays."""
+        return self._cancel_reason
+
+    def raise_if_cancelled(self) -> None:
+        """Raise `WorkloadCancelled` if the run was cancelled."""
+        reason = self._cancel_reason
+        if reason is not None:
+            raise WorkloadCancelled(f"cancelled ({reason})")
+
+    def _cancel(self, reason: str) -> None:
+        with self._lock:
+            if self._cancel_reason is None:
+                self._cancel_reason = reason
+
+
+class ContextControl:
+    """Cancels a `WorkloadContext`. A runner keeps it; the workload sees the context."""
+
+    def __init__(self, ctx: WorkloadContext) -> None:
+        self._ctx = ctx
+
+    def cancel(self, reason: str = CancelReason.REQUESTED) -> None:
+        """Flag the context as cancelled. The first reason stays."""
+        self._ctx._cancel(reason)
+
+
+class WorkloadConfig(BaseModel):
+    """What a host decides for a workload instance. JSON-safe; unknown fields are rejected."""
+
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
+    )
+
+    executor_id: str = Field(description="The host's own id.")
+    max_concurrency: int = Field(
+        ge=1, description="The most runs the host will submit at once."
+    )
+    options: JsonDict = Field(
+        default_factory=dict,
+        description="Workload-specific settings; the workload validates them.",
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class WorkloadResources:
+    """What the process gives a workload instance that never crosses a process.
+
+    The GMS connection settings the workload builds its client from, and the secret
+    stores.
+    """
+
+    gms: Optional["DatahubClientConfig"] = field(default=None, repr=False)
+    """How to connect to DataHub, if the workload needs it."""
+    secret_stores: Sequence["SecretStore"] = field(default=(), repr=False)
+
+
+class WorkloadInfo(BaseModel):
+    """What a workload instance runs. Unknown fields are ignored."""
+
+    model_config = ConfigDict(
+        extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
+    )
+
+    name: str
+    version: str
+    tasks: FrozenSet[str] = Field(
+        description="The tasks this instance runs; `WorkloadRunner` rejects any other."
+    )
+    max_concurrency: int = Field(
+        ge=1,
+        description="How many runs may call `run` at once; at most `WorkloadConfig.max_concurrency`.",
+    )
+    details: JsonDict = Field(default_factory=dict)
+
+
+class Workload(ABC):
+    """A unit of work, usually built once per process and run many times.
+
+    Thread-safety: `run` may be called by up to `describe().max_concurrency` threads
+    at once; a workload that is not thread-safe reports 1. `create`, `describe` and
+    `close` are never called concurrently with each other, and `close` is called at
+    most once, after every run has returned. A workload must never call back into the
+    runner that runs it.
+    """
+
+    @classmethod
+    @abstractmethod
+    def create(cls, config: WorkloadConfig, resources: WorkloadResources) -> Self:
+        """Build an instance. Do heavy setup here or lazily on first run, never at import.
+
+        Raise `WorkloadException` to classify a failure, e.g. bad credentials with
+        retry never. Close whatever was already built before raising.
+        """
+
+    @abstractmethod
+    def describe(self) -> WorkloadInfo:
+        """Return this instance's info. Must be cheap and do no I/O."""
+
+    @abstractmethod
+    def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
+        """Run one request. Return a `WorkloadOutput` on success; raise on failure.
+
+        The runner logs an exception that is not a `WorkloadException` once, at ERROR
+        with its traceback. It does not log a `WorkloadException`: log what you need
+        before raising one.
+        """
+
+    def close(self) -> None:  # noqa: B027
+        """Release what `create` built. The default does nothing."""
