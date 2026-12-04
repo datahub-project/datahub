@@ -1855,11 +1855,23 @@ _RULE_TEXT_FIELDS = frozenset(
         "severity",
         "schedule",
         "scheduler",
+        "method",
         "tags",
         "customProperties",
         "authoritativeDefinitions",
     )
 )
+
+
+def _unit_ignored(rule: ODCSQualityRule, column: Optional[str]) -> bool:
+    """No nulls and no duplicates on a column build the same assertion
+    whatever the unit, so the unit is not part of what they check."""
+    return (
+        column is not None
+        and _must_be_zero(rule)
+        and rule.effective_metric
+        in (METRIC_NULL_VALUES, METRIC_DUPLICATE_VALUES, METRIC_DUPLICATE_COUNT)
+    )
 
 
 def rule_content_key(
@@ -1877,7 +1889,15 @@ def rule_content_key(
     )
     body["metric"] = rule.effective_metric
     body["type"] = (rule.type or RULE_TYPE_LIBRARY).strip().lower()
-    body["unit"] = (rule.unit or UNIT_ROWS).strip().lower()
+    if not _unit_ignored(rule, column):
+        body["unit"] = (rule.unit or UNIT_ROWS).strip().lower()
+    for name in _THRESHOLD_FIELD_NAMES:
+        # 0 and 0.0 are the same threshold, as `_num` renders them.
+        value = body.get(name)
+        if _is_plain_number(value):
+            body[name] = float(value)
+        elif isinstance(value, list):
+            body[name] = [float(v) if _is_plain_number(v) else v for v in value]
     if not (rule.query or rule.implementation is not None or _library_rule_logic(rule)):
         # A text rule's wording is its check.
         body["text"] = _description_to_str(rule.description) or rule.name

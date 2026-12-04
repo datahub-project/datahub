@@ -4360,10 +4360,22 @@ def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
     respelled = _bound_assertion_urns(
         tmp_path / "c",
         "          - rule: nullValues\n            type: Library\n"
-        "            unit: Rows\n            mustBe: 0\n",
+        "            unit: Percent\n            method: sql\n            mustBe: 0.0\n",
     )
 
     assert plain and plain == annotated == respelled
+
+
+def test_bound_rule_key_keeps_a_unit_that_changes_the_check(
+    tmp_path: pathlib.Path,
+) -> None:
+    rule = "          - metric: nullValues\n            mustBeLessThan: 5\n"
+    rows = _bound_assertion_urns(tmp_path / "a", rule)
+    percent = _bound_assertion_urns(
+        tmp_path / "b", rule + "            unit: percent\n"
+    )
+
+    assert rows and percent and rows != percent
 
 
 def test_bound_text_rules_without_id_are_keyed_on_their_text(
