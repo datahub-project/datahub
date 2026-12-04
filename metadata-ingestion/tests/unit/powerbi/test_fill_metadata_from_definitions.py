@@ -148,6 +148,7 @@ def _api(
     fabric.get_lakehouse_sql_endpoint.return_value = LakehouseSqlEndpoint(
         id=SQL_ENDPOINT_ID, connection_string=ENDPOINT_HOST
     )
+    fabric.get_warehouse_connection_string.return_value = ENDPOINT_HOST
     definitions = definitions if definitions is not None else {MODEL_A: _definition()}
 
     def get_item_definition(
@@ -598,6 +599,24 @@ def test_warehouse_registered_as_its_own_endpoint() -> None:
     assert api.reporter.fabric_warehouse_endpoints_registered == 1
     assert api.reporter.fabric_lakehouse_endpoints_unresolved == 0
     api._PowerBiAPI__fabric_resolver.get_lakehouse_sql_endpoint.assert_not_called()  # type: ignore[attr-defined]
+
+
+def test_warehouse_only_workspace_records_endpoint_host() -> None:
+    api = _api(
+        items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
+    )
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+    assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
+
+    api = _api(
+        items=[
+            FabricItem(LAKEHOUSE_ID, "Sales", "Lakehouse", WORKSPACE_ID),
+            FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID),
+        ]
+    )
+    api.fill_metadata_from_definitions([_workspace()])
+    api._PowerBiAPI__fabric_resolver.get_warehouse_connection_string.assert_not_called()  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize(

@@ -305,6 +305,20 @@ class FabricDefinitionResolver:
             else None,
         )
 
+    def get_warehouse_connection_string(
+        self, workspace_id: str, warehouse_id: str
+    ) -> Optional[str]:
+        """The SQL endpoint host of a warehouse's workspace (every endpoint of
+        a workspace shares it); None when the properties name none."""
+        body = self._get(
+            f"{self._base_url}/workspaces/{workspace_id}/warehouses/{warehouse_id}"
+        )
+        properties = body.get(KEY_PROPERTIES) or {}
+        connection_string = properties.get(KEY_CONNECTION_STRING)
+        if isinstance(connection_string, str) and connection_string:
+            return connection_string
+        return None
+
     def get_item_definition(
         self,
         workspace_id: str,

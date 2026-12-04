@@ -395,6 +395,10 @@ def test_display_name_on_another_workspace_host_is_not_resolved() -> None:
     lineage = _lineage(mapper, workspace, _m_query(ENDPOINT_HOST, "Claims_Lakehouse"))
     assert lineage["upstreams"] == [_onelake_urn(LAKEHOUSE_ID)]
 
+    # An endpoint id is globally unique, so it resolves on any host.
+    lineage = _lineage(mapper, workspace, _m_query(other_host, SQL_ENDPOINT_ID))
+    assert lineage["upstreams"] == [_onelake_urn(LAKEHOUSE_ID)]
+
 
 def test_navigation_without_a_table_reports_shape() -> None:
     mapper = _mapper()
