@@ -808,7 +808,8 @@ async def test_astart_builds_the_workload_off_the_loop() -> None:
 
     runner = await InProcessWorkloadRunner.astart(factory)
 
-    assert built_on != [threading.current_thread()]
+    [thread] = built_on
+    assert thread is not threading.current_thread()
     assert (await runner.run_async(_request())).succeeded
     assert await runner.aclose()
 

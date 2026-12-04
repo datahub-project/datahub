@@ -229,6 +229,7 @@ def test_a_run_that_does_not_return_fails_the_case_and_its_workload_closes_later
     try:
         with pytest.raises(AssertionError):
             getattr(suite, case)()
+        assert not suite.workloads[0].closed.is_set()
     finally:
         for workload in suite.workloads:
             workload.release.set()

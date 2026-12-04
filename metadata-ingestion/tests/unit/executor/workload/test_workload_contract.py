@@ -161,10 +161,10 @@ def test_models_configure_hiding_input_in_errors(model: Type[BaseModel]) -> None
     assert "hide_input_in_errors" in model.model_config
 
 
-@pytest.mark.parametrize("model", [WorkloadRequest, WorkloadConfig])
+@pytest.mark.parametrize("model", [WorkloadRequest, WorkloadOutput, WorkloadConfig])
 def test_inputs_reject_unknown_fields(model: Type[BaseModel]) -> None:
     with pytest.raises(ValidationError):
-        model.model_validate({**V1_PAYLOADS[model], "added_later": 1})
+        model.model_validate({**V1_PAYLOADS.get(model, {}), "added_later": 1})
 
 
 @pytest.mark.parametrize("model", V1_PAYLOADS, ids=lambda model: model.__name__)
