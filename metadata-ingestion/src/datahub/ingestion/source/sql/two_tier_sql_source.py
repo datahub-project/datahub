@@ -132,6 +132,11 @@ class TwoTierSQLAlchemySource(SQLAlchemySource):
         # falls back to ``{database}.stored_procedures``.
         return None
 
+    def get_connection_claim_scope(self) -> Optional[str]:
+        # get_inspectors reads only this database when the recipe names one; dataset
+        # names start with it.
+        return self.config.database or None
+
     def get_inspectors(self):
         # This method can be overridden in the case that you want to dynamically
         # run on multiple databases.

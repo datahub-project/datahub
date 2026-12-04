@@ -61,6 +61,12 @@ _DEFAULT_PORTS: Dict[str, int] = {
     "oceanbase": 2881,
     "hdfs": 8020,
     "fabric-warehouse": 1433,
+    "cockroachdb": 26257,
+    "timescaledb": 5432,
+    "tidb": 4000,
+    "starrocks": 9030,
+    "doris": 9030,
+    "druid": 8082,
     # crate:// is CrateDB's HTTP client scheme; its PostgreSQL wire port comes as postgres.
     "crate": 4200,
 }

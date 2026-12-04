@@ -51,6 +51,7 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_protocols import MetadataWorkUnitIterable
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import claim_connections_and_report
 from datahub.ingestion.glossary.classification_mixin import (
     SAMPLE_SIZE_MULTIPLIER,
     ClassificationHandler,
@@ -62,7 +63,13 @@ from datahub.ingestion.source.common.subtypes import (
     FlowContainerSubTypes,
     SourceCapabilityModifier,
 )
-from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
+from datahub.ingestion.source.sql.sql_config import (
+    BasicSQLAlchemyConfig,
+    SQLCommonConfig,
+)
+from datahub.ingestion.source.sql.sql_connection_claims import (
+    build_sql_connection_claims,
+)
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.sql_utils import (
     add_table_to_schema_container,
@@ -623,7 +630,38 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
                     exc=e,
                 )
 
+    def get_connection_claim_scope(self) -> Optional[str]:
+        """The database this recipe is limited to, so it claims that database instead of
+        the whole server. It must be the first segment of the dataset names emitted.
+        None, the default, claims the whole server."""
+        return None
+
+    def _claim_platform_instance_connections(self) -> None:
+        config = self.config
+        if (
+            not isinstance(config, BasicSQLAlchemyConfig)
+            or not config.claim_platform_instance_connections
+        ):
+            return
+        try:
+            claims = build_sql_connection_claims(
+                config, self.platform, self.get_connection_claim_scope()
+            )
+        except Exception as e:
+            # A claim is never worth failing ingestion for.
+            self.report.platform_instance_claims.claims_failed.append(str(e))
+            return
+        claim_connections_and_report(
+            source_report=self.report,
+            claims_report=self.report.platform_instance_claims,
+            graph=self.ctx.graph,
+            claims=claims,
+            pipeline_name=self.ctx.pipeline_name,
+            platform_name=self.platform,
+        )
+
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+        self._claim_platform_instance_connections()
         sql_config = self.config
         if logger.isEnabledFor(logging.DEBUG):
             # If debug logging is enabled, we also want to echo each SQL query issued.

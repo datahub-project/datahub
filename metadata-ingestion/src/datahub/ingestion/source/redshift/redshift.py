@@ -36,6 +36,7 @@ from datahub.ingestion.api.source_helpers import (
     create_dataset_props_patch_builder,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.claims import claim_connections_and_report
 from datahub.ingestion.glossary.classification_mixin import (
     ClassificationHandler,
     classification_workunit_processor,
@@ -63,6 +64,9 @@ from datahub.ingestion.source.redshift.redshift_schema import (
 )
 from datahub.ingestion.source.redshift.report import RedshiftReport
 from datahub.ingestion.source.redshift.usage import RedshiftUsageExtractor
+from datahub.ingestion.source.sql.sql_connection_claims import (
+    build_sql_connection_claims,
+)
 from datahub.ingestion.source.sql.sql_types import resolve_postgres_modified_type
 from datahub.ingestion.source.sql.sql_utils import (
     add_table_to_schema_container,
@@ -418,6 +422,18 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         self._warn_deprecated_configs()
+        if self.config.claim_platform_instance_connections:
+            # One database per recipe, and dataset names start with it.
+            claim_connections_and_report(
+                source_report=self.report,
+                claims_report=self.report.platform_instance_claims,
+                graph=self.ctx.graph,
+                claims=build_sql_connection_claims(
+                    self.config, "redshift", scope=self.config.database
+                ),
+                pipeline_name=self.ctx.pipeline_name,
+                platform_name="Redshift",
+            )
         connection = self._try_get_redshift_connection(self.config)
 
         if connection is None:
