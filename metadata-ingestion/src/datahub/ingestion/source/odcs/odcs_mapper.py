@@ -2423,9 +2423,10 @@ def urn_encoded_length(urn: str) -> int:
     return len(urllib.parse.quote_plus(urn, safe="*"))
 
 
-# The password runs to the last `@` before whitespace, since unencoded `/` or
-# `@` in it would otherwise end the match early and leave part of it.
-_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/@:]+:\S*@")
+# Userinfo is the authority's part before its last `@`; it cannot hold `/`, `?`
+# or `#`, which start the path, so an `@` there (`/a@b`) is never redacted, but
+# an unencoded `@` in a password is.
+_URL_CREDENTIALS_RE = re.compile(r"(?<=://)[^\s/?#@:]+:[^\s/?#]*@(?=[^\s/?#@]+)")
 
 
 def redact_url_credentials(text: str) -> str:

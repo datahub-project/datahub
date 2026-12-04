@@ -16,7 +16,10 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.object_store_files import FileSizeExceededError
 from datahub.ingestion.source.odcs import odcs_source
 from datahub.ingestion.source.odcs.odcs_config import ODCSSourceConfig
-from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
+from datahub.ingestion.source.odcs.odcs_mapper import (
+    odcs_data_contract_urn,
+    redact_url_credentials,
+)
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
@@ -911,6 +914,40 @@ def test_raw_contract_has_url_credentials_redacted(tmp_path: pathlib.Path) -> No
     assert props.rawContract is not None
     assert "hunter2" not in props.rawContract
     assert "https://<redacted>@api.example.internal/v1" in props.rawContract
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("https://u:p@ss@host/x", "https://<redacted>@host/x"),
+        ("http://host:8080/a@b", "http://host:8080/a@b"),
+        ("http://h:1/path?q=a@b", "http://h:1/path?q=a@b"),
+    ],
+)
+def test_url_credentials_are_redacted_without_touching_paths(
+    text: str, expected: str
+) -> None:
+    assert redact_url_credentials(text) == expected
+
+
+def test_schema_entries_with_the_same_name_in_one_file_are_reported(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY + (
+        "  - name: t\n"
+        "    physicalName: t2\n"
+        "    properties:\n"
+        "      - name: id\n"
+        "        logicalType: number\n"
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    list(src.get_workunits_internal())
+
+    assert any(
+        w.title == "ODCS schema entries share a data contract urn"
+        for w in src.report.warnings
+    )
 
 
 def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> None:
