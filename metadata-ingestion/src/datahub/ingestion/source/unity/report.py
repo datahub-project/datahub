@@ -86,6 +86,8 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     num_quality_run_events_emitted: int = 0
     num_quality_checks_skipped: int = 0
     num_quality_query_failures: int = 0
+    num_quality_checks_unrecognised_status: int = 0
+    num_quality_rows_failed: int = 0
 
     num_catalogs_missing_name: int = 0
     num_schemas_missing_name: int = 0

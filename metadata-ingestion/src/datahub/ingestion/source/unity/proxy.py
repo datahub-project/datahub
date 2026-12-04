@@ -1838,23 +1838,19 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
             self._report_sql_query_failure(e, query, params)
             return []
 
-    def run_sql_query(self, query: str) -> List[Row]:
-        # Unlike _execute_sql_query, this raises on failure instead of returning an
-        # empty list, so the data-quality extractor can tell a query error (missing
-        # SELECT grant, wrong table) apart from a scan window with no rows.
-        sql_connection_params = get_sql_connection_params(self._workspace_client)
-        with (
-            connect(**sql_connection_params) as connection,
-            connection.cursor() as cursor,
-        ):
-            cursor.execute(query)
-            return cursor.fetchall()
+    def stream_sql_query_or_raise(
+        self, query: str, params: Sequence[Any] = ()
+    ) -> Generator[Row, None, None]:
+        # Raises on failure instead of reporting and yielding nothing, so a caller can
+        # tell a query error (missing grant, wrong table) apart from an empty result.
+        return self._execute_sql_query_streaming(query, params, raise_on_error=True)
 
     def _execute_sql_query_streaming(
         self,
         query: str,
         params: Sequence[Any] = (),
         batch_size: int = 10000,
+        raise_on_error: bool = False,
     ) -> Generator[Row, None, None]:
         """Execute a SQL query and yield rows in batches.
 
@@ -1862,8 +1858,8 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         exchange for a longer-held connection. Callers must fully consume or close the
         generator to release the connection.
         On failure, reports a warning, increments num_usage_query_fetch_failures, and
-        yields nothing (does not raise). Consumer errors propagate cleanly because yield
-        is never inside a try/except.
+        yields nothing; with raise_on_error it re-raises instead. Consumer errors
+        propagate cleanly because yield is never inside a try/except.
         """
         logger.debug(f"Executing SQL query (streaming) with {len(params)} parameters")
         if logger.isEnabledFor(logging.DEBUG):
@@ -1879,6 +1875,8 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         try:
             connection = connect(**sql_connection_params)
         except Exception as e:
+            if raise_on_error:
+                raise
             self._report_sql_query_failure(
                 e, query, params, count_as_fetch_failure=True
             )
@@ -1888,6 +1886,8 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                 cursor = connection.cursor()
                 cursor.execute(query, list(params))
             except Exception as e:
+                if raise_on_error:
+                    raise
                 self._report_sql_query_failure(
                     e, query, params, count_as_fetch_failure=True
                 )
@@ -1897,6 +1897,8 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
                     try:
                         batch = cursor.fetchmany(batch_size)
                     except Exception as e:
+                        if raise_on_error:
+                            raise
                         self._report_sql_query_failure(
                             e, query, params, count_as_fetch_failure=True
                         )

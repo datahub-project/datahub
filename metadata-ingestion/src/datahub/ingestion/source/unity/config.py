@@ -235,7 +235,9 @@ class UnityCatalogDataQualityConfig(ConfigModel):
         description="Only publish anomaly-detection scans whose event_time is within "
         "this many days before the ingestion end_time, so each run reports the most "
         "recent scans rather than replaying all history. Defaults to 7 so a daily "
-        "monitor that last scanned a day or two ago still surfaces its latest results.",
+        "monitor that last scanned a day or two ago still surfaces its latest results. "
+        "The window is counted back from end_time and ignores start_time, so pinning "
+        "end_time (for example to backfill lineage or usage) moves this window too.",
     )
 
 

@@ -1,7 +1,6 @@
-import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Dict, Iterable, List, Optional, Set
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Set
 
 from datahub.emitter.mce_builder import make_ts_millis
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -13,37 +12,28 @@ from datahub.ingestion.source.unity.assertion import (
     CheckSpec,
     build_assertion_info_mcp,
     build_assertion_run_event_mcp,
+    build_data_platform_instance_mcp,
+    is_non_verdict_status,
     make_dq_assertion_urn,
     map_status_to_result_type,
 )
 from datahub.ingestion.source.unity.config import UnityCatalogDataQualityConfig
 from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
-from datahub.ingestion.source.unity.proxy_types import Table, TableReference
+from datahub.ingestion.source.unity.proxy_types import TableReference
 from datahub.ingestion.source.unity.report import UnityCatalogReport
-
-logger = logging.getLogger(__name__)
 
 # Databricks anomaly-detection writes one row per scan per table to this metastore-wide
 # system table, with a real verdict (status) per check. We read those verdicts rather
 # than deriving our own from raw profile metrics.
 RESULTS_TABLE = "system.data_quality_monitoring.table_results"
 
-# Keep fractional seconds so a scan at mid-second is not truncated below the query's
-# upper bound (which would drop that scan).
-_TS_FORMAT = "%Y-%m-%d %H:%M:%S.%f"
-
-# The window bounds carry an explicit +00:00 offset. Without it Databricks parses a
-# TIMESTAMP literal in the warehouse's session timezone, shifting the lookback window
-# by the workspace offset (and dropping/including the wrong scans when the window is
-# small).
-_TS_LITERAL_FORMAT = _TS_FORMAT + "+00:00"
-
+# Filtered on the time window only: the results table holds rows just for tables with
+# anomaly detection enabled, so matching table_id against the ingested tables in Python
+# keeps the statement small however many tables were ingested.
 _QUERY_TEMPLATE = """\
 SELECT {columns}
 FROM {table}
-WHERE event_time >= TIMESTAMP '{start}' AND event_time <= TIMESTAMP '{end}'
-  AND table_id IN ({table_ids})
-ORDER BY event_time
+WHERE event_time >= ? AND event_time <= ?
 """
 
 
@@ -90,29 +80,32 @@ class _CheckColumns:
             columns.append(f"{path}.predicted_value AS {prefix}_predicted_value")
         return columns
 
-    def build_run(
-        self, record: Dict[str, object], timestamp_millis: int
-    ) -> Optional[CheckRun]:
-        prefix = self.spec.native_type
-        status = record.get(f"{prefix}_status")
-        error_code = record.get(f"{prefix}_error_code")
-        result_type = map_status_to_result_type(
-            str(status) if status is not None else None,
-            str(error_code) if error_code is not None else None,
-        )
-        if result_type is None:
-            # Training / Unknown / missing — not a pass or fail verdict.
-            return None
+    def status(self, record: Dict[str, object]) -> Optional[str]:
+        value = record.get(f"{self.spec.native_type}_status")
+        return str(value) if value is not None else None
 
+    def error_code(self, record: Dict[str, object]) -> Optional[str]:
+        value = record.get(f"{self.spec.native_type}_error_code")
+        return str(value) if value is not None else None
+
+    def build_run(
+        self, record: Dict[str, object], timestamp_millis: int, result_type: str
+    ) -> CheckRun:
+        prefix = self.spec.native_type
+        error_code = self.error_code(record)
         native: Dict[str, str] = {}
         if error_code is not None:
-            native["error_code"] = str(error_code)
+            native["error_code"] = error_code
 
         last_value = record.get(f"{prefix}_last_value")
         actual_agg_value: Optional[float] = None
         if self.is_row_count:
             if last_value is not None:
-                actual_agg_value = float(last_value)  # type: ignore[arg-type]
+                try:
+                    actual_agg_value = float(str(last_value))
+                except ValueError:
+                    # Keep the raw value visible rather than dropping the verdict.
+                    native["last_value"] = str(last_value)
             for suffix in ("min_predicted_value", "max_predicted_value"):
                 value = record.get(f"{prefix}_{suffix}")
                 if value is not None:
@@ -148,55 +141,122 @@ class UnityCatalogDataQualityExtractor:
         proxy: UnityCatalogApiProxy,
         dataset_urn_builder: Callable[[TableReference], str],
         end_time: datetime,
+        platform_instance: Optional[str] = None,
     ) -> None:
         self.config = config
         self.report = report
         self.proxy = proxy
         self.dataset_urn_builder = dataset_urn_builder
         self.end_time = end_time
+        self.platform_instance = platform_instance
         # Assertion definitions are emitted once; run events are emitted per scan.
         self._emitted_assertion_urns: Set[str] = set()
 
-    def get_workunits(self, tables: Iterable[Table]) -> Iterable[MetadataWorkUnit]:
-        tables_by_id: Dict[str, Table] = {
-            table.table_id: table for table in tables if table.table_id
-        }
+    def get_workunits(
+        self, tables_by_id: Mapping[str, TableReference]
+    ) -> Iterable[MetadataWorkUnit]:
+        """Emit assertions and run events for tables keyed by Unity Catalog table_id.
+
+        Workunits are not primary-source: the assertions seen depend on which scans
+        fall in the window, so stale-entity removal must not soft-delete the ones a
+        later run does not see.
+        """
         if not tables_by_id:
             return
 
-        try:
-            rows = self.proxy.run_sql_query(self._build_query(list(tables_by_id)))
-        except Exception as e:
-            self.report.num_quality_query_failures += 1
-            self.report.warning(
-                title="Failed to read data quality monitoring results",
-                message="Could not query the anomaly-detection results system table. "
-                "The ingesting principal needs an explicit SELECT grant on "
-                f"{RESULTS_TABLE} (account-admin only by default).",
-                exc=e,
-            )
-            return
+        end = _as_utc(self.end_time)
+        start = end - timedelta(days=self.config.max_window_days)
+        rows = iter(
+            self.proxy.stream_sql_query_or_raise(self._build_query(), (start, end))
+        )
+        rows_matched = 0
+        while True:
+            try:
+                row = next(rows)
+            except StopIteration:
+                break
+            except Exception as e:
+                self.report.num_quality_query_failures += 1
+                self.report.warning(
+                    title="Failed to read data quality monitoring results",
+                    message="Could not query the anomaly-detection results system "
+                    "table. Possible causes include a missing SELECT grant on it "
+                    "(account-admin only by default), a warehouse timeout, or a "
+                    "connection error.",
+                    context=RESULTS_TABLE,
+                    exc=e,
+                )
+                return
 
-        for row in rows:
-            yield from self._process_row(row.asDict(), tables_by_id)
+            record = row.asDict()
+            table_id = record.get("table_id")
+            table_ref = (
+                tables_by_id.get(str(table_id)) if table_id is not None else None
+            )
+            if table_ref is None:
+                continue
+            rows_matched += 1
+            try:
+                workunits = list(self._process_row(record, table_ref))
+            except Exception as e:
+                # One malformed row must not drop every other table's results.
+                self.report.num_quality_rows_failed += 1
+                self.report.warning(
+                    title="Failed to process a data quality result",
+                    message="Skipped one anomaly-detection result row that could not "
+                    "be converted to assertions.",
+                    context=f"table_id={table_id}",
+                    exc=e,
+                )
+                continue
+            yield from workunits
+
+        if rows_matched == 0:
+            self.report.info(
+                title="No data quality results found",
+                message="No anomaly-detection results matched the ingested tables. "
+                "Anomaly detection may not be enabled on them, or no scan ran in "
+                "the window.",
+                context=(
+                    f"{RESULTS_TABLE}, window {start.isoformat()} to "
+                    f"{end.isoformat()}, {len(tables_by_id)} tables queried"
+                ),
+            )
 
     def _process_row(
-        self, record: Dict[str, object], tables_by_id: Dict[str, Table]
+        self, record: Dict[str, object], table_ref: TableReference
     ) -> Iterable[MetadataWorkUnit]:
-        table_id = record.get("table_id")
-        table = tables_by_id.get(str(table_id)) if table_id is not None else None
-        if table is None:
-            return
-
         self.report.num_quality_scan_rows_read += 1
         timestamp_millis = self._to_millis(record.get("event_time"))
-        dataset_urn = self.dataset_urn_builder(table.ref)
+        if timestamp_millis is None:
+            self.report.num_quality_rows_failed += 1
+            self.report.warning(
+                title="Skipped data quality result with an unreadable event_time",
+                message="The scan time could not be read, so its verdicts are not "
+                "published.",
+                context=f"table_id={record.get('table_id')}, "
+                f"event_time={record.get('event_time')!r}",
+            )
+            return
+        dataset_urn = self.dataset_urn_builder(table_ref)
 
         for check in _CHECKS:
-            run = check.build_run(record, timestamp_millis)
-            if run is None:
-                self.report.num_quality_checks_skipped += 1
+            status = check.status(record)
+            result_type = map_status_to_result_type(status, check.error_code(record))
+            if result_type is None:
+                if is_non_verdict_status(status):
+                    self.report.num_quality_checks_skipped += 1
+                else:
+                    self.report.num_quality_checks_unrecognised_status += 1
+                    self.report.warning(
+                        title="Unrecognised data quality status",
+                        message="An anomaly-detection check reported a status this "
+                        "connector does not map to a pass or fail; it was skipped.",
+                        context=f"check={check.spec.key}, status={status}",
+                        log=False,
+                    )
                 continue
+            run = check.build_run(record, timestamp_millis, result_type)
 
             assertion_urn = make_dq_assertion_urn(dataset_urn, check.spec.key)
             if assertion_urn not in self._emitted_assertion_urns:
@@ -204,44 +264,29 @@ class UnityCatalogDataQualityExtractor:
                 self.report.num_quality_assertions_emitted += 1
                 yield build_assertion_info_mcp(
                     check.spec, assertion_urn, dataset_urn
-                ).as_workunit()
+                ).as_workunit(is_primary_source=False)
+                yield build_data_platform_instance_mcp(
+                    assertion_urn, self.platform_instance
+                ).as_workunit(is_primary_source=False)
 
             self.report.num_quality_run_events_emitted += 1
             yield build_assertion_run_event_mcp(
                 run, assertion_urn, dataset_urn
-            ).as_workunit()
+            ).as_workunit(is_primary_source=False)
 
-    def _build_query(self, table_ids: List[str]) -> str:
+    def _build_query(self) -> str:
         columns = ["table_id", "event_time"]
         for check in _CHECKS:
             columns.extend(check.select_columns())
-        # table_ids are Databricks-issued UUIDs; quote defensively regardless.
-        id_list = ", ".join("'" + tid.replace("'", "''") + "'" for tid in table_ids)
-        end = _as_utc(self.end_time)
-        start = end - timedelta(days=self.config.max_window_days)
         return _QUERY_TEMPLATE.format(
-            columns=",\n       ".join(columns),
-            table=RESULTS_TABLE,
-            start=start.strftime(_TS_LITERAL_FORMAT),
-            end=end.strftime(_TS_LITERAL_FORMAT),
-            table_ids=id_list,
+            columns=",\n       ".join(columns), table=RESULTS_TABLE
         )
 
-    def _to_millis(self, event_time: object) -> int:
-        dt = _as_utc(event_time) if isinstance(event_time, datetime) else None
-        if dt is None and isinstance(event_time, str):
-            for fmt in (_TS_FORMAT, "%Y-%m-%d %H:%M:%S"):
-                try:
-                    dt = datetime.strptime(event_time, fmt).replace(tzinfo=timezone.utc)
-                    break
-                except ValueError:
-                    continue
-        if dt is None:
-            # event_time is a non-null TIMESTAMP in the system table, so this is
-            # unexpected; stamp the ingestion end_time rather than dropping the run.
-            logger.warning(
-                "Unparseable data quality event_time %r; using ingestion end_time",
-                event_time,
-            )
-            dt = _as_utc(self.end_time)
-        return make_ts_millis(dt)
+    @staticmethod
+    def _to_millis(event_time: object) -> Optional[int]:
+        # event_time is a non-null TIMESTAMP, which the connector returns as a
+        # datetime; anything else is unexpected and the caller skips the row rather
+        # than guessing a time for it.
+        if isinstance(event_time, datetime):
+            return make_ts_millis(_as_utc(event_time))
+        return None

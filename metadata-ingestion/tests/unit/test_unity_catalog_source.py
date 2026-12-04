@@ -1,3 +1,4 @@
+import dataclasses
 from typing import List, Tuple, Type, TypeVar
 from unittest.mock import ANY, MagicMock, Mock, patch
 
@@ -11,7 +12,13 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.report import EntityFilterReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
-from datahub.ingestion.source.unity.proxy_types import Column, Schema, Table, Volume
+from datahub.ingestion.source.unity.proxy_types import (
+    Column,
+    Schema,
+    Table,
+    TableReference,
+    Volume,
+)
 from datahub.ingestion.source.unity.source import UnityCatalogSource
 from datahub.metadata.schema_classes import _Aspect
 
@@ -263,7 +270,9 @@ class TestUnityCatalogSource:
             }
         )
         source = UnityCatalogSource.create(config, PipelineContext(run_id="test_run"))
-        source.dq_tables = {"my_catalog.my_schema.my_table": object()}  # type: ignore[assignment]
+        source.dq_tables["table-uuid"] = TableReference(
+            metastore=None, catalog="my_catalog", schema="my_schema", table="my_table"
+        )
         return source
 
     @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
@@ -283,13 +292,13 @@ class TestUnityCatalogSource:
         source.unity_catalog_api_proxy.start_warehouse.return_value.result.assert_called_once()
         mock_extractor.return_value.get_workunits.assert_called_once()
         (passed_tables,) = mock_extractor.return_value.get_workunits.call_args.args
-        assert list(passed_tables) == list(source.dq_tables.values())
+        assert passed_tables is source.dq_tables
         assert not source.report.failures
 
     @patch("datahub.ingestion.source.unity.source.UnityCatalogDataQualityExtractor")
     @patch("datahub.ingestion.source.unity.source.UnityCatalogApiProxy")
     @patch("datahub.ingestion.source.unity.source.HiveMetastoreProxy")
-    def test_data_quality_stage_reports_failure_when_no_warehouse(
+    def test_data_quality_stage_warns_when_no_warehouse(
         self, mock_hive_proxy, mock_unity_proxy, mock_extractor
     ):
         source = self._dq_source(mock_unity_proxy)
@@ -299,7 +308,11 @@ class TestUnityCatalogSource:
 
         assert workunits == []
         mock_extractor.assert_not_called()
-        assert len(list(source.report.failures)) == 1
+        # Data quality is optional, so a missing warehouse must not fail the run.
+        assert not source.report.failures
+        assert [w.message for w in source.report.warnings] == [
+            "SQL warehouse not found"
+        ]
 
     def test_test_connection_with_page_size_config(self):
         """Test that test_connection properly handles databricks_api_page_size."""
@@ -3304,6 +3317,32 @@ class TestUnityCatalogViewFiltering:
 
         source.unity_catalog_api_proxy.tables = _stub_tables  # type: ignore[assignment]
         return list(source.process_tables(schema))
+
+    def test_data_quality_tracks_tables_by_id_independently_of_profiling(self):
+        source = self._build_source(
+            data_quality={"enabled": True},
+            profiling={"enabled": True, "pattern": {"deny": [".*"]}},
+        )
+        table, schema = self._build_table("events", TableType.MANAGED)
+        table = dataclasses.replace(table, table_id="uuid-1")
+        self._run(source, table, schema)
+        # Denied by profiling.pattern, yet still covered by data quality.
+        assert not list(source.tables.values())
+        assert dict(source.dq_tables.items()) == {"uuid-1": table.ref}
+
+    def test_data_quality_skips_views_and_hive_metastore(self):
+        source = self._build_source(data_quality={"enabled": True})
+        view, schema = self._build_table("my_view", TableType.VIEW)
+        self._run(source, dataclasses.replace(view, table_id="uuid-v"), schema)
+        hive_schema = dataclasses.replace(
+            schema, catalog=dataclasses.replace(schema.catalog, name="hive_metastore")
+        )
+        hive_table, _ = self._build_table("events", TableType.MANAGED)
+        hive_table = dataclasses.replace(
+            hive_table, schema=hive_schema, table_id="uuid-h"
+        )
+        self._run(source, hive_table, hive_schema)
+        assert not list(source.dq_tables.keys())
 
     def test_include_views_false_drops_view(self):
         source = self._build_source(include_views=False)

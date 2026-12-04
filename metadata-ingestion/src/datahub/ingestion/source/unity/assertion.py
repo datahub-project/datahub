@@ -6,6 +6,8 @@ from datahub.emitter.mce_builder import (
     datahub_guid,
     make_assertion_source,
     make_assertion_urn,
+    make_data_platform_urn,
+    make_dataplatform_instance_urn,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.metadata.schema_classes import (
@@ -18,23 +20,33 @@ from datahub.metadata.schema_classes import (
     AssertionStdOperatorClass,
     AssertionTypeClass,
     CustomAssertionInfoClass,
+    DataPlatformInstanceClass,
     DatasetAssertionScopeClass,
 )
 
 # Shown as the assertion's category in DataHub (CustomAssertionInfo.type). The
-# specific check is carried in `nativeType`.
-LAKEHOUSE_MONITOR_ASSERTION_TYPE = "Databricks Lakehouse Monitor"
+# specific check is carried in `nativeType`. These come from anomaly detection, part of
+# Databricks data quality monitoring; "Lakehouse Monitoring" is now data profiling.
+DATA_QUALITY_MONITORING_ASSERTION_TYPE = "Databricks Data Quality Monitoring"
 
 DATABRICKS_PLATFORM = "databricks"
 
 # Databricks anomaly-detection statuses. These are verdicts the platform already
 # computed; we map them to DataHub run-event result types and never invent one.
-# `Training` and `Unknown` are neither pass nor fail, so they produce no run event.
 _STATUS_HEALTHY = "healthy"
 _STATUS_UNHEALTHY = "unhealthy"
 _STATUS_ERROR = "error"
-# Model-fit failure surfaces as an error_code rather than a status; treat it as ERROR.
-_ERROR_CODE_FAILED_TO_FIT_MODEL = "failed_to_fit_model"
+# Neither pass nor fail, so they produce no run event. Databricks documents its status
+# values as examples rather than a closed list, so anything else is reported.
+_NON_VERDICT_STATUSES = frozenset({"training", "unknown", ""})
+
+
+def _normalize(value: Optional[str]) -> str:
+    return (value or "").strip().lower()
+
+
+def is_non_verdict_status(status: Optional[str]) -> bool:
+    return _normalize(status) in _NON_VERDICT_STATUSES
 
 
 def map_status_to_result_type(
@@ -42,12 +54,13 @@ def map_status_to_result_type(
 ) -> Optional[str]:
     """Map a Databricks check status/error_code to an AssertionResultType.
 
-    Returns None for statuses that are not a pass/fail verdict (``Training``,
-    ``Unknown``, missing), so the caller skips emitting a run event for them.
+    Any error_code (for example FAILED_TO_FIT_MODEL) means the check did not evaluate
+    cleanly, so it is ERROR whatever the status says. Returns None when there is no
+    verdict: a non-verdict status, or one this mapping does not recognise.
     """
-    if error_code and error_code.strip().lower() == _ERROR_CODE_FAILED_TO_FIT_MODEL:
+    if _normalize(error_code):
         return AssertionResultTypeClass.ERROR
-    normalized = (status or "").strip().lower()
+    normalized = _normalize(status)
     if normalized == _STATUS_HEALTHY:
         return AssertionResultTypeClass.SUCCESS
     if normalized == _STATUS_UNHEALTHY:
@@ -128,7 +141,7 @@ def build_assertion_info_mcp(
     dataset_urn: str,
 ) -> MetadataChangeProposalWrapper:
     custom_assertion = CustomAssertionInfoClass(
-        type=LAKEHOUSE_MONITOR_ASSERTION_TYPE,
+        type=DATA_QUALITY_MONITORING_ASSERTION_TYPE,
         entity=dataset_urn,
         scope=spec.scope,
         aggregation=spec.aggregation,
@@ -166,3 +179,21 @@ def build_assertion_run_event_mcp(
         ),
     )
     return MetadataChangeProposalWrapper(entityUrn=assertion_urn, aspect=run_event)
+
+
+def build_data_platform_instance_mcp(
+    assertion_urn: str, platform_instance: Optional[str]
+) -> MetadataChangeProposalWrapper:
+    # Lets assertions be filtered by platform/instance and reached by instance-scoped
+    # deletes, like the source's other entities.
+    return MetadataChangeProposalWrapper(
+        entityUrn=assertion_urn,
+        aspect=DataPlatformInstanceClass(
+            platform=make_data_platform_urn(DATABRICKS_PLATFORM),
+            instance=(
+                make_dataplatform_instance_urn(DATABRICKS_PLATFORM, platform_instance)
+                if platform_instance
+                else None
+            ),
+        ),
+    )
