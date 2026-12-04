@@ -615,8 +615,39 @@ def test_warehouse_only_workspace_records_endpoint_host() -> None:
             FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID),
         ]
     )
-    api.fill_metadata_from_definitions([_workspace()])
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+    assert workspace.fabric_sql_endpoint_hosts == {ENDPOINT_HOST}
     api._PowerBiAPI__fabric_resolver.get_warehouse_connection_string.assert_not_called()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(_http_error(500), id="http_error"),
+        pytest.param(None, id="no_connection_string"),
+    ],
+)
+def test_warehouse_endpoint_host_unknown_leaves_hosts_empty(
+    failure: Optional[Exception],
+) -> None:
+    api = _api(
+        items=[FabricItem(WAREHOUSE_ID, "Claims_Warehouse", "Warehouse", WORKSPACE_ID)]
+    )
+    resolver = api._PowerBiAPI__fabric_resolver  # type: ignore[attr-defined]
+    if failure is None:
+        resolver.get_warehouse_connection_string.return_value = None
+    else:
+        resolver.get_warehouse_connection_string.side_effect = failure
+    workspace = _workspace()
+    api.fill_metadata_from_definitions([workspace])
+
+    assert workspace.fabric_sql_endpoint_hosts == set()
+    assert WAREHOUSE_ID in workspace.fabric_artifacts
+    warned = any(
+        w.title == "Fabric Endpoint Host Unknown" for w in api.reporter.warnings
+    )
+    assert warned == (failure is not None)
 
 
 @pytest.mark.parametrize(

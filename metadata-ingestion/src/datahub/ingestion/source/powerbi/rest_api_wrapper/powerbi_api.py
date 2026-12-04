@@ -1705,9 +1705,9 @@ class PowerBiAPI:
             self.log_http_error(
                 message=f"Unable to fetch warehouse {warehouse.id} properties"
             )
-            self.reporter.info(
+            self.reporter.warning(
                 title="Fabric Endpoint Host Unknown",
-                message="Warehouse properties could not be fetched, so Sql.Database queries that name a warehouse by display name are matched without checking the endpoint host.",
+                message="Warehouse properties could not be fetched, so Sql.Database queries that name an item by display name are matched without checking the endpoint host; a query on another workspace's endpoint naming a same-named item may link to this workspace's item.",
                 context=f"workspace={workspace.name}, warehouse={warehouse.display_name} id={warehouse.id}",
                 exc=e,
             )
