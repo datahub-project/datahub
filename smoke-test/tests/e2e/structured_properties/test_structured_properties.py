@@ -18,7 +18,9 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
     EntityTypeInfoClass,
+    MetadataAttributionClass,
     PropertyValueClass,
+    StatusClass,
     StructuredPropertiesClass,
     StructuredPropertyDefinitionClass,
     StructuredPropertyValueAssignmentClass,
@@ -555,6 +557,103 @@ def test_dataset_structured_property_patch(ingest_cleanup_data, graph_client, ca
         graph=graph_client,
     )
     assert actual_property_values == [property_value_other]
+
+
+def test_dataset_structured_property_patch_over_existing_value(
+    ingest_cleanup_data, graph_client
+):
+    """An attributed patch, the way an action writes one, over a property whose value was set
+    in the UI (no attribution), together with properties that have no value yet. With the
+    property urn plus the source as the patch key, the patch added a second value assignment for
+    the UI-set property; the server rejected it, and the properties that had no value yet were
+    not written either."""
+    suffix = randint(10, 100000)
+    already_exists = f"this_already_exists_{suffix}"
+    names = [
+        already_exists,
+        f"but_this_isnt_set_yet_{suffix}",
+        f"and_neither_is_this_set_yet_{suffix}",
+    ]
+    urns = {
+        name: f"urn:li:structuredProperty:{default_namespace}.{name}" for name in names
+    }
+    action_urn = "urn:li:dataHubAction:smoke-test-sp-attribution"
+    target_urn = make_dataset_urn("snowflake", f"sp_patch_over_ui_value_{suffix}")
+
+    # Registered before creation so the module fixture's teardown deletes them even if an
+    # assertion below fails.
+    generated_urns.extend([target_urn, *urns.values()])
+    for name in names:
+        create_property_definition(name, graph_client)
+
+    graph_client.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn=target_urn, aspect=StatusClass(removed=False)
+        )
+    )
+    graph_client.execute_graphql(
+        """
+        mutation upsertStructuredProperties($input: UpsertStructuredPropertiesInput!) {
+            upsertStructuredProperties(input: $input) {
+                properties { structuredProperty { urn } }
+            }
+        }
+        """,
+        variables={
+            "input": {
+                "assetUrn": target_urn,
+                "structuredPropertyInputParams": [
+                    {
+                        "structuredPropertyUrn": urns[already_exists],
+                        "values": [{"stringValue": "set-earlier"}],
+                    }
+                ],
+            }
+        },
+    )
+    wait_for_writes_to_sync()
+
+    expected = {already_exists: "foo"}
+    expected.update({name: "well-not-till-now-at-least" for name in names[1:]})
+    dataset_patcher = DatasetPatchBuilder(urn=target_urn)
+    for name, value in expected.items():
+        dataset_patcher.add_structured_property_manual(
+            StructuredPropertyValueAssignmentClass(
+                propertyUrn=urns[name],
+                values=[value],
+                attribution=MetadataAttributionClass(
+                    source=action_urn,
+                    time=0,
+                    actor="urn:li:corpuser:__datahub_system",
+                ),
+            )
+        )
+    for mcp in dataset_patcher.build():
+        graph_client.emit(mcp)
+    wait_for_writes_to_sync()
+
+    structured_properties = graph_client.get_aspect(
+        target_urn, StructuredPropertiesClass
+    )
+    assert structured_properties is not None
+    for name, value in expected.items():
+        (assignment,) = [
+            p for p in structured_properties.properties if p.propertyUrn == urns[name]
+        ]
+        assert assignment.values == [value]
+        assert assignment.attribution is not None
+        assert assignment.attribution.source == action_urn
+
+    # A plain set from another writer replaces the attributed value the same way.
+    dataset_patcher = DatasetPatchBuilder(urn=target_urn)
+    dataset_patcher.set_structured_property(urns[already_exists], "bar")
+    for mcp in dataset_patcher.build():
+        graph_client.emit(mcp)
+    wait_for_writes_to_sync()
+
+    assert get_property_from_entity(
+        target_urn, f"{default_namespace}.{already_exists}", graph=graph_client
+    ) == ["bar"]
 
 
 def test_dataset_structured_property_soft_delete_validation(
