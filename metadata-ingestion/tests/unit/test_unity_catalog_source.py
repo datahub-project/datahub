@@ -2130,7 +2130,9 @@ class TestUnityCatalogMetricViews:
         spec = source._load_metric_view_spec(table)
         assert spec is not None
         source._extract_metric_view_column_lineage(table, spec)
-        assert source.report.num_metric_view_skipped_dim_measure_entries == 3
+        # The non-mapping entry has no name, so it is counted once, on load.
+        assert source.report.num_metric_view_entries_without_name == 1
+        assert source.report.num_metric_view_skipped_dim_measure_entries == 2
         warnings_for_view = [
             w
             for w in source.report.warnings
