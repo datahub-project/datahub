@@ -381,8 +381,14 @@ class CubeSemanticModelMapper:
             upstream_datasets=[logical_urn],
             # The `alias.member` the expression aggregates. The logical
             # dataset's schema is built from these same cube members, so the
-            # field always exists there.
-            upstream_fields=[SchemaFieldUrn(logical_urn, member.name)],
+            # field always exists there. With column lineage off, None leaves
+            # fieldUpstreams unset; metricUpstreams is upserted whole, so
+            # column edges from an earlier run are still cleared.
+            upstream_fields=(
+                [SchemaFieldUrn(logical_urn, member.name)]
+                if self.config.include_lineage and self.config.include_column_lineage
+                else None
+            ),
             # Cube owns these metrics: [] clears stale metric-to-metric edges.
             derived_from=[],
         )

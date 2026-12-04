@@ -1026,6 +1026,17 @@ class DbtSemanticModelMapper:
         agg = measure.aggregation
         return f"{agg}({alias}.{measure.name})" if agg else None
 
+    def _column_lineage(
+        self, upstream_fields: List[SchemaFieldUrn]
+    ) -> Optional[List[SchemaFieldUrn]]:
+        # None leaves fieldUpstreams unset, as dataset upstreamLineage leaves
+        # fineGrainedLineages unset when include_column_lineage is off. The
+        # metricUpstreams aspect is upserted whole, so this still clears column
+        # edges an earlier run wrote.
+        if not self.config.include_column_lineage:
+            return None
+        return upstream_fields or None
+
     def _metric_from_measure(
         self, *, measure: DBTSemanticMeasure, alias: str, dataset_urn: str
     ) -> Metric:
@@ -1042,9 +1053,9 @@ class DbtSemanticModelMapper:
             upstream_datasets=[dataset_urn],
             # The measure's own column, which the dbt path already emitted on
             # this dataset: `measure` comes from `_AnnotatedFields.measures`.
-            upstream_fields=[
-                SchemaFieldUrn(dataset_urn, self._column_path(measure.name))
-            ],
+            upstream_fields=self._column_lineage(
+                [SchemaFieldUrn(dataset_urn, self._column_path(measure.name))]
+            ),
             # A simple metric derives from no metric: [] clears stale edges.
             derived_from=[],
             extra_aspects=[
@@ -1098,7 +1109,7 @@ class DbtSemanticModelMapper:
                 # Only a name dbt declares as a measure was expected to resolve:
                 # a ratio side that matches no measure names another metric,
                 # and is already a derivedFrom edge.
-                if folded in declared_folded:
+                if folded in declared_folded and self.config.include_column_lineage:
                     self.report.num_metric_upstream_fields_unresolved += 1
                 continue
             if located.dataset_urn not in upstreams:
@@ -1129,9 +1140,7 @@ class DbtSemanticModelMapper:
             description=metric_definition.description or None,
             expression=self._metric_definition_expression(metric_definition, index),
             upstream_datasets=upstreams,
-            # None when unresolved, so fieldUpstreams is left unset (the SDK
-            # default); the whole-aspect upsert clears stale edges either way.
-            upstream_fields=upstream_fields or None,
+            upstream_fields=self._column_lineage(upstream_fields),
             derived_from=resolved.metric_urns,
             tags=[make_tag_urn(tag) for tag in metric_definition.tags] or None,
             extra_aspects=[

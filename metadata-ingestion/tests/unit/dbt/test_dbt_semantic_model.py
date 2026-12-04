@@ -1001,6 +1001,71 @@ def test_an_unresolvable_measure_is_counted_not_referenced():
     assert mapper.report.num_metric_upstream_fields_unresolved == 1
 
 
+def test_a_ratio_side_naming_a_metric_is_not_counted_as_unresolved():
+    # The side is a derivedFrom edge, not a measure that failed to resolve.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_total"}},
+            },
+            "metric.jaffle_shop.revenue_per_order": {
+                "name": "revenue_per_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "revenue"},
+                    "denominator": {"name": "order_count"},
+                },
+            },
+        }
+    )
+    orders = _sm_node("orders", _ORDERS)
+    workunits = _emit(mapper, [orders], metrics)
+
+    metric = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue_per_order)"
+    assert _field_upstreams(workunits)[metric] == [_field(orders, "order_count")]
+    assert mapper.report.num_metric_upstream_fields_unresolved == 0
+
+
+def test_no_metric_column_lineage_when_column_lineage_is_disabled():
+    mapper = _mapper(include_column_lineage=False)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.ltv_per_order": {
+                "name": "ltv_per_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "customer_ltv"},
+                    "denominator": {"name": "nowhere"},
+                    "input_measures": [
+                        {"name": "customer_ltv"},
+                        {"name": "nowhere"},
+                    ],
+                },
+            }
+        }
+    )
+    orders = _sm_node("orders", _ORDERS)
+    customers = _sm_node("customers", _CUSTOMERS)
+    workunits = _emit(mapper, [orders, customers], metrics)
+
+    upstreams = dict(_aspects(workunits, MetricUpstreamsClass))
+    order_total = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_total)"
+    ratio = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,ltv_per_order)"
+    assert set(upstreams) == {order_total, ratio}
+    assert all(aspect.fieldUpstreams is None for aspect in upstreams.values())
+    # Dataset-level lineage is not governed by the column-lineage option.
+    assert _destinations(upstreams[order_total].datasetUpstreams) == [
+        orders.get_urn("dbt", "PROD", None)
+    ]
+    assert _destinations(upstreams[ratio].datasetUpstreams) == [
+        customers.get_urn("dbt", "PROD", None)
+    ]
+    assert mapper.report.num_metric_upstream_fields_unresolved == 0
+
+
 def test_unresolvable_metric_reference_is_dropped_with_a_warning():
     # derivedFrom is indexed as lineage, so a wrong edge is worse than none.
     mapper = _mapper()

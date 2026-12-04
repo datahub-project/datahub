@@ -249,6 +249,29 @@ def test_metric_reads_its_member_column_on_the_logical_dataset() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [{"include_column_lineage": False}, {"include_lineage": False}],
+)
+def test_metric_has_no_column_lineage_when_column_lineage_is_off(
+    overrides: Dict[str, bool],
+) -> None:
+    mapper = _mapper(**overrides)
+    cubes = {"orders": _orders_cube(), "customers": _customers_cube()}
+    aspects = _aspects_by_urn(list(mapper.emit(_orders_view(), cubes)))
+
+    metric_upstreams = [
+        by_type["MetricUpstreamsClass"]
+        for urn, by_type in aspects.items()
+        if urn.startswith("urn:li:metric:")
+    ]
+    assert metric_upstreams
+    for upstreams in metric_upstreams:
+        assert isinstance(upstreams, MetricUpstreamsClass)
+        assert upstreams.fieldUpstreams is None
+        assert upstreams.datasetUpstreams
+
+
 @pytest.mark.parametrize("platform_instance", [None, "prod_cube"])
 def test_semantic_model_is_browsed_under_deployment_without_container_aspect(
     platform_instance: Optional[str],
