@@ -565,7 +565,8 @@ public class SemanticContentApplyServiceTest {
         .get("a")
         .setCurrent(true)
         .setRefreshMarker(marker(3))
-        .setWorkState(SemanticWorkState.PENDING);
+        .setWorkState(SemanticWorkState.PENDING)
+        .setTextVersion("1.0");
     store.stored = content;
 
     assertEquals(
@@ -577,6 +578,7 @@ public class SemanticContentApplyServiceTest {
     assertNull(written.isCurrent());
     assertNull(written.getContentHash());
     assertNull(written.getRefreshMarker());
+    assertNull(written.getTextVersion());
     assertEquals(written.getTotalChunks(), Integer.valueOf(0));
   }
 
