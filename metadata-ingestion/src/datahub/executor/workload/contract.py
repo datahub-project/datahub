@@ -36,8 +36,9 @@ Example, run in this process with `InProcessWorkloadRunner`::
 Status, retry class, error layer and code fields are open strings, so a reader accepts
 values a newer writer adds. The `StrEnum` classes below name the values this version
 produces; the fields stay typed `str`, so a value outside them is still accepted.
-Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields and outputs ignore
-them: a field added to an input later has a default, and a writer sends it only to a
+Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields; the types that can
+cross a process to a reader (`WorkloadResult`, `WorkloadError`, `WorkloadInfo`) ignore
+them. A field added to an input later has a default, and a writer sends it only to a
 reader that supports it.
 """
 
@@ -213,7 +214,7 @@ class WorkloadError(BaseModel):
 
 
 class WorkloadOutput(BaseModel):
-    """What a successful `Workload.run` returns."""
+    """What a successful `Workload.run` returns. In-process only; unknown fields are rejected."""
 
     model_config = ConfigDict(
         extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
@@ -417,7 +418,11 @@ class WorkloadConfig(BaseModel):
 
 @dataclass(frozen=True, kw_only=True)
 class WorkloadResources:
-    """Live objects the process gives a workload instance. Never serialised."""
+    """What the process gives a workload instance that never crosses a process.
+
+    The GMS connection settings the workload builds its client from, and the secret
+    stores.
+    """
 
     gms: Optional["DatahubClientConfig"] = field(default=None, repr=False)
     """How to connect to DataHub, if the workload needs it."""

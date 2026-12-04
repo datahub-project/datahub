@@ -5,7 +5,8 @@
   `InProcessWorkloadRunner` in each kind of host.
 - `WorkloadConformance` is a suite of tests that every workload should pass.
 
-This module does not import pytest, so it loads from the base install.
+This module does not import pytest, so it loads from the base install. Run
+`WorkloadConformance` with pytest; plain `unittest` collects no tests.
 """
 
 import asyncio
