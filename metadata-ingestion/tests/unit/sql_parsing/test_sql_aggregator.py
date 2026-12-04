@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import json
 import os
 import pathlib
 from datetime import datetime, timedelta, timezone
@@ -2373,76 +2374,92 @@ def test_view_definition_table_level_fallback_on_parse_failure() -> None:
     assert aggregator.report.num_views_self_reference_dropped == 0
 
 
-def test_parse_failures_are_kept_per_defining_object() -> None:
-    aggregator = SqlParsingAggregator(
+def _clickhouse_aggregator() -> SqlParsingAggregator:
+    return SqlParsingAggregator(
         platform="clickhouse",
         generate_lineage=True,
         generate_usage_statistics=False,
         generate_operations=False,
     )
-    target = DatasetUrn("clickhouse", "db.target").urn()
-    for mv in ("db.mv_a", "db.mv_b"):
+
+
+def _ch_urn(name: str) -> str:
+    return DatasetUrn("clickhouse", f"db.{name}").urn()
+
+
+def test_parse_failures_are_kept_per_defining_object() -> None:
+    aggregator = _clickhouse_aggregator()
+    target, mv_a, mv_b = _ch_urn("target"), _ch_urn("mv_a"), _ch_urn("mv_b")
+    for mv in ("mv_a", "mv_b"):
+        sql = f"CREATE MATERIALIZED VIEW db.{mv} TO db.target AS SELECT FROM ((("
         aggregator.add_view_definition(
-            view_urn=target,
-            view_definition=f"CREATE MATERIALIZED VIEW {mv} TO db.target AS SELECT FROM (((",
-            defining_urn=DatasetUrn("clickhouse", mv).urn(),
+            view_urn=target, view_definition=sql, defining_urn=_ch_urn(mv)
         )
+    # mv_a is also registered under itself, as the ClickHouse source does.
+    aggregator.add_view_definition(
+        view_urn=mv_a,
+        view_definition="CREATE MATERIALIZED VIEW db.mv_a TO db.target AS SELECT FROM (((",
+    )
     list(aggregator.gen_metadata())
 
-    assert aggregator.report.num_views_failed == 2
+    assert aggregator.report.num_views_failed == 3
     assert set(aggregator.report.views_parse_failures) == {
-        DatasetUrn("clickhouse", "db.mv_a").urn(),
-        DatasetUrn("clickhouse", "db.mv_b").urn(),
+        mv_a,
+        json.dumps([target, mv_a]),
+        json.dumps([target, mv_b]),
     }
 
 
-def test_definitions_with_defining_urn_merge_onto_one_view() -> None:
-    aggregator = SqlParsingAggregator(
-        platform="clickhouse",
-        generate_lineage=True,
-        generate_usage_statistics=False,
-        generate_operations=False,
-    )
-    urn = {
-        n: DatasetUrn("clickhouse", f"db.{n}").urn()
-        for n in ("src_a", "src_b", "target", "fallback", "mv_a", "mv_b", "view_a")
-    }
+def test_definitions_with_defining_urn_keep_column_lineage_of_each() -> None:
+    aggregator = _clickhouse_aggregator()
     for n in ("src_a", "src_b", "target"):
-        aggregator._schema_resolver.add_raw_schema_info(urn[n], {"id": "Int32"})
+        aggregator._schema_resolver.add_raw_schema_info(_ch_urn(n), {"id": "Int32"})
     for mv, src in (("mv_a", "src_a"), ("mv_b", "src_b")):
         aggregator.add_view_definition(
-            urn["target"],
+            _ch_urn("target"),
             f"CREATE MATERIALIZED VIEW db.{mv} TO db.target AS SELECT id FROM db.{src}",
-            defining_urn=urn[mv],
+            defining_urn=_ch_urn(mv),
         )
-        aggregator.add_view_definition(
-            urn["fallback"],
-            "SELECT FROM (((",
-            table_level_fallback_upstreams=[urn[src]],
-            defining_urn=urn[mv],
-        )
-    aggregator.add_view_definition(
-        urn["view_a"],
-        "CREATE VIEW db.view_a AS SELECT id FROM db.src_a",
-        defining_urn=urn["view_a"],
-    )
     mcps = list(aggregator.gen_metadata())
 
-    target = _upstream_lineage_aspect(mcps, urn["target"])
+    target = _upstream_lineage_aspect(mcps, _ch_urn("target"))
     assert target is not None and target.fineGrainedLineages
     assert {
         SchemaFieldUrn.from_string(u).parent
         for f in target.fineGrainedLineages
         for u in f.upstreams or []
-    } == {urn["src_a"], urn["src_b"]}
-    fallback = _upstream_lineage_aspect(mcps, urn["fallback"])
-    assert fallback is not None
-    assert {u.dataset for u in fallback.upstreams} == {urn["src_a"], urn["src_b"]}
-    view = _upstream_lineage_aspect(mcps, urn["view_a"])
+    } == {_ch_urn("src_a"), _ch_urn("src_b")}
+
+
+def test_definitions_with_defining_urn_keep_table_level_fallback_of_each() -> None:
+    aggregator = _clickhouse_aggregator()
+    for mv, src in (("mv_a", "src_a"), ("mv_b", "src_b")):
+        aggregator.add_view_definition(
+            _ch_urn("target"),
+            "SELECT FROM (((",
+            table_level_fallback_upstreams=[_ch_urn(src)],
+            defining_urn=_ch_urn(mv),
+        )
+    mcps = list(aggregator.gen_metadata())
+
+    target = _upstream_lineage_aspect(mcps, _ch_urn("target"))
+    assert target is not None
+    assert {u.dataset for u in target.upstreams} == {_ch_urn("src_a"), _ch_urn("src_b")}
+
+
+def test_view_defining_itself_keeps_the_plain_view_query_id() -> None:
+    aggregator = _clickhouse_aggregator()
+    aggregator.add_view_definition(
+        _ch_urn("view_a"),
+        "CREATE VIEW db.view_a AS SELECT id FROM db.src_a",
+        defining_urn=_ch_urn("view_a"),
+    )
+    mcps = list(aggregator.gen_metadata())
+
+    view = _upstream_lineage_aspect(mcps, _ch_urn("view_a"))
     assert view is not None
-    # A view naming itself as its defining object keeps the plain view query id.
     assert {u.query for u in view.upstreams} == {
-        f"urn:li:query:{SqlParsingAggregator._view_query_id(urn['view_a'])}"
+        "urn:li:query:view_adeb388ab75fec8a51295558ae63cd25c1c2a8b9a3e0097be8984280be61b8ef"
     }
 
 

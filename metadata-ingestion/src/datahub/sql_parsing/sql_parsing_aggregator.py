@@ -182,13 +182,16 @@ class ViewDefinition:
     override_dialect: Optional[DialectOrStr] = None
     # Table-level fallback for an unparseable definition; see add_view_definition.
     table_level_fallback_upstreams: Optional[List[UrnStr]] = None
-    # Object this definition belongs to when it writes into view_urn; see add_view_definition.
+    # Object that writes into view_urn, never view_urn itself; see add_view_definition.
     defining_urn: Optional[UrnStr] = None
 
     @property
     def lineage_key(self) -> str:
-        # A view's own definition keeps its URN as the key, so its query ids are stable.
-        if self.defining_urn is None or self.defining_urn == self.view_urn:
+        """Key for this definition's lineage; it seeds the hash of its Query URNs.
+
+        Changing its format changes the emitted Query URNs and orphans the old ones.
+        """
+        if self.defining_urn is None:
             return self.view_urn
         return json.dumps([self.view_urn, self.defining_urn])
 
@@ -428,7 +431,8 @@ class SqlAggregatorReport(Report):
     num_views_self_reference_dropped: int = 0
     num_views_column_timeout: int = 0
     num_views_column_failed: int = 0
-    views_parse_failures: LossyDict[UrnStr, str] = dataclasses.field(
+    # Keyed by ViewDefinition.lineage_key.
+    views_parse_failures: LossyDict[str, str] = dataclasses.field(
         default_factory=LossyDict
     )
 
@@ -1024,10 +1028,12 @@ class SqlParsingAggregator(Closeable):
         dynamic tables are the motivating case: their MERGE-INTO-SELF DDL does not parse,
         but the base tables are known from the catalog.
 
-        ``defining_urn`` is the object the definition belongs to when that is not
-        ``view_urn`` itself, for when several objects write into one table (e.g.
-        ClickHouse materialized views with a ``TO`` table). Each one adds its own
-        lineage and Query to ``view_urn`` instead of replacing the others.
+        ``defining_urn`` is the named object whose definition writes into ``view_urn``,
+        when that object is not ``view_urn`` itself. Several definitions can then share
+        one ``view_urn``: each keeps its own lineage and Query instead of replacing the
+        others. Examples: ClickHouse materialized views with a ``TO`` table, Databricks
+        append flows into a streaming table, RisingWave ``CREATE SINK ... INTO``. A
+        ``defining_urn`` equal to ``view_urn`` is treated as unset.
         """
 
         self.report.num_view_definitions += 1
@@ -1039,7 +1045,11 @@ class SqlParsingAggregator(Closeable):
             default_schema=default_schema,
             override_dialect=override_dialect,
             table_level_fallback_upstreams=table_level_fallback_upstreams,
-            defining_urn=str(defining_urn) if defining_urn is not None else None,
+            defining_urn=(
+                str(defining_urn)
+                if defining_urn is not None and str(defining_urn) != str(view_urn)
+                else None
+            ),
         )
         self._view_definitions[definition.lineage_key] = definition
 
@@ -1424,10 +1434,12 @@ class SqlParsingAggregator(Closeable):
         )
         if parsed.debug_info.error:
             logger.debug(f"Failed to parse view {view_urn}: {parsed.debug_info.error}")
-            self.report.views_parse_failures[view_definition.lineage_key] = _parse_failure_sample(
-                parsed.debug_info.error,
-                view_definition.view_definition,
-                view_definition.override_dialect or self.platform.platform_name,
+            self.report.views_parse_failures[view_definition.lineage_key] = (
+                _parse_failure_sample(
+                    parsed.debug_info.error,
+                    view_definition.view_definition,
+                    view_definition.override_dialect or self.platform.platform_name,
+                )
             )
         if parsed.debug_info.table_error:
             self.report.num_views_failed += 1

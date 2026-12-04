@@ -10,7 +10,6 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.metadata.urns import DatasetUrn, SchemaFieldUrn
-from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 
 COLUMNS = {"id": "Int32", "v": "Int32", "w": "Int32"}
 DATASETS = [
@@ -188,13 +187,22 @@ def test_every_mv_contributes_column_lineage_to_its_to_table(
 def test_mv_entity_lineage_is_unchanged() -> None:
     lineage, _ = _generate({"db.mv_a": MV_A, "db.mv_b": MV_B})
 
-    for mv, src in (("db.mv_a", "db.src_a"), ("db.mv_b", "db.src_b")):
+    for mv, src, query in (
+        (
+            "db.mv_a",
+            "db.src_a",
+            "view_8bd0bb7ef035935ea1430661e6c0423c9a9e366aff62a7412e87512fb7b5c905",
+        ),
+        (
+            "db.mv_b",
+            "db.src_b",
+            "view_d4220e5b3581bdab7409f16da1e055bcbb0833678e7190d7d4382b107ab4f63e",
+        ),
+    ):
         aspect = lineage[_urn(mv)]
         assert _upstream_tables(aspect) == {src}
         assert _column_edges(aspect) == {("id", f"{src}.id"), ("v", f"{src}.v")}
-        assert _column_queries(aspect) == {
-            f"urn:li:query:{SqlParsingAggregator._view_query_id(_urn(mv))}"
-        }
+        assert _column_queries(aspect) == {f"urn:li:query:{query}"}
 
 
 def test_unqualified_to_target_uses_the_views_database() -> None:
@@ -218,9 +226,18 @@ def test_views_without_to_target_are_unchanged() -> None:
     )
 
     assert set(lineage) == {_urn("db.mv_inner"), _urn("db.view_a")}
-    for view, src in (("db.mv_inner", "db.src_a"), ("db.view_a", "db.src_b")):
+    for view, src, query in (
+        (
+            "db.mv_inner",
+            "db.src_a",
+            "view_326dd69cb7b152a4073bb92152a12e739df02d967bd400c9714f15ca720604ae",
+        ),
+        (
+            "db.view_a",
+            "db.src_b",
+            "view_adeb388ab75fec8a51295558ae63cd25c1c2a8b9a3e0097be8984280be61b8ef",
+        ),
+    ):
         aspect = lineage[_urn(view)]
         assert _column_edges(aspect) == {("id", f"{src}.id"), ("v", f"{src}.v")}
-        assert _column_queries(aspect) == {
-            f"urn:li:query:{SqlParsingAggregator._view_query_id(_urn(view))}"
-        }
+        assert _column_queries(aspect) == {f"urn:li:query:{query}"}

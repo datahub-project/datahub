@@ -771,6 +771,7 @@ class ClickHouseSourceReport(SQLSourceReport):
     query_log_usage_tables_skipped_due_to_filters: int = 0
     query_log_lineage_rows: int = 0
     query_log_queries_parsed: int = 0
+    num_mv_to_target_parse_errors: int = 0
 
 
 @platform_name("ClickHouse")
@@ -867,8 +868,7 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
                 default_db=default_db,
                 default_schema=default_schema,
             )
-            # Register CLL: SRC → TO (source tables → target table). Several MVs can
-            # write to one target, so each MV's lineage is kept apart.
+            # Register CLL: SRC → TO (source tables → target table)
             self.aggregator.add_view_definition(
                 view_urn=target_table_urn,
                 view_definition=view_definition,
@@ -891,13 +891,13 @@ class ClickHouseSource(TwoTierSQLAlchemySource):
         default_db: Optional[str],
     ) -> Optional[str]:
         """Extract the TO table URN from a ClickHouse materialized view definition."""
-        # SQL that raises or parses to a bare Command gives the aggregator no lineage either.
         dialect = get_dialect("clickhouse")
         try:
             statement = parse_statement(view_definition, dialect)
-        except (sqlglot.errors.SqlglotError, TypeError, RecursionError):
+        except Exception:
+            # The aggregator parses this SQL again under the view and reports that failure.
+            self.report.num_mv_to_target_parse_errors += 1
             return None
-        # A materialized view has a single TO clause, so the first match is the target.
         target = next(iter(clickhouse_extract_to_tables(statement, dialect)), None)
         if target is None:
             return None

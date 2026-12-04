@@ -200,6 +200,21 @@ def test_unqualified_to_target_resolves_against_the_default_database() -> None:
     )
 
 
+def test_to_target_parse_error_keeps_the_view() -> None:
+    source = _source_with_mock_aggregator()
+    with patch.object(clickhouse, "parse_statement", side_effect=ValueError("boom")):
+        source._add_view_to_aggregator(
+            _urn("db.mv"),
+            "CREATE MATERIALIZED VIEW db.mv TO db.t AS SELECT 1",
+            "db",
+            None,
+        )
+
+    assert source.report.num_mv_to_target_parse_errors == 1
+    registered = as_mock(source.aggregator).add_view_definition.call_args_list
+    assert [c.kwargs["view_urn"] for c in registered] == [_urn("db.mv")]
+
+
 @pytest.mark.parametrize(
     "target, expected",
     [
@@ -207,9 +222,11 @@ def test_unqualified_to_target_resolves_against_the_default_database() -> None:
         ("`db`.`target`", "db.target"),
         ('"db"."target"', "db.target"),
         ("db.`target-as-of (1)`", "db.target-as-of (1)"),
+        ("other.target", "other.target"),
+        ("`other`.`target`", "other.target"),
     ],
 )
-def test_quoted_to_target_is_unquoted_before_building_the_urn(
+def test_to_target_is_unquoted_and_keeps_its_database(
     target: str, expected: str
 ) -> None:
     source = _source()
