@@ -976,7 +976,7 @@ def test_page_input_fields_resolve_against_dataset_schema() -> None:
         users=[],
         tags=[],
     )
-    mcp = mapper._page_input_fields(page, report).mcp
+    mcp = mapper._page_input_fields(page, report, model_emitted=True).mcp
     assert mcp is not None
     assert isinstance(mcp.aspect, InputFieldsClass)
     policies_urn = _urn(mapper, policies)
@@ -2238,6 +2238,42 @@ def test_page_inputs_keep_a_table_whose_field_is_missing_from_the_schema() -> No
     assert reporter.report_pages_inputs_fallback == 0
 
 
+def test_page_with_unmatched_fields_writes_empty_input_fields() -> None:
+    """A page whose references name a table but no schema field narrows
+    its inputs to that table and writes an empty InputFields, so columns
+    from an earlier run are not left behind."""
+    mapper = _mapper(_config(extract_report_field_usage=True, platform_instance="prod"))
+    report = _three_table_report()
+    report.pages[0].field_references = [PageFieldReference("Claims", "Gone", "column")]
+    workspace = _workspace()
+    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
+    chart_mcps = mapper.pages_to_chart(
+        report.pages,
+        workspace=workspace,
+        ds_mcps=_model_mcps(mapper, report),
+        report=report,
+    )
+    aspects = _aspects_of(chart_mcps, PAGE_URN)
+    assert report.dataset is not None
+    assert aspects["ChartInfoClass"].inputs == [_urn(mapper, report.dataset.tables[1])]
+    assert aspects["InputFieldsClass"].fields == []
+
+
+def test_page_fallback_is_not_reported_when_the_model_was_not_emitted() -> None:
+    mapper = _mapper(_config(extract_report_field_usage=True, platform_instance="prod"))
+    report = _three_table_report()
+    report.pages[0].field_references = [PageFieldReference("Other", "Gone", "column")]
+    workspace = _workspace()
+    mapper.workspace_key = mapper.make_container_key_for_workspace(workspace)
+    chart_mcps = mapper.pages_to_chart(
+        report.pages, workspace=workspace, ds_mcps=[], report=report
+    )
+    assert _aspects_of(chart_mcps, PAGE_URN)["ChartInfoClass"].inputs == []
+    reporter = _reporter(mapper)
+    assert reporter.report_pages_inputs_fallback == 0
+    assert Constant.PAGE_INPUTS_FELL_BACK not in [w.title for w in reporter.warnings]
+
+
 def _tile(
     tile_id: str,
     dataset: Optional[PowerBIDataset],
@@ -2337,6 +2373,22 @@ def test_report_tile_inputs_stay_the_whole_model_without_narrowing(
     )
     assert infos["urn:li:chart:(powerbi,prod.charts.t1)"].inputs == [
         _urn(mapper, t) for t in report.dataset.tables
+    ]
+
+
+def test_report_tile_inputs_never_name_tables_outside_the_tile_model() -> None:
+    """A tile's emitted model and its report's model are looked up
+    separately; report tables the tile's model does not hold are dropped,
+    leaving the tile's own model when none remain."""
+    mapper = _mapper(_config(extract_report_field_usage=True, platform_instance="prod"))
+    report = _three_table_report()
+    other = _dataset(
+        [Table(name="Sales", full_name="Other.Sales", columns=[_column("Amount")])]
+    )
+    other.id = "ds-2"
+    infos = _tile_chart_infos(mapper, [_tile("t1", other, report, "From report")])
+    assert infos["urn:li:chart:(powerbi,prod.charts.t1)"].inputs == [
+        _urn(mapper, other.tables[0])
     ]
 
 

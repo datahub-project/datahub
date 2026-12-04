@@ -2274,9 +2274,18 @@ class Mapper:
         """The tile's table inputs: a tile pinned from a report shows one of
         its visuals, so when the report's pages name the tables they read,
         those narrow `ds_input` (the emitted model). An empty `ds_input` means
-        the model was not emitted (filtered out), so nothing is narrowed."""
+        the model was not emitted (filtered out), so nothing is narrowed.
+        `ds_input` comes from the tile's dataset and the report tables from
+        the report's, so only tables present in both are kept: narrowing must
+        never add an edge to a table this run did not emit."""
         if tile.report is not None and ds_input:
-            return self._report_used_dataset_urns(tile.report) or ds_input
+            emitted = set(ds_input)
+            narrowed = [
+                urn
+                for urn in self._report_used_dataset_urns(tile.report)
+                if urn in emitted
+            ]
+            return narrowed or ds_input
         return ds_input
 
     @staticmethod
@@ -2880,18 +2889,23 @@ class Mapper:
         )
 
     def _page_input_fields(
-        self, page: powerbi_data_classes.Page, report: powerbi_data_classes.Report
+        self,
+        page: powerbi_data_classes.Page,
+        report: powerbi_data_classes.Report,
+        model_emitted: bool,
     ) -> ResolvedInputFields:
         """Model columns and measures the page's visuals read, as inputFields
         pointing at the semantic-model tables' schema fields, plus the tables
         they belong to. This page pass is the only place feeding the page
-        counters."""
+        counters. The whole-model fallback is only counted when the model was
+        emitted (`model_emitted`); otherwise the page has no table inputs to
+        fall back to."""
         resolved = self._resolve_page_fields(page, report)
         reporter = self.__reporter
         reporter.report_field_references_resolved += resolved.resolved
         reporter.report_field_references_unresolved += resolved.unresolved
         reporter.report_field_references_field_unresolved += resolved.field_unresolved
-        if page.field_references and not resolved.dataset_urns:
+        if model_emitted and page.field_references and not resolved.dataset_urns:
             reporter.report_pages_inputs_fallback += 1
             reporter.warning(
                 title=Constant.PAGE_INPUTS_FELL_BACK,
@@ -3175,7 +3189,9 @@ class Mapper:
                 custom_properties[Constant.VISUAL_TYPES] = ", ".join(page.visual_types)
             custom_properties.update(self._filter_properties(page.filters))
 
-            resolved = self._page_input_fields(page, report)
+            resolved = self._page_input_fields(
+                page, report, model_emitted=bool(ds_input)
+            )
             # When the report definition told us which tables the page's
             # visuals read, those narrow the emitted model; when nothing
             # resolved the whole model stays, and an empty `ds_input` means
@@ -3197,6 +3213,15 @@ class Mapper:
                 aspect=chart_info_instance,
             )
 
+            input_fields_mcp = resolved.mcp
+            if input_fields_mcp is None and page.field_references:
+                # The definition named fields but none matched the schema:
+                # write an empty InputFields (upserted whole) so fields from an
+                # earlier run do not outlive the page's narrowed inputs.
+                input_fields_mcp = MetadataChangeProposalWrapper(
+                    entityUrn=chart_urn, aspect=InputFieldsClass(fields=[])
+                )
+
             list_of_mcps = [
                 info_mcp,
                 *self._chart_common_mcps(
@@ -3204,7 +3229,7 @@ class Mapper:
                     BIAssetSubTypes.POWERBI_PAGE,
                     workspace,
                     report,
-                    resolved.mcp,
+                    input_fields_mcp,
                 ),
             ]
 
