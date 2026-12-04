@@ -76,6 +76,18 @@ class ODCSTermStateHandler(
         )
         return list(last.state.targets) if last is not None else []
 
+    def keep_previous(self, attribution: str, entity_urn_prefix: str) -> None:
+        """Carries over the earlier targets of one attribution whose entity urn
+        starts with `entity_urn_prefix`, for targets this run could not check."""
+        for target in self.previous_targets():
+            if target.attribution == attribution and target.entity_urn.startswith(
+                entity_urn_prefix
+            ):
+                self.record(target)
+
+    def saves_state(self) -> bool:
+        return self._current() is not None
+
     def recorded_targets(self) -> Set[TermTarget]:
         current = self._current()
         return set(current.state.targets) if current is not None else set()

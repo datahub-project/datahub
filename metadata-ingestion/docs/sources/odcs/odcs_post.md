@@ -48,7 +48,7 @@ are the one addition (see [Glossary terms](#glossary-terms)).
 
 - Entries that are unbound, or whose table isn't in DataHub, keep the logical mapping. The
   table is only checked with a DataHub connection and `verify_physical_urns_exist` on; without
-  them it's assumed to exist.
+  them it's assumed to exist. A lookup that fails keeps the logical mapping.
 - A contract with exactly one server gets no logical dataset. When an entry stops having one,
   a `logicalParent` link an earlier run wrote from the table to it is cleared.
 - Give every quality rule an `id`. Rules without one are reported, because their assertion
@@ -83,7 +83,7 @@ With `id`:
 
 - `data_contract_urn_prefix` (e.g. `<org>/<repo>`) only needs ids to be unique per repository.
 - Characters DataHub reserves in urns are percent-encoded, and so is a `/` inside the id or
-  schema name. A urn longer than 512 bytes is skipped with a warning; the dataset and
+  schema name. A urn longer than 512 bytes once URL-encoded is skipped with a warning; the dataset and
   assertions are still emitted.
 - `rawContract` holds the full YAML, with `user:password@` in URLs redacted.
 - An ODCS id used by two files is reported.
@@ -102,7 +102,8 @@ DataHub has no deprecated contract state, so ODCS `status` maps like this:
 | `retired`                  | Not emitted    | Deprecated      | The contract an earlier run emitted is soft-deleted (with a DataHub connection, or by stale removal). A dataset-keyed contract on a physical table may be hand-written, so it's only reported. |
 | `proposed`, `draft`, other | `PENDING`      | —               |                                                                                                                                                                                                |
 
-When a contract is active again, the deprecation ODCS set is cleared; this needs a DataHub
+When a contract is no longer `deprecated` or `retired`, the deprecation ODCS set is cleared,
+except while it is `draft` or `proposed`, which are not in force yet. Clearing needs a DataHub
 connection, and its absence is reported. A deprecation set by hand in DataHub stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
 only reported, never written onto the table. The status itself is kept in `odcs.status`.
@@ -323,7 +324,9 @@ only the terms that contract gave, so terms from people or other sources stay.
   table with no schema in DataHub, are reported instead of written.
 - With stateful ingestion, the run ends by removing the contract's terms from any column,
   table or contract it no longer writes to (a dropped column, a retired or deleted contract, a
-  table no longer bound), unless a file couldn't be read. Without stateful ingestion this
+  table no longer bound), unless a file or contract was skipped, no contract
+  was read, the run keeps no new state (`ignore_new_state`), or a table's columns couldn't be
+  read (those columns keep their terms). Without stateful ingestion this
   cleanup doesn't happen, and that's reported.
 
 #### Owners and tags
