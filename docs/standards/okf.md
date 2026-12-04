@@ -119,7 +119,7 @@ For one metric expressed as a calculation and an explanation, see [OKF vs Apache
 
 ## Which version should I use, and how do I migrate?
 
-Use 0.3 for new bundles and check what your destination tool accepts. Use full datetimes with offsets, such as `2026-09-23T00:00:00Z`, for compatibility across versions and DataHub imports; 0.3 also allows plain dates ([timestamp history](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#13-changes-from-v02)).
+Use 0.3 for new bundles and check what your destination tool accepts. Use full datetimes with offsets, such as `2026-09-23T00:00:00Z`, for compatibility with 0.2 tools; 0.3, and DataHub imports, also accept plain dates ([timestamp history](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md#13-changes-from-v02)).
 
 <!-- generated:versions start -->
 
@@ -184,7 +184,7 @@ A pass exits `0` and prints counts followed by `The bundle is conformant.` Error
 
 ## Using it with DataHub
 
-DataHub imports concepts as **documents**, searchable by OKF type, status, and description. Enable OKF in the [GitHub](../generated/ingestion/sources/github.md) or [GitLab](../generated/ingestion/sources/gitlab.md) source. Those source docs describe 0.2, but discovery accepts any string `okf_version` in the root index, including `"0.3"` ([discovery code](https://github.com/datahub-project/datahub/blob/fd722073e3ae512581820e495b92d74c0e5ff05d/metadata-ingestion/src/datahub/ingestion/source/repository_documents/okf_bundles.py)).
+DataHub imports concepts as **documents**, searchable by OKF type, status, and description. Enable OKF in the [GitHub](../generated/ingestion/sources/github.md) or [GitLab](../generated/ingestion/sources/gitlab.md) source. The import follows the 0.3 rules and still reads 0.2 bundles: a root `index.md` with frontmatter marks a bundle with or without `okf_version`, plain dates are accepted, an unreadable `stale_after` counts as stale, and dot-files and dot-folders inside a bundle, such as `.github/`, are skipped ([import behavior](../generated/ingestion/sources/github.md#open-knowledge-format-bundles)).
 
 Frontmatter `owners`, `tags`, and `glossary_terms` map to native DataHub associations: an owner resolves as an email address, a `corpuser` or `corpGroup` URN, or an existing DataHub user; a tag name maps directly to a tag URN without an existence check; a glossary term resolves as a URN or the name of exactly one catalog term. DataHub stores `status`, `stale_after`, `generated`, and `verified` as OKF metadata. These fields do not change DataHub's own document status, owners, or permissions ([import behavior](https://github.com/datahub-project/datahub/blob/fd722073e3ae512581820e495b92d74c0e5ff05d/metadata-ingestion/docs/sources/github/github-documents_post.md#open-knowledge-format-bundles)).
 

@@ -1,14 +1,27 @@
-from typing import Tuple
+from typing import Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.repository_documents.okf_frontmatter import (
+    parse_okf_frontmatter,
+)
 from datahub.ingestion.source.repository_documents.okf_mapping import (
     OkfLookupCache,
+    OkfMapping,
+    map_okf,
     resolve_reference,
 )
-from datahub.metadata.schema_classes import GlossaryTermInfoClass
+from datahub.ingestion.source.repository_documents.report import (
+    RepositoryDocumentsSourceReport,
+)
+from datahub.metadata.schema_classes import (
+    GlossaryTermInfoClass,
+    OkfBundleClass,
+    OkfPropertiesClass,
+    OkfRevisionClass,
+)
 from datahub.utilities.urns.error import InvalidUrnError
 
 
@@ -55,3 +68,73 @@ def test_tags_need_not_exist_and_terms_resolve_by_name() -> None:
 def test_malformed_urn_raises() -> None:
     with pytest.raises(InvalidUrnError):
         resolve_reference("urn:li:", "owners", _ctx(), OkfLookupCache())
+
+
+def _map(fields: str, report: RepositoryDocumentsSourceReport) -> OkfMapping:
+    content = f"---\ntype: Guide\n{fields}---\nBody"
+    parsed = parse_okf_frontmatter(content, path="guides/mau.md", report=report)
+    assert parsed is not None
+    mapped = map_okf(
+        parsed,
+        document_urn="urn:li:document:example",
+        bundle=OkfBundleClass(
+            location="https://github.com/example-org/analytics", rootPath="."
+        ),
+        file_path="guides/mau.md",
+        revision=OkfRevisionClass(ref="main"),
+        attribution_source=None,
+        ctx=PipelineContext(run_id="test"),
+        report=report,
+    )
+    assert mapped is not None
+    return mapped
+
+
+def _declared_id(mapped: OkfMapping) -> Optional[str]:
+    properties = next(a for a in mapped.aspects if isinstance(a, OkfPropertiesClass))
+    return properties.declaredId
+
+
+def _patched_urns(mapped: OkfMapping) -> str:
+    return " ".join(
+        patch.aspect.value.decode() if patch.aspect else "" for patch in mapped.patches
+    )
+
+
+def test_x_datahub_aliases_map_like_the_unprefixed_keys() -> None:
+    report = RepositoryDocumentsSourceReport()
+    mapped = _map(
+        "x-datahub-id: producer:mau\n"
+        "x-datahub-owners: [alice@example.com]\n"
+        'x-datahub-glossary_terms: ["urn:li:glossaryTerm:active-user"]\n',
+        report,
+    )
+    assert _declared_id(mapped) == "producer:mau"
+    patched = _patched_urns(mapped)
+    assert "urn:li:corpuser:alice@example.com" in patched
+    assert "urn:li:glossaryTerm:active-user" in patched
+    assert not report.warnings
+
+
+def test_unprefixed_key_wins_over_its_alias_with_a_warning() -> None:
+    report = RepositoryDocumentsSourceReport()
+    mapped = _map(
+        "id: plain-id\n"
+        "x-datahub-id: prefixed-id\n"
+        "owners: [alice@example.com]\n"
+        "x-datahub-owners: [bob@example.com]\n",
+        report,
+    )
+    assert _declared_id(mapped) == "plain-id"
+    patched = _patched_urns(mapped)
+    assert "urn:li:corpuser:alice@example.com" in patched
+    assert "urn:li:corpuser:bob@example.com" not in patched
+    assert report.okf_conflicting_alias_keys == 2
+    assert [w.title for w in report.warnings] == ["Conflicting OKF alias keys"]
+
+
+def test_an_empty_unprefixed_key_does_not_hide_its_alias() -> None:
+    report = RepositoryDocumentsSourceReport()
+    mapped = _map("id: ''\nx-datahub-id: prefixed-id\n", report)
+    assert _declared_id(mapped) == "prefixed-id"
+    assert not report.warnings

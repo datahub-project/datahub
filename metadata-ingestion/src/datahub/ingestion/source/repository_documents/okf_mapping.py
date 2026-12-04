@@ -15,9 +15,10 @@ from datahub.ingestion.source.repository_documents.okf_frontmatter import (
     is_okf_concept,
 )
 from datahub.ingestion.source.repository_documents.okf_metadata import (
-    parse_stamp,
+    is_empty,
+    parse_generated,
+    parse_stale_after,
     parse_status,
-    parse_timestamp,
     parse_verified,
 )
 from datahub.ingestion.source.repository_documents.okf_patches import (
@@ -39,7 +40,7 @@ from datahub.metadata.schema_classes import (
 from datahub.metadata.urns import Urn
 from datahub.specific.document import DocumentPatchBuilder
 
-MAPPING_VERSION = "6"
+MAPPING_VERSION = "7"
 # The frontmatter keys whose values are references to other entities.
 OkfReferenceKey = Literal["owners", "tags", "glossary_terms"]
 
@@ -55,6 +56,10 @@ NATIVE_MAPPINGS: Dict[str, str] = {
     **{str(key): target for key, target in REFERENCE_MAPPINGS.items()},
 }
 EMAIL_PATTERN = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+# DataHub's own keys, which OKF 0.3 lets producers prefix as extension keys.
+# The unprefixed key wins when a file sets both.
+ALIASED_KEYS = ("owners", "glossary_terms", "id")
+ALIAS_PREFIX = "x-datahub-"
 
 
 @dataclass
@@ -72,7 +77,37 @@ class OkfMapping:
 
 def _optional_string(values: Dict[str, object], key: str) -> Optional[str]:
     value = values.get(key)
-    return value if isinstance(value, str) else None
+    return value if isinstance(value, str) and not is_empty(value) else None
+
+
+def resolve_aliases(
+    values: Dict[str, object], *, path: str, report: RepositoryDocumentsSourceReport
+) -> Dict[str, object]:
+    """The frontmatter with ``x-datahub-owners``, ``x-datahub-glossary_terms``
+    and ``x-datahub-id`` read as their unprefixed keys.
+
+    The unprefixed key is the documented form and is always accepted, so it
+    wins when a file sets both; the prefixed value is ignored with a warning.
+    Empty values count as absent on either side.
+    """
+    resolved = dict(values)
+    for key in ALIASED_KEYS:
+        alias = f"{ALIAS_PREFIX}{key}"
+        if is_empty(values.get(alias)):
+            continue
+        if is_empty(values.get(key)):
+            resolved[key] = values[alias]
+            continue
+        report.okf_conflicting_alias_keys += 1
+        report.warning(
+            title="Conflicting OKF alias keys",
+            message=(
+                "The file sets both a key and its x-datahub- form; the "
+                "unprefixed key is used and the prefixed one is ignored."
+            ),
+            context=f"path={path}, key={key}, alias={alias}",
+        )
+    return resolved
 
 
 def _resolve_term_name(name: str, ctx: PipelineContext) -> Optional[str]:
@@ -143,7 +178,7 @@ def map_okf(
     lookup_cache: Optional[OkfLookupCache] = None,
 ) -> Optional[OkfMapping]:
     cache = lookup_cache if lookup_cache is not None else OkfLookupCache()
-    values = frontmatter.values
+    values = resolve_aliases(frontmatter.values, path=file_path, report=report)
     concept = concept_id(file_path, bundle)
 
     def unresolved(key: str, message: Optional[str] = None) -> None:
@@ -168,6 +203,9 @@ def map_okf(
     concept_type = values["type"]
     assert isinstance(concept_type, str)
 
+    stale_after, stale_after_invalid = parse_stale_after(
+        values, path=file_path, report=report
+    )
     aspects: List[_Aspect] = [
         OkfPropertiesClass(
             bundle=bundle,
@@ -176,26 +214,9 @@ def map_okf(
             type=concept_type,
             description=_optional_string(values, "description"),
             status=parse_status(values, path=file_path, report=report),
-            staleAfter=(
-                parse_timestamp(
-                    values["stale_after"],
-                    key="stale_after",
-                    path=file_path,
-                    report=report,
-                )
-                if "stale_after" in values
-                else None
-            ),
-            generated=(
-                parse_stamp(
-                    values["generated"],
-                    key="generated",
-                    path=file_path,
-                    report=report,
-                )
-                if "generated" in values
-                else None
-            ),
+            staleAfter=stale_after,
+            staleAfterInvalid=stale_after_invalid,
+            generated=parse_generated(values, path=file_path, report=report),
             verified=parse_verified(values, path=file_path, report=report),
             raw=frontmatter.raw,
             revision=revision,
@@ -203,17 +224,17 @@ def map_okf(
         SubTypesClass(typeNames=[concept_type]),
     ]
     title: Optional[str] = None
-    if "title" in values:
-        title_value = values["title"]
-        if isinstance(title_value, str) and title_value.strip():
+    title_value = values.get("title")
+    if not is_empty(title_value):
+        if isinstance(title_value, str):
             title = title_value
         else:
             unresolved("title")
     patcher = DocumentPatchBuilder(document_urn)
     for key, target in REFERENCE_MAPPINGS.items():
-        value = values.get(key, [])
+        value = values.get(key)
         entries: List[object]
-        if value is None or (isinstance(value, str) and not value.strip()):
+        if is_empty(value):
             entries = []
         elif isinstance(value, list):
             entries = value
@@ -222,6 +243,8 @@ def map_okf(
         resolved: List[str] = []
         allow_removals = True
         for entry in entries:
+            if is_empty(entry):
+                continue
             urn = None
             if isinstance(entry, str) and entry.strip():
                 try:

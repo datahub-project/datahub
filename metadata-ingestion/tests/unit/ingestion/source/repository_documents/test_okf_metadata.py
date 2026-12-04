@@ -98,7 +98,29 @@ def test_lifecycle_trust_and_declared_id_are_typed_without_losing_frontmatter() 
     assert report.okf_invalid_values == 0
 
 
-def test_verified_list_and_stamps_without_times() -> None:
+def _millis(year: int, month: int, day: int) -> int:
+    return int(datetime(year, month, day, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def test_date_only_timestamps_are_the_start_of_the_day_in_utc() -> None:
+    report = RepositoryDocumentsSourceReport()
+    properties = _properties(
+        "stale_after: 2026-06-30\n"
+        'generated: {by: human:alice, at: "2026-06-20"}\n'
+        "verified: {by: human:bob, at: 2026-06-25}\n",
+        report,
+    )
+    assert properties.staleAfter == _millis(2026, 6, 30)
+    assert properties.staleAfterInvalid is None
+    assert properties.generated is not None
+    assert properties.generated.at == _millis(2026, 6, 20)
+    assert properties.verified is not None
+    assert properties.verified[0].at == _millis(2026, 6, 25)
+    assert report.okf_invalid_values == 0
+    assert not report.warnings
+
+
+def test_generated_without_time_is_kept_and_incomplete_verified_are_dropped() -> None:
     report = RepositoryDocumentsSourceReport()
     properties = _properties(
         "generated: {by: human:alice}\n"
@@ -110,31 +132,30 @@ def test_verified_list_and_stamps_without_times() -> None:
     assert properties.generated is not None
     assert properties.generated.at is None
     assert properties.verified is not None
-    assert [stamp.by for stamp in properties.verified] == [
-        "human:alice",
-        "process:nightly",
-    ]
-    assert properties.verified[0].at is None
-    assert properties.verified[1].at is not None
+    assert [stamp.by for stamp in properties.verified] == ["process:nightly"]
+    assert report.okf_incomplete_verified_events == 1
     assert report.okf_invalid_values == 0
+    assert [w.title for w in report.warnings] == ["Incomplete OKF verification event"]
 
 
-def test_verified_without_valid_entries_is_omitted() -> None:
+def test_verified_without_complete_entries_is_omitted() -> None:
     report = RepositoryDocumentsSourceReport()
     properties = _properties("verified: [{at: 2026-06-25T09:00:00Z}]\n", report)
     assert properties.verified is None
-    assert report.okf_invalid_values == 1
+    assert report.okf_incomplete_verified_events == 1
     assert report.warnings
 
 
-@pytest.mark.parametrize("value", ["not-a-date", "2026-09-23", "2026-09-23T00:00:00"])
-def test_invalid_or_offsetless_stale_after_warns_and_preserves_value(
-    value: str,
-) -> None:
+@pytest.mark.parametrize(
+    "value", ["not-a-date", "2026-09-23T00:00:00", "2026-13-40", "42"]
+)
+def test_unreadable_stale_after_is_flagged_and_preserved(value: str) -> None:
     report = RepositoryDocumentsSourceReport()
     properties = _properties(f"stale_after: {value}\n", report)
     assert properties.staleAfter is None
-    assert _raw_frontmatter_values(properties)["stale_after"] == value
+    # Consumers must never read an unparseable stale_after as fresh.
+    assert properties.staleAfterInvalid is True
+    assert str(_raw_frontmatter_values(properties)["stale_after"]) == value
     assert report.okf_invalid_values == 1
     assert report.warnings
 
@@ -143,17 +164,48 @@ def test_invalid_stamp_fields_warn_without_discarding_the_concept() -> None:
     report = RepositoryDocumentsSourceReport()
     properties = _properties(
         "generated: {by: human:alice, at: invalid}\n"
-        "verified: [{at: 2026-06-25T09:00:00Z}, {by: process:nightly}]\n",
+        "verified: [{at: 2026-06-25T09:00:00Z}, {by: process:nightly}, "
+        "{by: human:bob, at: invalid}]\n",
         report,
     )
     assert properties.generated is not None
     assert properties.generated.by == "human:alice"
     assert properties.generated.at is None
-    assert properties.verified is not None
-    assert [stamp.by for stamp in properties.verified] == ["process:nightly"]
+    assert properties.verified is None
     verified = _raw_frontmatter_values(properties)["verified"]
-    assert isinstance(verified, list) and len(verified) == 2
-    assert report.okf_invalid_values == 2
+    assert isinstance(verified, list) and len(verified) == 3
+    assert report.okf_invalid_values == 1
+    assert report.okf_incomplete_verified_events == 3
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        "stale_after:\n",
+        'stale_after: ""\n',
+        "status: ''\n",
+        "generated:\n",
+        "verified: []\n",
+        "verified: [null]\n",
+        "title: ''\n",
+        "id: ''\n",
+        "description: '  '\n",
+        "owners: []\n",
+        "tags: ['', null]\n",
+        "glossary_terms:\n",
+    ],
+)
+def test_empty_values_are_absent_without_warnings(fields: str) -> None:
+    report = RepositoryDocumentsSourceReport()
+    properties = _properties(fields, report)
+    assert properties.staleAfter is None
+    assert properties.staleAfterInvalid is None
+    assert properties.status is None
+    assert properties.generated is None
+    assert properties.verified is None
+    assert properties.declaredId is None
+    assert properties.description is None
+    assert not report.warnings
 
 
 def test_optional_lifecycle_and_trust_fields_remain_unset() -> None:
