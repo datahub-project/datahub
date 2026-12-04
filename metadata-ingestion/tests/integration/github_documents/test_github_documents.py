@@ -72,8 +72,10 @@ def test_github_documents_ingest(pytestconfig: pytest.Config, tmp_path: Path) ->
 
     assert isinstance(pipeline.source, GitHubDocumentsSource)
     report = pipeline.source.get_report()
-    assert report.files_processed == 6
-    assert report.okf_files_processed == 1
+    # index.md and guides/index.md are folder content, not documents.
+    assert report.files_processed == 7
+    assert report.folders_processed == 2
+    assert report.okf_files_processed == 3
     assert report.okf_parse_errors == 1
     assert report.okf_unresolved_values == 0
     assert report.warnings
