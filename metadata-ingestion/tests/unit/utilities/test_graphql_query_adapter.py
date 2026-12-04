@@ -889,6 +889,22 @@ class TestMinifyGraphqlQuery:
         """
         assert print_ast(parse(minify_graphql_query(q))) == print_ast(parse(q))
 
+    def test_result_is_cached_by_query_string(self) -> None:
+        from datahub.utilities.graphql_query_adapter import minify_graphql_query
+
+        q = "query Q {\n    me {\n        corpUser { urn }\n    }\n}"
+        minify_graphql_query.cache_clear()
+        try:
+            with patch(
+                "datahub.utilities.graphql_query_adapter.parse", wraps=parse
+            ) as p:
+                first = minify_graphql_query(q)
+                second = minify_graphql_query(q)
+            assert first == second
+            assert p.call_count == 1
+        finally:
+            minify_graphql_query.cache_clear()
+
 
 class TestExecuteGraphqlMinifiesWireBody:
     """Tests that execute_graphql sends a minified body regardless of strip mode."""
@@ -930,6 +946,50 @@ class TestExecuteGraphqlMinifiesWireBody:
         bad = "this is not graphql {{{"
         body = self._captured_body(self._make_graph(), bad, strip=False)
         assert body == bad
+
+    @pytest.mark.parametrize("strip", [False, True])
+    def test_missing_graphql_core_imports_once_and_sends_query_as_is(
+        self, strip: bool
+    ) -> None:
+        import sys
+
+        from datahub.ingestion.graph import client as client_module
+
+        pretty = "query Q {\n    me {\n        corpUser { urn }\n    }\n}"
+        graph = self._make_graph()
+        client_module._load_graphql_query_adapter.cache_clear()
+        try:
+            # A None entry in sys.modules makes the import raise ImportError.
+            with patch.dict(
+                sys.modules, {"datahub.utilities.graphql_query_adapter": None}
+            ):
+                for _ in range(3):
+                    body = self._captured_body(graph, pretty, strip=strip)
+                    assert body == pretty
+                info = client_module._load_graphql_query_adapter.cache_info()
+                assert info.misses == 1
+                assert info.hits == 2
+        finally:
+            client_module._load_graphql_query_adapter.cache_clear()
+
+    def test_non_import_error_while_loading_adapter_sends_query_as_is(
+        self,
+    ) -> None:
+        from datahub.ingestion.graph import client as client_module
+
+        pretty = "query Q {\n    me {\n        corpUser { urn }\n    }\n}"
+        graph = self._make_graph()
+        client_module._load_graphql_query_adapter.cache_clear()
+        try:
+            with patch.object(
+                client_module.importlib,
+                "import_module",
+                side_effect=RuntimeError("broken graphql-core"),
+            ):
+                body = self._captured_body(graph, pretty, strip=True)
+            assert body == pretty
+        finally:
+            client_module._load_graphql_query_adapter.cache_clear()
 
 
 class TestQueryResultCache:
@@ -1183,7 +1243,10 @@ class TestExecuteGraphqlFailSafe:
 
     def test_import_error_falls_back_gracefully(self):
         """When graphql-core is not installed, execute_graphql should fall back."""
-        from datahub.ingestion.graph.client import DataHubGraph
+        from datahub.ingestion.graph.client import (
+            DataHubGraph,
+            _load_graphql_query_adapter,
+        )
 
         original_query = "query { me { corpUser { urn } } }"
 
@@ -1199,17 +1262,22 @@ class TestExecuteGraphqlFailSafe:
 
             graph._gms_server = "http://localhost:8080"
 
-            # Simulate graphql-core not being installed
-            with (
-                patch.object(graph, "_post_generic", fake_post_generic),
-                patch.dict(
-                    "sys.modules",
-                    {"datahub.utilities.graphql_query_adapter": None},
-                ),
-            ):
-                result = graph.execute_graphql(
-                    original_query, strip_unsupported_fields=True
-                )
+            # Simulate graphql-core not being installed. The import result is
+            # cached, so clear it to make execute_graphql() import again.
+            _load_graphql_query_adapter.cache_clear()
+            try:
+                with (
+                    patch.object(graph, "_post_generic", fake_post_generic),
+                    patch.dict(
+                        "sys.modules",
+                        {"datahub.utilities.graphql_query_adapter": None},
+                    ),
+                ):
+                    result = graph.execute_graphql(
+                        original_query, strip_unsupported_fields=True
+                    )
+            finally:
+                _load_graphql_query_adapter.cache_clear()
 
             assert sent_body["query"] == original_query
             assert result == {"me": {"corpUser": {"urn": "urn:li:corpuser:test"}}}
