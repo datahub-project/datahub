@@ -170,6 +170,33 @@ def test_entity_that_never_gets_an_instance_is_released_after_a_few_workunits() 
     ]
 
 
+def test_instance_after_release_is_counted() -> None:
+    processor = AutoPlatformInstanceFirstProcessor.create(MagicMock())
+    stream = [*[_wu(_RUN, StatusClass(removed=False)) for _ in range(6)], _dpi(_RUN)]
+
+    list(processor.process(stream))
+
+    assert processor.report.num_instance_after_release == 1
+
+
+def test_released_urns_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(auto_platform_instance_first, "_MAX_RELEASED_URNS", 1)
+    stream = [
+        _dpi(_A),
+        _dpi(_B),  # pushes _A out of the released set
+        _wu(_A, StatusClass(removed=False)),
+        _wu(_B, StatusClass(removed=False)),
+    ]
+
+    # _A's late workunit is held again and only comes out at the end.
+    assert _run(stream) == [
+        f"{_A}:dataPlatformInstance",
+        f"{_B}:dataPlatformInstance",
+        f"{_B}:status",
+        f"{_A}:status",
+    ]
+
+
 def _model_mce(*aspects: object) -> MetadataWorkUnit:
     return MetadataWorkUnit(
         id=f"model-mce-{len(aspects)}",
