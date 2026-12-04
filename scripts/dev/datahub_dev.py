@@ -1121,8 +1121,6 @@ def _dev_env() -> Dict[str, str]:
             f"DATAHUB_ENV_EXTENSION_DIR={os.environ['DATAHUB_ENV_EXTENSION_DIR']}: "
             f"{extension_dir.parent} does not exist. Fix or unset it."
         )
-    if job_dir is not None and not job_dir.is_dir():
-        raise RuntimeError(f"Job env folder {job_dir} does not exist.")
     env["DATAHUB_ENV_MODE"] = mode
     if job_dir is not None:
         env["DATAHUB_ENV_JOB_DIR"] = str(job_dir)
@@ -1871,7 +1869,11 @@ def cmd_env_list(args: argparse.Namespace) -> int:
         "pending_restart": pending_restart,
         "vars": vars_dict,
     }
-    if not (instance and instance.get("mode") == "local"):
+    # A remote instance records --job/--mode on the remote machine, not in this registry.
+    if not (
+        instance
+        and (instance.get("mode") == "local" or instance.get("type") == "remote")
+    ):
         report["layers"] = _docker_layer_order(instance)
     print(json.dumps(report, indent=2))
     return 0
