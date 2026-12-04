@@ -551,6 +551,40 @@ function customMerge(isPrimary, key) {
     };
 }
 
+// The only nested records whose null fields are filled from the other sibling. Anything
+// else, such as a container, domain, deprecation or lastModified stamp, belongs to one
+// sibling as a whole: filling nulls inside it would stitch the two siblings together.
+const NULL_FILL_NESTED_KEYS = ['properties', 'editableProperties'];
+
+function isPlainRecord(value: unknown): value is Record<string, any> {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function fillTopLevelNulls(merged: Record<string, any>, secondary: Record<string, any>): Record<string, any> {
+    const filled = { ...merged };
+    Object.keys(secondary).forEach((key) => {
+        if (filled[key] == null && secondary[key] != null) {
+            filled[key] = secondary[key];
+        }
+    });
+    return filled;
+}
+
+// Returns a copy rather than filling in place: customMerge can hand back a sibling's own
+// object, which Apollo shares with its cache and freezes in dev.
+function fillNullsFromSecondary(merged: any, secondary: any): any {
+    if (!isPlainRecord(merged) || !isPlainRecord(secondary)) {
+        return merged;
+    }
+    const filled = fillTopLevelNulls(merged, secondary);
+    NULL_FILL_NESTED_KEYS.forEach((key) => {
+        if (isPlainRecord(filled[key]) && isPlainRecord(secondary[key])) {
+            filled[key] = fillTopLevelNulls(filled[key], secondary[key]);
+        }
+    });
+    return filled;
+}
+
 // should the entity's metadata win out against its siblings?
 export const shouldEntityBeTreatedAsPrimary = (extractedBaseEntity: {
     siblings?: SiblingProperties | null;
@@ -579,7 +613,7 @@ const combineEntityWithSiblings = (entity: GenericEntityProperties) => {
 
     const isPrimary = shouldEntityBeTreatedAsPrimary(entity);
 
-    const combinedBaseEntity: any = siblings.reduce(
+    const mergedSiblings: any = siblings.reduce(
         (prev, current) =>
             merge(clean(isPrimary ? current : prev), clean(isPrimary ? prev : current), {
                 arrayMerge: combineMerge,
@@ -588,13 +622,13 @@ const combineEntityWithSiblings = (entity: GenericEntityProperties) => {
         entity,
     );
 
-    // if a key is null in the primary sibling, it will not merge with the secondary even if the secondary is not null
+    // deepmerge copies a null from the primary over a real value, and it never calls
+    // customMerge for nulls. clean() also cannot delete a null when the property is
+    // non-configurable, which is how GraphQL results show up. The fallback has to walk
+    // nested objects: properties.created, createdActor, description, qualifiedName, and
+    // lastModified all live under properties, so a root-only check leaves them null.
     const secondarySibling = isPrimary ? siblings[0] : entity;
-    Object.keys(secondarySibling).forEach((key) => {
-        if (combinedBaseEntity[key] === null && secondarySibling[key] !== null) {
-            combinedBaseEntity[key] = secondarySibling[key];
-        }
-    });
+    const combinedBaseEntity = fillNullsFromSecondary(mergedSiblings, secondarySibling);
 
     // Force the urn of the combined entity to the current entity urn.
     combinedBaseEntity.urn = entity.urn;
