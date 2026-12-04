@@ -81,8 +81,8 @@ class RepositoryDocumentsSourceConfigBase(
         default_factory=list,
         description=(
             "Additional bundle roots relative to the repository, for bundles without "
-            "a versioned index.md. Use an empty string for the repository root. "
-            "Directories with an index.md declaring okf_version are also discovered."
+            "an index.md with frontmatter. Use an empty string for the repository "
+            "root. Directories whose index.md has frontmatter are also discovered."
         ),
     )
     include_repository_in_browse_path: bool = Field(
