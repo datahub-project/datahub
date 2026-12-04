@@ -1087,13 +1087,16 @@ def test_data_contract_urn_prefix_needs_id_mode(
         _make_source(tmp_path, **overrides)
 
 
-def _physical_first_source(tmp_path: pathlib.Path, body: str) -> ODCSSource:
+def _physical_first_source(
+    tmp_path: pathlib.Path, body: str, **overrides: Any
+) -> ODCSSource:
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
     return _make_source(
         tmp_path,
         path=str(contract_file),
         data_contract_urn="id",
         bind_to_physical_dataset=True,
+        **overrides,
     )
 
 
@@ -4285,6 +4288,146 @@ def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> No
         "odcs.repo": "https://github.com/acme/contracts",
         "odcs.commit": commit,
     }
+
+
+def _bound_assertion_urns(
+    tmp_path: pathlib.Path, rule_yaml: str, **overrides: Any
+) -> Set[str]:
+    body = _VALID_CONTRACT_BODY.replace(
+        "          - id: t_id_no_nulls\n            metric: nullValues\n            mustBe: 0\n",
+        rule_yaml,
+    )
+    src = _physical_first_source(tmp_path, body, **overrides)
+    return {
+        _mcp(wu).entityUrn or ""
+        for wu in src.get_workunits_internal()
+        if isinstance(info := _mcp(wu).aspect, AssertionInfoClass)
+        and (info.fieldAssertion is not None or info.customAssertion is not None)
+    }
+
+
+def test_bound_rule_without_id_keeps_its_urn_through_a_rename(
+    tmp_path: pathlib.Path,
+) -> None:
+    first = _bound_assertion_urns(
+        tmp_path / "a",
+        "          - name: no nulls\n            metric: nullValues\n            mustBe: 0\n",
+    )
+    renamed = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - name: id is always set\n            description: renamed\n"
+        "            metric: nullValues\n            mustBe: 0\n",
+    )
+    changed = _bound_assertion_urns(
+        tmp_path / "c",
+        "          - name: no nulls\n            metric: nullValues\n            mustBeLessThan: 5\n",
+    )
+
+    assert first and first == renamed
+    assert changed and changed != first
+
+
+_NO_NULLS = "            metric: nullValues\n            mustBe: 0\n"
+_UNIQUE = "            metric: duplicateValues\n            mustBe: 0\n"
+
+
+def test_bound_rules_without_id_keep_their_urns_when_reordered(
+    tmp_path: pathlib.Path,
+) -> None:
+    forward = _bound_assertion_urns(
+        tmp_path / "a",
+        "          - name: a\n" + _NO_NULLS + "          - name: b\n" + _UNIQUE,
+    )
+    reversed_ = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - name: b\n" + _UNIQUE + "          - name: a\n" + _NO_NULLS,
+    )
+
+    assert len(forward) == 2
+    assert forward == reversed_
+
+
+def test_bound_rule_key_ignores_annotations_and_equivalent_spellings(
+    tmp_path: pathlib.Path,
+) -> None:
+    plain = _bound_assertion_urns(tmp_path / "a", "          - " + _NO_NULLS.lstrip())
+    annotated = _bound_assertion_urns(
+        tmp_path / "b",
+        "          - severity: error\n            tags: [pii]\n"
+        "            customProperties:\n              - property: team\n"
+        "                value: core\n" + _NO_NULLS,
+    )
+    respelled = _bound_assertion_urns(
+        tmp_path / "c",
+        "          - rule: nullValues\n            type: Library\n"
+        "            unit: Percent\n            method: sql\n            mustBe: 0.0\n",
+    )
+
+    assert plain and plain == annotated == respelled
+
+
+@pytest.mark.parametrize(
+    "rule, unit_matters",
+    [
+        ("          - metric: nullValues\n            mustBeLessThan: 5\n", True),
+        (
+            "          - metric: duplicateValues\n            mustBe: 0\n"
+            "            arguments:\n              properties: [id, other]\n",
+            True,
+        ),
+        (
+            "          - metric: nullValues\n            mustBe: 0\n"
+            "            arguments:\n              properties: [id]\n",
+            False,
+        ),
+        ("          - metric: duplicateValues\n            mustBe: 0\n", False),
+    ],
+)
+def test_bound_rule_key_has_the_unit_only_where_the_check_uses_it(
+    tmp_path: pathlib.Path, rule: str, unit_matters: bool
+) -> None:
+    rows = _bound_assertion_urns(tmp_path / "a", rule)
+    percent = _bound_assertion_urns(
+        tmp_path / "b", rule + "            unit: percent\n"
+    )
+
+    assert rows and percent
+    assert (rows != percent) is unit_matters
+
+
+def test_bound_rule_key_ignores_a_blank_implementation(tmp_path: pathlib.Path) -> None:
+    rule = "          - " + _NO_NULLS.lstrip()
+    plain = _bound_assertion_urns(tmp_path / "a", rule)
+    blank = _bound_assertion_urns(
+        tmp_path / "b", rule + "            implementation: ' '\n"
+    )
+
+    assert plain and plain == blank
+
+
+def test_bound_text_rules_without_id_are_keyed_on_their_text(
+    tmp_path: pathlib.Path,
+) -> None:
+    urns = _bound_assertion_urns(
+        tmp_path,
+        "          - type: text\n            description: ids are never reused\n"
+        "          - type: text\n            implementation: '  '\n"
+        "            description: ids are increasing\n",
+    )
+
+    assert len(urns) == 2
+
+
+def test_bound_rules_without_id_differ_per_table(tmp_path: pathlib.Path) -> None:
+    rule = "          - " + _NO_NULLS.lstrip()
+    prod = _bound_assertion_urns(tmp_path / "a", rule)
+    dev = _bound_assertion_urns(
+        tmp_path / "b",
+        rule,
+        server_overrides=[{"server": "prod-postgres", "env": "DEV"}],
+    )
+
+    assert prod and dev and prod != dev
 
 
 def test_unreadable_commit_is_reported_and_left_out(tmp_path: pathlib.Path) -> None:
