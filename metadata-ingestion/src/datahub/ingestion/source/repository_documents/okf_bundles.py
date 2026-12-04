@@ -22,10 +22,36 @@ def _key(root: str) -> str:
     return "" if root in ("", ROOT_PATH) else root
 
 
+# OKF 0.3 bundle metadata keys in the bundle-root index.md (§8.1).
+BUNDLE_METADATA_KEYS = ("title", "description", "license")
+
+
 def _bundle(location: str, key: str, version: Optional[str] = None) -> OkfBundleClass:
     return OkfBundleClass(
         location=location, rootPath=key or ROOT_PATH, okfVersion=version
     )
+
+
+def _set_bundle_metadata(
+    bundle: OkfBundleClass,
+    frontmatter: OkfFrontmatter,
+    *,
+    path: str,
+    report: RepositoryDocumentsSourceReport,
+) -> None:
+    for key in BUNDLE_METADATA_KEYS:
+        value = frontmatter.values.get(key)
+        if is_empty(value):
+            continue
+        if not isinstance(value, str):
+            report.okf_invalid_values += 1
+            report.warning(
+                title="Invalid OKF bundle metadata",
+                message="A bundle title, description or license is not a string.",
+                context=f"path={path}, key={key}",
+            )
+            continue
+        setattr(bundle, key, value.strip())
 
 
 def bundle_index_path(bundle: OkfBundleClass) -> str:
@@ -106,6 +132,10 @@ def discover_bundles(
     ``index.md`` without it inside another bundle is that bundle's folder
     index, not a nested bundle. No ``index.md`` under a dot-folder inside a
     bundle defines one, and outside bundles only a versioned one does.
+
+    The bundle-root ``index.md`` also supplies the bundle's ``title``,
+    ``description`` and ``license`` (OKF 0.3 bundle metadata), including for a
+    root listed in ``explicit_roots``.
     """
     bundles = {_key(root): _bundle(location, _key(root)) for root in explicit_roots}
     # Ancestor indexes can sit outside path_prefix or the max_files slice.
@@ -137,7 +167,7 @@ def discover_bundles(
         if frontmatter is None:
             continue
         version = _okf_version(frontmatter, path=path, report=report)
-        if is_empty(frontmatter.values.get("okf_version")):
+        if is_empty(frontmatter.values.get("okf_version")) and root not in bundles:
             if enclosing_bundle(path, bundles) is not None or has_dot_segment(root):
                 continue
             report.okf_unversioned_index_files += 1
@@ -149,5 +179,7 @@ def discover_bundles(
                 ),
                 context=f"path={path}",
             )
-        bundles[root] = _bundle(location, root, version)
+        bundle = _bundle(location, root, version)
+        _set_bundle_metadata(bundle, frontmatter, path=path, report=report)
+        bundles[root] = bundle
     return bundles

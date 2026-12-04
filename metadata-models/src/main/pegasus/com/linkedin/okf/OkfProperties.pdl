@@ -3,7 +3,7 @@ namespace com.linkedin.okf
 /** An okfProperties without `raw` means the document is not (or no longer) an OKF concept; readers treat it like an absent aspect. When `raw` is present, `bundle`, `conceptId` and `type` are always set. */
 @Aspect = {
   "name": "okfProperties",
-  "schemaVersion": 2
+  "schemaVersion": 3
 }
 record OkfProperties {
   /** Bundle identity and format version. Concept identifiers are scoped to this bundle. */
