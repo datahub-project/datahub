@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Audit events search requires Get Analytics ([#21734](https://github.com/datahub-project/datahub/pull/21734))
+
+`POST /openapi/v1/events/audit/search` now requires the **Get Analytics** privilege
+(`GET_ANALYTICS_PRIVILEGE`) or **Manage System Operations**, the same as
+`/openapi/v2/analytics/datahub_usage_events/_search`. **View Analytics**, which all users hold by
+default, no longer grants access, and such callers get **403**. Callers that use this endpoint
+with a non-admin account or token need a policy that grants Get Analytics.
+
 ### Domain and glossary child listings are paged, and totals no longer hide restricted children
 
 The GraphQL `relationships` field for `IsPartOf` (the children of a domain, glossary term group or glossary term) now pages its results and limits the work it does per request, whether or not search access controls are enabled:

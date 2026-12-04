@@ -87,6 +87,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.metadata.search.elasticsearch.client.shim.AliasLookupRequests;
 import com.linkedin.metadata.search.elasticsearch.client.shim.ElasticSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchConnectionPoolMetrics;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchHttpProxyConfigurator;
@@ -1385,16 +1386,11 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull GetAliasesRequest getAliasesRequest,
       @Nonnull RequestOptions options)
       throws IOException {
+    GetAliasesRequest scoped = AliasLookupRequests.indexScoped(getAliasesRequest);
     GetAliasRequest esGetAliasRequest =
         new GetAliasRequest.Builder()
-            .name(
-                getAliasesRequest.aliases() != null
-                    ? Arrays.asList(getAliasesRequest.aliases())
-                    : null)
-            .index(
-                getAliasesRequest.indices() != null
-                    ? Arrays.asList(getAliasesRequest.indices())
-                    : null)
+            .name(scoped.aliases() != null ? Arrays.asList(scoped.aliases()) : null)
+            .index(scoped.indices() != null ? Arrays.asList(scoped.indices()) : null)
             .build();
     GetAliasResponse esGetAliasResponse;
     try {
@@ -1605,6 +1601,12 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
   @Override
   public Map<String, String> partialNgramConfig() {
     return PARTIAL_NGRAM_CONFIG;
+  }
+
+  @Nonnull
+  @Override
+  public String comparisonId() {
+    return "elasticsearch-injected-analyzer-type";
   }
 
   @Nonnull
@@ -1862,7 +1864,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
           return builder.build();
         };
 
-    initBulkProcessors(threadCount, processorFactory);
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} async bulk processors for parallel execution", threadCount);
   }
