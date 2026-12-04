@@ -1286,6 +1286,16 @@ class ODCSSource(StatefulIngestionSourceBase):
                 yield from self._emit_governance_terms(
                     contract, binding, target_urn, bound_urn is not None, source_uri
                 )
+                if (
+                    self.config.bind_to_physical_dataset
+                    and binding.physical_urn in self._urn_verify_failed
+                ):
+                    # The table could not be checked, so terms an earlier run
+                    # wrote on it stay until a run can see it again.
+                    self._keep_physical_terms(
+                        self._terms_attribution_urn(contract, binding),
+                        binding.physical_urn,
+                    )
             physical_urn = yield from self._emit_logical_parent(
                 contract, binding, source_uri, physical_usable, emit_link=emit_logical
             )
@@ -1788,9 +1798,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         columns = self._physical_columns(physical_urn, source_uri)
         if columns is None:
             # Unread columns are not dropped ones: keep what an earlier run wrote.
-            self._term_state.keep_previous(
-                attribution, f"urn:li:schemaField:({physical_urn},"
-            )
+            self._keep_physical_terms(attribution, physical_urn, columns_only=True)
             return
         unmatched = []
         for path, terms in terms_by_path.items():
@@ -1806,6 +1814,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 source_uri,
             )
         if unmatched:
+            # An unmatched column may still be the one an earlier run wrote to.
+            self._keep_physical_terms(attribution, physical_urn, columns_only=True)
             self.report.warning(
                 title="ODCS columns not matched on the physical table",
                 message="Their glossary terms were not added. A column is matched "
@@ -1814,6 +1824,15 @@ class ODCSSource(StatefulIngestionSourceBase):
                 context=f"file={source_uri} urn={physical_urn} "
                 f"columns={', '.join(unmatched)}",
             )
+
+    def _keep_physical_terms(
+        self, attribution: str, physical_urn: str, columns_only: bool = False
+    ) -> None:
+        self._term_state.keep_previous(
+            attribution, f"urn:li:schemaField:({physical_urn},"
+        )
+        if not columns_only:
+            self._term_state.keep_previous(attribution, physical_urn)
 
     def _physical_columns(
         self, physical_urn: str, source_uri: str
