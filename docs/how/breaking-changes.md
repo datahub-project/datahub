@@ -15,6 +15,12 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Remote executor on/off settings read `true`/`1` and `false`/`0` ([#21662](https://github.com/datahub-project/datahub/pull/21662))
+
+The remote executor's on/off settings `INGESTION_DEPENDENCY_RESOLUTION_ENABLED`, `DATAHUB_EXECUTOR_PRINT_SUBPROCESS_LOGS` and `INGESTION_EXTRA_PIP_REQUIREMENTS_ENABLED` (all on by default) now read `true` or `1` as on and `false`, `0` or an empty value as off, in any case. Any other value, such as `no` or `off`, logs a warning and leaves the setting on. Before, every value except `true` turned the setting off.
+
+**Action:** if you turn one of these settings off with a value other than `false` or `0`, change it to `false`.
+
 ### Domain and glossary child listings are paged, and totals no longer hide restricted children
 
 The GraphQL `relationships` field for `IsPartOf` (the children of a domain, glossary term group or glossary term) now pages its results and limits the work it does per request, whether or not search access controls are enabled:
