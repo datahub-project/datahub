@@ -214,6 +214,31 @@ describe('MFEBaseConfigurablePage', () => {
         expect(container).toBeInTheDocument();
     });
 
+    it('accepts a legacy webpack mount returning null', async () => {
+        const mount = vi.fn(() => null);
+        getRemoteMock.mockResolvedValue(mount);
+        unwrapModuleMock.mockResolvedValue(mount);
+        const view = renderPage(validParsedYaml.microFrontends[0]);
+        await waitFor(() =>
+            expect(trackEventMock).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' })),
+        );
+        expect(mount).toHaveBeenCalledTimes(1);
+        view.unmount();
+    });
+
+    it('prefers a named ESM mount over a default component', async () => {
+        const cleanup = vi.fn();
+        const mount = vi.fn(() => cleanup);
+        const App = vi.fn();
+        getRemoteMock.mockResolvedValue({ mount, default: App });
+        unwrapModuleMock.mockResolvedValue(App);
+        const view = renderPage({ ...validParsedYaml.microFrontends[0], format: 'esm', from: 'vite' });
+        await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
+        expect(App).not.toHaveBeenCalled();
+        view.unmount();
+        expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
     it('calls mount on dynamic import', async () => {
         const yaml = validParsedYaml.microFrontends[0];
         // Setup mocks for federation methods

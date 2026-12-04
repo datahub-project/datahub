@@ -181,7 +181,7 @@ Then include the file in the ConfigMap following Kubernetes best practices.
 Set `format: esm` and `from: vite` on the YAML entry for a Vite remote. Its
 Path-relative entries resolve from the deployment base, including on trailing-slash routes. The
 remoteEntry must resolve to a same-origin HTTP(S) URL. Existing entries default
-to `var` and `webpack`.
+to `var` and `webpack`. External webpack entries retain their existing behavior. Supporting separately hosted ESM entries remains an open design decision, including who can authorize trusted origins and how the host enforces that policy.
 
 The remote bundles its own UI dependencies and mounts an independent root. Copy
 the v1 interface from [contract.ts](./contract.ts) into the remote:
@@ -223,7 +223,7 @@ flags: { enabled: true }
 placement: { slot: nav.page, area: settings, path: /settings/example, navIcon: AppWindow, showInNav: true }
 ```
 
-Keep id, label, remoteEntry and module on the entry. Flat YAML remains accepted. A placement without a slot defaults to nav.page.
+Keep id, label, remoteEntry and module on the entry. Flat YAML remains accepted. A placement without a slot defaults to nav.page. Only page placements are supported.
 
 Roll out a remote that accepts both flat-slot mount props and named-slot mount props before switching the host.
 

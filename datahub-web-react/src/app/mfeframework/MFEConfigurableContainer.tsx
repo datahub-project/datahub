@@ -128,7 +128,9 @@ async function mountMFE({
             console.log('[HOST] Remote module loaded, unwrapping...');
         }
         const unwrapStart = performance.now();
-        const mod = (await unwrapModule(remoteModule)) ?? remoteModule;
+        const namedMount = (remoteModule as { mount?: unknown } | null)?.mount;
+        const mod =
+            typeof namedMount === 'function' ? namedMount : ((await unwrapModule(remoteModule)) ?? remoteModule);
         const unwrapEnd = performance.now();
         if (import.meta.env.DEV) {
             console.log(`latency for module unwrap: ${config.id}`, unwrapEnd - unwrapStart, 'ms');
@@ -164,10 +166,10 @@ async function mountMFE({
         }
         const mountFnStart = performance.now();
         const cleanup = maybeFn(containerElement, getMountProps());
-        if (cleanup !== undefined && typeof cleanup !== 'function') {
+        if (cleanup !== undefined && cleanup !== null && typeof cleanup !== 'function') {
             // Observe rejected promises from remotes that accidentally export an async mount.
             Promise.resolve(cleanup).catch((error) => console.error('[MFE Loader] Async mount failed', error));
-            throw new TypeError('MFE mount must return a synchronous cleanup function or undefined');
+            throw new TypeError('MFE mount must return a synchronous cleanup function, null or undefined');
         }
         const mountFnEnd = performance.now();
         if (import.meta.env.DEV) {

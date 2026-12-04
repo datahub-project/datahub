@@ -135,12 +135,10 @@ describe('mfeConfigLoader', () => {
             module: 'example/mount',
             flags: { enabled: true },
         };
-        const placement = { slot: 'entity.detail.tab', entityTypes: ['dataset'], tabName: 'Details' };
         mockYamlLoad({
             microFrontends: [
                 { ...common, placement: { path: '/one', navIcon: 'Gear', showInNav: true } },
-                { ...common, id: 'tab', placement },
-                { ...common, id: 'invalid', placement: { ...placement, path: '/invalid' } },
+                { ...common, placement: { slot: 'unsupported', path: '/two', navIcon: 'Gear', showInNav: true } },
             ],
         });
         const { loadMFEConfigFromYAML } = await import('../mfeConfigLoader');

@@ -75,8 +75,7 @@ function validateMFEConfig(entry: any): MFEConfig | null {
             console.error('[MFE Loader] Invalid placement', entry.id);
             return null;
         }
-        if ((placement.slot ?? 'nav.page') !== 'nav.page' || 'tabName' in placement || 'entityTypes' in placement)
-            errors.push('Invalid page placement');
+        if ((placement.slot ?? 'nav.page') !== 'nav.page') errors.push('Invalid page placement');
         config = {
             ...entry,
             path: placement.path,
