@@ -220,6 +220,36 @@
       "expected": "crate://crate.internal:4200"
     },
     {
+      "input": "crdb.internal",
+      "platform": "cockroachdb",
+      "expected": "cockroachdb://crdb.internal:26257"
+    },
+    {
+      "input": "ts.internal",
+      "platform": "timescaledb",
+      "expected": "timescaledb://ts.internal:5432"
+    },
+    {
+      "input": "tidb.internal",
+      "platform": "tidb",
+      "expected": "tidb://tidb.internal:4000"
+    },
+    {
+      "input": "sr.internal",
+      "platform": "starrocks",
+      "expected": "starrocks://sr.internal:9030"
+    },
+    {
+      "input": "doris.internal",
+      "platform": "doris",
+      "expected": "doris://doris.internal:9030"
+    },
+    {
+      "input": "druid-broker.internal",
+      "platform": "druid",
+      "expected": "druid://druid-broker.internal:8082"
+    },
+    {
       "input": "db2://db2.internal:50000",
       "expected": "db2://db2.internal:50000"
     },
