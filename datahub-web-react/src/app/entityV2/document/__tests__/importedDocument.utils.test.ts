@@ -69,10 +69,13 @@ describe('getImportedDocumentSource', () => {
 
     it('falls back to the commit_sha custom property for non-OKF imports', () => {
         const document = makeDocument(
-            {},
+            { platform: { name: 'github' } },
             {
                 source: { sourceType: DocumentSourceType.Native, externalUrl: GITHUB_URL },
-                customProperties: [{ key: 'github_commit_sha', value: 'fedcba9876543210' }],
+                customProperties: [
+                    { key: 'other_commit_sha', value: '1111111111111111' },
+                    { key: 'github_commit_sha', value: 'fedcba9876543210' },
+                ],
             },
         );
         expect(getImportedDocumentSource(document)?.revision).toBe('fedcba9');

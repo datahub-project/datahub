@@ -5,6 +5,7 @@ import { Document, DocumentSourceType } from '@types';
 // and externalId; hand-written documents carry neither. OKF concepts also carry okfProperties.raw.
 
 const SHORT_COMMIT_LENGTH = 7;
+// The importer stamps `<platform>_commit_sha`, e.g. github_commit_sha.
 const COMMIT_SHA_PROPERTY_SUFFIX = '_commit_sha';
 
 const KNOWN_HOST_LABELS: Record<string, string> = {
@@ -51,9 +52,12 @@ export function getSourceHostLabel(url: string | null | undefined, platformName?
 function getRevision(document: Document): string | undefined {
     const revision = document.okfProperties?.revision;
     if (revision?.commit) return revision.commit.slice(0, SHORT_COMMIT_LENGTH);
-    const commitProperty = document.info?.customProperties?.find((property) =>
-        property.key.endsWith(COMMIT_SHA_PROPERTY_SUFFIX),
-    );
+    const platform = document.platform?.name;
+    const commitProperty = platform
+        ? document.info?.customProperties?.find(
+              (property) => property.key === `${platform}${COMMIT_SHA_PROPERTY_SUFFIX}`,
+          )
+        : undefined;
     if (commitProperty?.value) return commitProperty.value.slice(0, SHORT_COMMIT_LENGTH);
     return revision?.ref || undefined;
 }
