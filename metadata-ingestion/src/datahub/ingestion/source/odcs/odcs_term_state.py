@@ -1,4 +1,4 @@
-from typing import List, Optional, Set
+from typing import List, Literal, Optional, Set
 
 from pydantic import BaseModel, Field
 
@@ -18,7 +18,8 @@ class TermTarget(BaseModel, frozen=True):
 
     entity_urn: str
     attribution: str
-    aspect: str = "glossaryTerms"
+    # Checkpoints written before descriptions were tracked hold only terms.
+    aspect: Literal["glossaryTerms", "documentation"] = "glossaryTerms"
 
 
 class ODCSTermCheckpointState(CheckpointStateBase):
