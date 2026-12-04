@@ -228,10 +228,11 @@ export const MFEMount = ({
     const box = useRef<HTMLDivElement>(null);
     const history = useHistory();
     const [hasError, setHasError] = useState(false);
-    const aliveRef = useRef(true);
 
     useEffect(() => {
-        aliveRef.current = true;
+        // One flag per effect run: a load started for an earlier ctx must not mount once a newer
+        // run has begun, and if its mount lands after this run was torn down, undo it at once.
+        const alive = { current: true };
         let cleanup: (() => void) | undefined;
 
         mountMFE({
@@ -239,14 +240,18 @@ export const MFEMount = ({
             ctx,
             containerElement: box.current,
             onError: () => setHasError(true),
-            aliveRef,
+            aliveRef: alive,
             loadTimeoutMs,
         }).then((cleanupFn) => {
-            cleanup = cleanupFn;
+            if (alive.current) {
+                cleanup = cleanupFn;
+            } else {
+                cleanupFn?.();
+            }
         });
 
         return () => {
-            aliveRef.current = false;
+            alive.current = false;
             if (cleanup) {
                 if (import.meta.env.DEV) {
                     console.log('[HOST] Executing cleanup method provided by mount');

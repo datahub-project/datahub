@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MFEConfigContext } from '@app/mfeframework/MFEConfigContext';
 import { MFEBaseConfigurablePage, MFEMount } from '@app/mfeframework/MFEConfigurableContainer';
+import { SlotContext } from '@app/mfeframework/slots/slotTypes';
 import * as navBarHooks from '@app/useShowNavBarRedesign';
 
 // Mock theme and navbar hooks
@@ -248,6 +249,45 @@ describe('MFEBaseConfigurablePage', () => {
 
         vi.useRealTimers();
     }, 10000);
+
+    it('does not mount a remote with a stale context when the context changes mid-load', async () => {
+        const yaml = validParsedYaml.microFrontends[0];
+        const mountFn = vi.fn(() => vi.fn());
+        let finishFirstLoad: (value: unknown) => void = () => {};
+        getRemoteMock
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        finishFirstLoad = resolve;
+                    }),
+            )
+            .mockImplementationOnce(() => Promise.resolve({ mount: mountFn }));
+        unwrapModuleMock.mockImplementation(async (mod) => mod);
+        const ctxFor = (urn: string): SlotContext => ({
+            slot: 'entity.detail.tab',
+            contractVersion: '1.0.0',
+            entity: { urn, type: 'DATASET' },
+        });
+        const ui = (ctx: SlotContext) => (
+            <MemoryRouter>
+                <ThemeProvider theme={sampleTheme as any}>
+                    <MFEMount config={yaml} ctx={ctx} />
+                </ThemeProvider>
+            </MemoryRouter>
+        );
+
+        const { rerender } = render(ui(ctxFor('urn:li:dataset:petshop_orders_old')));
+        rerender(ui(ctxFor('urn:li:dataset:petshop_orders_new')));
+        await vi.waitFor(() => expect(mountFn).toHaveBeenCalledTimes(1));
+
+        // The first load finishes after the context changed: it must not mount.
+        await act(async () => {
+            finishFirstLoad({ mount: mountFn });
+        });
+
+        expect(mountFn).toHaveBeenCalledTimes(1);
+        expect((mountFn.mock.calls[0] as any[])[1].entity.urn).toBe('urn:li:dataset:petshop_orders_new');
+    });
 
     it('falls back to a 10000ms load timeout when the yaml specifies no loadTimeoutMs', async () => {
         const yaml = validParsedYaml.microFrontends[0];
