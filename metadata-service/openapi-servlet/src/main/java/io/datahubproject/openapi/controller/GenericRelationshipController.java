@@ -11,6 +11,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
+import com.linkedin.metadata.graph.GraphFilters;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.SliceOptions;
@@ -105,6 +106,10 @@ public abstract class GenericRelationshipController {
               + RELATIONSHIP);
     }
 
+    GraphFilters.validateEntityTypes(entityRegistry, sourceTypes);
+    GraphFilters.validateEntityTypes(entityRegistry, destinationTypes);
+
+    // OUTGOING keeps sourceTypes on the edge's source; other directions swap the two sides.
     RelatedEntitiesScrollResult result =
         graphService.scrollRelatedEntities(
             opContext,
@@ -114,7 +119,7 @@ public abstract class GenericRelationshipController {
             QueryUtils.EMPTY_FILTER,
             Set.of(relationshipType),
             QueryUtils.newRelationshipFilter(
-                QueryUtils.EMPTY_FILTER, RelationshipDirection.UNDIRECTED),
+                QueryUtils.EMPTY_FILTER, RelationshipDirection.OUTGOING),
             Edge.EDGE_SORT_CRITERION,
             scrollId,
             pitKeepAlive != null && pitKeepAlive.isEmpty() ? null : pitKeepAlive,

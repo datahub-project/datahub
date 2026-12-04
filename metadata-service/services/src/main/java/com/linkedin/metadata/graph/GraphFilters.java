@@ -3,6 +3,7 @@ package com.linkedin.metadata.graph;
 import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
 
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.LineageRegistry;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
@@ -13,6 +14,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -53,6 +55,32 @@ public class GraphFilters {
   /** Direction is not important if no filters applied */
   public static GraphFilters ALL =
       new GraphFilters(EMPTY_FILTER, EMPTY_FILTER, null, null, null, INCOMING_FILTER);
+
+  /**
+   * Throws one {@link IllegalArgumentException} naming every entry in {@code entityTypes} that is
+   * not a registered entity type.
+   */
+  public static void validateEntityTypes(
+      @Nonnull final EntityRegistry entityRegistry, @Nullable final Set<String> entityTypes) {
+    if (entityTypes == null || entityTypes.isEmpty()) {
+      return;
+    }
+    final Set<String> unknown =
+        entityTypes.stream()
+            .filter(
+                type -> {
+                  try {
+                    entityRegistry.getEntitySpec(type);
+                    return false;
+                  } catch (IllegalArgumentException e) {
+                    return true;
+                  }
+                })
+            .collect(Collectors.toCollection(TreeSet::new));
+    if (!unknown.isEmpty()) {
+      throw new IllegalArgumentException("Unknown entityTypes: " + unknown);
+    }
+  }
 
   /**
    * Build a GraphFilters that matches all lineage edges across all entity types. The result uses

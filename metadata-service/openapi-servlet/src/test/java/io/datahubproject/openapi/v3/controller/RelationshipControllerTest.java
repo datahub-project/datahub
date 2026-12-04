@@ -282,13 +282,45 @@ public class RelationshipControllerTest extends AbstractTestNGSpringContextTests
             eq(Set.of("glossaryNode", "container")),
             any(),
             eq(Set.of("IsPartOf")),
-            any(),
+            argThat(
+                (RelationshipFilter filter) ->
+                    filter.getDirection() == RelationshipDirection.OUTGOING),
             any(),
             isNull(),
             anyString(),
             anyInt(),
             isNull(),
             isNull());
+  }
+
+  @Test
+  public void testGetRelationshipsByTypeRejectsUnknownEntityType() throws Exception {
+    clearInvocations(mockGraphService);
+    when(entityRegistry.getEntitySpec("notAnEntity"))
+        .thenThrow(new IllegalArgumentException("Failed to find entity with name notAnEntity"));
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get("/openapi/v3/relationship/IsPartOf")
+                .param("sourceTypes", "notAnEntity")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isBadRequest());
+
+    verify(mockGraphService, never())
+        .scrollRelatedEntities(
+            any(OperationContext.class),
+            any(),
+            any(),
+            any(),
+            any(),
+            anySet(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
   }
 
   @Test

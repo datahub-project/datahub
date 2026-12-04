@@ -3,6 +3,7 @@ package com.linkedin.metadata.graph;
 import static com.linkedin.metadata.search.utils.QueryUtils.EMPTY_FILTER;
 import static org.testng.Assert.*;
 
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.LineageRegistry;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
@@ -345,5 +346,23 @@ public class GraphFiltersTest {
                 p ->
                     p.getValue().getType().equals("DownstreamOf")
                         && p.getValue().getOpposingEntityType().equals("schemaField")));
+  }
+
+  @Test
+  public void testValidateEntityTypes() {
+    EntityRegistry entityRegistry =
+        TestOperationContexts.systemContextNoSearchAuthorization().getEntityRegistry();
+
+    GraphFilters.validateEntityTypes(entityRegistry, null);
+    GraphFilters.validateEntityTypes(entityRegistry, Set.of("dataset", "glossaryTerm"));
+
+    IllegalArgumentException e =
+        expectThrows(
+            IllegalArgumentException.class,
+            () ->
+                GraphFilters.validateEntityTypes(
+                    entityRegistry, Set.of("dataset", "notAnEntity", "alsoNotAnEntity")));
+    assertTrue(e.getMessage().contains("notAnEntity"));
+    assertTrue(e.getMessage().contains("alsoNotAnEntity"));
   }
 }
