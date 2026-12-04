@@ -305,20 +305,35 @@ agree again after rolling forward and running restore indices as above.
 
 ### Saves during a zero-downtime rollback with unknown-data tolerance on ([#21569](https://github.com/datahub-project/datahub/pull/21569))
 
-This only applies with unknown-data tolerance on (`UNKNOWN_DATA_TOLERANCE_ENABLED`,
-`UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED` or `UNKNOWN_ENUM_TOLERANCE_ENABLED`, off by default; see
-[#20280](https://github.com/datahub-project/datahub/pull/20280)). With them all off nothing changes.
+This only applies while unknown-data tolerance is on, after rolling back to an older version (off
+by default; see [#20280](https://github.com/datahub-project/datahub/pull/20280)). With it off
+nothing changes, and no action is needed either way.
 
-- In the Kafka batch MCP consumer, a proposal that adds a reference to an entity type this version
-  doesn't know goes to the failure topic on its own, and the other proposals written with it are
-  saved. Before, every proposal in its write batch went to the failure topic.
-- A save of an aspect whose stored value holds an enum value only the newer version defines no
-  longer returns an error after it was committed. A request that replaces the whole aspect,
-  including GraphQL saves that rebuild it from the client's input, is saved, replaces the newer
-  value and now returns success; post-commit side effects run without the previous value. Before,
-  the row was written and its change event produced, but Rest.li answered 422 and OpenAPI 400. A
-  patch, or an edit that writes the stored aspect back with a change, is still rejected and the
-  stored value stays.
+**Kafka batch MCP consumer** (with `UNKNOWN_DATA_TOLERANCE_ENABLED` or
+`UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED` on). The consumer writes each poll in groups of
+`batchIngestSize` proposals (default 50), one transaction per group.
+
+- A proposal that adds a reference to an entity type only the newer version knows now goes to the
+  failure topic on its own, and the rest of its group is saved. Before, the whole group went to the
+  failure topic.
+- After such a rejection, the rest of the group is written one proposal at a time. A proposal that
+  then fails, for any reason, also goes to the failure topic on its own. Ingestion run metrics can
+  count the proposals written this way twice.
+- If the reference is added by a side effect or a write hook, not by a proposal in the group, the
+  whole group still goes to the failure topic, as before.
+
+**Saves of an aspect whose stored value holds an enum value only the newer version defines** (with
+`UNKNOWN_DATA_TOLERANCE_ENABLED` or `UNKNOWN_ENUM_TOLERANCE_ENABLED` on).
+
+- A request that replaces the whole aspect now returns success. Before, the row was written and its
+  change event produced, but Rest.li answered 422 and OpenAPI 400, and post-commit side effects
+  didn't run.
+- Post-commit side effects now run without the previous value, so one that compares the new value
+  with the previous one sees only additions. For example, assets added to a data product are
+  synced, but assets removed from it are not. A warning naming the aspect is logged, at most once a
+  minute per entity type and aspect.
+- A patch, or an edit that reads the stored aspect and writes it back with a change, is still
+  rejected and the stored value stays. This includes GraphQL edits such as adding an owner.
 
 ### Semantic search template sends an entity URN to similarity ([#21474](https://github.com/datahub-project/datahub/pull/21474))
 
