@@ -106,6 +106,15 @@ And every change is on the **timeline** — tag changes, ownership updates, eval
 documentation, and the version milestones themselves. It's a full, trustworthy audit trail for your
 AI — just like data quality history, but for agents.
 
+### Certification and structured properties
+
+Agents, skills, and tools reuse DataHub's standard trust and metadata features:
+
+- **[Certification](context/certification.md)** — mark the agents, skills, and tools your team has
+  reviewed and trusts, so people and AI agents know which ones to rely on.
+- **[Structured properties](properties/overview.md)** — record your own typed fields, such as
+  "Security review passed" or "Approved model provider".
+
 ### Governance across lineage
 
 Because agents are in the lineage graph, governance automations extend to them without extra setup.
