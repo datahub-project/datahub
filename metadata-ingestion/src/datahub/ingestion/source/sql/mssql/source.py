@@ -1988,6 +1988,13 @@ class SQLServerSource(SQLAlchemySource):
             }
         return super().get_foreign_key_metadata(dataset_urn, schema, fk_dict, inspector)
 
+    def get_connection_claim_scope(self) -> Optional[str]:
+        # A single-database recipe reads only that database, and dataset names start
+        # with it. "" means the login's default database, whose name is not known.
+        if not self.config.is_single_database_recipe():
+            return None
+        return self.config.pinned_database_name() or None
+
     def get_inspectors(self) -> Iterable[Inspector]:
         # This method can be overridden in the case that you want to dynamically
         # run on multiple databases.

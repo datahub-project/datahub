@@ -45,8 +45,14 @@ record DataPlatformConnectionInfo {
   env: optional FabricType
 
   /**
-   * Every ingestion pipeline that presents this connection for the claimed instance.
+   * Every ingestion pipeline that presents this connection for the claimed instance. A run
+   * searches for the claims that list it to retire the ones it no longer presents.
    */
+  @Searchable = {
+    "/*": {
+      "fieldType": "KEYWORD"
+    }
+  }
   claimedBy: array[string] = []
 
   /**
@@ -63,5 +69,11 @@ record DataPlatformConnectionInfo {
    * Server identities that survive URL changes, e.g. "snowflake:account:org.account".
    * Recorded so the history exists when automatic instance matching is added.
    */
+  @Searchable = {
+    "/*": {
+      "fieldType": "KEYWORD",
+      "fieldName": "connectionFingerprints"
+    }
+  }
   fingerprints: array[string] = []
 }

@@ -1,4 +1,4 @@
-from typing import Dict, List, Optional, Tuple, Type
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Type
 
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -23,6 +23,27 @@ class _FakeGraph:
         self.store: Dict[str, Tuple[DataPlatformConnectionInfoClass, int]] = {}
         self.writes: List[MetadataChangeProposalWrapper] = []
         self.conflict_once = False
+        self.fail_writes = False
+        self.has_registry = True
+
+    def get_platform_instance_snapshot(
+        self, platforms: Sequence[str]
+    ) -> Optional[Dict[str, Any]]:
+        return {"entries": []} if self.has_registry else None
+
+    def get_urns_by_filter(
+        self,
+        entity_types: Sequence[str],
+        extraFilters: List[Dict[str, Any]],
+    ) -> Iterable[str]:
+        assert entity_types == ["dataPlatformConnection"]
+        [rule] = extraFilters
+        assert rule["field"] == "claimedBy"
+        return [
+            urn
+            for urn, (aspect, _) in self.store.items()
+            if set(rule["values"]) & set(aspect.claimedBy)
+        ]
 
     def get_aspect_with_version(
         self, urn: str, aspect_type: Type[DataPlatformConnectionInfoClass]
@@ -34,6 +55,8 @@ class _FakeGraph:
 
     def emit_mcp(self, mcp: MetadataChangeProposalWrapper, emit_mode: object) -> None:
         assert mcp.entityUrn is not None and mcp.headers is not None
+        if self.fail_writes:
+            raise OperationalError("unavailable", {"status": 503})
         if self.conflict_once:
             self.conflict_once = False
             raise OperationalError("conflict", {"status": 412})
@@ -50,9 +73,11 @@ class _FakeGraph:
 
 
 def _claim(
-    instance: Optional[str], fingerprints: Tuple[str, ...] = ()
+    instance: Optional[str],
+    fingerprints: Tuple[str, ...] = (),
+    host: str = "acme-prod.snowflakecomputing.com",
 ) -> ConnectionClaim:
-    key = make_connection_key("acme-prod.snowflakecomputing.com", platform="snowflake")
+    key = make_connection_key(host, platform="snowflake")
     assert key is not None
     return ConnectionClaim(
         key=key, instance=instance, env="PROD", fingerprints=fingerprints
@@ -60,11 +85,14 @@ def _claim(
 
 
 def _run(
-    graph: _FakeGraph, claim: ConnectionClaim, pipeline: str = "sf-prod"
+    graph: _FakeGraph, claim: ConnectionClaim, pipeline: Optional[str] = "sf-prod"
 ) -> ConnectionClaimReport:
     report = ConnectionClaimReport()
     claim_connections(graph, [claim], report, pipeline_name=pipeline)  # type: ignore[arg-type]
     return report
+
+
+_OLD_HOST = "xy12345.snowflakecomputing.com"
 
 
 def test_first_claim_is_written_with_the_key_hash_as_id() -> None:
@@ -131,3 +159,80 @@ def test_without_graph_nothing_is_claimed() -> None:
     claim_connections(None, [_claim("prod_a")], report, pipeline_name="p")
 
     assert report.claims_skipped is not None
+
+
+def test_claim_the_pipeline_no_longer_presents_is_retired() -> None:
+    graph = _FakeGraph()
+    old = _claim("prod_a", host=_OLD_HOST)
+    _run(graph, old)
+
+    report = _run(graph, _claim("prod_a"))
+
+    info = graph.store[old.key.urn][0]
+    assert info.state == DataPlatformConnectionClaimStateClass.RETIRED
+    assert info.claimedBy == []
+    assert info.instance is not None
+    assert list(report.claims_retired) == ["snowflake://xy12345"]
+
+
+def test_claim_another_pipeline_still_presents_stays_active() -> None:
+    graph = _FakeGraph()
+    old = _claim("prod_a", host=_OLD_HOST)
+    _run(graph, old, pipeline="sf-prod")
+    _run(graph, old, pipeline="sf-prod-usage")
+
+    report = _run(graph, _claim("prod_a"), pipeline="sf-prod")
+
+    info = graph.store[old.key.urn][0]
+    assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    assert info.claimedBy == ["sf-prod-usage"]
+    assert list(report.claims_retired) == []
+
+
+def test_retired_alias_is_taken_over_by_an_active_claim() -> None:
+    graph = _FakeGraph()
+    _run(graph, _claim("prod_a"))
+    _run(graph, _claim("prod_a", host=_OLD_HOST))
+
+    report = _run(graph, _claim("prod_b"), pipeline="other")
+
+    info = graph.store[_claim("prod_b").key.urn][0]
+    assert len(report.claims_written) == 1
+    assert info.state == DataPlatformConnectionClaimStateClass.ACTIVE
+    assert info.claimedBy == ["other"]
+    assert info.instance is not None and info.instance.endswith(",prod_b)")
+
+
+def test_nothing_is_retired_when_a_claim_could_not_be_written() -> None:
+    graph = _FakeGraph()
+    old = _claim("prod_a", host=_OLD_HOST)
+    _run(graph, old)
+    graph.fail_writes = True
+
+    report = _run(graph, _claim("prod_a"))
+
+    assert len(report.claims_failed) == 1
+    assert graph.store[old.key.urn][0].state == (
+        DataPlatformConnectionClaimStateClass.ACTIVE
+    )
+
+
+def test_nothing_is_retired_without_a_pipeline_name() -> None:
+    graph = _FakeGraph()
+    old = _claim("prod_a", host=_OLD_HOST)
+    _run(graph, old)
+
+    _run(graph, _claim("prod_a"), pipeline=None)
+
+    assert graph.store[old.key.urn][0].claimedBy == ["sf-prod"]
+
+
+def test_server_without_registry_is_not_claimed_against() -> None:
+    graph = _FakeGraph()
+    graph.has_registry = False
+
+    report = _run(graph, _claim("prod_a"))
+
+    assert report.claims_skipped is not None
+    assert graph.writes == []
+    assert list(report.claims_failed) == []

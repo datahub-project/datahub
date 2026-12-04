@@ -124,6 +124,10 @@ class HiveMetastore(
     - thrift: HMS Thrift API with Kerberos support
     """
 
+    # host_port is the metastore's backing database, not a Hive server, so it is not a
+    # Hive connection to claim.
+    claim_platform_instance_connections: HiddenFromDocs[bool] = Field(default=False)
+
     # -------------------------------------------------------------------------
     # Connection settings
     # -------------------------------------------------------------------------

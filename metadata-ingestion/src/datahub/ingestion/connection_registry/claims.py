@@ -8,14 +8,18 @@ rely on it, and a Kafka or file sink would hide a rejection.
 
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Union
 
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mce_builder import make_dataplatform_instance_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.api.report import Report
-from datahub.ingestion.connection_registry.namespace import ConnectionKey
+from datahub.ingestion.api.source import SourceReport
+from datahub.ingestion.connection_registry.namespace import (
+    CONNECTION_ENTITY_TYPE,
+    ConnectionKey,
+)
 from datahub.metadata.schema_classes import (
     DataPlatformConnectionClaimOriginClass,
     DataPlatformConnectionClaimStateClass,
@@ -57,6 +61,10 @@ class ConnectionClaimReport(Report):
     claims_rejected: LossyList[str] = field(default_factory=LossyList)
     claims_failed: LossyList[str] = field(default_factory=LossyList)
     claims_skipped: Optional[str] = None
+    # Claims this pipeline no longer presents: released while another pipeline still
+    # presents them, retired once none does.
+    claims_released: LossyList[str] = field(default_factory=LossyList)
+    claims_retired: LossyList[str] = field(default_factory=LossyList)
 
 
 def _precedence(origin: ClaimOrigin) -> int:
@@ -114,12 +122,69 @@ def claim_connections(
             "connector's platform instance automatically."
         )
         return
-    for claim in _dedupe(claims):
+    unique = _dedupe(claims)
+    if not unique or not _server_has_registry(graph, unique, report):
+        return
+    for claim in unique:
         try:
             _claim_one(graph, claim, report, pipeline_name, origin)
         except Exception as e:
             logger.warning(f"Failed to claim {claim.key.namespace}: {e}")
             report.claims_failed.append(f"{claim.key.namespace}: {e}")
+
+    # Retiring is only safe when this run's claim set is complete: without a pipeline
+    # name nothing identifies this run's claims, and after a failed write a claim the
+    # run still presents could look abandoned.
+    if pipeline_name and not report.claims_failed:
+        try:
+            _release_unpresented(graph, unique, report, pipeline_name)
+        except Exception as e:
+            logger.warning(f"Failed to retire connection claims: {e}")
+            report.claims_failed.append(f"retiring claims: {e}")
+
+
+def claim_connections_and_report(
+    source_report: SourceReport,
+    claims_report: ConnectionClaimReport,
+    graph: Optional["DataHubGraph"],
+    claims: Sequence[ConnectionClaim],
+    pipeline_name: Optional[str],
+    platform_name: str,
+) -> None:
+    """``claim_connections``, plus the run-report warning a source shows when another
+    recipe holds one of its connections for a different instance."""
+    claim_connections(graph, claims, claims_report, pipeline_name=pipeline_name)
+    if claims_report.claims_rejected:
+        source_report.warning(
+            title="Platform instance claim rejected",
+            message=f"Another recipe already claimed this {platform_name} connection "
+            "for a different platform instance. Consumers keep resolving to that claim.",
+            context=str(list(claims_report.claims_rejected)),
+        )
+
+
+def _server_has_registry(
+    graph: "DataHubGraph",
+    claims: Sequence[ConnectionClaim],
+    report: ConnectionClaimReport,
+) -> bool:
+    # A newer CLI against an older server would otherwise fail every claim on every
+    # run. The snapshot endpoint ships with the connection entity, and asking for this
+    # run's platforms only keeps the probe small.
+    try:
+        snapshot = graph.get_platform_instance_snapshot(
+            sorted({claim.key.platform for claim in claims})
+        )
+    except Exception as e:
+        report.claims_skipped = f"Could not reach the platform instance registry: {e}"
+        return False
+    if snapshot is None:
+        report.claims_skipped = (
+            "This DataHub server has no platform instance registry: connections "
+            "were not claimed."
+        )
+        return False
+    return True
 
 
 def _dedupe(claims: Sequence[ConnectionClaim]) -> List[ConnectionClaim]:
@@ -175,4 +240,66 @@ def _claim_one(
         report.claims_written.append(
             f"{claim.key.namespace} -> {claim.instance or 'no instance'}"
         )
+        return
+
+
+def _release_unpresented(
+    graph: "DataHubGraph",
+    presented: Sequence[ConnectionClaim],
+    report: ConnectionClaimReport,
+    pipeline_name: str,
+) -> None:
+    """Removes this pipeline from the claims it no longer presents. A claim no pipeline
+    presents becomes RETIRED: it still resolves, and an active claim for another
+    instance may take it over. Never on a timer, so a paused pipeline keeps its claims.
+    Only the platforms this run claimed for are touched."""
+    presented_urns = {claim.key.urn for claim in presented}
+    platforms = {claim.key.platform_urn for claim in presented}
+    candidates = graph.get_urns_by_filter(
+        entity_types=[CONNECTION_ENTITY_TYPE],
+        extraFilters=[
+            {"field": "claimedBy", "values": [pipeline_name], "condition": "EQUAL"}
+        ],
+    )
+    for urn in candidates:
+        if urn not in presented_urns:
+            _release_one(graph, urn, platforms, report, pipeline_name)
+
+
+def _release_one(
+    graph: "DataHubGraph",
+    urn: str,
+    platforms: Set[str],
+    report: ConnectionClaimReport,
+    pipeline_name: str,
+) -> None:
+    for attempt in range(_MAX_ATTEMPTS):
+        existing, version = graph.get_aspect_with_version(
+            urn, DataPlatformConnectionInfoClass
+        )
+        # The search index can lag behind the claim, so re-check what it says.
+        if (
+            existing is None
+            or existing.platform not in platforms
+            or pipeline_name not in existing.claimedBy
+        ):
+            return
+        released = DataPlatformConnectionInfoClass.from_obj(existing.to_obj())
+        released.claimedBy = [p for p in existing.claimedBy if p != pipeline_name]
+        if not released.claimedBy:
+            released.state = DataPlatformConnectionClaimStateClass.RETIRED
+
+        mcp = MetadataChangeProposalWrapper(entityUrn=urn, aspect=released)
+        mcp.headers = {"If-Version-Match": version}
+        try:
+            graph.emit_mcp(mcp, emit_mode=EmitMode.SYNC_PRIMARY)
+        except OperationalError as e:
+            if graph.is_version_conflict(e) and attempt < _MAX_ATTEMPTS - 1:
+                continue
+            report.claims_failed.append(f"{existing.connectionNamespace}: {e}")
+            return
+        if released.claimedBy:
+            report.claims_released.append(existing.connectionNamespace)
+        else:
+            report.claims_retired.append(existing.connectionNamespace)
         return

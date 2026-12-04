@@ -26,7 +26,7 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.connection_registry.claims import claim_connections
+from datahub.ingestion.connection_registry.claims import claim_connections_and_report
 from datahub.ingestion.source.common.semantic_model_gate import (
     resolve_and_report_emission,
 )
@@ -987,23 +987,17 @@ class SnowflakeV2Source(
 
     def _claim_platform_instance_connections(self) -> None:
         with self.report.new_stage("*: PLATFORM_INSTANCE_CLAIMS"):
-            claim_connections(
+            claim_connections_and_report(
+                source_report=self.report,
+                claims_report=self.report.platform_instance_claims,
                 graph=self.ctx.graph,
                 # Without a DataHub connection nothing can be claimed, so the account
                 # identity query is not worth running.
                 claims=build_snowflake_connection_claims(self.config, self.connection)
                 if self.ctx.graph is not None
                 else [],
-                report=self.report.platform_instance_claims,
                 pipeline_name=self.ctx.pipeline_name,
-            )
-        claims = self.report.platform_instance_claims
-        if claims.claims_rejected:
-            self.report.warning(
-                title="Platform instance claim rejected",
-                message="Another recipe already claimed this Snowflake account for a "
-                "different platform instance. Consumers keep resolving to that claim.",
-                context=str(list(claims.claims_rejected)),
+                platform_name="Snowflake account",
             )
 
     def inspect_session_metadata(self, connection: SnowflakeConnection) -> None:

@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
+from datahub.ingestion.connection_registry.claims import ConnectionClaimReport
 from datahub.ingestion.glossary.classification_mixin import ClassificationReportMixin
 from datahub.ingestion.source.sqlalchemy_profiler.query_combiner import (
     SQLAlchemyQueryCombinerReport,
@@ -67,6 +68,9 @@ class SQLSourceReport(
     filtered: LossyList[str] = field(default_factory=LossyList)
 
     query_combiner: Optional[SQLAlchemyQueryCombinerReport] = None
+    platform_instance_claims: ConnectionClaimReport = field(
+        default_factory=ConnectionClaimReport
+    )
 
     num_view_definitions_parsed: int = 0
     num_view_definitions_view_urn_mismatch: int = 0

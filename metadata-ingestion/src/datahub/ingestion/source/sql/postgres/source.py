@@ -73,6 +73,9 @@ from datahub.ingestion.source.sql.sql_config import (
     BasicSQLAlchemyConfig,
     ProbeEngineSettings,
 )
+from datahub.ingestion.source.sql.sql_connection_claims import (
+    sqlalchemy_uri_database,
+)
 from datahub.ingestion.source.sql.stored_procedures.models import (
     BaseProcedure,
 )
@@ -639,6 +642,11 @@ class PostgresSource(SQLAlchemySource):
 
     def get_platform(self) -> str:
         return "postgres"
+
+    def get_connection_claim_scope(self) -> Optional[str]:
+        # get_inspectors reads only this database when the recipe names one; dataset
+        # names start with it.
+        return self.config.database or sqlalchemy_uri_database(self.config)
 
     @classmethod
     def create(cls, config_dict, ctx):
