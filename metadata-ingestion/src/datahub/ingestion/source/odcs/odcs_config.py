@@ -20,6 +20,8 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
 )
+from datahub.metadata.urns import GlossaryTermUrn
+from datahub.utilities.urns.error import InvalidUrnError
 
 # Display name and platform id for the logical-model platform ODCS contracts are
 # materialized under. ODCS v3 describes a producer-published dataset spec, so it
@@ -106,6 +108,26 @@ class SchemaAssertionCompatibility(ConfigEnum):
     EXACT_MATCH = auto()
     SUPERSET = auto()
     SUBSET = auto()
+
+
+def _glossary_term_urn(value: str) -> str:
+    try:
+        GlossaryTermUrn.from_string(value)
+    except InvalidUrnError as e:
+        raise ValueError(f"{value!r} is not a glossary term urn") from e
+    return value
+
+
+class RetentionTerm(ConfigModel):
+    min_days: int = Field(
+        ge=0,
+        description="Smallest retention, in days, that maps to `term`.",
+    )
+    term: str = Field(
+        description="Glossary term urn, e.g. `urn:li:glossaryTerm:Retention.13Months`."
+    )
+
+    _valid_term = field_validator("term")(_glossary_term_urn)
 
 
 class DataContractUrn(ConfigEnum):
@@ -255,6 +277,13 @@ class ODCSSourceConfig(
         "`SUBSET`.",
     )
 
+    @field_validator("classification_terms")
+    @classmethod
+    def classification_terms_are_term_urns(cls, v: Dict[str, str]) -> Dict[str, str]:
+        return {
+            key.strip().casefold(): _glossary_term_urn(term) for key, term in v.items()
+        }
+
     @field_validator("owner_email_domain")
     @classmethod
     def owner_email_domain_without_at(cls, v: Optional[str]) -> Optional[str]:
@@ -383,6 +412,22 @@ class ODCSSourceConfig(
         "link are still emitted. Nothing else is written onto the physical table. Entries "
         "that are not bound, or whose table is not in DataHub, keep today's mapping. "
         "Requires `data_contract_urn` set to `ID` or `PREFIXED`.",
+    )
+    classification_terms: Dict[str, str] = Field(
+        default_factory=dict,
+        description="Map of ODCS property `classification` value (case-insensitive) to the "
+        "glossary term urn it means, e.g. `{confidential: "
+        "urn:li:glossaryTerm:Tier.Confidential}`. Mapped values use that term instead of "
+        "`classification-<value>`; when the map is set, unmapped values are reported.",
+    )
+    retention_terms: List[RetentionTerm] = Field(
+        default_factory=list,
+        description="Glossary terms for a `retention` SLA (`slaProperties[]`) on a table: the "
+        "entry with the largest `min_days` not above the retention is added to the dataset, "
+        "e.g. `[{min_days: 395, term: urn:li:glossaryTerm:Retention.13Months}]`. Units of "
+        "days, weeks, months (30 days) and years (365 days) are read. The term is added by "
+        "patch, attributed to the contract, so terms added by people or other sources stay, "
+        "and it is removed when the contract stops implying it.",
     )
     data_contract_urn: DataContractUrn = Field(
         default=DataContractUrn.ENTITY,

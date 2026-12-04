@@ -264,6 +264,37 @@ DataHub would otherwise add for a referenced term, and with a DataHub graph avai
 references are mapped; a business definition at contract or schema level that is not a web
 link is reported as a skipped link.
 
+To use your own classification terms, map each value to a term urn with
+`classification_terms`. Values are matched case-insensitively; a value missing from the map
+keeps the `classification-<value>` term and is reported:
+
+```yaml
+classification_terms:
+  confidential: urn:li:glossaryTerm:Tier.Confidential
+  public: urn:li:glossaryTerm:Tier.Public
+```
+
+A `retention` SLA on a table (contract-wide, or with an element naming the table) can add a
+term to the dataset with `retention_terms`. The entry with the largest `min_days` that is not
+above the retention is used; months count as 30 days and years as 365:
+
+```yaml
+retention_terms:
+  - min_days: 365
+    term: urn:li:glossaryTerm:Retention.1Year
+  - min_days: 395
+    term: urn:li:glossaryTerm:Retention.13Months
+```
+
+Retention terms, and column terms on a table bound with `bind_to_physical_dataset`, are
+added by patch and attributed to the data contract. Each run replaces only the terms that
+contract gave the dataset or column, so terms added by people or by other sources stay, and
+a term the contract stops implying is removed. On a physical table, column terms need a
+DataHub connection: the source reads the table's columns and matches them by physical name,
+ignoring case, and a column the table does not have is reported instead of written. With
+`data_contract_urn` set to `id` or `prefixed`, a column the previous version of the contract
+gave terms to also loses them when the new version drops it.
+
 #### What changes for existing users
 
 There are no new config options. Re-ingesting a contract now adds:
@@ -322,7 +353,8 @@ without a link, are now reported.
   that matches no table, cannot be read as a whole interval (`30 s`, `1.5 h`, `PT1H`, bare
   `m`, values too large for an interval), or repeats an earlier one is reported as a warning,
   once per contract. The assertion's urn follows the
-  SLA's `id` when it has one. Other SLA properties (retention, frequency, availability, …)
+  SLA's `id` when it has one. `retention` SLAs become glossary terms with
+  `retention_terms` (see Glossary terms); other SLA properties (frequency, availability, …)
   are not recorded yet.
 - **Lossy mappings are reported.** Besides the info above: off-spec values that were
   dropped, `${VAR}` references in quality `query` text, `{object}` placeholders on a table

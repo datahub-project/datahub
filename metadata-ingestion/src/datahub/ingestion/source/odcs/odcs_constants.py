@@ -62,6 +62,7 @@ VARIABLE_MARKER = "${"
 # SLA (`slaProperties[]`) vocabulary. `latency` is the one SLA property with a
 # native DataHub counterpart: a freshness assertion.
 SLA_PROPERTY_LATENCY = "latency"
+SLA_PROPERTY_RETENTION = "retention"
 # ODCS SLA units -> DataHub calendar interval. Bare `m` (minute or month?) is
 # deliberately absent: an ambiguous unit yields no assertion.
 SLA_UNIT_TO_CALENDAR_INTERVAL: Dict[str, str] = {
@@ -71,6 +72,14 @@ SLA_UNIT_TO_CALENDAR_INTERVAL: Dict[str, str] = {
     **dict.fromkeys(("w", "wk", "week", "weeks"), CalendarIntervalClass.WEEK),
     **dict.fromkeys(("mo", "month", "months"), CalendarIntervalClass.MONTH),
     **dict.fromkeys(("y", "yr", "yrs", "year", "years"), CalendarIntervalClass.YEAR),
+}
+
+# Retention SLA units -> days. Units shorter than a day are not mapped.
+RETENTION_UNIT_DAYS: Dict[str, int] = {
+    **dict.fromkeys(("d", "day", "days"), 1),
+    **dict.fromkeys(("w", "wk", "week", "weeks"), 7),
+    **dict.fromkeys(("mo", "month", "months"), 30),
+    **dict.fromkeys(("y", "yr", "yrs", "year", "years"), 365),
 }
 
 # A property's business definition names a glossary term; its classification

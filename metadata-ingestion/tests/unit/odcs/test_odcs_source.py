@@ -39,7 +39,11 @@ from datahub.metadata.schema_classes import (
     GlossaryTermKeyClass,
     InstitutionalMemoryClass,
     LogicalParentClass,
+    NumberTypeClass,
+    OtherSchemaClass,
     OwnershipClass,
+    SchemaFieldClass,
+    SchemaFieldDataTypeClass,
     SchemaMetadataClass,
     StatusClass,
 )
@@ -873,6 +877,205 @@ def test_physical_first_without_contract_needs_no_id_keyed_urn(
 
     assert _assertion_entities(workunits) == {_PHYSICAL_URN}
     assert not _aspects_of(workunits, DataContractPropertiesClass)
+
+
+_TIER_CONFIDENTIAL = "urn:li:glossaryTerm:Tier.Confidential"
+_RETENTION_13M = "urn:li:glossaryTerm:Retention.13Months"
+_RETENTION_1Y = "urn:li:glossaryTerm:Retention.1Year"
+
+
+def _term_patches(workunits: List) -> Dict[str, Tuple[str, List[str], bool]]:
+    """Entity urn -> (attribution source, terms it sets, is_primary_source) for
+    each source-scoped glossaryTerms patch."""
+    patches = {}
+    for wu in workunits:
+        raw = wu.metadata
+        if isinstance(raw, MetadataChangeProposalWrapper) or (
+            getattr(raw, "aspectName", None) != "glossaryTerms"
+        ):
+            continue
+        [op] = json.loads(raw.aspect.value)["patch"]
+        source = op["path"].split("/", 2)[2].replace("~1", "/")
+        patches[raw.entityUrn] = (source, list(op["value"]), wu.is_primary_source)
+    return patches
+
+
+def test_classification_terms_replace_derived_terms(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        classification: Confidential\n",
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        classification_terms={"confidential": _TIER_CONFIDENTIAL},
+    )
+    workunits = list(src.get_workunits_internal())
+
+    [schema] = _aspects_of(workunits, SchemaMetadataClass)
+    [field] = schema.fields
+    assert field.glossaryTerms is not None
+    assert [t.urn for t in field.glossaryTerms.terms] == [_TIER_CONFIDENTIAL]
+
+
+def test_unmapped_classification_keeps_derived_term_and_warns(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        classification: restricted\n",
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        classification_terms={"confidential": _TIER_CONFIDENTIAL},
+    )
+    workunits = list(src.get_workunits_internal())
+
+    [schema] = _aspects_of(workunits, SchemaMetadataClass)
+    assert schema.fields[0].glossaryTerms is not None
+    assert [t.urn for t in schema.fields[0].glossaryTerms.terms] == [
+        "urn:li:glossaryTerm:classification-restricted"
+    ]
+    assert any(
+        w.title == "ODCS classifications missing from classification_terms"
+        for w in src.report.warnings
+    )
+
+
+_RETENTION_SLA = (
+    "slaProperties:\n  - property: retention\n    value: 400\n    unit: d\n"
+)
+
+
+def test_retention_sla_adds_attributed_term_to_the_dataset(
+    tmp_path: pathlib.Path,
+) -> None:
+    contract_file = _write(
+        tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY + _RETENTION_SLA
+    )
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="id",
+        retention_terms=[
+            {"min_days": 365, "term": _RETENTION_1Y},
+            {"min_days": 395, "term": _RETENTION_13M},
+        ],
+    )
+    workunits = list(src.get_workunits_internal())
+
+    [(entity, (source, terms, primary))] = _term_patches(workunits).items()
+    assert "urn:li:dataPlatform:odcs" in entity
+    assert source == "urn:li:dataContract:test-contract-1"
+    assert terms == [_RETENTION_13M]
+    assert primary is True
+
+
+def test_retention_below_every_threshold_clears_and_warns(
+    tmp_path: pathlib.Path,
+) -> None:
+    contract_file = _write(
+        tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY + _RETENTION_SLA
+    )
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        retention_terms=[{"min_days": 730, "term": _RETENTION_1Y}],
+    )
+    workunits = list(src.get_workunits_internal())
+
+    [(_, terms, _)] = _term_patches(workunits).values()
+    assert terms == []
+    assert any(
+        w.title == "ODCS retention SLAs without a retention term"
+        for w in src.report.warnings
+    )
+
+
+def test_physical_column_terms_follow_the_contract(tmp_path: pathlib.Path) -> None:
+    """Terms go onto the physical table's own column (matched case-insensitively),
+    and a column the previous contract classified loses only the contract's terms."""
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        classification: confidential\n",
+    )
+    previous = _VALID_CONTRACT_BODY.replace(
+        "      - name: id\n",
+        "      - name: old_col\n        classification: confidential\n      - name: id\n",
+    )
+    physical_schema = SchemaMetadataClass(
+        schemaName="t",
+        platform="urn:li:dataPlatform:postgres",
+        version=0,
+        hash="",
+        platformSchema=OtherSchemaClass(rawSchema=""),
+        fields=[
+            SchemaFieldClass(
+                fieldPath=name,
+                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+                nativeDataType="int",
+            )
+            for name in ("ID", "old_col")
+        ],
+    )
+
+    def get_aspect(urn: str, aspect_cls: type) -> Any:
+        if aspect_cls is SchemaMetadataClass:
+            return physical_schema
+        if aspect_cls is DataContractPropertiesClass:
+            return DataContractPropertiesClass(entity=urn, rawContract=previous)
+        return None
+
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.side_effect = get_aspect
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+        classification_terms={"confidential": _TIER_CONFIDENTIAL},
+    )
+    patches = _term_patches(list(src.get_workunits_internal()))
+
+    contract_urn = "urn:li:dataContract:test-contract-1"
+    assert patches == {
+        f"urn:li:schemaField:({_PHYSICAL_URN},ID)": (
+            contract_urn,
+            [_TIER_CONFIDENTIAL],
+            False,
+        ),
+        f"urn:li:schemaField:({_PHYSICAL_URN},old_col)": (contract_urn, [], False),
+    }
+
+
+def test_physical_column_terms_need_a_datahub_connection(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        classification: confidential\n",
+    )
+    src = _physical_first_source(tmp_path, body)
+    workunits = list(src.get_workunits_internal())
+
+    assert not _term_patches(workunits)
+    assert any(
+        w.title == "ODCS column terms need a DataHub connection"
+        for w in src.report.warnings
+    )
+
+
+def test_governance_term_config_requires_term_urns(tmp_path: pathlib.Path) -> None:
+    with pytest.raises(ValidationError):
+        _make_source(tmp_path, classification_terms={"confidential": "Confidential"})
+    with pytest.raises(ValidationError):
+        _make_source(tmp_path, retention_terms=[{"min_days": 1, "term": "1 day"}])
 
 
 def test_data_contract_skipped_when_no_assertions(tmp_path: pathlib.Path) -> None:
