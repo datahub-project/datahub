@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Data contracts: new `DEPRECATED` state
+
+**Affected:** clients that read data contract status and handle only `ACTIVE` and `PENDING`, such as GraphQL clients with an exhaustive switch on `DataContractState`, and older Python SDKs or Kafka consumers that deserialize the `dataContractStatus` aspect.
+
+**Now:** a data contract can be `DEPRECATED`: still in force, but due to be retired. When a dataset has several contracts, the dataset's contract shows the active one first, then a deprecated one, then a pending one, and soft-deleted contracts are skipped.
+
+**Action:** upgrade SDKs and consumers that read contract status before anything writes `DEPRECATED`, and handle the new value in clients that switch on the state.
+
 ### ODCS: deprecated and retired contracts ([#21893](https://github.com/datahub-project/datahub/pull/21893))
 
 **Affected:** ODCS ingestion of contracts whose `status` is `deprecated` or `retired`. Contracts that are `active`, `draft` or `proposed` are unchanged.

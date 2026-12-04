@@ -108,10 +108,11 @@ Unlike schema and freshness contracts (which are typically singular per dataset)
 
 ### Contract Status
 
-The `dataContractStatus` aspect tracks the current state of the contract. A contract can be in one of two states:
+The `dataContractStatus` aspect tracks the current state of the contract. A contract can be in one of three states:
 
 - **ACTIVE**: The contract is active and enforced. Violations should trigger alerts or block data pipelines.
 - **PENDING**: The contract is pending implementation. It may be used for visibility or planning purposes but is not yet enforced.
+- **DEPRECATED**: The contract is still in force, but due to be retired, usually because a replacement exists. When a dataset has several contracts, DataHub shows the active one first, then a deprecated one, then a pending one.
 
 The contract status can also include custom properties for additional metadata about the contract's state.
 
