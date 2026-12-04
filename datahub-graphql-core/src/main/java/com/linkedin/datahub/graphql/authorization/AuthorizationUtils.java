@@ -470,7 +470,10 @@ public class AuthorizationUtils {
                                   if (nestedEntity == null) {
                                     return null;
                                   } else {
-                                    return restrictEntity(nestedEntity, getter.getReturnType());
+                                    // Not getter.getReturnType(): it can be an interface
+                                    // (an Entity field, or a bridge getter for an interface
+                                    // such as HasProperties), which has no constructor.
+                                    return restrictEntity(nestedEntity, nestedEntity.getClass());
                                   }
                                 }
                                 log.error(
