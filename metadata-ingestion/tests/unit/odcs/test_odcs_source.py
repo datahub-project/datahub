@@ -4285,7 +4285,7 @@ def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> No
     assert _locators(workunits)[0] == {
         "odcs.file": "contracts/c.odcs.yaml",
         "odcs.version": "1.0.0",
-        "odcs.repo": "https://<redacted>@github.com/acme/contracts",
+        "odcs.repo": "https://github.com/acme/contracts",
         "odcs.commit": commit,
     }
 
@@ -4444,3 +4444,21 @@ def test_retired_contract_deletion_carries_its_locator(tmp_path: pathlib.Path) -
     assert _locators(deletions) == [
         {"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}
     ]
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        (
+            "https://ghp_token@github.com/acme/contracts",
+            "https://github.com/acme/contracts",
+        ),
+        (
+            "https://bucket.s3.amazonaws.com/c.odcs.yaml?X-Amz-Signature=abc#top",
+            "https://bucket.s3.amazonaws.com/c.odcs.yaml",
+        ),
+        ("acme/contracts", "acme/contracts"),
+    ],
+)
+def test_locator_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
+    assert odcs_source._locator_url(url) == expected
