@@ -1024,13 +1024,19 @@ class UnityMetricViewSemanticModelMapper:
         warned about: the measure's dataset upstream still covers it.
         """
         fields: Set[str] = set()
+        without_field = 0
         for key, column in key_columns:
             field_path = logical_tables[key].column_fields.get(column)
             if field_path is None:
-                self.report.num_metric_view_measure_columns_without_field += 1
+                without_field += 1
             else:
                 fields.add(make_schema_field_urn(dataset_urns[key], field_path))
+        if without_field:
+            self._report_later(lambda: self._count_columns_without_field(without_field))
         return fields
+
+    def _count_columns_without_field(self, count: int) -> None:
+        self.report.num_metric_view_measure_columns_without_field += count
 
     def _metrics(
         self,
@@ -1062,14 +1068,20 @@ class UnityMetricViewSemanticModelMapper:
             references[key] = measure_refs
 
             upstream_keys: Set[str] = set()
-            upstream_fields: Set[str] = set()
+            # Unset, not [], when column lineage is off, as the logical datasets
+            # leave fineGrainedLineages unset. metricUpstreams is written whole
+            # either way, so DataHub ends up with no column edges in both cases.
+            upstream_fields: Optional[Set[str]] = (
+                set() if self.config.include_column_lineage else None
+            )
             if expr_str:
                 parsed = self._parse_expression(expr_str, logical_tables)
                 upstream_keys = parsed.keys
                 expression_issues.record(name, parsed)
-                upstream_fields = self._measure_fields(
-                    parsed.key_columns, logical_tables, dataset_urns
-                )
+                if self.config.include_column_lineage:
+                    upstream_fields = self._measure_fields(
+                        parsed.key_columns, logical_tables, dataset_urns
+                    )
                 # A measure such as COUNT(1) reads no column but still aggregates
                 # the rows of `source`; one built only from other measures reads
                 # through them via derivedFrom instead. An expression that does
@@ -1102,7 +1114,9 @@ class UnityMetricViewSemanticModelMapper:
                     else None
                 ),
                 upstream_datasets=sorted(dataset_urns[k] for k in upstream_keys),
-                upstream_fields=sorted(upstream_fields),
+                upstream_fields=(
+                    sorted(upstream_fields) if upstream_fields is not None else None
+                ),
                 ai_context=_ai_context(entry),
                 owners=context.owners,
                 domain=context.domain_urn,

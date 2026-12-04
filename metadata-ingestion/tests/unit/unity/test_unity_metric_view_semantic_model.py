@@ -553,6 +553,26 @@ def test_measures_read_the_logical_fields_their_columns_are_exposed_as(
     assert not _report_titles(source)
 
 
+def test_measures_get_no_column_lineage_when_column_lineage_is_off() -> None:
+    measures = """
+  - name: days
+    expr: COUNT(DISTINCT order_date)
+"""
+    with _source(
+        emit_semantic_model_entities=True, include_column_lineage=False
+    ) as off:
+        upstreams = _aspects(_emit(off, STAR_SCHEMA + measures), MetricUpstreamsClass)
+
+        # Dataset edges stay; column edges are left out, as on the logical
+        # datasets, and nothing is counted as unresolved.
+        for name in ("days", "revenue", "per_customer"):
+            aspect = upstreams[_metric(name)]
+            assert isinstance(aspect, MetricUpstreamsClass)
+            assert aspect.datasetUpstreams
+            assert aspect.fieldUpstreams is None
+        assert off.report.num_metric_view_measure_columns_without_field == 0
+
+
 def test_measure_fields_match_on_the_dimension_expression_not_its_name(
     source: UnityCatalogSource,
 ) -> None:
@@ -1274,6 +1294,7 @@ def test_failed_view_reports_nothing_about_its_entries(
     assert source.report.num_metric_views_semantic_model_failed == 1
     assert source.report.num_metric_view_joins_skipped == 0
     assert source.report.num_metric_view_dimensions_on_source_multi_alias == 0
+    assert source.report.num_metric_view_measure_columns_without_field == 0
     assert "Metric view YAML entries skipped" not in _report_titles(source)
 
 
