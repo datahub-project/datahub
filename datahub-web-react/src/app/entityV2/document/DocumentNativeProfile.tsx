@@ -1,12 +1,14 @@
 import { Loader } from '@components';
 import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
-import React, { useContext, useState } from 'react';
+import React, { useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
+import { getDocumentOverrideProperties } from '@app/entityV2/document/document.utils';
 import { DocumentSummaryTab } from '@app/entityV2/document/summary/DocumentSummaryTab';
 import EntityContext from '@app/entityV2/shared/EntityContext';
 import { EntitySidebarTabKey } from '@app/entityV2/shared/constants';
+import { getDataForEntityType } from '@app/entityV2/shared/containers/profile/entityData';
 import DataProductSection from '@app/entityV2/shared/containers/profile/sidebar/DataProduct/DataProductSection';
 import { SidebarDomainSection } from '@app/entityV2/shared/containers/profile/sidebar/Domain/SidebarDomainSection';
 import EntityProfileSidebar from '@app/entityV2/shared/containers/profile/sidebar/EntityProfileSidebar';
@@ -157,6 +159,12 @@ export const DocumentNativeProfile: React.FC<Props> = ({ urn, document, loading 
     const sidebarContextType = isCompact ? TabContextType.SEARCH_SIDEBAR : TabContextType.PROFILE_SIDEBAR;
     const finalSidebarTabs = useFinalSidebarTabs(sidebarTabs, sidebarSections, sidebarContextType);
 
+    // Same shaping as the EXTERNAL profile: lifts info.customProperties to the root so the Properties tab finds them.
+    const entityData = useMemo(
+        () => getDataForEntityType({ data: document, getOverrideProperties: getDocumentOverrideProperties }),
+        [document],
+    );
+
     if (!document) {
         return null;
     }
@@ -173,7 +181,7 @@ export const DocumentNativeProfile: React.FC<Props> = ({ urn, document, loading 
                 value={{
                     urn,
                     entityType: EntityType.Document,
-                    entityData: document,
+                    entityData,
                     loading,
                     baseEntity: document,
                     dataNotCombinedWithSiblings: undefined,
@@ -199,7 +207,7 @@ export const DocumentNativeProfile: React.FC<Props> = ({ urn, document, loading 
             value={{
                 urn,
                 entityType: EntityType.Document,
-                entityData: document,
+                entityData,
                 loading,
                 baseEntity: document,
                 dataNotCombinedWithSiblings: undefined,
