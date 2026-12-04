@@ -129,10 +129,14 @@ def test_fallback_is_cached_per_query() -> None:
 
 
 def test_failed_fallback_is_not_cached() -> None:
+    """If the fallback fails too, the next call must probe newer fields again."""
     graph = _oss_graph()
     graph.execute_graphql.side_effect = Exception("Validation error (FieldUndefined)")
 
     with pytest.raises(Exception, match="FieldUndefined"):
         execute_graphql(graph, query=NEWER_QUERY_A)
+    with pytest.raises(Exception, match="FieldUndefined"):
+        execute_graphql(graph, query=NEWER_QUERY_A)
 
-    assert (id(graph), NEWER_QUERY_A) not in base._newer_gms_fields_support_cache
+    queries = [call.kwargs["query"] for call in graph.execute_graphql.call_args_list]
+    assert [_selects(q, r"newField") for q in queries] == [True, False, True, False]
