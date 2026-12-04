@@ -41,6 +41,7 @@ import javax.annotation.Nullable;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 @Slf4j
 @Builder(toBuilder = true)
@@ -50,7 +51,8 @@ public class AspectsBatchImpl implements AspectsBatch {
   @Nonnull private final Collection<? extends BatchItem> nonRepeatedItems;
   @Getter @Nonnull private final RetrieverContext retrieverContext;
 
-  private static final int MAX_DESCRIBED_REJECTIONS = 10;
+  // Bounds one rejection's reason in an API response, in case an exception quotes a large value.
+  private static final int MAX_REJECTION_REASON_LENGTH = 512;
 
   /**
    * Proposals left out of the batch, each with its error. Filled by the {@code mcps} builders and
@@ -63,24 +65,22 @@ public class AspectsBatchImpl implements AspectsBatch {
     return rejectedProposals == null ? List.of() : rejectedProposals;
   }
 
-  /** The rejected proposals and their errors, for an API response. */
+  /**
+   * Every rejected proposal and its error, for an API response. Clients match each one to the
+   * record they sent, so none is left out; the batch is bounded by the request, so this is too.
+   */
   @Nonnull
   public String describeRejectedProposals() {
-    List<Pair<MetadataChangeProposal, Exception>> rejected = getRejectedProposals();
-    String described =
-        rejected.stream()
-            .limit(MAX_DESCRIBED_REJECTIONS)
-            .map(
-                r ->
-                    String.format(
-                        "%s %s: %s",
-                        r.getFirst().getEntityUrn(),
-                        r.getFirst().getAspectName(),
-                        r.getSecond().getMessage()))
-            .collect(Collectors.joining("; "));
-    return rejected.size() > MAX_DESCRIBED_REJECTIONS
-        ? String.format("%s; and %d more", described, rejected.size() - MAX_DESCRIBED_REJECTIONS)
-        : described;
+    return getRejectedProposals().stream()
+        .map(
+            r ->
+                String.format(
+                    "%s %s: %s",
+                    r.getFirst().getEntityUrn(),
+                    r.getFirst().getAspectName(),
+                    StringUtils.abbreviate(
+                        r.getSecond().getMessage(), MAX_REJECTION_REASON_LENGTH)))
+        .collect(Collectors.joining("; "));
   }
 
   /**
