@@ -17,7 +17,6 @@ from datahub.emitter.rest_emitter import EmitMode
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.connection_registry.namespace import (
-    CONNECTION_ENTITY_TYPE,
     ConnectionKey,
 )
 from datahub.metadata.schema_classes import (
@@ -258,12 +257,13 @@ def _release_unpresented(
     Only the platforms this run claimed for are touched."""
     presented_urns = {claim.key.urn for claim in presented}
     platforms = {claim.key.platform_urn for claim in presented}
-    candidates = graph.get_urns_by_filter(
-        entity_types=[CONNECTION_ENTITY_TYPE],
-        extraFilters=[
-            {"field": "claimedBy", "values": [pipeline_name], "condition": "EQUAL"}
-        ],
+    # GMS answers from its registry cache, not the search index: the connection
+    # entity has no GraphQL type to search by.
+    candidates = graph.get_connections_claimed_by(
+        pipeline_name, sorted({claim.key.platform for claim in presented})
     )
+    if candidates is None:
+        return
     for urn in candidates:
         if urn not in presented_urns:
             _release_one(graph, urn, platforms, report, pipeline_name)
@@ -280,7 +280,7 @@ def _release_one(
         existing, version = graph.get_aspect_with_version(
             urn, DataPlatformConnectionInfoClass
         )
-        # The search index can lag behind the claim, so re-check what it says.
+        # The registry cache can lag behind the claim, so re-check what it says.
         if (
             existing is None
             or existing.platform not in platforms
