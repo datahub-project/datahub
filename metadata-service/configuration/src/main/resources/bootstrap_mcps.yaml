@@ -80,8 +80,10 @@ bootstrap:
     # v25 matches a typed ID, such as the path of a dataset, or the start or a part of one, in fulltext,
     # light, exact, structured, and autocomplete. An exact name scores twice as much, and comes first in
     # autocomplete.
+    # v26 matches a quoted query's phrase on the description, at any length, with the index's
+    # word analyzer, so a letter and digit word such as batch2017 matches as indexed.
     - name: search-templates
-      version: v25
+      version: v26
       blocking: true
       async: false
       mcps_location: "bootstrap_mcps/search-templates.yaml"
