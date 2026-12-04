@@ -89,7 +89,7 @@ query documentSemanticSearch(
     count
     total
     searchResults {
-      score                                                        #[NEWER_GMS]
+      score                                                        #[CLOUD] #[NEWER_GMS]
       entity {
         ... on Document {
           ...DocumentSearchInfo
