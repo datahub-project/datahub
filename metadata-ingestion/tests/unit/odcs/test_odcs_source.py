@@ -593,15 +593,7 @@ def test_retired_contract_emits_no_data_contract(tmp_path: pathlib.Path) -> None
 def test_reactivated_contract_clears_only_its_own_deprecation(
     tmp_path: pathlib.Path, existing_note: str, cleared: bool
 ) -> None:
-    graph = MagicMock()
-    graph.exists.return_value = True
-    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
-        DeprecationClass(
-            deprecated=True, note=existing_note, actor="urn:li:corpuser:datahub"
-        )
-        if aspect_cls is DeprecationClass
-        else None
-    )
+    graph = _graph_with_deprecation(existing_note)
     _, workunits = _status_run(tmp_path, "active", graph=graph)
 
     deprecations = _aspects_of(workunits, DeprecationClass)
@@ -620,13 +612,17 @@ def _soft_deleted_urns(workunits: List) -> List[Optional[str]]:
 
 
 def _graph_with_deprecation(note: str) -> MagicMock:
+    """A graph where every dataset carries a deprecation with `note`, read in
+    batches the way the source checks them."""
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.side_effect = lambda urn, aspect_cls: (
-        DeprecationClass(deprecated=True, note=note, actor="urn:li:corpuser:datahub")
-        if aspect_cls is DeprecationClass
-        else None
+    graph.get_aspect.return_value = None
+    deprecation = DeprecationClass(
+        deprecated=True, note=note, actor="urn:li:corpuser:datahub"
     )
+    graph.get_entities.side_effect = lambda entity_type, urns, aspects: {
+        urn: {"deprecation": (deprecation, None)} for urn in urns
+    }
     return graph
 
 
@@ -698,6 +694,38 @@ def test_retired_contract_soft_deletes_its_existing_contract(
 
     removed = _soft_deleted_urns(workunits)
     assert removed == (["urn:li:dataContract:test-contract-1/t"] if exists else [])
+
+
+def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Contract urns carry no version, so a retired v1 and an active v2 with
+    the same id share one; the active one must survive, whatever the order."""
+    _write(
+        tmp_path / "a.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace(
+            "status: active", "status: active\nversion: 2.0.0"
+        ),
+    )
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: retired"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph, data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert "urn:li:dataContract:test-contract-1/t" not in _soft_deleted_urns(workunits)
+    assert _contract_workunits(workunits)
+
+
+def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
+    src, workunits = _status_run(tmp_path, "retired")
+
+    assert not _aspects_of(workunits, AssertionInfoClass)
 
 
 def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(

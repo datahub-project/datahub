@@ -67,8 +67,9 @@ how to disable replication.
 - **Contract status follows the ODCS `status`.** `active` and `deprecated` contracts are
   active in DataHub, since a deprecated contract is still in force until it is retired, and
   `proposed` and `draft` ones are pending. A `deprecated` or `retired` contract also marks its
-  logical `odcs` dataset deprecated. A `retired` contract emits no data contract, and the one
-  an earlier run emitted is soft-deleted (with a DataHub connection, or by stale removal),
+  logical `odcs` dataset deprecated. A `retired` contract emits no data contract and no assertions, and
+  the contract an earlier run emitted is soft-deleted at the end of the run, unless an
+  active contract with the same id and schema name emits it (with a DataHub connection, or by stale removal),
   except a dataset-keyed contract on a physical table, which may be hand-written and is only
   reported. When a contract becomes active again, the deprecation ODCS set is cleared (with a
   DataHub connection); a deprecation set by hand in DataHub is left alone. The ODCS status
