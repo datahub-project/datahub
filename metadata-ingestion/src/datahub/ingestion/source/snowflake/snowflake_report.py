@@ -4,6 +4,9 @@ from typing import TYPE_CHECKING, Dict, List, MutableSet, Optional
 
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.glossary.classification_mixin import ClassificationReportMixin
+from datahub.ingestion.source.common.semantic_model_gate import (
+    SemanticModelEmissionReport,
+)
 from datahub.ingestion.source.snowflake.constants import SnowflakeEdition
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.state.stateful_ingestion_base import (
@@ -98,6 +101,7 @@ class SnowflakeV2Report(
     SnowflakeUsageReport,
     StatefulIngestionReport,
     ClassificationReportMixin,
+    SemanticModelEmissionReport,
 ):
     account_locator: Optional[str] = None
     region: Optional[str] = None
@@ -146,6 +150,10 @@ class SnowflakeV2Report(
     # keying bug fixed in #19143, and of the graph-history query's filters excluding
     # everything on an edition whose output differs from the documented one.
     num_dynamic_tables_missing_graph_info: int = 0
+    # SHOW INTERACTIVE TABLES lists only tables the role can SELECT; others never appear.
+    num_interactive_tables_missing_from_show: int = 0
+    num_interactive_tables_failed_get_ddl: int = 0
+    num_interactive_tables_without_definition: int = 0
     num_structured_property_templates_created: int = 0
     # sqlglot parse failures while resolving metric-to-metric derivedFrom refs;
     # best-effort, the metric is still emitted without those edges.
@@ -181,11 +189,6 @@ class SnowflakeV2Report(
 
     edition: Optional[SnowflakeEdition] = None
 
-    # Server-aware resolution of semantic_views.emit_semantic_model_entities.
-    semantic_model_emission_effective: Optional[bool] = None
-    semantic_model_emission_reason: Optional[str] = None
-    semantic_model_emission_is_saas: Optional[bool] = None
-    semantic_model_emission_metrics_enabled: Optional[bool] = None
     # Whether the server can accept semanticModel/metric in structured-property
     # entityTypes (managed server: version only; OSS: recipe). Gates the tag extractor's
     # entityTypes list independently of the emit decision, so it never flaps.

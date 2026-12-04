@@ -2,7 +2,7 @@ import threading
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, FrozenSet, List, Optional
 
 from pydantic import Field, field_validator, model_validator
 
@@ -29,6 +29,7 @@ from datahub.configuration.source_common import (
     LowerCaseDatasetUrnConfigMixin,
     PlatformInstanceConfigMixin,
 )
+from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_removal import pydantic_removed_field
 
 # is_s3_uri is pure-stdlib (safe to import with base deps); AwsConnectionConfig
@@ -59,12 +60,34 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.perf_timer import PerfTimer
 
-# Maps SQLMesh connection type_ values to DataHub platform names.
-# Most match directly; only a handful need remapping.
+# Maps SQLMesh connection type_ values, and the sqlglot dialect names that
+# non-default gateways report (e.g. "tsql"), to DataHub platform names. Most
+# match directly; only a handful need remapping.
 SQLMESH_TO_DATAHUB_PLATFORM: Dict[str, str] = {
     "gcp_postgres": "postgres",
     "motherduck": "duckdb",
+    "azuresql": "mssql",
+    "tsql": "mssql",
 }
+
+# DataHub platforms that SQLMesh engines map to and that a DataHub source emits.
+# An auto-detected platform outside this set gets a report warning, because its
+# warehouse URNs are unlikely to match anything.
+KNOWN_TARGET_PLATFORMS: FrozenSet[str] = frozenset(
+    {
+        "athena",
+        "bigquery",
+        "clickhouse",
+        "databricks",
+        "duckdb",
+        "mssql",
+        "mysql",
+        "postgres",
+        "redshift",
+        "snowflake",
+        "trino",
+    }
+)
 
 
 def map_sqlmesh_platform(raw: Optional[str]) -> Optional[str]:
@@ -178,6 +201,13 @@ class SqlmeshSourceReport(StaleEntityRemovalSourceReport):
     num_embedded_models: int = 0
     num_external_models: int = 0
     num_undeclared_upstream_refs: int = 0  # category-3 deps routed to warehouse URN
+    # Upstreams dropped because the dep's warehouse platform couldn't be
+    # resolved, so its URN would name a dataset no connector emits.
+    num_upstreams_dropped_unresolved_platform: int = 0
+    # Sample of "<model> -> <dep>" for those drops.
+    upstreams_dropped_unresolved_platform: LossyList[str] = field(
+        default_factory=LossyList
+    )
     num_containers_emitted: int = 0
     num_snapshots_without_physical_name: int = 0
     num_assertions_failed: int = 0
@@ -483,10 +513,19 @@ class SqlmeshSourceConfig(
     incremental_lineage: bool = Field(
         default=True,
         description=(
-            "Use patch/incremental lineage mode for non-SQLMesh entities (e.g. external "
-            "warehouse tables referenced in lineage). When enabled, the plugin adds "
-            "lineage edges without overwriting edges the warehouse connector previously "
-            "discovered. Must match the warehouse connector's incremental_lineage setting."
+            "Deprecated and has no effect. Lineage on warehouse tables is always added "
+            "as a patch, so edges the warehouse connector stored are kept. To keep the "
+            "SQLMesh edges when the warehouse connector runs, set incremental_lineage: "
+            "true on the warehouse recipe instead."
+        ),
+    )
+    # Warns whenever the key is set, including an explicit true: those users
+    # wanted patch behaviour and are the ones the switch to restating affects.
+    _incremental_lineage = pydantic_field_deprecated(
+        "incremental_lineage",
+        message=(
+            "incremental_lineage has no effect on the sqlmesh source: lineage on "
+            "warehouse tables is always added as a patch. Remove it from the recipe."
         ),
     )
     audit_results_path: Optional[str] = Field(

@@ -109,6 +109,24 @@ def test_document_dataset_sql_lineage_requires_warehouse_lineage() -> None:
     assert config.extract_document_dataset_sql_lineage is True
 
 
+def test_referenced_metric_scope_requires_dashboards_or_reports() -> None:
+    scoped = {
+        "base_url": "https://mstr.example.com/MicroStrategyLibrary",
+        "emit_semantic_model_entities": True,
+        "semantic_model_metric_scope": "referenced",
+    }
+    with pytest.raises(ValidationError, match="semantic_model_metric_scope"):
+        MicroStrategyConfig.model_validate(
+            {**scoped, "extract_dashboards": False, "extract_reports": False}
+        )
+
+    config = MicroStrategyConfig.model_validate(
+        {**scoped, "extract_dashboards": False, "extract_reports": True}
+    )
+
+    assert config.scopes_semantic_model_metrics is True
+
+
 def test_document_dataset_edges_default_on_independently_of_dashboard_edges() -> None:
     config = MicroStrategyConfig.model_validate(
         {"base_url": "https://mstr.example.com/MicroStrategyLibrary"}
@@ -165,3 +183,13 @@ def test_chapter_page_structured_properties_can_be_enabled() -> None:
     )
 
     assert config.emit_chapter_page_structured_properties is True
+
+
+def test_referenced_metric_scope_requires_the_semantic_model() -> None:
+    with pytest.raises(ValidationError):
+        MicroStrategyConfig.model_validate(
+            {
+                "base_url": "https://mstr.example.com/MicroStrategyLibrary",
+                "semantic_model_metric_scope": "referenced",
+            }
+        )

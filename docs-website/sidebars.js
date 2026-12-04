@@ -986,6 +986,11 @@ module.exports = {
           id: "docs/managed-datahub/remote-executor/bundling-additional-connectors",
           className: "saasOnly",
         },
+        {
+          type: "doc",
+          id: "docs/managed-datahub/remote-executor/private-package-index",
+          className: "saasOnly",
+        },
       ],
     },
     {
@@ -1780,6 +1785,7 @@ module.exports = {
           "Semantic Search": [
             "docs/dev-guides/semantic-search/README",
             "docs/dev-guides/semantic-search/ARCHITECTURE",
+            "docs/dev-guides/semantic-search/SEMANTIC_CONTENT_MODEL",
             "docs/dev-guides/semantic-search/CONFIGURATION",
             "docs/dev-guides/semantic-search/SWITCHING_PROVIDERS",
           ],

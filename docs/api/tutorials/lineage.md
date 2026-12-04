@@ -89,7 +89,7 @@ You can infer lineage directly from a SQL query using `infer_lineage_from_sql()`
 Check out more information on how we handle SQL parsing below.
 
 - [The DataHub SQL Parser Documentation](../../lineage/sql_parsing.md)
-- [Blog Post: Extracting Column-Level Lineage from SQL](https://medium.com/datahub-project/extracting-column-level-lineage-from-sql-779b8ce17567)
+- [Blog Post: Extracting Column-Level Lineage from SQL](https://datahub.com/blog/extracting-column-level-lineage-from-sql/)
 
 :::
 
@@ -234,8 +234,14 @@ The Lineage APIs support the following entity combinations:
 | Chart           | Dashboard         |
 | Dashboard       | Dashboard         |
 | Dataset         | Chart             |
+| Dataset         | Metric            |
+| Column          | Metric            |
+| Metric          | Metric            |
+| Metric          | Chart             |
+| Metric          | Dashboard         |
+| Metric          | Dataset           |
 
-> ℹ️ Column-level lineage and creating query node with transformation text are **only supported** for `Dataset → Dataset` lineage.
+> ℹ️ The `column_lineage` options and creating a query node with transformation text are **only supported** for `Dataset → Dataset` lineage. For `Column → Metric`, pass the column's `schemaField` URN as the upstream, or set `upstream_fields` on the `Metric`. See [Semantic Models & Metrics](semantic-models.md#add-metric-lineage-with-the-lineage-client).
 
 ### Column Lineage Options
 
