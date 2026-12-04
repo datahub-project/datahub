@@ -707,6 +707,14 @@ public class PatchItemImplTest {
             .applyPatch(null, aspectRetriever);
     assertEquals(created.getRecordTemplate(), new SubTypes().setTypeNames(new StringArray("View")));
 
+    // The first append to an array the aspect does not have yet creates it.
+    ChangeItemImpl firstAppend =
+        patchFor(
+                SUB_TYPES_ASPECT_NAME,
+                "[{\"op\":\"add\",\"path\":\"/typeNames/-\",\"value\":\"View\"}]")
+            .applyPatch(null, aspectRetriever);
+    assertEquals(firstAppend.getRecordTemplate(), created.getRecordTemplate());
+
     ChangeItemImpl appended =
         patchFor(
                 SUB_TYPES_ASPECT_NAME,
@@ -753,16 +761,9 @@ public class PatchItemImplTest {
                     CONTAINER_ASPECT_NAME,
                     "[{\"op\":\"add\",\"path\":\"/container\",\"value\":\"urn:li:corpuser:not_a_container\"}]")
                 .applyPatch(null, aspectRetriever));
-    // Array ops with no stored value leave an object where the schema declares an array.
+    // A missing array is created empty, so removing an element of it is out of range.
     assertThrows(
-        ValidationException.class,
-        () ->
-            patchFor(
-                    SUB_TYPES_ASPECT_NAME,
-                    "[{\"op\":\"add\",\"path\":\"/typeNames/-\",\"value\":\"View\"}]")
-                .applyPatch(null, aspectRetriever));
-    assertThrows(
-        ValidationException.class,
+        IllegalArgumentException.class,
         () ->
             patchFor(SUB_TYPES_ASPECT_NAME, "[{\"op\":\"remove\",\"path\":\"/typeNames/0\"}]")
                 .applyPatch(null, aspectRetriever));

@@ -23,8 +23,10 @@ import jakarta.json.JsonValue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 
 public class TemplateUtil {
 
@@ -89,6 +91,23 @@ public class TemplateUtil {
    * @return transformed node that has top level keys populated
    */
   public static JsonNode populateTopLevelKeys(JsonNode transformedNode, JsonPatch jsonPatch) {
+    return populateTopLevelKeys(transformedNode, jsonPatch, null, Set.of());
+  }
+
+  /**
+   * Like {@link #populateTopLevelKeys(JsonNode, JsonPatch)}, but a missing parent that {@code
+   * schema} declares as an array is created as {@code []}, so {@code add /items/-} works on an
+   * aspect that has no {@code items} yet. Keyed arrays are created as objects, as the template
+   * turns them into maps.
+   *
+   * @param schema the aspect schema, or null to create every missing parent as an object
+   * @param keyedArrays top-level array fields addressed by key (see {@link ArrayMergingTemplate})
+   */
+  public static JsonNode populateTopLevelKeys(
+      JsonNode transformedNode,
+      JsonPatch jsonPatch,
+      @Nullable RecordDataSchema schema,
+      Set<String> keyedArrays) {
     JsonNode transformedNodeClone = transformedNode.deepCopy();
     List<Pair<PatchOperationType, String>> paths = getPaths(jsonPatch);
     for (Pair<PatchOperationType, String> operationPath : paths) {
@@ -96,6 +115,7 @@ public class TemplateUtil {
       // e.g. unattributed operations
       String[] keys = operationPath.getSecond().split("/", -1);
       JsonNode parent = transformedNodeClone;
+      DataSchema parentSchema = schema;
 
       // if not remove, skip last key as we only need to populate top level — except for
       // trailing-empty tokens (e.g. /tags/<urn>/), which Parsson rejects unless the parent
@@ -112,14 +132,41 @@ public class TemplateUtil {
           break;
         }
         String decodedKey = decodeValue(keys[i]);
+        DataSchema childSchema = childSchema(parentSchema, decodedKey);
         if (parent.get(decodedKey) == null) {
-          ((ObjectNode) parent).set(decodedKey, instance.objectNode());
+          boolean array =
+              childSchema != null
+                  && childSchema.getDereferencedDataSchema() instanceof ArrayDataSchema
+                  && !(i == 1 && keyedArrays.contains(decodedKey));
+          ((ObjectNode) parent)
+              .set(decodedKey, array ? instance.arrayNode() : instance.objectNode());
         }
         parent = parent.get(decodedKey);
+        parentSchema = childSchema;
       }
     }
 
     return transformedNodeClone;
+  }
+
+  /** The schema of {@code key} under {@code schema}, or null if unknown. */
+  @Nullable
+  private static DataSchema childSchema(@Nullable DataSchema schema, String key) {
+    if (schema == null) {
+      return null;
+    }
+    DataSchema deref = schema.getDereferencedDataSchema();
+    if (deref instanceof RecordDataSchema) {
+      RecordDataSchema.Field field = ((RecordDataSchema) deref).getField(key);
+      return field == null ? null : field.getType();
+    }
+    if (deref instanceof MapDataSchema) {
+      return ((MapDataSchema) deref).getValues();
+    }
+    if (deref instanceof UnionDataSchema) {
+      return ((UnionDataSchema) deref).getTypeByMemberKey(key);
+    }
+    return null;
   }
 
   /** Simply decode a JSON-patch encoded value * */

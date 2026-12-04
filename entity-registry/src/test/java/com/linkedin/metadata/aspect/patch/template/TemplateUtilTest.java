@@ -8,6 +8,7 @@ import jakarta.json.Json;
 import jakarta.json.JsonPatch;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -109,6 +110,25 @@ public class TemplateUtilTest {
             new GlobalTags().schema(),
             Map.of("tags", List.of("attribution\u241fsource", "tag"))),
         List.of("/tags//urn:li:tag:foo/noSuchField"));
+  }
+
+  @Test
+  public void testPopulateTopLevelKeysCreatesArraysFromSchema() {
+    JsonPatch append =
+        Json.createPatch(Json.createArrayBuilder().add(op("add", "/tags/-")).build());
+    JsonNode empty = JsonNodeFactory.instance.objectNode();
+
+    Assert.assertTrue(
+        TemplateUtil.populateTopLevelKeys(empty, append, new GlobalTags().schema(), Set.of())
+            .get("tags")
+            .isArray());
+    // A keyed array is a map until the template turns it back into an array.
+    Assert.assertTrue(
+        TemplateUtil.populateTopLevelKeys(empty, append, new GlobalTags().schema(), Set.of("tags"))
+            .get("tags")
+            .isObject());
+    // Without a schema every missing parent is an object, as templates expect.
+    Assert.assertTrue(TemplateUtil.populateTopLevelKeys(empty, append).get("tags").isObject());
   }
 
   private static jakarta.json.JsonObjectBuilder op(String op, String path) {

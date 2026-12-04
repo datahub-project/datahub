@@ -52,7 +52,7 @@ public interface Template<T extends RecordTemplate> {
       throws JsonProcessingException {
     TemplateUtil.validatePatch(jsonPatch);
 
-    JsonNode transformed = populateTopLevelKeys(preprocessTemplate(recordTemplate), jsonPatch);
+    JsonNode transformed = populateParents(preprocessTemplate(recordTemplate), jsonPatch);
     try {
       // Hack in a more efficient patcher. Even with the serialization overhead 140% faster
       JsonObject patched =
@@ -68,6 +68,11 @@ public interface Template<T extends RecordTemplate> {
               recordTemplate.schema().getName(), jsonPatch, transformed.toString()),
           e);
     }
+  }
+
+  /** Creates the missing parents of the patch paths, which JSON Patch requires to exist. */
+  default JsonNode populateParents(JsonNode transformed, JsonPatch jsonPatch) {
+    return populateTopLevelKeys(transformed, jsonPatch);
   }
 
   /**
