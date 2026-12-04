@@ -72,8 +72,10 @@ bootstrap:
     # runs without fuzzy matching there before the unchanged fulltext.
     # v21 re-writes the shipped templates unchanged, so each one is stored at schema version 6 with
     # referencedTemplates, and indexed with its searchable name and description.
+    # v22 matches a quoted query's phrase on the description, at any length, with the index's
+    # word analyzer, so a letter and digit word such as batch2017 matches as indexed.
     - name: search-templates
-      version: v21
+      version: v22
       blocking: true
       async: false
       mcps_location: "bootstrap_mcps/search-templates.yaml"
