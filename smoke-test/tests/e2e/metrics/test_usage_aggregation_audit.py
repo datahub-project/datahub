@@ -212,7 +212,7 @@ class TestUsageAggregationPatTraffic:
 @pytest.mark.read_only
 class TestUsageAggregationByteMetrics:
     def test_usage_aggregation_openapi_read_and_search(self, auth_session):
-        """OpenAPI entity list (GET) exports output bytes; scroll search (POST) exports input bytes."""
+        """OpenAPI entity GET exports output bytes; scroll search (POST) exports input bytes."""
         gms_url = _require_prometheus_url()
         actor_class = expected_actor_class_for_admin_session(auth_session)
 
@@ -230,7 +230,9 @@ class TestUsageAggregationByteMetrics:
             auth_session, gms_url, INPUT_BYTES_METRIC, search_tags
         )
 
-        generate_openapi_metadata_read_traffic(auth_session)
+        # Two reads: GMS can drop the output bytes of the first request after a
+        # streamed GraphQL response on the same token (session_corp_user_urn sends one).
+        generate_openapi_metadata_read_traffic(auth_session, repeat=2)
         generate_openapi_search_traffic(auth_session)
 
         wait_for_metric_delta(
