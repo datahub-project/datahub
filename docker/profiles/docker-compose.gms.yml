@@ -218,6 +218,10 @@ x-datahub-gms-service: &datahub-gms-service
       required: false
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
       required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/gms.env
+      required: false
     - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
       required: false
     - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
@@ -282,6 +286,10 @@ x-datahub-gms-service-dev: &datahub-gms-service-dev
     - path: ../../env/docker/${DATAHUB_ENV_MODE:-local}/gms.env
       required: false
     - path: ../../env/docker/variants/debug/gms.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/all.env
+      required: false
+    - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/gms.env
       required: false
     - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
       required: false
@@ -708,6 +716,10 @@ x-env-files-gms-postgres: &env-files-gms-postgres
     required: false
   - path: ../../env/docker/variants/postgres/shared.env
     required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/gms.env
+    required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
@@ -744,6 +756,10 @@ x-env-files-gms-postgres-debug: &env-files-gms-postgres-debug
   - path: ../../env/docker/variants/postgres/shared.env
     required: false
   - path: ../../env/docker/variants/debug/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/gms.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -782,6 +798,10 @@ x-env-files-gms-localstack-debug: &env-files-gms-localstack-debug
     required: false
   - path: ../../env/docker/variants/debug/gms.env
     required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/gms.env
+    required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
@@ -818,6 +838,10 @@ x-env-files-gms-cassandra-neo4j: &env-files-gms-cassandra-neo4j
   - path: ../../env/docker/variants/cassandra/shared.env
     required: false
   - path: ../../env/docker/variants/neo4j/shared.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/gms.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
@@ -856,6 +880,10 @@ x-env-files-gms-cassandra-debug: &env-files-gms-cassandra-debug
     required: false
   - path: ../../env/docker/variants/debug/gms.env
     required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/gms.env
+    required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/gms.env
@@ -892,6 +920,10 @@ x-env-files-gms-neo4j-debug: &env-files-gms-neo4j-debug
   - path: ../../env/docker/variants/neo4j/shared.env
     required: false
   - path: ../../env/docker/variants/debug/gms.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/all.env
+    required: false
+  - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/common/gms.env
     required: false
   - path: ${DATAHUB_ENV_EXTENSION_DIR:-.unset}/docker/all.env
     required: false
