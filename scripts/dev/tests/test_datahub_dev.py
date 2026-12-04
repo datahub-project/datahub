@@ -636,6 +636,22 @@ def test_dev_env_accepts_extension_root_without_docker_folder(monkeypatch, tmp_p
     assert datahub_dev._dev_env()["DATAHUB_ENV_MODE"]
 
 
+def test_dev_env_works_when_job_has_no_env_folder(monkeypatch):
+    monkeypatch.delenv("DATAHUB_ENV_EXTENSION_DIR", raising=False)
+    _register_docker_instance({"job": "playwright"})
+    assert datahub_dev._dev_env()["DATAHUB_ENV_JOB_DIR"].endswith("/env")
+
+
+def test_env_list_omits_layers_for_remote_instance(capsys):
+    datahub_dev._update_registry(
+        lambda r: r["instances"].__setitem__(
+            datahub_dev.WORKTREE_ID, {"type": "remote", "slot": 0, "ports": {}}
+        )
+    )
+    assert datahub_dev.cmd_env_list(argparse.Namespace()) == 0
+    assert "layers" not in json.loads(capsys.readouterr().out)
+
+
 def test_env_list_shows_layers_for_docker_instance_only(capsys):
     _register_docker_instance({"job": "smoke-test"})
     assert datahub_dev.cmd_env_list(argparse.Namespace()) == 0
