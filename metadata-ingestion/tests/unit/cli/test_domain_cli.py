@@ -339,16 +339,21 @@ def test_delete_retry_refuses_while_child_domains_remain(graph: MagicMock) -> No
     )
 
 
+# What _send_restli_request raises: a generic message, the response body in info.
+_RESTLI_ERROR = OperationalError(
+    "Unable to get metadata from DataHub",
+    {"status": 500, "message": "server said no"},
+)
+
+
 def test_delete_fails_when_reference_cleanup_fails(graph: MagicMock) -> None:
-    graph.delete_references_to_urn.side_effect = OperationalError(
-        "server said no", {"status": 500}
-    )
+    graph.delete_references_to_urn.side_effect = _RESTLI_ERROR
 
     result = _invoke(["delete", "--urn", "marketing"])
 
     assert result.exit_code != 0
     assert isinstance(result.exception, SystemExit)
-    # The server's reason, not str() of the error with its debug info.
+    # The server's reason from the response body, not only the generic text.
     assert "server said no" in result.output
     assert "'status'" not in result.output
     graph.delete_entity.assert_called_once_with("urn:li:domain:marketing", hard=True)
@@ -358,7 +363,7 @@ def test_delete_retry_fails_cleanly_when_the_reference_check_fails(
     graph: MagicMock,
 ) -> None:
     graph.exists.return_value = False
-    graph.delete_references_to_urn.side_effect = OperationalError("server said no")
+    graph.delete_references_to_urn.side_effect = _RESTLI_ERROR
 
     result = _invoke(["delete", "--urn", "marketing"])
 

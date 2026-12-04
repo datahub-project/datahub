@@ -101,9 +101,11 @@ def get(urn: str, to_file: str) -> None:
 
 
 def _error_text(e: Exception) -> str:
-    # OperationalError keeps the server's reason in .message; str() is empty.
+    # Rest.li calls such as delete_references_to_urn put a generic text in
+    # .message and the server's response body in .info.
     if isinstance(e, OperationalError):
-        return e.message
+        reason = e.info.get("message") or e.info.get("error")
+        return f"{e.message}: {reason}" if reason else e.message
     return str(e)
 
 
