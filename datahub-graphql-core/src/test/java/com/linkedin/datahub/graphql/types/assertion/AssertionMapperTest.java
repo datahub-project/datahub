@@ -415,6 +415,76 @@ public class AssertionMapperTest {
     }
   }
 
+  @Test
+  public void testFilterFromNewerVersionLeavesOutTheWholeAssertion() {
+    // Without its filter an assertion reads as a check of the full table, so a filter type only a
+    // newer version defines leaves out the whole volume, field or freshness assertion.
+    AssertionInfo volume = createVolumeAssertionInfo();
+    volume.getVolumeAssertion().setFilter(newerFilter());
+    AssertionInfo field = createFieldAssertionInfo();
+    field.getFieldAssertion().setFilter(newerFilter());
+    AssertionInfo freshness = createFreshnessAssertionInfoWithNullableFields();
+    freshness.getFreshnessAssertion().setFilter(newerFilter());
+
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    try {
+      Assertion assertion = AssertionMapper.map(null, createAssertionInfoEntityResponse(volume));
+      assertNotNull(assertion.getInfo());
+      assertNull(assertion.getInfo().getVolumeAssertion());
+
+      assertion = AssertionMapper.map(null, createAssertionInfoEntityResponse(field));
+      assertNotNull(assertion.getInfo());
+      assertNull(assertion.getInfo().getFieldAssertion());
+
+      assertion = AssertionMapper.map(null, createAssertionInfoEntityResponse(freshness));
+      assertNotNull(assertion.getInfo());
+      assertNull(assertion.getInfo().getFreshnessAssertion());
+    } finally {
+      UnknownDataHandlingsForTests.reset();
+    }
+
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    try {
+      for (AssertionInfo info : java.util.List.of(volume, field, freshness)) {
+        EntityResponse response = createAssertionInfoEntityResponse(info);
+        assertThrows(IllegalArgumentException.class, () -> AssertionMapper.map(null, response));
+      }
+    } finally {
+      UnknownDataHandlingsForTests.reset();
+    }
+  }
+
+  private static com.linkedin.dataset.DatasetFilter newerFilter() {
+    com.linkedin.dataset.DatasetFilter filter =
+        new com.linkedin.dataset.DatasetFilter()
+            .setType(com.linkedin.dataset.DatasetFilterType.SQL)
+            .setSql("x > 0");
+    filter.data().put("type", "FILTER_FROM_NEWER_BUILD");
+    return filter;
+  }
+
+  private AssertionInfo createFieldAssertionInfo() {
+    return new AssertionInfo()
+        .setType(AssertionType.FIELD)
+        .setFieldAssertion(
+            new com.linkedin.assertion.FieldAssertionInfo()
+                .setEntity(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,name,PROD)"))
+                .setType(com.linkedin.assertion.FieldAssertionType.FIELD_VALUES)
+                .setFieldValuesAssertion(
+                    new com.linkedin.assertion.FieldValuesAssertion()
+                        .setField(
+                            new com.linkedin.schema.SchemaFieldSpec()
+                                .setPath("amount")
+                                .setType("NUMBER")
+                                .setNativeType("NUMBER"))
+                        .setOperator(AssertionStdOperator.IS_TRUE)
+                        .setFailThreshold(
+                            new com.linkedin.assertion.FieldValuesFailThreshold()
+                                .setType(com.linkedin.assertion.FieldValuesFailThresholdType.COUNT)
+                                .setValue(0L))
+                        .setExcludeNulls(true)));
+  }
+
   private AssertionInfo createVolumeAssertionInfo() {
     AssertionInfo info = new AssertionInfo();
     info.setType(AssertionType.VOLUME);
