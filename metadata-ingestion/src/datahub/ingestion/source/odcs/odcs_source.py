@@ -47,7 +47,6 @@ from datahub.ingestion.source.odcs.odcs_constants import VARIABLE_MARKER
 from datahub.ingestion.source.odcs.odcs_mapper import (
     PhysicalBinding,
     RefusalKind,
-    contract_urn_part,
     duplicate_latency_slas,
     has_object_placeholder,
     has_object_reference,
@@ -303,6 +302,9 @@ _CREATED_DOMAIN_DESCRIPTION = (
 
 # GMS rejects urns longer than this (UrnValidationUtil.URN_NUM_BYTES_LIMIT).
 MAX_URN_BYTES = 512
+# Kept well under the default Kafka message size, since every schema entry of
+# a file stores the whole file.
+MAX_RAW_CONTRACT_BYTES = 1_000_000
 
 
 class _ContractAssertions(BaseModel):
@@ -443,8 +445,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         # logicalParent is single-valued, so a second contract binding the same
         # physical dataset silently overwrites the first (last-writer-wins).
         self._seen_physical_urns: Dict[str, str] = {}
-        # ODCS id -> file that used it this run, to warn when two files reuse one.
-        self._seen_contract_ids: Dict[str, str] = {}
+        # Id-keyed contract urn -> the file and schema entry that emitted it this
+        # run, to warn when two entries collapse onto one contract.
+        self._seen_contract_urns: Dict[str, str] = {}
         # Per-run cache for graph existence checks (one lookup per unique URN).
         self._urn_exists_cache: Dict[str, bool] = {}
         # Per-run cache of the persisted `logicalParent` target already on each
@@ -1846,27 +1849,37 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract_urn = odcs_data_contract_id_urn(
             contract, binding.schema_entry.name, self.config.data_contract_urn_prefix
         )
-        prior_file = self._seen_contract_ids.setdefault(
-            contract_urn_part(contract.id), source_uri
+        prior = self._seen_contract_urns.setdefault(
+            contract_urn, f"{source_uri}#{binding.schema_entry.name}"
         )
-        if prior_file != source_uri:
+        if prior != f"{source_uri}#{binding.schema_entry.name}":
             self.report.warning(
-                title="ODCS contract id used by more than one file",
-                message="Schema entries with the same name map to one data contract, "
-                "so the last one read replaces the other. Give each contract a "
-                "unique id.",
-                context=f"id={contract.id} files={prior_file}, {source_uri}",
+                title="ODCS schema entries share a data contract urn",
+                message="The last one read replaces the other's data contract. Give "
+                "each contract a unique id and each schema entry a unique name.",
+                context=f"urn={contract_urn} entries={prior}, "
+                f"{source_uri}#{binding.schema_entry.name}",
             )
         if urn_encoded_length(contract_urn) > MAX_URN_BYTES:
             self.report.warning(
                 title="ODCS data contract urn too long",
-                message=f"DataHub urns are limited to {MAX_URN_BYTES} bytes once "
-                "URL-encoded, so no "
-                "data contract was emitted for this schema entry. Its dataset and "
+                message="DataHub limits urns to 512 bytes once URL-encoded, so no data "
+                "contract was emitted for this schema entry. Its dataset and "
                 "assertions were. Shorten the contract id, schema name or prefix.",
                 context=f"file={source_uri} urn={contract_urn}",
             )
             return
+        raw_contract: Optional[str] = redact_url_credentials(raw_text)
+        if raw_contract is not None and len(raw_contract.encode("utf-8")) > (
+            MAX_RAW_CONTRACT_BYTES
+        ):
+            self.report.warning(
+                title="ODCS contract too large to store in full",
+                message="The data contract was emitted without its `rawContract` "
+                "text, which would exceed the size DataHub accepts for one aspect.",
+                context=f"file={source_uri} bytes={len(raw_contract.encode('utf-8'))}",
+            )
+            raw_contract = None
         entity_urn = binding.logical_urn
         if physical_urn is not None and (
             on_physical or self._physical_contract_enabled
@@ -1878,7 +1891,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             assertions,
             is_primary_source=True,
             contract_urn=contract_urn,
-            raw_contract=redact_url_credentials(raw_text),
+            raw_contract=raw_contract,
         )
 
     def _emit_data_contract(

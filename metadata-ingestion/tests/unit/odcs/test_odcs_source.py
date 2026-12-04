@@ -722,25 +722,48 @@ def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> 
     list(src.get_workunits_internal())
 
     assert any(
-        w.title == "ODCS contract id used by more than one file"
+        w.title == "ODCS schema entries share a data contract urn"
         for w in src.report.warnings
     )
 
 
-def test_contract_ids_that_share_a_urn_are_reported(tmp_path: pathlib.Path) -> None:
+def test_ids_differing_only_by_encoding_get_separate_contracts(
+    tmp_path: pathlib.Path,
+) -> None:
     _write(
         tmp_path / "a.odcs.yaml",
         _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a/b"),
     )
     _write(
         tmp_path / "b.odcs.yaml",
-        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: ' a%2Fb'"),
+        _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a%2Fb"),
     )
     src = _make_source(tmp_path, data_contract_urn="id")
-    list(src.get_workunits_internal())
+    workunits = list(src.get_workunits_internal())
 
+    assert {_mcp(wu).entityUrn for wu in _contract_workunits(workunits)} == {
+        "urn:li:dataContract:a%2Fb/t",
+        "urn:li:dataContract:a%252Fb/t",
+    }
+    assert not any(
+        w.title == "ODCS schema entries share a data contract urn"
+        for w in src.report.warnings
+    )
+
+
+def test_oversized_contract_is_emitted_without_its_raw_text(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(odcs_source, "MAX_RAW_CONTRACT_BYTES", 10)
+    contract_file = _write(tmp_path / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+
+    [props] = _aspects_of(
+        list(src.get_workunits_internal()), DataContractPropertiesClass
+    )
+    assert props.rawContract is None
     assert any(
-        w.title == "ODCS contract id used by more than one file"
+        w.title == "ODCS contract too large to store in full"
         for w in src.report.warnings
     )
 
