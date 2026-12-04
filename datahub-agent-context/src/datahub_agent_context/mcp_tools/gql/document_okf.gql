@@ -5,6 +5,8 @@ query GetDocumentOkfProperties($urn: String!) {
   entity(urn: $urn) {
     urn
     ... on Document {
+      # Keeps the arm valid when projection strips okfProperties.
+      urn
       okfProperties {
         type
         status
