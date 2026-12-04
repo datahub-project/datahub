@@ -951,8 +951,9 @@ public class JavaEntityClient implements EntityClient {
    * Writes each proposal in its own transaction, in order, after a group write was rejected for one
    * of its proposals. Writing the rest as a group again would repeat the whole group for each
    * further proposal that adds such a reference; one at a time, each proposal is written at most
-   * once more. Each write commits on its own, so a failure rejects only its proposal: failing the
-   * group would also send the proposals already written to the failure topic.
+   * once more. Each write commits on its own, so a failure, in building the write or in writing it,
+   * rejects only its proposal: failing the group would also send the proposals already written to
+   * the failure topic.
    */
   private void ingestOneAtATime(
       @Nonnull OperationContext opContext,
@@ -960,13 +961,12 @@ public class JavaEntityClient implements EntityClient {
       @Nonnull AuditStamp auditStamp,
       @Nonnull List<Pair<MetadataChangeProposal, Exception>> rejected) {
     for (MetadataChangeProposal proposal : proposals) {
-      final AspectsBatchImpl single =
-          buildValid(opContext, List.of(proposal), auditStamp, rejected);
-      if (single.getItems().isEmpty()) {
-        continue;
-      }
       try {
-        entityService.ingestProposal(opContext, single, false);
+        final AspectsBatchImpl single =
+            buildValid(opContext, List.of(proposal), auditStamp, rejected);
+        if (!single.getItems().isEmpty()) {
+          entityService.ingestProposal(opContext, single, false);
+        }
       } catch (RuntimeException e) {
         rejected.add(Pair.of(proposal, e));
       }

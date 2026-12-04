@@ -60,6 +60,7 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -733,6 +734,50 @@ public class JavaEntityClientTest {
             List.of(failing),
             List.of(derived),
             List.of(after)));
+  }
+
+  @Test
+  void ingestValidProposalsRejectsOnlyTheProposalWhoseSingleWriteFailsToBuild() throws Exception {
+    // Building a single write can fail too (it reads through the retriever context): that failure
+    // rejects only its proposal, since the one before it is already written.
+    MetadataChangeProposal adding = containerStatus("adding");
+    MetadataChangeProposal before = containerStatus("before");
+    MetadataChangeProposal failing = containerStatus("failing");
+    MetadataChangeProposal after = containerStatus("after");
+    IllegalStateException failure = new IllegalStateException("read failed");
+    OperationContext failingNextBuild = spy(opContext);
+    AtomicBoolean failNextBuild = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (failNextBuild.getAndSet(false)) {
+                throw failure;
+              }
+              return invocation.callRealMethod();
+            })
+        .when(failingNextBuild)
+        .getRetrieverContext();
+    ArgumentCaptor<AspectsBatch> written = ArgumentCaptor.forClass(AspectsBatch.class);
+    when(_entityService.ingestProposal(any(OperationContext.class), written.capture(), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataChangeProposal> batch = proposalsOf(invocation.getArgument(1));
+              if (batch.contains(adding)) {
+                throw rejecting(adding);
+              }
+              // The build of the next proposal, failing, fails.
+              failNextBuild.set(batch.equals(List.of(before)));
+              return List.of();
+            });
+
+    List<Pair<MetadataChangeProposal, Exception>> rejected =
+        getJavaEntityClient()
+            .ingestValidProposals(failingNextBuild, List.of(adding, before, failing, after));
+
+    assertEquals(rejected.stream().map(Pair::getFirst).toList(), List.of(adding, failing));
+    assertSame(rejected.get(1).getSecond(), failure);
+    assertEquals(
+        written.getAllValues().stream().map(JavaEntityClientTest::proposalsOf).toList(),
+        List.of(List.of(adding, before, failing, after), List.of(before), List.of(after)));
   }
 
   @Test
