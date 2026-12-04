@@ -18,8 +18,10 @@ from datahub.ingestion.source.odcs import odcs_source
 from datahub.ingestion.source.odcs.odcs_config import ODCSSourceConfig
 from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_data_contract_urn,
+    physical_column_paths,
     redact_url_credentials,
 )
+from datahub.ingestion.source.odcs.odcs_models import ODCSSchemaObject
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
@@ -722,26 +724,6 @@ def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
     assert _contract_workunits(workunits)
 
 
-def test_active_contract_wins_a_logical_dataset_shared_with_a_deprecated_one(
-    tmp_path: pathlib.Path,
-) -> None:
-    """On a first run DataHub holds no deprecation yet, so the active contract
-    must undo the one the deprecated contract wrote earlier in the run."""
-    _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
-    _write(
-        tmp_path / "b.odcs.yaml",
-        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
-    )
-    graph = MagicMock()
-    graph.exists.return_value = True
-    graph.get_aspect.return_value = None
-    graph.get_entities.return_value = {}
-    src = _make_source(tmp_path, graph=graph)
-
-    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
-    assert [d.deprecated for d in deprecations] == [True, False]
-
-
 @pytest.mark.parametrize(
     "active_flag, expected",
     [
@@ -754,7 +736,9 @@ def test_active_contract_deprecation_flag_decides_a_shared_dataset(
     tmp_path: pathlib.Path, active_flag: str, expected: List[bool]
 ) -> None:
     """An active contract's own schema flag stands; without one, or with an
-    explicit `false`, it wins over a deprecated contract read later."""
+    explicit `false`, it wins over a deprecated contract read later. On a
+    first run DataHub holds no deprecation yet, so the active contract must
+    undo the one the deprecated contract wrote earlier in the run."""
     active = _VALID_CONTRACT_BODY.replace(
         "    physicalName: t\n", "    physicalName: t\n" + active_flag
     )
@@ -1124,6 +1108,14 @@ def _assertion_entities(workunits: List) -> Set[str]:
     return entities
 
 
+def _assertion_urns(workunits: List) -> Set[str]:
+    return {
+        str(_mcp(wu).entityUrn)
+        for wu in workunits
+        if isinstance(getattr(wu.metadata, "aspect", None), AssertionInfoClass)
+    }
+
+
 _PHYSICAL_URN = "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.t,PROD)"
 
 
@@ -1321,13 +1313,11 @@ def _field_assertion_paths(workunits: List) -> Set[str]:
     return paths
 
 
-def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> None:
-    """With a DataHub connection the table's columns decide the casing, so a
-    Snowflake table ingested with `preserve_column_case` still matches."""
-    body = _VALID_CONTRACT_BODY.replace(
-        "      - name: id\n",
-        "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
-    ).replace("type: postgres", "type: snowflake\n    account: acme")
+def _bound_to_cased_table(
+    tmp_path: pathlib.Path, body: str, table_schema: bool
+) -> List:
+    """Workunits for a Snowflake-bound contract whose table has a
+    `CUSTOMER_ID` column, read from DataHub when `table_schema` is set."""
     contract_file = _write(tmp_path / "c.odcs.yaml", body)
     schema = SchemaMetadataClass(
         schemaName="t",
@@ -1346,7 +1336,7 @@ def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> N
     graph = MagicMock()
     graph.exists.return_value = True
     graph.get_aspect.side_effect = lambda urn, aspect_cls: (
-        schema if aspect_cls is SchemaMetadataClass else None
+        schema if table_schema and aspect_cls is SchemaMetadataClass else None
     )
     src = _make_source(
         tmp_path,
@@ -1355,8 +1345,33 @@ def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> N
         data_contract_urn="id",
         bind_to_physical_dataset=True,
     )
+    return list(src.get_workunits_internal())
 
-    assert _field_assertion_paths(list(src.get_workunits_internal())) == {"CUSTOMER_ID"}
+
+_CASED_COLUMN_BODY = _VALID_CONTRACT_BODY.replace(
+    "      - name: id\n",
+    "      - name: customerId\n        physicalName: CUSTOMER_ID\n",
+).replace("type: postgres", "type: snowflake\n    account: acme")
+
+
+def test_bound_columns_follow_the_tables_own_casing(tmp_path: pathlib.Path) -> None:
+    """With a DataHub connection the table's columns decide the casing, so a
+    Snowflake table ingested with `preserve_column_case` still matches."""
+    workunits = _bound_to_cased_table(tmp_path, _CASED_COLUMN_BODY, table_schema=True)
+    assert _field_assertion_paths(workunits) == {"CUSTOMER_ID"}
+
+
+def test_rule_without_id_keeps_its_urn_whether_the_table_is_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _CASED_COLUMN_BODY.replace(
+        "- id: t_id_no_nulls\n            metric", "- metric"
+    )
+    read = _bound_to_cased_table(tmp_path / "read", body, table_schema=True)
+    unread = _bound_to_cased_table(tmp_path / "unread", body, table_schema=False)
+
+    assert _field_assertion_paths(read) != _field_assertion_paths(unread)
+    assert _assertion_urns(read) == _assertion_urns(unread)
 
 
 def test_measure_rules_are_not_bound_to_the_physical_table(
@@ -1373,6 +1388,23 @@ def test_measure_rules_are_not_bound_to_the_physical_table(
         i.title == "ODCS quality rules on measures not bound to the physical table"
         for i in src.report.infos
     )
+
+
+def test_columns_nested_under_a_measure_have_no_physical_path() -> None:
+    entry = ODCSSchemaObject.model_validate(
+        {
+            "name": "t",
+            "properties": [
+                {"name": "id", "physicalName": "ID"},
+                {
+                    "name": "total",
+                    "semanticType": "measure",
+                    "properties": [{"name": "x"}],
+                },
+            ],
+        }
+    )
+    assert physical_column_paths(entry, lowercase=True) == {"id": "id"}
 
 
 def test_two_contracts_bound_to_one_table_are_reported(tmp_path: pathlib.Path) -> None:

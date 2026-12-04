@@ -787,16 +787,16 @@ def physical_column_paths(
 ) -> Dict[str, str]:
     """Logical field path -> the column path on the physical table: physical
     names, lowercased for platforms whose connectors lowercase them. Measures
-    are aggregates, not columns, so they have no physical path."""
-    logical = list(_walk_properties(schema_entry.properties))
-    physical = [
-        path.lower() if lowercase else path
-        for path, _ in _walk_properties(schema_entry.properties, physical=True)
-    ]
+    are aggregates, not columns, so neither they nor anything nested under them
+    has a physical path."""
+    columns = _without_measures(schema_entry).properties
     return {
-        logical_path: physical_path
-        for (logical_path, prop), physical_path in zip(logical, physical, strict=True)
-        if (prop.semanticType or "").strip().lower() != SEMANTIC_TYPE_MEASURE
+        logical_path: physical_path.lower() if lowercase else physical_path
+        for (logical_path, _), (physical_path, _) in zip(
+            _walk_properties(columns),
+            _walk_properties(columns, physical=True),
+            strict=True,
+        )
     }
 
 
@@ -1683,6 +1683,9 @@ class _RuleContext:
     entity_urn: str
     contract_id: str
     index: int
+    # The contract's own column path. Rules without an id are keyed on it, so
+    # the urn doesn't move when the table's column casing is read or not.
+    logical_column: Optional[str] = None
 
     @property
     def label(self) -> str:
@@ -1828,7 +1831,7 @@ def _stable_assertion_urn(ctx: _RuleContext, rule_kind: str) -> str:
             "dataset": ctx.entity_urn,
             "rule_name": ctx.rule.name or f"{rule_kind}_{ctx.index}",
             "rule_kind": rule_kind,
-            "field": ctx.column or "",
+            "field": ctx.logical_column or ctx.column or "",
         }
     return make_assertion_urn(datahub_guid(guid_dict))
 
@@ -2358,6 +2361,7 @@ def odcs_to_assertion_mcps(
             entity_urn=entity_urn,
             contract_id=contract.id,
             index=index,
+            logical_column=column,
         )
         built = _route_and_build(ctx, trace, api_version)
         if built is None:
