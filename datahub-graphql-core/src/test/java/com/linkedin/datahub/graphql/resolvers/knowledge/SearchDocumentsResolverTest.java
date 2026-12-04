@@ -1069,6 +1069,31 @@ public class SearchDocumentsResolverTest {
                 c -> criterion(c, SearchDocumentsResolver.OKF_DECLARED_ID_FIELD).isPresent()));
   }
 
+  /** Whole locations share one alternative, so many bundles do not multiply the clauses. */
+  @Test
+  public void testOkfBundlesWithoutRootPathShareOneAlternative() throws Exception {
+    final int visibilityClauses = searchAndCaptureFilter().getOr().size();
+    clearInvocations(mockService);
+    OkfBundleFilterInput analytics = new OkfBundleFilterInput();
+    analytics.setLocation("https://github.com/example-org/analytics");
+    OkfBundleFilterInput handbook = new OkfBundleFilterInput();
+    handbook.setLocation("https://github.com/example-org/handbook");
+    input.setOkfBundles(ImmutableList.of(analytics, handbook));
+
+    Filter filter = searchAndCaptureFilter();
+
+    assertEquals(filter.getOr().size(), visibilityClauses);
+    for (ConjunctiveCriterion clause : filter.getOr()) {
+      assertEquals(
+          criterion(clause, SearchDocumentsResolver.OKF_BUNDLE_LOCATION_FIELD)
+              .orElseThrow()
+              .getValues(),
+          ImmutableList.of(
+              "https://github.com/example-org/analytics",
+              "https://github.com/example-org/handbook"));
+    }
+  }
+
   @Test
   public void testNoOkfFiltersLeaveTheFilterUnchanged() throws Exception {
     Filter filter = searchAndCaptureFilter();

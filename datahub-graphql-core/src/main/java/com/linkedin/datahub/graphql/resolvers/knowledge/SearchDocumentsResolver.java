@@ -401,7 +401,7 @@ public class SearchDocumentsResolver
    * id is either the concept id or the declared id. Each returned filter is a disjunction to AND
    * onto the search filter.
    */
-  static List<Filter> buildOkfAlternativeFilters(@Nonnull SearchDocumentsInput input) {
+  static List<Filter> buildOkfAlternativeFilters(@Nonnull final SearchDocumentsInput input) {
     final List<Filter> filters = new ArrayList<>();
 
     if (input.getOkfStatuses() != null && !input.getOkfStatuses().isEmpty()) {
@@ -429,18 +429,30 @@ public class SearchDocumentsResolver
     }
 
     if (input.getOkfBundles() != null && !input.getOkfBundles().isEmpty()) {
+      // Each alternative multiplies the visibility clauses, so whole locations share one
       final List<ConjunctiveCriterion> bundles = new ArrayList<>();
+      final List<String> wholeLocations = new ArrayList<>();
       for (OkfBundleFilterInput bundle : input.getOkfBundles()) {
-        final List<Criterion> bundleCriteria = new ArrayList<>();
-        bundleCriteria.add(
-            CriterionUtils.buildCriterion(
-                OKF_BUNDLE_LOCATION_FIELD, Condition.EQUAL, bundle.getLocation()));
-        if (bundle.getRootPath() != null) {
-          bundleCriteria.add(
-              CriterionUtils.buildCriterion(
-                  OKF_BUNDLE_ROOT_PATH_FIELD, Condition.EQUAL, bundle.getRootPath()));
+        if (bundle.getRootPath() == null) {
+          wholeLocations.add(bundle.getLocation());
+        } else {
+          bundles.add(
+              new ConjunctiveCriterion()
+                  .setAnd(
+                      new CriterionArray(
+                          CriterionUtils.buildCriterion(
+                              OKF_BUNDLE_LOCATION_FIELD, Condition.EQUAL, bundle.getLocation()),
+                          CriterionUtils.buildCriterion(
+                              OKF_BUNDLE_ROOT_PATH_FIELD, Condition.EQUAL, bundle.getRootPath()))));
         }
-        bundles.add(new ConjunctiveCriterion().setAnd(new CriterionArray(bundleCriteria)));
+      }
+      if (!wholeLocations.isEmpty()) {
+        bundles.add(
+            new ConjunctiveCriterion()
+                .setAnd(
+                    new CriterionArray(
+                        CriterionUtils.buildCriterion(
+                            OKF_BUNDLE_LOCATION_FIELD, Condition.EQUAL, wholeLocations))));
       }
       filters.add(new Filter().setOr(new ConjunctiveCriterionArray(bundles)));
     }

@@ -35,6 +35,7 @@ import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.SearchEntity;
+import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
 import com.linkedin.metadata.search.elasticsearch.SearchWriteAccess;
 import com.linkedin.metadata.search.elasticsearch.index.MappingsBuilder;
@@ -165,7 +166,7 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
   @BeforeClass
   public void setUp() throws Exception {
     final boolean v3 = isSearchV3();
-    final EntityIndexConfiguration entityIndex =
+    EntityIndexConfiguration entityIndex =
         v3
             ? V2_V3_ENABLED_ENTITY_INDEX_CONFIGURATION.toBuilder()
                 .v2(EntityIndexVersionConfiguration.builder().enabled(false).build())
@@ -186,13 +187,13 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
                       .build())
               .build();
     }
-    final IndexConvention indexConvention =
+    IndexConvention indexConvention =
         new IndexConventionImpl(
             IndexConventionImpl.IndexConventionConfig.builder().hashIdAlgo("MD5").build(),
             new ConfiguredIndexPrefixResolver(v3 ? "okfsearchv3" : "okfsearchv2"),
             entityIndex);
-    final EntityRegistry entityRegistry = TestOperationContexts.defaultEntityRegistry();
-    final MappingsBuilder mappingsBuilder =
+    EntityRegistry entityRegistry = TestOperationContexts.defaultEntityRegistry();
+    MappingsBuilder mappingsBuilder =
         createDelegatingMappingsBuilder(entityIndex, getSearchClient());
     SearchContext.SearchContextBuilder searchContext =
         SearchContext.builder()
@@ -216,7 +217,7 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
                 entityRegistry, searchContext.build())
             .withSearchSurface(SearchTemplateSurfaces.SEARCH_ENTITIES);
 
-    final ESIndexBuilder indexBuilder =
+    ESIndexBuilder indexBuilder =
         new ESIndexBuilder(
             getSearchClient(),
             config,
@@ -224,7 +225,7 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
             Map.of(),
             new GitVersion("0.0.0-test", "123456", Optional.empty()),
             getSearchClient());
-    final SettingsBuilder settingsBuilder =
+    SettingsBuilder settingsBuilder =
         createDelegatingSettingsBuilder(entityIndex, config.getIndex(), indexConvention);
     searchService =
         new ElasticSearchService(
@@ -243,12 +244,12 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
                 getBulkProcessor(),
                 SearchWriteAccess.fixed(getBulkProcessor())));
 
-    final String indexName =
+    String indexName =
         v3
             ? indexConvention.getEntityIndexNameV3(
                 opContext, V3IndexKeys.resolve(entityRegistry.getEntitySpec(DOCUMENT_ENTITY_NAME)))
             : indexConvention.getEntityIndexName(opContext, DOCUMENT_ENTITY_NAME);
-    final Map<String, Map<String, Object>> mappings =
+    Map<String, Map<String, Object>> mappings =
         mappingsBuilder.getIndexMappings(opContext, List.of()).stream()
             .collect(
                 Collectors.toMap(
@@ -263,9 +264,9 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
             settingsBuilder.getSettings(config.getIndex(), indexName)));
     createdIndices.add(indexName);
 
-    final SearchDocumentTransformer transformer =
+    SearchDocumentTransformer transformer =
         new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
-    final UpdateIndicesStrategy writer =
+    UpdateIndicesStrategy writer =
         v3
             ? UpdateIndicesV3Strategy.builder()
                 .v3Config(entityIndex.getV3())
@@ -286,7 +287,7 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
                     entityIndex, getSearchClient().partialNgramConfig(), ESUtils.KEYWORD_MAXLENGTH),
                 null);
 
-    final Map<Urn, List<MCLItem>> seeded = new LinkedHashMap<>();
+    Map<Urn, List<MCLItem>> seeded = new LinkedHashMap<>();
     seeded.put(
         REVENUE_GUIDE,
         events(
@@ -480,7 +481,7 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
   }
 
   private void assertFound(@Nonnull Filter filter, Urn... expected) {
-    final List<Urn> found =
+    List<Urn> found =
         urns(
             searchService.search(
                 opContext.withSearchFlags(flags -> flags.setFulltext(true)),
@@ -493,7 +494,7 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
     assertEquals(Set.copyOf(found), Set.of(expected), found + " for " + filter);
   }
 
-  private static List<Urn> urns(com.linkedin.metadata.search.SearchResult result) {
+  private static List<Urn> urns(SearchResult result) {
     return result.getEntities().stream().map(SearchEntity::getEntity).collect(Collectors.toList());
   }
 
@@ -538,9 +539,8 @@ public abstract class OkfDocumentSearchTestBase extends AbstractTestNGSpringCont
   }
 
   private List<MCLItem> events(Urn urn, RecordTemplate... aspects) {
-    final EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
-    final AuditStamp auditStamp =
-        new AuditStamp().setActor(UrnUtils.getUrn(SYSTEM_ACTOR)).setTime(NOW);
+    EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
+    AuditStamp auditStamp = new AuditStamp().setActor(UrnUtils.getUrn(SYSTEM_ACTOR)).setTime(NOW);
     return Stream.concat(
             Stream.of(EntityKeyUtils.convertUrnToEntityKey(urn, entitySpec.getKeyAspectSpec())),
             Stream.of(aspects))
