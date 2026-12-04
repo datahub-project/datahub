@@ -22,8 +22,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.GlobalTags;
+import com.linkedin.common.Siblings;
 import com.linkedin.common.TagAssociation;
 import com.linkedin.common.TagAssociationArray;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -41,6 +43,7 @@ import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.SearchableFieldSpec;
 import com.linkedin.metadata.models.annotation.AspectAnnotation;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.search.semantic.profile.SemanticVectorGate;
 import com.linkedin.metadata.search.transformer.SearchDocumentTransformer;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.service.RetryableIndexingException;
@@ -100,6 +103,47 @@ public class V3SearchDocumentProjectorTest {
     when(entitySpec.getKeyAspectName()).thenReturn("datasetKey");
     when(entitySpec.getSearchGroup()).thenReturn("primary");
     when(auditStamp.getTime()).thenReturn(123L);
+  }
+
+  /**
+   * A has* field with no searchLabel is written directly on the root. Clearing the source stores
+   * false, so "written then cleared" stays different from a document that never had the aspect.
+   */
+  @Test
+  public void testDirectHasValuesKeepsTrueAndFalseOnTheRoot() {
+    SearchDocumentTransformer transformer =
+        new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+    V3SearchDocumentProjector realProjector = new V3SearchDocumentProjector(transformer);
+    EntitySpec dataset = opContext.getEntityRegistry().getEntitySpec("dataset");
+    Siblings linked =
+        new Siblings()
+            .setPrimary(true)
+            .setSiblings(
+                new UrnArray(
+                    UrnUtils.getUrn(
+                        "urn:li:dataset:(urn:li:dataPlatform:dbt,my_db.my_table,PROD)")));
+    Siblings cleared = new Siblings().setPrimary(true).setSiblings(new UrnArray());
+    when(event.getAspectName()).thenReturn("siblings");
+    when(event.getAspectSpec()).thenReturn(dataset.getAspectSpec("siblings"));
+    when(event.getEntitySpec()).thenReturn(dataset);
+    when(event.getSystemMetadata()).thenReturn(null);
+    ObjectNode document = realProjector.newEntityDocument(urn, dataset);
+
+    when(event.getRecordTemplate()).thenReturn(linked);
+    when(event.getPreviousRecordTemplate()).thenReturn(null);
+    realProjector.applyProjection(
+        document, realProjector.projectAspect(opContext, event).orElseThrow());
+    assertTrue(document.get("hasSiblings").booleanValue(), document.toString());
+    assertFalse(
+        document.get(MappingConstants.ASPECTS_FIELD_NAME).get("siblings").has("hasSiblings"),
+        document.toString());
+
+    when(event.getRecordTemplate()).thenReturn(cleared);
+    when(event.getPreviousRecordTemplate()).thenReturn(linked);
+    realProjector.applyProjection(
+        document, realProjector.projectAspect(opContext, event).orElseThrow());
+    assertTrue(document.get("hasSiblings").isBoolean(), document.toString());
+    assertFalse(document.get("hasSiblings").booleanValue(), document.toString());
   }
 
   @Test
@@ -517,7 +561,8 @@ public class V3SearchDocumentProjectorTest {
   public void testSemanticContentProjectsRootEmbeddingsForNonPrimarySemanticEntity()
       throws Exception {
     projector =
-        new V3SearchDocumentProjector(searchDocumentTransformer, true, Map.of(), Set.of("dataset"));
+        new V3SearchDocumentProjector(
+            searchDocumentTransformer, true, new SemanticVectorGate(Set.of("dataset"), Map.of()));
     when(entitySpec.getSearchGroup()).thenReturn("dataset");
     when(aspectSpec.getName()).thenReturn("semanticContent");
     when(event.getPreviousRecordTemplate()).thenReturn(null);
@@ -536,7 +581,9 @@ public class V3SearchDocumentProjectorTest {
   public void testSemanticContentDropsVectorWithWrongConfiguredDimension() throws Exception {
     projector =
         new V3SearchDocumentProjector(
-            searchDocumentTransformer, true, Map.of("test_model", 2), Set.of());
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("test_model", 2)));
     when(aspectSpec.getName()).thenReturn("semanticContent");
     when(event.getPreviousRecordTemplate()).thenReturn(null);
     ObjectNode semanticDocument = semanticContentSearchDocument();
@@ -557,7 +604,9 @@ public class V3SearchDocumentProjectorTest {
   public void testSemanticContentDropsOnlyMismatchedModelAndKeepsValidOne() throws Exception {
     projector =
         new V3SearchDocumentProjector(
-            searchDocumentTransformer, true, Map.of("test_model", 2, "second_model", 3), Set.of());
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("test_model", 2, "second_model", 3)));
     when(aspectSpec.getName()).thenReturn("semanticContent");
     when(event.getPreviousRecordTemplate()).thenReturn(null);
     ObjectNode semanticDocument = semanticContentSearchDocument();
@@ -579,7 +628,9 @@ public class V3SearchDocumentProjectorTest {
     // still have it dropped — the dedup must gate only the log line, never the removal.
     projector =
         new V3SearchDocumentProjector(
-            searchDocumentTransformer, true, Map.of("test_model", 2), Set.of());
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("test_model", 2)));
     when(aspectSpec.getName()).thenReturn("semanticContent");
     when(event.getPreviousRecordTemplate()).thenReturn(null);
     ObjectNode semanticDocument = semanticContentSearchDocument();
@@ -602,7 +653,9 @@ public class V3SearchDocumentProjectorTest {
       throws Exception {
     projector =
         new V3SearchDocumentProjector(
-            searchDocumentTransformer, true, Map.of("test_model", 1), Set.of());
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("test_model", 1)));
     when(aspectSpec.getName()).thenReturn("semanticContent");
     when(event.getPreviousRecordTemplate()).thenReturn(null);
     ObjectNode semanticDocument = semanticContentSearchDocument();
@@ -623,7 +676,9 @@ public class V3SearchDocumentProjectorTest {
   public void testSemanticContentAcceptsAllConfiguredModelDimensions() throws Exception {
     projector =
         new V3SearchDocumentProjector(
-            searchDocumentTransformer, true, Map.of("test_model", 2, "second_model", 3), Set.of());
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("test_model", 2, "second_model", 3)));
     when(aspectSpec.getName()).thenReturn("semanticContent");
     when(event.getPreviousRecordTemplate()).thenReturn(null);
     ObjectNode semanticDocument = semanticContentSearchDocument();
@@ -693,6 +748,192 @@ public class V3SearchDocumentProjectorTest {
     assertFalse(document.has(MappingConstants.ASPECTS_FIELD_NAME));
   }
 
+  @Test
+  public void testSemanticContentUpdateSendsOnlyChangedProfileFields() throws Exception {
+    projector =
+        new V3SearchDocumentProjector(
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("model_a", 1, "model_b", 1)));
+    when(aspectSpec.getName()).thenReturn("semanticContent");
+    when(event.getPreviousRecordTemplate()).thenReturn(previousAspect);
+    ObjectNode previous = embeddingDocument();
+    putProfile(previous, "model_a", "hash-1", true, 0.1);
+    putProfile(previous, "model_b", "hash-2", true, 0.2);
+    ObjectNode current = embeddingDocument();
+    putProfile(current, "model_a", "hash-9", true, 0.1);
+    putProfile(current, "model_b", "hash-2", true, 0.2);
+    stubSemanticDocuments(current, previous);
+
+    V3SearchDocumentProjector.ProjectedAspect projected =
+        projector.projectAspect(opContext, event, previousAspect, true).orElseThrow();
+    ObjectNode embeddings = (ObjectNode) projected.rootFields().path("embeddings");
+
+    assertFalse(embeddings.has("model_b"));
+    ObjectNode modelA = (ObjectNode) embeddings.get("model_a");
+    assertEquals(modelA.get("contentHash").asText(), "hash-9");
+    assertFalse(modelA.has("chunks"));
+    assertFalse(modelA.has("current"));
+    assertFalse(modelA.has("sourceTextSha256"));
+  }
+
+  @Test
+  public void testSemanticContentUpdateNullsARemovedProfileAndOmitsTheRest() throws Exception {
+    projector =
+        new V3SearchDocumentProjector(
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("model_a", 1, "model_b", 1)));
+    when(aspectSpec.getName()).thenReturn("semanticContent");
+    when(event.getPreviousRecordTemplate()).thenReturn(previousAspect);
+    ObjectNode previous = embeddingDocument();
+    putProfile(previous, "model_a", "hash-1", true, 0.1);
+    putProfile(previous, "model_b", "hash-2", true, 0.2);
+    ObjectNode current = embeddingDocument();
+    putProfile(current, "model_a", "hash-1", true, 0.1);
+    stubSemanticDocuments(current, previous);
+
+    V3SearchDocumentProjector.ProjectedAspect projected =
+        projector.projectAspect(opContext, event, previousAspect, true).orElseThrow();
+    ObjectNode embeddings = (ObjectNode) projected.rootFields().path("embeddings");
+
+    assertTrue(embeddings.get("model_b").isNull());
+    assertFalse(embeddings.has("model_a"));
+  }
+
+  @Test
+  public void testSemanticContentRestateNullsAbsentAndInvalidConfiguredModels() throws Exception {
+    projector =
+        new V3SearchDocumentProjector(
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("model_a", 1, "model_b", 2, "model_c", 1)));
+    when(aspectSpec.getName()).thenReturn("semanticContent");
+    when(event.getChangeType()).thenReturn(ChangeType.RESTATE);
+    when(event.getPreviousRecordTemplate()).thenReturn(null);
+    ObjectNode current = embeddingDocument();
+    putProfile(current, "model_a", "hash-1", true, 0.1); // valid (1 dim)
+    putProfile(current, "model_b", "hash-2", true, 0.2); // invalid (expects 2 dims -> dropped)
+    // model_c is absent from current SQL embeddings
+    when(searchDocumentTransformer.transformAspect(
+            eq(opContext), eq(urn), eq(aspect), eq(aspectSpec), eq(false), eq(auditStamp)))
+        .thenReturn(Optional.of(current));
+
+    V3SearchDocumentProjector.ProjectedAspect projected =
+        projector.projectAspect(opContext, event, null, true).orElseThrow();
+    ObjectNode embeddings = (ObjectNode) projected.rootFields().path("embeddings");
+
+    assertTrue(embeddings.get("model_a").isObject());
+    assertTrue(embeddings.get("model_b").isNull());
+    assertTrue(embeddings.get("model_c").isNull());
+  }
+
+  @Test
+  public void testSemanticContentOnADisabledEntityKeepsOnlyRemovals() throws Exception {
+    projector =
+        new V3SearchDocumentProjector(
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("model_a", 1, "model_b", 1)));
+    when(entitySpec.getSearchGroup()).thenReturn("default");
+    when(aspectSpec.getName()).thenReturn("semanticContent");
+    when(event.getPreviousRecordTemplate()).thenReturn(previousAspect);
+    ObjectNode previous = embeddingDocument();
+    putProfile(previous, "model_a", "hash-1", true, 0.1);
+    putProfile(previous, "model_b", "hash-2", true, 0.2);
+    ObjectNode current = embeddingDocument();
+    putProfile(current, "model_a", "hash-9", true, 0.1);
+    stubSemanticDocuments(current, previous);
+
+    ObjectNode embeddings =
+        (ObjectNode)
+            projector
+                .projectAspect(opContext, event, previousAspect, true)
+                .orElseThrow()
+                .rootFields()
+                .path("embeddings");
+
+    assertTrue(embeddings.get("model_b").isNull());
+    assertFalse(embeddings.has("model_a"));
+  }
+
+  @Test
+  public void testSemanticContentRestateOnADisabledEntityDoesNotNullConfiguredModels()
+      throws Exception {
+    projector =
+        new V3SearchDocumentProjector(
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("model_a", 1)));
+    when(entitySpec.getSearchGroup()).thenReturn("default");
+    when(aspectSpec.getName()).thenReturn("semanticContent");
+    when(event.getChangeType()).thenReturn(ChangeType.RESTATE);
+    when(event.getPreviousRecordTemplate()).thenReturn(null);
+    when(searchDocumentTransformer.transformAspect(
+            eq(opContext), eq(urn), eq(aspect), eq(aspectSpec), eq(false), eq(auditStamp)))
+        .thenReturn(Optional.of(embeddingDocument()));
+
+    V3SearchDocumentProjector.ProjectedAspect projected =
+        projector.projectAspect(opContext, event, null, true).orElseThrow();
+
+    assertFalse(projected.rootFields().has("embeddings"));
+  }
+
+  @Test
+  public void testSemanticContentKeepsTheRemovalOfARetiredModel() throws Exception {
+    projector =
+        new V3SearchDocumentProjector(
+            searchDocumentTransformer,
+            true,
+            new SemanticVectorGate(Set.of(), Map.of("model_a", 1)));
+    when(aspectSpec.getName()).thenReturn("semanticContent");
+    when(event.getPreviousRecordTemplate()).thenReturn(previousAspect);
+    ObjectNode previous = embeddingDocument();
+    putProfile(previous, "model_a", "hash-1", true, 0.1);
+    putProfile(previous, "retired_model", "hash-2", true, 0.2);
+    ObjectNode current = embeddingDocument();
+    putProfile(current, "model_a", "hash-1", true, 0.1);
+    stubSemanticDocuments(current, previous);
+
+    ObjectNode embeddings =
+        (ObjectNode)
+            projector
+                .projectAspect(opContext, event, previousAspect, true)
+                .orElseThrow()
+                .rootFields()
+                .path("embeddings");
+
+    assertTrue(embeddings.get("retired_model").isNull());
+  }
+
+  private void stubSemanticDocuments(ObjectNode current, ObjectNode previous) throws Exception {
+    when(searchDocumentTransformer.transformAspect(
+            eq(opContext), eq(urn), eq(aspect), eq(aspectSpec), eq(false), eq(auditStamp)))
+        .thenReturn(Optional.of(current));
+    when(searchDocumentTransformer.transformAspect(
+            eq(opContext), eq(urn), eq(previousAspect), eq(aspectSpec), eq(false), eq(auditStamp)))
+        .thenReturn(Optional.of(previous));
+  }
+
+  private ObjectNode embeddingDocument() {
+    ObjectNode document = JsonNodeFactory.instance.objectNode();
+    document.put("urn", urn.toString());
+    document.set("embeddings", JsonNodeFactory.instance.objectNode());
+    return document;
+  }
+
+  private static void putProfile(
+      ObjectNode document, String modelKey, String contentHash, boolean current, double vector) {
+    ObjectNode profile = JsonNodeFactory.instance.objectNode();
+    profile.put("contentHash", contentHash);
+    profile.put("current", current);
+    profile.put("sourceTextSha256", "digest-" + modelKey);
+    ObjectNode chunk = JsonNodeFactory.instance.objectNode();
+    chunk.set("vector", JsonNodeFactory.instance.arrayNode().add(vector));
+    profile.set("chunks", JsonNodeFactory.instance.arrayNode().add(chunk));
+    ((ObjectNode) document.get("embeddings")).set(modelKey, profile);
+  }
+
   private ObjectNode semanticContentSearchDocument() {
     ObjectNode document = JsonNodeFactory.instance.objectNode();
     document.put("urn", urn.toString());
@@ -749,7 +990,7 @@ public class V3SearchDocumentProjectorTest {
   }
 
   @Test
-  public void testProfileRowCountDoesNotProjectHasRowCount() throws Exception {
+  public void testProfileRowCountWritesDirectHasRowCountOnTheRoot() throws Exception {
     V3SearchDocumentProjector realProjector = realProjector();
     EntityRegistry registry = opContext.getEntityRegistry();
     EntitySpec dataset = registry.getEntitySpec("dataset");
@@ -764,7 +1005,8 @@ public class V3SearchDocumentProjectorTest {
     V3SearchDocumentProjector.ProjectedAspect projected =
         realProjector.projectAspect(opContext, event).orElseThrow();
 
-    assertFalse(projected.rootFields().has("hasRowCount"));
+    // A count of 0 is still a value, as in V2.
+    assertTrue(projected.rootFields().get("hasRowCount").booleanValue());
     assertFalse(projected.aspectFields().has("hasRowCount"));
     assertEquals(projected.rootFields().get("rowCount").asLong(), 0L);
   }

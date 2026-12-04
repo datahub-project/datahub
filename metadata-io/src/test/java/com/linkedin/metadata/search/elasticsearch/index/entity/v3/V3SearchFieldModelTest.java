@@ -64,8 +64,13 @@ public class V3SearchFieldModelTest {
     assertSame(document, dataset);
     assertEquals(description.getPath(), "description");
     assertTrue(description.getSubfields().containsAll(Set.of("text", "stemmed")));
-    assertFalse(
+    assertTrue(
         V3SearchFieldModel.forIndexGroup(REGISTRY, List.of(REGISTRY.getEntitySpec("document")))
+            .resolver()
+            .supports("description", Intent.FULL_TEXT));
+    assertFalse(
+        V3SearchFieldModel.forIndexGroup(
+                REGISTRY, List.of(REGISTRY.getEntitySpec("dataHubIngestionSource")))
             .resolver()
             .supports("description", Intent.FULL_TEXT));
     assertEquals(document.exactPath("id", Intent.EXACT), "id");

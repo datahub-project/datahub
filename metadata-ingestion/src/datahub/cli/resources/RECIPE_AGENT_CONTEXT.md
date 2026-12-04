@@ -153,7 +153,11 @@ what this source does permit:
 
 Refusals you should expect, and not try to work around: user tables, unqualified table names,
 multiple statements, non-SELECT statements, vendor-specific functions (`pg_read_file`,
-`dblink`, `load_file`), and **any comment or optimizer hint** (`--`, `/* */`, `/*+ */`), since
+`dblink`, `load_file`; Snowflake's
+`TABLE(<database>.information_schema.tag_references(...))` and
+`TABLE(<database>.information_schema.tag_references_all_columns(...))` are the exception, with
+string-literal arguments and an unquoted `information_schema`; name the database, since the
+probe session may have no current one), and **any comment or optimizer hint** (`--`, `/* */`, `/*+ */`), since
 some engines run text inside comments. A query the database itself rejects as wrong
 (SQLSTATE class 42: a misspelled column, a missing relation, no grant) also exits 2: fix the
 query. **A write hidden inside a query** is refused too, however read-only the

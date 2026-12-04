@@ -55,6 +55,7 @@
     "executions.summaryRunning": "Ingestion em andamento...",
     "executions.summarySucceededWithWarnings": "Ingestion concluída com alguns avisos.",
     "executions.summarySuccess": "Ingestion concluída sem erros ou avisos.",
+    "executions.summaryTimedOut": "A ingestion não terminou dentro do limite de tempo.",
     "executions.summaryUnknown": "Status de ingestion não reconhecido.",
     "executions.viewMore": "Ver Mais",
     "filters.allStatuses": "Todos os Status",
@@ -123,6 +124,8 @@
     "source.createError": "Falha ao criar fonte de ingestion!",
     "source.createErrorInterpolated": "Falha ao criar fonte de ingestion!: \n {{error}}",
     "source.createSuccess": "Fonte de ingestion criada com sucesso!",
+    "source.emptyLastRunFilterSubtitle": "Fontes executadas antes de uma atualização podem levar alguns minutos para aparecer enquanto a última execução é indexada.",
+    "source.emptyLastRunFilterTitle": "Nenhuma fonte com este status da última execução",
     "source.emptySearchSubtitle": "Tente outra pesquisa com pelo menos 3 caracteres...",
     "source.emptySearchTitle": "Nenhum resultado de pesquisa!",
     "source.emptyTitle": "Nenhum {{sourceType}} ainda!",
@@ -162,5 +165,6 @@
     "status.succeeded": "Sucesso",
     "status.succeededWithWarnings": "Sucesso com Avisos",
     "status.success": "Sucesso",
+    "status.timedOut": "Tempo Esgotado",
     "status.upForRetry": "Aguardando Nova Tentativa"
 }

@@ -23,8 +23,8 @@ PR_PUSH_TRIGGERS = {"push", "pull_request", "pull_request_target"}
 # Workflow names that should be ignored for this validation
 IGNORED_WORKFLOWS = {
     "Create Linear Ticket for PR & Issue Review",
-    "PR & Issue Routing (Linear Shadow Mode)",
     "PR Comment",
+    "PR Docs Impact Check",
     "Pull Request Labeler"
 }
 
@@ -32,6 +32,10 @@ IGNORED_WORKFLOWS = {
 # schedule or workflow_dispatch triggers (not push/PR), so the validator should not
 # flag them as stale extras.
 ALLOWED_NON_PR_WORKFLOWS = {
+    # docker-unified.yml: release and dispatch runs; PRs and pushes go through E2E Tests.
+    "Docker Build, Scan, Test",
+    # docker-free-e2e.yml: dispatch runs; PRs and pushes go through E2E Tests.
+    "Docker-free E2E",
     "Nightly Docker Test",
     "Release Tests",
     "Release Validation",

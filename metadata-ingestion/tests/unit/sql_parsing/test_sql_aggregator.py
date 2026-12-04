@@ -1,5 +1,6 @@
 import contextlib
 import functools
+import json
 import os
 import pathlib
 from datetime import datetime, timedelta, timezone
@@ -21,7 +22,7 @@ from datahub.metadata.schema_classes import (
     QueryUsageStatisticsClass,
     UpstreamLineageClass,
 )
-from datahub.metadata.urns import CorpUserUrn, DatasetUrn, QueryUrn
+from datahub.metadata.urns import CorpUserUrn, DatasetUrn, QueryUrn, SchemaFieldUrn
 from datahub.sql_parsing.sql_parsing_aggregator import (
     KnownQueryLineageInfo,
     ObservedQuery,
@@ -1308,6 +1309,328 @@ def test_temp_table_composite_query_operations_and_repeated_execution() -> None:
     assert usage_aspect.queryCount == 2
 
 
+def _snowflake_urn(name: str) -> str:
+    return DatasetUrn("snowflake", name).urn()
+
+
+def _preparsed_insert(
+    query_text: str,
+    downstream: str,
+    column_upstreams: Dict[str, List[str]],
+    timestamp: datetime,
+    session_id: str = "session1",
+) -> PreparsedQuery:
+    """column_upstreams maps each downstream column to the upstream tables it reads
+    the same-named column from."""
+    upstreams = list(
+        dict.fromkeys(table for tables in column_upstreams.values() for table in tables)
+    )
+    return PreparsedQuery(
+        query_id=None,
+        query_text=query_text,
+        upstreams=upstreams,
+        downstream=downstream,
+        column_lineage=[
+            ColumnLineageInfo(
+                downstream=DownstreamColumnRef(table=downstream, column=column),
+                upstreams=[ColumnRef(table=table, column=column) for table in tables],
+            )
+            for column, tables in column_upstreams.items()
+        ],
+        timestamp=timestamp,
+        session_id=session_id,
+        query_type=QueryType.INSERT,
+    )
+
+
+def _temp_table_aggregator(generate_operations: bool = False) -> SqlParsingAggregator:
+    return SqlParsingAggregator(
+        platform="snowflake",
+        generate_lineage=True,
+        generate_queries=True,
+        generate_usage_statistics=False,
+        generate_operations=generate_operations,
+        is_temp_table=lambda name: ".tmp." in name,
+    )
+
+
+def test_temp_table_with_overlapping_writers_keeps_upstream_order() -> None:
+    tmp = _snowflake_urn("db.tmp.stage")
+    src1, src2, src3 = (_snowflake_urn(f"db.src.src{i}") for i in (1, 2, 3))
+    target = _snowflake_urn("db.dst.target")
+
+    aggregator = _temp_table_aggregator()
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.tmp.stage select x from db.src.src1 join db.src.src2",
+            tmp,
+            {"x": [src1, src2]},
+            _ts(1),
+        )
+    )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.tmp.stage select x from db.src.src3 join db.src.src1",
+            tmp,
+            {"x": [src3, src1]},
+            _ts(2),
+        )
+    )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.dst.target select x from db.tmp.stage",
+            target,
+            {"x": [tmp]},
+            _ts(3),
+        )
+    )
+
+    [lineage] = [
+        mcp.aspect
+        for mcp in aggregator.gen_metadata()
+        if isinstance(mcp.aspect, UpstreamLineageClass)
+    ]
+    assert [upstream.dataset for upstream in lineage.upstreams] == [src1, src2, src3]
+    assert lineage.fineGrainedLineages is not None
+    assert [fgl.upstreams for fgl in lineage.fineGrainedLineages] == [
+        [SchemaFieldUrn(src, "x").urn() for src in (src1, src2, src3)]
+    ]
+
+
+def test_self_referencing_temp_writers_resolve_without_duplicates() -> None:
+    # Every writer reads the temp table it writes.
+    columns = [f"col_{i}" for i in range(2)]
+    tmp = _snowflake_urn("db.tmp.work")
+    base = _snowflake_urn("db.src.base")
+    extras = [_snowflake_urn(f"db.src.extra_{i}") for i in range(12)]
+    target = _snowflake_urn("db.dst.target")
+
+    aggregator = _temp_table_aggregator()
+    aggregator.add(
+        _preparsed_insert(
+            "create temp table db.tmp.work as select * from db.src.base",
+            tmp,
+            {column: [base] for column in columns},
+            _ts(0),
+        )
+    )
+    for i, extra in enumerate(extras):
+        aggregator.add(
+            _preparsed_insert(
+                f"insert into db.tmp.work select * from db.tmp.work join db.src.extra_{i}",
+                tmp,
+                {column: [tmp, extra] for column in columns},
+                _ts(i + 1),
+            )
+        )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.dst.target select * from db.tmp.work",
+            target,
+            {column: [tmp] for column in columns},
+            _ts(100),
+        )
+    )
+
+    # gen_metadata() already dedupes upstreams, so check the resolver directly.
+    [query_id] = aggregator._lineage_map[target]
+    resolved = aggregator._resolve_query_with_temp_tables(
+        aggregator._query_map[query_id]
+    )
+
+    sources = [base, *extras]
+    assert len(resolved.column_lineage) == len(columns)
+    for column_lineage in resolved.column_lineage:
+        column = column_lineage.downstream.column
+        assert len(column_lineage.upstreams) == len(sources)
+        assert set(column_lineage.upstreams) == {
+            ColumnRef(table=source, column=column) for source in sources
+        }
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_temp_table_cycle() -> None:
+    # tmp.t is written from tmp.u and tmp.u from tmp.t.
+    t, u = _snowflake_urn("db.tmp.t"), _snowflake_urn("db.tmp.u")
+    src_a, src_b = _snowflake_urn("db.src.a"), _snowflake_urn("db.src.b")
+
+    aggregator = _temp_table_aggregator(generate_operations=True)
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.tmp.t select c from db.tmp.u join db.src.a",
+            t,
+            {"c": [u, src_a]},
+            _ts(1),
+        )
+    )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.tmp.u select c from db.tmp.t join db.src.b",
+            u,
+            {"c": [t, src_b]},
+            _ts(2),
+        )
+    )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.dst.d1 select c from db.tmp.t",
+            _snowflake_urn("db.dst.d1"),
+            {"c": [t]},
+            _ts(3),
+        )
+    )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.dst.d2 select c from db.tmp.u",
+            _snowflake_urn("db.dst.d2"),
+            {"c": [u]},
+            _ts(4),
+        )
+    )
+
+    check_goldens_stream(
+        outputs=list(aggregator.gen_metadata()),
+        golden_path=RESOURCE_DIR / "test_temp_table_cycle.json",
+    )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_filtered_temp_fed_downstream_emits_only_composite_query() -> None:
+    tmp = _snowflake_urn("db.tmp.stage")
+    src = _snowflake_urn("db.src.source")
+    target = _snowflake_urn("db.dst.target")
+    frozen_timestamp = parse_user_datetime(FROZEN_TIME)
+
+    aggregator = SqlParsingAggregator(
+        platform="snowflake",
+        generate_lineage=True,
+        generate_queries=True,
+        generate_query_usage_statistics=True,
+        generate_usage_statistics=False,
+        generate_operations=True,
+        usage_config=BaseUsageConfig(
+            start_time=get_time_bucket(frozen_timestamp, BucketDuration.DAY),
+            end_time=frozen_timestamp,
+        ),
+        is_temp_table=lambda name: ".tmp." in name,
+        is_allowed_table=lambda name: not name.startswith("db.dst."),
+    )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.tmp.stage select x from db.src.source",
+            tmp,
+            {"x": [src]},
+            frozen_timestamp,
+        )
+    )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.dst.target select x from db.tmp.stage",
+            target,
+            {"x": [tmp]},
+            frozen_timestamp,
+        )
+    )
+
+    mcps = list(aggregator.gen_metadata())
+
+    assert not any(mcp.entityUrn == target for mcp in mcps)
+    query_urns = {
+        mcp.entityUrn
+        for mcp in mcps
+        if mcp.entityUrn and mcp.entityUrn.startswith("urn:li:query:")
+    }
+    [composite_id] = aggregator.report.queries_with_temp_upstreams.keys()
+    assert query_urns == {QueryUrn(composite_id).urn()}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_same_query_in_two_sessions_resolves_with_latest_session() -> None:
+    tmp = _snowflake_urn("db.tmp.stage")
+    target = _snowflake_urn("db.dst.target")
+
+    aggregator = _temp_table_aggregator(generate_operations=True)
+    for i, session_id in enumerate(("session1", "session2")):
+        src = _snowflake_urn(f"db.src.source_{session_id}")
+        aggregator.add(
+            _preparsed_insert(
+                f"insert into db.tmp.stage select x from db.src.source_{session_id}",
+                tmp,
+                {"x": [src]},
+                _ts(2 * i),
+                session_id=session_id,
+            )
+        )
+        aggregator.add(
+            _preparsed_insert(
+                "insert into db.dst.target select x from db.tmp.stage",
+                target,
+                {"x": [tmp]},
+                _ts(2 * i + 1),
+                session_id=session_id,
+            )
+        )
+
+    mcps = list(aggregator.gen_metadata())
+
+    [lineage] = [
+        mcp.aspect for mcp in mcps if isinstance(mcp.aspect, UpstreamLineageClass)
+    ]
+    assert [upstream.dataset for upstream in lineage.upstreams] == [
+        _snowflake_urn("db.src.source_session2")
+    ]
+    [operation] = [mcp.aspect for mcp in mcps if isinstance(mcp.aspect, OperationClass)]
+    assert operation.queries == [lineage.upstreams[0].query]
+
+
+def test_slowest_downstreams_report_is_bounded(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    aggregator = _temp_table_aggregator()
+    slowest = aggregator.report.slowest_downstreams_lineage_seconds
+
+    for seconds in range(1, 16):
+        aggregator._track_downstream_resolution_time(
+            f"urn_{seconds}", 0, set(), float(seconds), slowest
+        )
+    aggregator._track_downstream_resolution_time("urn_slow", 0, set(), 61.0, slowest)
+    aggregator._track_downstream_resolution_time("urn_slow", 0, set(), 1.0, slowest)
+
+    assert set(slowest) == {"urn_slow", *(f"urn_{s}" for s in range(7, 16))}
+    assert slowest["urn_slow"] == 61.0
+    assert list(slowest.values()) == sorted(slowest.values(), reverse=True)
+    assert aggregator.report.num_slow_downstreams == 1
+    assert "urn_slow" in caplog.text
+
+
+def test_gen_metadata_records_downstream_resolution_times() -> None:
+    tmp = _snowflake_urn("db.tmp.stage")
+    src = _snowflake_urn("db.src.source")
+    target = _snowflake_urn("db.dst.target")
+
+    aggregator = _temp_table_aggregator(generate_operations=True)
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.tmp.stage select x from db.src.source",
+            tmp,
+            {"x": [src]},
+            _ts(1),
+        )
+    )
+    aggregator.add(
+        _preparsed_insert(
+            "insert into db.dst.target select x from db.tmp.stage",
+            target,
+            {"x": [tmp]},
+            _ts(2),
+        )
+    )
+    list(aggregator.gen_metadata())
+
+    assert target in aggregator.report.slowest_downstreams_lineage_seconds
+    assert target in aggregator.report.slowest_downstreams_operations_seconds
+
+
 def test_table_swap_id() -> None:
     assert (
         TableSwap(
@@ -2051,6 +2374,95 @@ def test_view_definition_table_level_fallback_on_parse_failure() -> None:
     assert aggregator.report.num_views_self_reference_dropped == 0
 
 
+def _clickhouse_aggregator() -> SqlParsingAggregator:
+    return SqlParsingAggregator(
+        platform="clickhouse",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+
+
+def _ch_urn(name: str) -> str:
+    return DatasetUrn("clickhouse", f"db.{name}").urn()
+
+
+def test_parse_failures_are_kept_per_defining_object() -> None:
+    aggregator = _clickhouse_aggregator()
+    target, mv_a, mv_b = _ch_urn("target"), _ch_urn("mv_a"), _ch_urn("mv_b")
+    for mv in ("mv_a", "mv_b"):
+        sql = f"CREATE MATERIALIZED VIEW db.{mv} TO db.target AS SELECT FROM ((("
+        aggregator.add_view_definition(
+            view_urn=target, view_definition=sql, defining_urn=_ch_urn(mv)
+        )
+    # mv_a is also registered under itself, as the ClickHouse source does.
+    aggregator.add_view_definition(
+        view_urn=mv_a,
+        view_definition="CREATE MATERIALIZED VIEW db.mv_a TO db.target AS SELECT FROM (((",
+    )
+    list(aggregator.gen_metadata())
+
+    assert aggregator.report.num_views_failed == 3
+    assert set(aggregator.report.views_parse_failures) == {
+        mv_a,
+        json.dumps([target, mv_a]),
+        json.dumps([target, mv_b]),
+    }
+
+
+def test_definitions_with_defining_urn_keep_column_lineage_of_each() -> None:
+    aggregator = _clickhouse_aggregator()
+    for n in ("src_a", "src_b", "target"):
+        aggregator._schema_resolver.add_raw_schema_info(_ch_urn(n), {"id": "Int32"})
+    for mv, src in (("mv_a", "src_a"), ("mv_b", "src_b")):
+        aggregator.add_view_definition(
+            _ch_urn("target"),
+            f"CREATE MATERIALIZED VIEW db.{mv} TO db.target AS SELECT id FROM db.{src}",
+            defining_urn=_ch_urn(mv),
+        )
+    mcps = list(aggregator.gen_metadata())
+
+    target = _upstream_lineage_aspect(mcps, _ch_urn("target"))
+    assert target is not None and target.fineGrainedLineages
+    assert {
+        SchemaFieldUrn.from_string(u).parent
+        for f in target.fineGrainedLineages
+        for u in f.upstreams or []
+    } == {_ch_urn("src_a"), _ch_urn("src_b")}
+
+
+def test_definitions_with_defining_urn_keep_table_level_fallback_of_each() -> None:
+    aggregator = _clickhouse_aggregator()
+    for mv, src in (("mv_a", "src_a"), ("mv_b", "src_b")):
+        aggregator.add_view_definition(
+            _ch_urn("target"),
+            "SELECT FROM (((",
+            table_level_fallback_upstreams=[_ch_urn(src)],
+            defining_urn=_ch_urn(mv),
+        )
+    mcps = list(aggregator.gen_metadata())
+
+    target = _upstream_lineage_aspect(mcps, _ch_urn("target"))
+    assert target is not None
+    assert {u.dataset for u in target.upstreams} == {_ch_urn("src_a"), _ch_urn("src_b")}
+
+
+def test_view_defining_itself_keeps_the_plain_view_query_id() -> None:
+    aggregator = _clickhouse_aggregator()
+    aggregator.add_view_definition(
+        _ch_urn("view_a"),
+        "CREATE VIEW db.view_a AS SELECT id FROM db.src_a",
+        defining_urn=_ch_urn("view_a"),
+    )
+    mcps = list(aggregator.gen_metadata())
+
+    view = _upstream_lineage_aspect(mcps, _ch_urn("view_a"))
+    assert view is not None
+    assert {u.query for u in view.upstreams} == {
+        "urn:li:query:view_adeb388ab75fec8a51295558ae63cd25c1c2a8b9a3e0097be8984280be61b8ef"
+    }
+
+
 def test_table_level_fallback_excludes_self() -> None:
     """The table-level fallback path drops the view from its own upstreams, so a caller that includes
     the view in the fallback list can't produce a self-loop."""
@@ -2549,6 +2961,78 @@ _DAG_A_LABELS = {"airflow-dag": "dag_a", "airflow-task": "task_a"}
 _DAG_B_LABELS = {"airflow-dag": "dag_b", "airflow-task": "task_b"}
 
 
+@pytest.mark.parametrize(
+    "max_upstream_tables, max_fine_grained_lineages",
+    [(2, 100), (100, 3)],
+    ids=["table_trim", "fine_grained_trim"],
+)
+def test_lineage_trim_is_reported_with_original_counts(
+    monkeypatch: pytest.MonkeyPatch,
+    max_upstream_tables: int,
+    max_fine_grained_lineages: int,
+) -> None:
+    from datahub.sql_parsing import sql_parsing_aggregator as aggregator_module
+
+    monkeypatch.setattr(
+        aggregator_module, "MAX_UPSTREAM_TABLES_COUNT", max_upstream_tables
+    )
+    monkeypatch.setattr(
+        aggregator_module, "MAX_FINEGRAINEDLINEAGE_COUNT", max_fine_grained_lineages
+    )
+
+    aggregator = SqlParsingAggregator(
+        platform="snowflake",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+    downstream = DatasetUrn("snowflake", "dev.public.target").urn()
+    sources = [DatasetUrn("snowflake", f"dev.public.src_{i}").urn() for i in range(5)]
+    for i, source in enumerate(sources):
+        aggregator.add_preparsed_query(
+            PreparsedQuery(
+                query_id=None,
+                query_text=f"INSERT INTO target SELECT col_{i} FROM src_{i}",
+                upstreams=[source],
+                downstream=downstream,
+                column_lineage=[
+                    ColumnLineageInfo(
+                        downstream=DownstreamColumnRef(
+                            table=downstream, column=f"col_{i}"
+                        ),
+                        upstreams=[ColumnRef(table=source, column=f"col_{i}")],
+                    )
+                ],
+                timestamp=_ts(i),
+            )
+        )
+
+    lineage = [
+        mcp.aspect
+        for mcp in aggregator.gen_metadata()
+        if mcp.entityUrn == downstream and isinstance(mcp.aspect, UpstreamLineageClass)
+    ]
+    report = aggregator.report
+    assert len(lineage[0].upstreams) == min(5, max_upstream_tables)
+    assert len(lineage[0].fineGrainedLineages or []) == min(
+        5, max_fine_grained_lineages
+    )
+    assert report.num_table_lineage_trimmed_due_to_large_size == int(
+        max_upstream_tables < 5
+    )
+    assert report.num_column_lineage_trimmed_due_to_large_size == int(
+        max_fine_grained_lineages < 5
+    )
+    assert report.max_upstream_tables_before_trim_completed_walks == 5
+    assert report.max_fine_grained_lineages_before_trim_completed_walks == 5
+    assert report.table_lineage_trimmed_downstreams == (
+        {downstream: 5} if max_upstream_tables < 5 else {}
+    )
+    assert report.column_lineage_trimmed_downstreams == (
+        {downstream: 5} if max_fine_grained_lineages < 5 else {}
+    )
+
+
 @time_machine.travel(FROZEN_TIME, tick=False)
 @pytest.mark.parametrize(
     "observed_labels,expected",
@@ -2615,3 +3099,271 @@ def test_known_query_lineage_keeps_observed_custom_properties() -> None:
     ]
     assert len(query_properties) == 1
     assert query_properties[0].customProperties == _DAG_A_LABELS
+
+
+def _make_lineage_aggregator() -> SqlParsingAggregator:
+    return SqlParsingAggregator(
+        platform="snowflake",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+
+
+def _target_lineage(
+    aggregator: SqlParsingAggregator, downstream: str
+) -> UpstreamLineageClass:
+    lineage = _upstream_lineage_aspect(list(aggregator.gen_metadata()), downstream)
+    assert lineage is not None
+    return lineage
+
+
+def test_lineage_queries_per_downstream_opt_in_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datahub.sql_parsing import sql_parsing_aggregator as aggregator_module
+
+    monkeypatch.setattr(aggregator_module, "MAX_QUERIES_PER_DOWNSTREAM", 3)
+
+    aggregator = _make_lineage_aggregator()
+    downstream = DatasetUrn("snowflake", "dev.public.target").urn()
+    copy_source = DatasetUrn("snowflake", "dev.public.copy_source").urn()
+    known_source = DatasetUrn("snowflake", "dev.public.known_source").urn()
+    sources = [DatasetUrn("snowflake", f"dev.public.src_{i}").urn() for i in range(10)]
+
+    # Known lineage outranks parsed queries and must survive the cap even though it
+    # was registered first.
+    aggregator.add_known_lineage_mapping(
+        upstream_urn=copy_source, downstream_urn=downstream
+    )
+    # Known query lineage keeps a fingerprinted id rather than a known_ prefix.
+    aggregator.add_known_query_lineage(
+        KnownQueryLineageInfo(
+            query_text="INSERT INTO target SELECT * FROM known_source",
+            downstream=downstream,
+            upstreams=[known_source],
+            timestamp=_ts(0),
+        )
+    )
+    for i, source in enumerate(sources):
+        aggregator.add_preparsed_query(
+            PreparsedQuery(
+                query_id=None,
+                query_text=f"INSERT INTO target SELECT * FROM src_{i}",
+                upstreams=[source],
+                downstream=downstream,
+                timestamp=_ts(i),
+            )
+        )
+
+    lineage = _target_lineage(aggregator, downstream)
+    assert {u.dataset for u in lineage.upstreams} == {
+        copy_source,
+        known_source,
+        *sources[-3:],
+    }
+    assert aggregator.report.num_downstreams_with_capped_lineage_queries == 1
+    assert aggregator.report.capped_lineage_downstreams[downstream] == 12
+
+
+def test_lineage_uses_every_query_by_default() -> None:
+    aggregator = _make_lineage_aggregator()
+    downstream = DatasetUrn("snowflake", "dev.public.target").urn()
+    sources = [DatasetUrn("snowflake", f"dev.public.src_{i}").urn() for i in range(50)]
+    for i, source in enumerate(sources):
+        aggregator.add_preparsed_query(
+            PreparsedQuery(
+                query_id=None,
+                query_text=f"INSERT INTO target SELECT * FROM src_{i}",
+                upstreams=[source],
+                downstream=downstream,
+                timestamp=_ts(i),
+            )
+        )
+
+    lineage = _target_lineage(aggregator, downstream)
+    assert {u.dataset for u in lineage.upstreams} == set(sources)
+    assert aggregator.report.num_downstreams_with_capped_lineage_queries == 0
+
+
+def test_lineage_walk_stops_once_output_caps_are_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datahub.sql_parsing import sql_parsing_aggregator as aggregator_module
+
+    monkeypatch.setattr(aggregator_module, "MAX_UPSTREAM_TABLES_COUNT", 2)
+    monkeypatch.setattr(aggregator_module, "MAX_FINEGRAINEDLINEAGE_COUNT", 2)
+
+    aggregator = _make_lineage_aggregator()
+    downstream = DatasetUrn("snowflake", "dev.public.target").urn()
+    sources = [DatasetUrn("snowflake", f"dev.public.src_{i}").urn() for i in range(6)]
+    for i, source in enumerate(sources):
+        aggregator.add_preparsed_query(
+            PreparsedQuery(
+                query_id=None,
+                query_text=f"INSERT INTO target (col_{i}) SELECT col_{i} FROM src_{i}",
+                upstreams=[source],
+                downstream=downstream,
+                column_lineage=[
+                    ColumnLineageInfo(
+                        downstream=DownstreamColumnRef(
+                            table=downstream, column=f"col_{i}"
+                        ),
+                        upstreams=[ColumnRef(table=source, column=f"col_{i}")],
+                    )
+                ],
+                timestamp=_ts(i),
+            )
+        )
+
+    lineage = _target_lineage(aggregator, downstream)
+    # Latest timestamp wins, and the walk ends once both caps are satisfied.
+    assert [u.dataset for u in lineage.upstreams] == [sources[5], sources[4]]
+    assert lineage.fineGrainedLineages is not None
+    assert len(lineage.fineGrainedLineages) == 2
+    assert aggregator.report.num_downstreams_with_lineage_walk_stopped_early == 1
+    assert aggregator.report.lineage_walk_stopped_early_downstreams == {downstream: 6}
+    # The last four queries were never read, so the counts are only minimums. They
+    # stay out of the completed-walk maxima and trimmed dicts.
+    assert aggregator.report.max_upstream_tables_before_trim_completed_walks == 0
+    assert aggregator.report.max_fine_grained_lineages_before_trim_completed_walks == 0
+    assert aggregator.report.table_lineage_trimmed_downstreams == {}
+    assert aggregator.report.column_lineage_trimmed_downstreams == {}
+
+
+@pytest.mark.parametrize(
+    "max_column_edges, expected_columns, expected_created_ts, stopped_early",
+    [
+        # Both caps full after the newer query: the walk stops, so the older query's
+        # second upstream for column `a` is never merged and `b` stays inside the cap.
+        (2, [("a", "src_new"), ("b", "src_new")], 2, 1),
+        # Only the table cap is full: the walk must go on and merge the older query,
+        # whose edge for `a` lands next to `a`'s first edge.
+        (3, [("a", "src_new"), ("a", "src_old"), ("b", "src_new")], 1, 0),
+    ],
+)
+def test_lineage_walk_stop_keeps_highest_precedence_column_lineage(
+    monkeypatch: pytest.MonkeyPatch,
+    max_column_edges: int,
+    expected_columns: List[tuple],
+    expected_created_ts: int,
+    stopped_early: int,
+) -> None:
+    from datahub.sql_parsing import sql_parsing_aggregator as aggregator_module
+
+    monkeypatch.setattr(aggregator_module, "MAX_UPSTREAM_TABLES_COUNT", 1)
+    monkeypatch.setattr(
+        aggregator_module, "MAX_FINEGRAINEDLINEAGE_COUNT", max_column_edges
+    )
+
+    aggregator = _make_lineage_aggregator()
+    downstream = DatasetUrn("snowflake", "dev.public.target").urn()
+    sources = {
+        name: DatasetUrn("snowflake", f"dev.public.{name}").urn()
+        for name in ("src_new", "src_old")
+    }
+
+    def _cll(column: str, source: str) -> ColumnLineageInfo:
+        return ColumnLineageInfo(
+            downstream=DownstreamColumnRef(table=downstream, column=column),
+            upstreams=[ColumnRef(table=source, column=column)],
+        )
+
+    aggregator.add_preparsed_query(
+        PreparsedQuery(
+            query_id=None,
+            query_text="INSERT INTO target (a, b) SELECT a, b FROM src_new",
+            upstreams=[sources["src_new"]],
+            downstream=downstream,
+            column_lineage=[
+                _cll("a", sources["src_new"]),
+                _cll("b", sources["src_new"]),
+            ],
+            timestamp=_ts(2),
+        )
+    )
+    # An older query adding a second upstream to an already-seen column.
+    aggregator.add_preparsed_query(
+        PreparsedQuery(
+            query_id=None,
+            query_text="INSERT INTO target (a) SELECT a FROM src_old",
+            upstreams=[sources["src_old"]],
+            downstream=downstream,
+            column_lineage=[_cll("a", sources["src_old"])],
+            timestamp=_ts(1),
+        )
+    )
+
+    lineage = _target_lineage(aggregator, downstream)
+    assert [u.dataset for u in lineage.upstreams] == [sources["src_new"]]
+    created = lineage.upstreams[0].created
+    assert created is not None
+    assert created.time == expected_created_ts * 1000
+    assert lineage.fineGrainedLineages is not None
+    assert [(f.downstreams, f.upstreams) for f in lineage.fineGrainedLineages] == [
+        (
+            [f"urn:li:schemaField:({downstream},{column})"],
+            [f"urn:li:schemaField:({sources[source]},{column})"],
+        )
+        for column, source in expected_columns
+    ]
+    assert (
+        aggregator.report.num_downstreams_with_lineage_walk_stopped_early
+        == stopped_early
+    )
+
+
+def test_parse_failures_do_not_quote_sql() -> None:
+    aggregator = SqlParsingAggregator(
+        platform="redshift",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+    unparseable = "select a from t where email = 'jane.doe@example.com' and ((("
+    view_urn = DatasetUrn("redshift", "dev.public.broken_view")
+
+    aggregator.add_observed_query(
+        ObservedQuery(
+            query=unparseable,
+            default_db="dev",
+            default_schema="public",
+            query_hash="query_123",
+            source_query_id="job_1",
+        )
+    )
+    aggregator.add_view_definition(
+        view_urn=view_urn,
+        view_definition=unparseable,
+        default_db="dev",
+        default_schema="public",
+    )
+    list(aggregator.gen_metadata())
+
+    report = aggregator.report
+    shape = "select <name1> from <name2> where <name3> = ? and ( ( ("
+    assert list(report.observed_query_parse_failures) == [
+        f"ParseError on query query_123, source id job_1: {shape}"
+    ]
+    assert report.views_parse_failures[view_urn.urn()] == f"ParseError: {shape}"
+    assert "jane.doe@example.com" not in str(report.as_obj())
+
+
+def test_parse_failure_without_query_hash_has_no_query_id() -> None:
+    aggregator = SqlParsingAggregator(
+        platform="redshift",
+        generate_lineage=True,
+        generate_usage_statistics=False,
+        generate_operations=False,
+    )
+
+    # A hash of the raw text would raise on this lone surrogate.
+    aggregator.add_observed_query(
+        ObservedQuery(
+            query="select 'a\ud800' from (((", default_db="dev", default_schema="public"
+        )
+    )
+
+    assert list(aggregator.report.observed_query_parse_failures) == [
+        "ParseError: select ? from ( ( ("
+    ]

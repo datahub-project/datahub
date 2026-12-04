@@ -1,4 +1,4 @@
-import { Button, PageTitle, Tabs, Tooltip } from '@components';
+import { Button, PageTitle, Tooltip } from '@components';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import * as QueryString from 'query-string';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -20,6 +20,7 @@ import {
     INGESTION_REFRESH_SOURCES_ID,
 } from '@app/onboarding/config/IngestionOnboardingConfig';
 import { NoPageFound } from '@app/sharedV2/NoPageFound';
+import { Tabs } from '@app/sharedV2/tabs/Tabs';
 import { useUrlQueryParam } from '@app/sharedV2/useUrlQueryParam';
 import { useAppConfig } from '@app/useAppConfig';
 import { useShowNavBarRedesign } from '@app/useShowNavBarRedesign';
@@ -95,6 +96,7 @@ export const ManageIngestionPage = () => {
     const { value: sourceFilter, setValue: setSourceFilter } = useUrlQueryParam('sourceFilter');
     const { value: searchQuery, setValue: setSearchQuery } = useUrlQueryParam('query');
     const { value: sourceTypesParam, setValue: setSourceTypesParam } = useUrlQueryParam('sourceTypes');
+    const { value: lastRunStatus, setValue: setLastRunStatus } = useUrlQueryParam('lastRunStatus');
 
     const sourceTypes = useMemo(
         () => (sourceTypesParam ? sourceTypesParam.split(',').filter(Boolean) : []),
@@ -186,6 +188,8 @@ export const ManageIngestionPage = () => {
                     setSearchQuery={setSearchQuery}
                     sourceTypes={sourceTypes}
                     setSourceTypes={handleSetSourceTypes}
+                    lastRunStatus={lastRunStatus}
+                    setLastRunStatus={setLastRunStatus}
                 />
             ),
             key: TabType.Sources as string,
