@@ -74,10 +74,6 @@ def _fake(**attrs: Any) -> Any:
     return SimpleNamespace(**attrs)
 
 
-# _extract_table_name takes a linked service but never reads it.
-_UNUSED_LINKED_SERVICE: Any = None
-
-
 class TestLinkedServicePlatformMapping:
     """Tests for linked service to DataHub platform mapping.
 
@@ -334,7 +330,6 @@ class TestExpressionParameterResolution:
         dataset = self._make_dataset(table="Customers", schema="dbo")
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -350,7 +345,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={"table_name": "Orders"},
@@ -373,7 +367,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={
@@ -392,7 +385,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -415,7 +407,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -439,7 +430,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -457,7 +447,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={"table_name": "@item().TableName"},
@@ -480,7 +469,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={"table_name": "@item().TableName"},
@@ -505,7 +493,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={
@@ -526,7 +513,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={
@@ -546,7 +532,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
             activity_dataset_parameters={
@@ -565,7 +550,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
@@ -668,7 +652,6 @@ class TestExpressionParameterResolution:
         )
         result = source._extract_table_name(
             dataset,
-            linked_service=_UNUSED_LINKED_SERVICE,
             dataset_name="MyDataset",
             factory_key="rg/factory",
         )
