@@ -390,6 +390,7 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     physical_first_bindings: int = 0
     governance_terms_entities_patched: int = 0
     governance_terms_removed: int = 0
+    contracts_without_schema: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
     data_products_resolved_by_name: int = 0
@@ -1221,6 +1222,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not bindings:
             # No schema[] entries — nothing to emit.
             self.report.contracts_skipped += 1
+            self.report.contracts_without_schema += 1
             return
 
         self.report.contracts_parsed += 1
@@ -1893,7 +1895,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         if (
             self.report.files_skipped
-            or self.report.contracts_skipped
+            # A contract without schema entries gives no terms, so it is no reason
+            # to keep earlier ones.
+            or self.report.contracts_skipped > self.report.contracts_without_schema
             or not self.report.contracts_parsed
         ):
             # A contract this run skipped or could not read may still give
