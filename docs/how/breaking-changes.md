@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### GitHub and GitLab documents: OKF 0.3 import rules ([#PRNUM](https://github.com/datahub-project/datahub/pull/PRNUM))
+### GitHub and GitLab documents: OKF 0.3 import rules ([#21885](https://github.com/datahub-project/datahub/pull/21885))
 
 With `enable_okf: true`, the GitHub and GitLab documents sources now follow
 [OKF 0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md).
