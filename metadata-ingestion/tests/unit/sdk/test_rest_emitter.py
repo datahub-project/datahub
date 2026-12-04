@@ -3134,7 +3134,12 @@ class TestRestliRejectedProposals:
 
         value = "success; skipped something we cannot read"
         assert parse_rejected_proposals(value, self._mcps()) == [
-            RejectedProposal(urn=None, aspect_name=None, reason=value)
+            RejectedProposal(
+                urn=None,
+                aspect_name=None,
+                reason=value,
+                request_urns=frozenset({self.GOOD_URN, self.BAD_URN}),
+            )
         ]
 
     def test_parse_counts_proposals_the_server_did_not_name(self):
@@ -3149,6 +3154,17 @@ class TestRestliRejectedProposals:
             (self.BAD_URN, "bad"),
             (None, "11 more proposal(s) were rejected; see the GMS log"),
         ]
+
+    def test_parse_reason_quoting_another_proposal_names_none(self):
+        from datahub.emitter.response_helper import parse_rejected_proposals
+
+        value = (
+            f"success; skipped 1 invalid proposal(s): {self.BAD_URN} status: "
+            f"conflicts with; {self.GOOD_URN} status: as sent"
+        )
+        rejected = parse_rejected_proposals(value, self._mcps())
+        assert [(r.urn, r.reason) for r in rejected] == [(None, value)]
+        assert rejected[0].request_urns == {self.GOOD_URN, self.BAD_URN}
 
     def test_plain_success_unchanged(self, requests_mock, caplog):
         requests_mock.post(self.BATCH_URL, json={"value": "success"})
@@ -3198,9 +3214,7 @@ class TestRestliRejectedProposals:
     def test_constructor_overrides_env(self, requests_mock, monkeypatch):
         from datahub.emitter.rest_emitter import RejectedProposalsError
 
-        monkeypatch.delenv(
-            "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", raising=False
-        )
+        monkeypatch.setenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "false")
         requests_mock.post(self.BATCH_URL, json={"value": self._skipped_value()})
         emitter = DataHubRestEmitter(
             MOCK_GMS_ENDPOINT,
@@ -3209,6 +3223,8 @@ class TestRestliRejectedProposals:
         )
         with pytest.raises(RejectedProposalsError):
             emitter.emit_mcps(self._mcps(), emit_mode=EmitMode.SYNC_PRIMARY)
+        # A graph made from the emitter keeps the constructor's choice.
+        assert emitter.to_graph()._fail_on_rejected_proposals is True
 
     def test_all_rejected_400_raises(self, requests_mock):
         requests_mock.post(

@@ -4,7 +4,7 @@ import re
 import warnings
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from requests import Response
 
@@ -258,6 +258,9 @@ class RejectedProposal:
     urn: Optional[str]
     aspect_name: Optional[str]
     reason: str
+    # For an unnamed rejection: the urns sent in the request it came from. Any of
+    # them may be the rejected one, so none of them is confirmed as written.
+    request_urns: FrozenSet[str] = frozenset()
 
     def __str__(self) -> str:
         if self.urn is None:
@@ -281,9 +284,15 @@ def parse_rejected_proposals(
     """
     if not isinstance(value, str) or value == _RESTLI_SUCCESS:
         return []
+    request_urns = frozenset(mcp.entityUrn for mcp in mcps if mcp.entityUrn)
+    unreadable = [
+        RejectedProposal(
+            urn=None, aspect_name=None, reason=value, request_urns=request_urns
+        )
+    ]
     match = _RESTLI_SKIPPED.fullmatch(value)
     if not match:
-        return [RejectedProposal(urn=None, aspect_name=None, reason=value)]
+        return unreadable
 
     count = int(match.group(1))
     described = _RESTLI_SKIPPED_MORE.sub("", match.group(2))
@@ -297,6 +306,9 @@ def parse_rejected_proposals(
             for found in marker.finditer(described)
         )
     hits.sort()
+    if len(hits) > count:
+        # A reason quotes another sent proposal, so the entries can't be told apart.
+        return unreadable
 
     rejected = [
         RejectedProposal(
@@ -317,6 +329,7 @@ def parse_rejected_proposals(
                 reason=f"{unnamed} more proposal(s) were rejected; see the GMS log"
                 if rejected
                 else value,
+                request_urns=request_urns,
             )
         )
     return rejected

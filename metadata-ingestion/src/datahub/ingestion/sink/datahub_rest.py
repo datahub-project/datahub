@@ -396,8 +396,11 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 else []
             )
             # A rejection the server did not name, or that matched no record, could be
-            # any record's, so no record of the batch is confirmed as written.
-            unmatched = not e and any(r.urn is None for r in future.result() or [])
+            # any record's of its request, so none of them is confirmed as written.
+            urn = _get_urn(record_envelope)
+            unmatched = not e and any(
+                r.urn is None and urn in r.request_urns for r in future.result() or []
+            )
             if not e and not rejected and not unmatched:
                 self.report.report_record_written(record_envelope)
                 write_callback.on_success(record_envelope, {})
@@ -407,7 +410,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                     record_envelope,
                     OperationalError(
                         "Not confirmed as written: GMS rejected proposal(s) of this "
-                        "batch that it did not name"
+                        "record's request that it did not name"
                     ),
                     {},
                 )
@@ -424,7 +427,11 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 )
             elif isinstance(e, OperationalError):
                 self._report_failed_record(
-                    record_envelope, write_callback, e, as_warning=False
+                    record_envelope,
+                    write_callback,
+                    e,
+                    as_warning=isinstance(e, RejectedProposalsError)
+                    and not self._fail_on_rejected_proposals,
                 )
             else:
                 logger.exception(f"Failure: {e}", exc_info=e)
@@ -500,15 +507,17 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             trace_data = self.emitter.emit_mcps(events, emit_mode=self._gms_emit_mode)
         except RejectedProposalsError as e:
             trace_data, rejected = e.trace_data, e.rejected
-        # Rejections that can't be tied to a record leave the whole batch unconfirmed;
-        # report that once for the batch.
-        unmatched = [str(r) for r in rejected if r.urn is None]
+        # Rejections that can't be tied to a record leave the records of their request
+        # unconfirmed; report that once for the batch.
+        unmatched = [r for r in rejected if r.urn is None]
         if unmatched:
+            urns = frozenset().union(*(r.request_urns for r in unmatched))
             message = (
                 "GMS rejected proposal(s) it did not name or that match no record; "
-                f"none of this batch's {len(records)} record(s) are counted as written"
+                f"the records of {len(urns)} entities sent with them are not counted "
+                "as written"
             )
-            info = {"message": message, "rejected": unmatched}
+            info = {"message": message, "rejected": [str(r) for r in unmatched]}
             if self._fail_on_rejected_proposals:
                 self.report.report_failure({"error": message, "info": info})
             else:
@@ -586,6 +595,13 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                 try:
                     self._emit_wrapper(record, emit_mode=self._gms_emit_mode)
                     write_callback.on_success(record_envelope, success_metadata={})
+                except RejectedProposalsError as e:
+                    self._report_failed_record(
+                        record_envelope,
+                        write_callback,
+                        e,
+                        as_warning=not self._fail_on_rejected_proposals,
+                    )
                 except Exception as e:
                     write_callback.on_failure(record_envelope, e, failure_metadata={})
 

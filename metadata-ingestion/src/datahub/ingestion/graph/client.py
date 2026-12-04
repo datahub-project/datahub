@@ -392,6 +392,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             # TODO(oauth): retain the declarative AuthConfig alongside the
             # resolved auth so derived configs keep it.
             graph._session.auth = emitter._session.auth
+        # Not part of DatahubClientConfig: keep a constructor choice instead of
+        # falling back to the environment variable.
+        graph._fail_on_rejected_proposals = emitter._fail_on_rejected_proposals
         return graph
 
     def _send_restli_request(self, method: str, url: str, **kwargs: Any) -> Dict:

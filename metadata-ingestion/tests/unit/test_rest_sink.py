@@ -11,6 +11,7 @@ import requests_mock as requests_mock_module
 import time_machine
 
 import datahub.metadata.schema_classes as models
+from datahub.emitter import rest_emitter
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import DatahubRestEmitter, EmitMode
 from datahub.errors import DataHubDeprecationWarning
@@ -501,6 +502,7 @@ class TestRestSinkRejectedProposals:
         response: Callable[[List[str]], str],
         fail_on_rejected: bool = False,
         max_per_batch: int = 2,
+        mode: str = "ASYNC_BATCH",
     ) -> Tuple[DataHubRestSinkReport, MagicMock]:
         """Sends one status record per urn; GMS answers each request with
         response(urns of that request)."""
@@ -531,7 +533,7 @@ class TestRestSinkRejectedProposals:
         sink = DatahubRestSink.create(
             {
                 "server": MOCK_GMS_ENDPOINT,
-                "mode": "ASYNC_BATCH",
+                "mode": mode,
                 "max_per_batch": max_per_batch,
                 "max_threads": 1,
             },
@@ -651,6 +653,75 @@ class TestRestSinkRejectedProposals:
         assert callback.on_failure.call_count == 2
         warning = self._only_entry(report.warnings)
         assert written_differently in str(warning["info"]["rejected"])
+
+    def test_unmatched_rejection_leaves_only_its_request_unconfirmed(
+        self, requests_mock, monkeypatch
+    ):
+        written_differently = self.BAD_URN.replace("db.bad", "DB.BAD")
+        # One proposal per request, so the batch goes out as two requests.
+        monkeypatch.setattr(rest_emitter, "BATCH_INGEST_MAX_PAYLOAD_LENGTH", 1)
+        report, callback = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: (
+                self._skipped([written_differently])
+                if self.BAD_URN in sent
+                else "success"
+            ),
+        )
+
+        assert report.total_records_written == 1
+        assert callback.on_success.call_args[0][0].record.entityUrn == self.GOOD_URN
+        assert callback.on_failure.call_args[0][0].record.entityUrn == self.BAD_URN
+
+    def test_rejected_mce_is_a_warning_by_default_in_async_mode(
+        self, requests_mock, monkeypatch
+    ):
+        from datahub.ingestion.api.common import PipelineContext
+
+        monkeypatch.delenv(
+            "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", raising=False
+        )
+        requests_mock.get(
+            f"{MOCK_GMS_ENDPOINT}/config",
+            json={
+                "noCode": "true",
+                "versions": {"acryldata/datahub": {"version": "v1.3.0"}},
+            },
+        )
+        requests_mock.post(
+            f"{MOCK_GMS_ENDPOINT}/aspects?action=ingestProposalBatch",
+            json={
+                "value": "success; skipped 1 invalid proposal(s): "
+                f"{self.GOOD_URN} datasetProperties: bad"
+            },
+        )
+        sink = DatahubRestSink.create(
+            {"server": MOCK_GMS_ENDPOINT, "mode": "ASYNC", "max_threads": 1},
+            PipelineContext(run_id="rejected-proposals-test"),
+        )
+        callback = MagicMock()
+        sink.write_record_async(
+            RecordEnvelope(
+                models.MetadataChangeEventClass(
+                    proposedSnapshot=models.DatasetSnapshotClass(
+                        urn=self.GOOD_URN,
+                        aspects=[
+                            models.StatusClass(removed=False),
+                            models.DatasetPropertiesClass(description="d"),
+                        ],
+                    )
+                ),
+                metadata={},
+            ),
+            callback,
+        )
+        sink.close()
+
+        callback.on_failure.assert_called_once()
+        assert len(sink.report.failures) == 0
+        assert "bad" in str(self._only_entry(sink.report.warnings))
 
     def test_all_accepted_batch_is_written(self, requests_mock, monkeypatch):
         report, callback = self._send(
