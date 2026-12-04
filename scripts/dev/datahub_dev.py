@@ -1079,6 +1079,15 @@ def _docker_env_layers(
     return launcher.env_mode(options.get("mode")), job_dir
 
 
+def _extension_docker_dir() -> Optional[Path]:
+    """The extension's `docker/` env folder, or None when DATAHUB_ENV_EXTENSION_DIR is unset.
+    Relative paths resolve from docker/profiles/, as in compose."""
+    extension_dir = os.environ.get("DATAHUB_ENV_EXTENSION_DIR")
+    if not extension_dir:
+        return None
+    return DOCKER_DIR / "profiles" / extension_dir / "docker"
+
+
 def _dev_env() -> Dict[str, str]:
     """Return a copy of os.environ with DATAHUB_LOCAL_COMMON_ENV and
     COMPOSE_PROJECT_NAME injected.
@@ -1104,6 +1113,15 @@ def _dev_env() -> Dict[str, str]:
     # Compose cannot test CI itself; the job dir must be absolute because compose resolves
     # relative paths from docker/profiles/.
     mode, job_dir = _docker_env_layers(_get_instance())
+    # Compose lists these folders as `required: false`, so a typo would be skipped silently.
+    extension_dir = _extension_docker_dir()
+    if extension_dir is not None and not extension_dir.is_dir():
+        raise RuntimeError(
+            f"DATAHUB_ENV_EXTENSION_DIR={os.environ['DATAHUB_ENV_EXTENSION_DIR']}: "
+            f"{extension_dir} does not exist. Fix or unset it."
+        )
+    if job_dir is not None and not job_dir.is_dir():
+        raise RuntimeError(f"Job env folder {job_dir} does not exist.")
     env["DATAHUB_ENV_MODE"] = mode
     if job_dir is not None:
         env["DATAHUB_ENV_JOB_DIR"] = str(job_dir)
@@ -1862,10 +1880,9 @@ def _docker_layer_order(instance: Optional[Mapping[str, Any]]) -> List[str]:
     """Existing env files compose reads for GMS, lowest precedence first, repo-relative."""
     mode, job_dir = _docker_env_layers(instance)
     folders = [REPO_ROOT / "env/docker", REPO_ROOT / "env/docker" / mode]
-    extension_dir = os.environ.get("DATAHUB_ENV_EXTENSION_DIR")
-    if extension_dir:
-        # Relative paths resolve from docker/profiles/, as in compose.
-        folders.append(DOCKER_DIR / "profiles" / extension_dir / "docker")
+    extension_dir = _extension_docker_dir()
+    if extension_dir is not None:
+        folders.append(extension_dir)
     if job_dir is not None:
         folders += [job_dir, job_dir / mode, job_dir / "docker"]
     files = [f / f"{name}.env" for f in folders for name in ("all", "gms")]
