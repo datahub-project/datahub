@@ -493,11 +493,11 @@ Two matching rules are worth knowing when writing patterns:
 
 #### Catalog labels as tags
 
-Iceberg REST catalogs can return labels with a table: key-value metadata for the table and for its columns, such as classification or ownership. Databricks Unity Catalog uses them to expose its tags. The connector ingests these labels as DataHub tags:
+An Iceberg REST catalog can return labels when it loads a table. Labels are key-value metadata on the table and on its columns, such as classification or ownership. Databricks Unity Catalog uses them to expose its tags. The connector ingests these labels as DataHub tags:
 
 - Table labels become tags on the dataset.
 - Column labels become tags on the schema field with the same Iceberg field ID, including fields nested in structs.
-- A label becomes the tag `key:value`, or `key` when its value is empty. This matches the tags the Unity Catalog connector creates.
+- A label becomes the tag `key:value`, or `key` when its value is empty. The Unity Catalog connector uses the same format, but it also replaces some characters in tag keys (such as `.`, `-` and `:`). For keys with those characters, the two connectors create different tags.
 
 Labels are on by default. Set `extract_catalog_labels: false` to turn them off, or use `catalog_label_pattern` to ingest only some label keys:
 

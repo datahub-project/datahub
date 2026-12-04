@@ -184,10 +184,20 @@ def test_no_tags_without_labels(
     assert run.report.tables_with_catalog_labels == 0
 
 
+@pytest.mark.parametrize(
+    "labels",
+    [
+        pytest.param({"fields": [{"labels": {"pii": "email"}}]}, id="missing_field_id"),
+        pytest.param(
+            {"fields": [{"field_id": 1, "labels": {"pii": "email"}}]},
+            id="snake_case_key",
+        ),
+    ],
+)
 def test_invalid_labels_are_reported_and_table_still_ingested(
-    rest_catalog: requests_mock.Mocker,
+    rest_catalog: requests_mock.Mocker, labels: Dict[str, Any]
 ) -> None:
-    _mock_load_table(rest_catalog, {"fields": [{"labels": {"pii": "email"}}]})
+    _mock_load_table(rest_catalog, labels)
 
     run = _run()
 

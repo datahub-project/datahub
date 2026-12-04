@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import requests
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from pyiceberg.catalog import Catalog
 from pyiceberg.catalog.rest import RestCatalog
 
@@ -21,17 +21,15 @@ LABELS_KEY_BYTES = b'"labels"'
 LOAD_TABLE_PATH_RE = re.compile(r"/namespaces/[^/]+/tables/[^/]+/?$")
 
 
+# Wire models: only the spec's hyphenated keys are accepted. Unknown keys are
+# ignored so that later additions to the spec do not break ingestion.
 class IcebergRestFieldLabels(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
     field_id: int = Field(alias="field-id")
     labels: Dict[str, str]
 
 
 class IcebergRestLabels(BaseModel):
     """The `labels` object of an Iceberg REST LoadTableResult (apache/iceberg#15750)."""
-
-    model_config = ConfigDict(populate_by_name=True)
 
     object_labels: Optional[Dict[str, str]] = Field(default=None, alias="object-labels")
     fields: Optional[List[IcebergRestFieldLabels]] = None
