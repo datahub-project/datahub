@@ -264,6 +264,41 @@ DataHub would otherwise add for a referenced term, and with a DataHub graph avai
 references are mapped; a business definition at contract or schema level that is not a web
 link is reported as a skipped link.
 
+To use your own classification terms, map each value to a term urn with
+`classification_glossary_term_mapping`. Values are matched case-insensitively; a value
+missing from the map keeps the `classification-<value>` term and is reported:
+
+```yaml
+classification_glossary_term_mapping:
+  confidential: urn:li:glossaryTerm:Tier.Confidential
+  public: urn:li:glossaryTerm:Tier.Public
+```
+
+A `retention` SLA can add a term to the dataset with `retention_glossary_terms`. An SLA
+applies to a table when it is contract-wide or its element names the table or one of its
+columns (`orders.created_at`); with several, the longest retention counts. The entry with the
+largest `min_days` that is not above that retention is used. A week is 7 days, a year 365 and
+a month a twelfth of a year, so 13 months is 395 days:
+
+```yaml
+retention_glossary_terms:
+  - min_days: 365
+    term: urn:li:glossaryTerm:Retention.1Year
+  - min_days: 395
+    term: urn:li:glossaryTerm:Retention.13Months
+```
+
+Retention terms, and column terms on a table bound with `bind_to_physical_dataset`, are
+added by patch and attributed to the data contract. Each run replaces only the terms that
+contract gave the dataset or column, so terms added by people or by other sources stay. On a
+physical table, column terms need a DataHub connection: the source reads the table's columns
+and matches each by physical name, exactly or else ignoring case when only one column fits;
+other columns are reported instead of written. With stateful ingestion, terms on a column,
+table or contract a run no longer writes to (a dropped column, a retired or deleted contract,
+a table no longer bound) are removed at the end of the run. Nothing is removed when a
+file or contract was skipped, no contract was read, the run keeps no new state
+(`ignore_new_state`), or a table's columns could not be read.
+
 #### What changes for existing users
 
 There are no new config options. Re-ingesting a contract now adds:
@@ -322,7 +357,8 @@ without a link, are now reported.
   that matches no table, cannot be read as a whole interval (`30 s`, `1.5 h`, `PT1H`, bare
   `m`, values too large for an interval), or repeats an earlier one is reported as a warning,
   once per contract. The assertion's urn follows the
-  SLA's `id` when it has one. Other SLA properties (retention, frequency, availability, …)
+  SLA's `id` when it has one. `retention` SLAs become glossary terms with
+  `retention_glossary_terms` (see Glossary terms); other SLA properties (frequency, availability, …)
   are not recorded yet.
 - **Lossy mappings are reported.** Besides the info above: off-spec values that were
   dropped, `${VAR}` references in quality `query` text, `{object}` placeholders on a table

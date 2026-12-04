@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import time_machine
 
 from datahub.ingestion.source.odcs.odcs_mapper import odcs_data_contract_urn
+from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from tests.test_helpers.state_helpers import (
     get_current_checkpoint_from_pipeline,
@@ -72,6 +73,14 @@ _SCHEMA_SHIPMENTS = """\
             metric: nullValues
             mustBe: 0
 """
+
+
+_RETENTION_CONFIG = {
+    "retention_glossary_terms": [
+        {"min_days": 365, "term": "urn:li:glossaryTerm:Retention.1Year"}
+    ]
+}
+_RETENTION_SLA = "slaProperties:\n  - property: retention\n    value: 2\n    unit: y\n"
 
 
 def _pipeline_config(
@@ -240,3 +249,251 @@ def test_physical_binding_never_soft_deletes_the_physical_table(
     removed = _status_removed_urns(outputs[1])
     assert not any(_PHYSICAL_PLATFORM_FRAGMENT in urn for urn in removed)
     assert "urn:li:dataContract:stateful-contract/shipments" in removed
+
+
+def _term_patches(output_path: pathlib.Path) -> Dict[str, List[str]]:
+    patches = {}
+    for record in json.loads(output_path.read_text()):
+        if record.get("aspectName") != "glossaryTerms":
+            continue
+        [op] = record["aspect"]["json"]["patch"]
+        patches[record["entityUrn"]] = list(op["value"])
+    return patches
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_retired_contract_loses_its_retention_term(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    config = _RETENTION_CONFIG
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    out1, out2 = _two_runs(
+        tmp_path,
+        mock_datahub_graph,
+        [
+            (active, config),
+            (active.replace("status: active", "status: retired"), config),
+        ],
+    )
+
+    logical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+    )
+    assert _term_patches(out1) == {logical_urn: ["urn:li:glossaryTerm:Retention.1Year"]}
+    assert _term_patches(out2) == {logical_urn: []}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_recipe_without_glossary_terms_writes_no_term_checkpoint(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    (contract_dir / "c.odcs.yaml").write_text(
+        _contract_body(_SCHEMA_ORDERS), encoding="utf-8"
+    )
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        pipeline = run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run.json")
+        )
+
+    # Only the stale entity removal checkpoint, as before glossary terms existed.
+    validate_all_providers_have_committed_successfully(pipeline, expected_providers=1)
+    source = pipeline.source
+    assert isinstance(source, ODCSSource)
+    assert source.state_provider.cur_checkpoints.get(source._term_state.job_id) is None
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_terms_are_kept_when_a_run_skips_a_file(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    config = _RETENTION_CONFIG
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        (contract_dir / "c.odcs.yaml").write_text(active, encoding="utf-8")
+        run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run1.json", config)
+        )
+        # The retired contract would lose its term, but another file fails to
+        # load, so this run removes nothing.
+        (contract_dir / "c.odcs.yaml").write_text(
+            active.replace("status: active", "status: retired"), encoding="utf-8"
+        )
+        (contract_dir / "broken.odcs.yaml").write_text(
+            "id: [unclosed", encoding="utf-8"
+        )
+        run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run2.json", config)
+        )
+
+    logical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+    )
+    assert _term_patches(tmp_path / "run1.json") == {
+        logical_urn: ["urn:li:glossaryTerm:Retention.1Year"]
+    }
+    assert _term_patches(tmp_path / "run2.json") == {}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_terms_are_kept_when_a_contract_fails_validation(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    config = {**_RETENTION_CONFIG, "strict_validation": True}
+    # Run 2 retires the contract but also brings a second contract that fails
+    # strict validation, so nothing is removed.
+    invalid = _contract_body(_SCHEMA_SHIPMENTS).replace("id: stateful-contract\n", "")
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        (contract_dir / "c.odcs.yaml").write_text(active, encoding="utf-8")
+        run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run1.json", config)
+        )
+        (contract_dir / "c.odcs.yaml").write_text(
+            active.replace("status: active", "status: retired"), encoding="utf-8"
+        )
+        (contract_dir / "d.odcs.yaml").write_text(invalid, encoding="utf-8")
+        pipeline = run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run2.json", config)
+        )
+
+    source = pipeline.source
+    assert isinstance(source, ODCSSource)
+    assert source.get_report().contracts_skipped
+    assert _term_patches(tmp_path / "run2.json") == {}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_terms_are_kept_when_the_run_keeps_no_new_state(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        (contract_dir / "c.odcs.yaml").write_text(active, encoding="utf-8")
+        run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run1.json", _RETENTION_CONFIG)
+        )
+        (contract_dir / "c.odcs.yaml").write_text(
+            active.replace("status: active", "status: retired"), encoding="utf-8"
+        )
+        config2 = _pipeline_config(
+            contract_dir, tmp_path / "run2.json", _RETENTION_CONFIG
+        )
+        stateful = config2["source"]["config"]["stateful_ingestion"]
+        # Stale entity removal cannot run without new state.
+        stateful.update(ignore_new_state=True, remove_stale_metadata=False)
+        run_and_get_pipeline(config2)
+
+    assert _term_patches(tmp_path / "run2.json") == {}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_unbinding_a_table_removes_its_terms(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A table no longer bound loses the terms the contract gave it, and the
+    logical dataset it falls back to gets them instead."""
+    body = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    bound = {
+        **_RETENTION_CONFIG,
+        "data_contract_urn": "id",
+        "bind_to_physical_dataset": True,
+    }
+    unbound = {**_RETENTION_CONFIG, "data_contract_urn": "id"}
+    out1, out2 = _two_runs(
+        tmp_path, mock_datahub_graph, [(body, bound), (body, unbound)]
+    )
+
+    physical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,appdb.public.orders,PROD)"
+    )
+    logical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+    )
+    term = "urn:li:glossaryTerm:Retention.1Year"
+    assert _term_patches(out1) == {physical_urn: [term]}
+    assert _term_patches(out2) == {logical_urn: [term], physical_urn: []}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_contract_without_schema_does_not_block_term_removal(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    no_schema = (
+        "apiVersion: v3.1.0\nkind: DataContract\nid: empty-contract\nstatus: active\n"
+    )
+    contract_dir = tmp_path / "contracts"
+    contract_dir.mkdir()
+    with patch(
+        "datahub.ingestion.source.state_provider.datahub_ingestion_checkpointing_provider.DataHubGraph",
+        mock_datahub_graph,
+    ) as mock_checkpoint:
+        mock_checkpoint.return_value = mock_datahub_graph
+        (contract_dir / "c.odcs.yaml").write_text(active, encoding="utf-8")
+        run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run1.json", _RETENTION_CONFIG)
+        )
+        (contract_dir / "c.odcs.yaml").write_text(
+            active.replace("status: active", "status: retired"), encoding="utf-8"
+        )
+        (contract_dir / "e.odcs.yaml").write_text(no_schema, encoding="utf-8")
+        run_and_get_pipeline(
+            _pipeline_config(contract_dir, tmp_path / "run2.json", _RETENTION_CONFIG)
+        )
+
+    logical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+    )
+    assert _term_patches(tmp_path / "run2.json") == {logical_urn: []}
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_contract_that_drops_its_schema_loses_its_terms(
+    tmp_path: pathlib.Path,
+    mock_datahub_graph: MagicMock,  # noqa: F811
+) -> None:
+    """A run whose only contract now has no schema entries is complete, so the
+    terms that contract gave earlier are removed."""
+    active = _contract_body(_SCHEMA_ORDERS) + _RETENTION_SLA
+    schema_less = "apiVersion: v3.1.0\nkind: DataContract\nid: stateful-contract\nstatus: active\n"
+    _, out2 = _two_runs(
+        tmp_path,
+        mock_datahub_graph,
+        [(active, _RETENTION_CONFIG), (schema_less, _RETENTION_CONFIG)],
+    )
+
+    logical_urn = (
+        "urn:li:dataset:(urn:li:dataPlatform:odcs,stateful-contract.orders,PROD)"
+    )
+    assert _term_patches(out2) == {logical_urn: []}

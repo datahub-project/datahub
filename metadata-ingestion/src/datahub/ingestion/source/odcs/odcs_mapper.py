@@ -1,4 +1,5 @@
 import json
+import math
 import re
 import urllib.parse
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from datahub.ingestion.source.odcs.odcs_config import (
     ODCS_PLATFORM,
     SERVER_TYPE_TO_PLATFORM,
     ODCSSourceConfig,
+    RetentionGlossaryTerm,
     SchemaAssertionCompatibility,
     ServerMapping,
 )
@@ -85,6 +87,7 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     PROP_STATUS,
     PROP_TENANT,
     PROP_VERSION,
+    RETENTION_UNIT_DAYS,
     RULE_TYPE_CUSTOM,
     RULE_TYPE_LIBRARY,
     RULE_TYPE_SQL,
@@ -94,6 +97,7 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     SEMANTIC_TYPE_MEASURE,
     SERVER_TYPE_ICEBERG,
     SLA_PROPERTY_LATENCY,
+    SLA_PROPERTY_RETENTION,
     SLA_UNIT_TO_CALENDAR_INTERVAL,
     SYNONYM_STATUS_DEPRECATED,
     UNIT_PERCENT,
@@ -935,7 +939,9 @@ def _definition_term_reference(
     return url
 
 
-def _field_term_references(prop: ODCSProperty) -> List[str]:
+def _field_term_references(
+    prop: ODCSProperty, classification_terms: Optional[Mapping[str, str]] = None
+) -> List[str]:
     references = [
         ref
         for d in prop.authoritativeDefinitions or []
@@ -943,16 +949,26 @@ def _field_term_references(prop: ODCSProperty) -> List[str]:
     ]
     classification = (prop.classification or "").strip()
     if classification:
-        references.append(f"{CLASSIFICATION_TERM_PREFIX}{classification}")
+        references.append(
+            (classification_terms or {}).get(classification.casefold())
+            or f"{CLASSIFICATION_TERM_PREFIX}{classification}"
+        )
     return references
 
 
-def _field_term_urns(prop: ODCSProperty) -> List[str]:
-    urns = (business_term_urn(ref) for ref in _field_term_references(prop))
+def _field_term_urns(
+    prop: ODCSProperty, classification_terms: Optional[Mapping[str, str]] = None
+) -> List[str]:
+    urns = (
+        business_term_urn(ref)
+        for ref in _field_term_references(prop, classification_terms)
+    )
     return list(dict.fromkeys(urn for urn in urns if urn))
 
 
-def unresolved_term_references(contract: ODCSContract) -> List[str]:
+def unresolved_term_references(
+    contract: ODCSContract, classification_terms: Optional[Mapping[str, str]] = None
+) -> List[str]:
     """Distinct property term references (business definitions and
     `classification:<value>`) that name no glossary term, so the source can
     report them."""
@@ -961,15 +977,42 @@ def unresolved_term_references(contract: ODCSContract) -> List[str]:
             ref
             for entry in contract.schema_ or []
             for _, prop in _walk_properties(entry.properties)
-            for ref in _field_term_references(prop)
+            for ref in _field_term_references(prop, classification_terms)
             if business_term_urn(ref) is None
         }
     )
 
 
+def unmapped_classifications(
+    contract: ODCSContract, classification_terms: Mapping[str, str]
+) -> List[str]:
+    """Distinct `classification` values the mapping has no entry for."""
+    return sorted(
+        {
+            value
+            for entry in contract.schema_ or []
+            for _, prop in _walk_properties(entry.properties)
+            if (value := (prop.classification or "").strip())
+            and value.casefold() not in classification_terms
+        }
+    )
+
+
+def physical_field_term_urns(
+    schema_entry: ODCSSchemaObject, classification_terms: Mapping[str, str]
+) -> Dict[str, List[str]]:
+    """Physical column path -> the glossary terms the contract gives it."""
+    return {
+        path: terms
+        for path, prop in _walk_properties(schema_entry.properties, physical=True)
+        if (terms := _field_term_urns(prop, classification_terms))
+    }
+
+
 def build_schema_metadata(
     schema_entry: ODCSSchemaObject,
     tag_prefix: Optional[str] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
 ) -> SchemaBuildResult:
     """Build canonical `schemaMetadata` from an ODCS `schema[].properties[]` tree.
 
@@ -988,7 +1031,7 @@ def build_schema_metadata(
                 f"{field_path}:{prop.logicalType or prop.physicalType}"
             )
         tag_assoc = _make_tag_associations(prop.tags, tag_prefix)
-        term_urns = _field_term_urns(prop)
+        term_urns = _field_term_urns(prop, classification_terms)
         fields.append(
             SchemaFieldClass(
                 fieldPath=field_path,
@@ -1412,15 +1455,96 @@ def duplicate_latency_slas(contract: ODCSContract) -> List[str]:
     return duplicates
 
 
-def unmapped_sla_properties(contract: ODCSContract) -> List[str]:
-    """Distinct SLA properties other than `latency`, which are not mapped."""
+def unmapped_sla_properties(
+    contract: ODCSContract, retention_mapped: bool = False
+) -> List[str]:
+    """Distinct SLA properties that are not mapped: all but `latency`, and
+    `retention` too unless `retention_glossary_terms` is set."""
+    mapped = {SLA_PROPERTY_LATENCY}
+    if retention_mapped:
+        mapped.add(SLA_PROPERTY_RETENTION)
     return sorted(
         {
             sla.property
             for sla in contract.slaProperties or []
-            if sla.property.strip().lower() != SLA_PROPERTY_LATENCY
+            if sla.property.strip().lower() not in mapped
         }
     )
+
+
+def _sla_number(sla: ODCSSlaProperty) -> Optional[float]:
+    """The SLA's value as a finite number, or None."""
+    value = sla.value
+    if isinstance(value, str) and value.strip().isdecimal():
+        try:
+            value = int(value)
+        except ValueError:  # beyond Python's digit limit for int()
+            return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _retention_slas(
+    contract: ODCSContract,
+) -> Iterable[Tuple[ODCSSlaProperty, Optional[str]]]:
+    """The `retention` SLA entries, each with its effective element."""
+    for sla in contract.slaProperties or []:
+        if sla.property.strip().lower() == SLA_PROPERTY_RETENTION:
+            yield sla, sla.element or contract.slaDefaultElement
+
+
+def _retention_days(sla: ODCSSlaProperty) -> Optional[float]:
+    days_per_unit = RETENTION_UNIT_DAYS.get((sla.unit or "").strip().lower())
+    value = _sla_number(sla)
+    if days_per_unit is None or value is None or value < 0:
+        return None
+    return value * days_per_unit
+
+
+def _retention_term(
+    days: float, retention_terms: List[RetentionGlossaryTerm]
+) -> Optional[str]:
+    eligible = [t for t in retention_terms if t.min_days <= days]
+    return max(eligible, key=lambda t: t.min_days).term if eligible else None
+
+
+def retention_term_urn(
+    contract: ODCSContract,
+    schema_entry: ODCSSchemaObject,
+    retention_terms: List[RetentionGlossaryTerm],
+) -> Optional[str]:
+    """The term for the longest retention SLA on the entry's table or its
+    columns: a table keeps its data as long as its longest retention."""
+    tables = _table_names(contract)
+    days = [
+        d
+        for sla, element in _retention_slas(contract)
+        if _sla_applies(element, schema_entry, tables)
+        and (d := _retention_days(sla)) is not None
+    ]
+    return _retention_term(max(days), retention_terms) if days else None
+
+
+def unmapped_retention_slas(
+    contract: ODCSContract, retention_terms: List[RetentionGlossaryTerm]
+) -> List[str]:
+    """Retention SLAs that give no term: on no table of the contract, with a
+    value or unit that is not a number of days, or fewer days than every
+    `retention_glossary_terms` entry."""
+    entries = contract.schema_ or []
+    tables = _table_names(contract)
+    return [
+        _sla_label(sla, element)
+        for sla, element in _retention_slas(contract)
+        if not any(_sla_applies(element, e, tables) for e in entries)
+        or (days := _retention_days(sla)) is None
+        or _retention_term(days, retention_terms) is None
+    ]
 
 
 def odcs_to_logical_dataset_mcps(
@@ -1432,6 +1556,7 @@ def odcs_to_logical_dataset_mcps(
     replicate_contract_metadata: bool = True,
     strip_owner_email_domain: bool = False,
     owner_email_domain: Optional[str] = None,
+    classification_terms: Optional[Mapping[str, str]] = None,
 ) -> Tuple[List[MetadataChangeProposalWrapper], List[str]]:
     """Emit the aspects ODCS owns on the logical `odcs` dataset.
 
@@ -1476,7 +1601,9 @@ def odcs_to_logical_dataset_mcps(
         )
     )
 
-    schema_result = build_schema_metadata(schema_entry, tag_prefix)
+    schema_result = build_schema_metadata(
+        schema_entry, tag_prefix, classification_terms
+    )
     if schema_result.schema_metadata is not None:
         mcps.append(
             MetadataChangeProposalWrapper(
@@ -2271,6 +2398,7 @@ def odcs_to_schema_assertion_mcps(
     schema_entry: ODCSSchemaObject,
     entity_urn: str,
     compatibility: SchemaAssertionCompatibility,
+    classification_terms: Optional[Mapping[str, str]] = None,
     column_paths: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit one DATA_SCHEMA assertion pinning the contract's schema.
@@ -2281,7 +2409,9 @@ def odcs_to_schema_assertion_mcps(
     implied one. Returns (None, []) when the entry declares no
     properties — there is no schema to assert.
     """
-    schema_result = build_schema_metadata(_without_measures(schema_entry))
+    schema_result = build_schema_metadata(
+        _without_measures(schema_entry), classification_terms=classification_terms
+    )
     if schema_result.schema_metadata is None:
         return None, []
     for schema_field in schema_result.schema_metadata.fields:
@@ -2328,18 +2458,12 @@ _MAX_INTERVAL_MULTIPLE = 2**31 - 1
 
 def _sla_interval(sla: ODCSSlaProperty) -> Optional[FixedIntervalScheduleClass]:
     unit = SLA_UNIT_TO_CALENDAR_INTERVAL.get((sla.unit or "").strip().lower())
-    value = sla.value
-    if isinstance(value, str) and value.strip().isdecimal():
-        try:
-            value = int(value)
-        except ValueError:  # beyond Python's digit limit for int()
-            return None
+    value = _sla_number(sla)
     if (
         unit is None
-        or isinstance(value, bool)
-        or not isinstance(value, (int, float))
+        or value is None
         or not 0 < value <= _MAX_INTERVAL_MULTIPLE
-        or not float(value).is_integer()
+        or not value.is_integer()
     ):
         return None
     return FixedIntervalScheduleClass(unit=unit, multiple=int(value))

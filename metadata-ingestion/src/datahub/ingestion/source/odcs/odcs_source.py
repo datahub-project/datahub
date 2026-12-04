@@ -15,6 +15,7 @@ import jsonschema
 import yaml
 from pydantic import BaseModel, ValidationError
 
+from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
@@ -72,11 +73,15 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_to_schema_assertion_mcps,
     odcs_to_sla_freshness_assertion_mcps,
     physical_column_paths,
+    physical_field_term_urns,
     redact_url_credentials,
+    retention_term_urn,
     substitute_object_placeholder,
     unconvertible_latency_slas,
     unlinked_support_channels,
+    unmapped_classifications,
     unmapped_owner_roles,
+    unmapped_retention_slas,
     unmapped_sla_properties,
     unplaced_sla_entries,
     unresolved_term_references,
@@ -117,6 +122,10 @@ from datahub.ingestion.source.odcs.odcs_models import (
     ODCSTeamMember,
     ODCSVerifiedStatement,
 )
+from datahub.ingestion.source.odcs.odcs_term_state import (
+    ODCSTermStateHandler,
+    TermTarget,
+)
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalHandler,
@@ -147,6 +156,7 @@ from datahub.metadata.urns import (
     DatasetUrn,
     DomainUrn,
 )
+from datahub.specific.aspect_helpers.terms import HasTermsPatch
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.urns.error import InvalidUrnError
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
@@ -387,6 +397,9 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     data_contracts_skipped_no_assertions: int = 0
     data_contracts_skipped_retired: int = 0
     physical_first_bindings: int = 0
+    governance_terms_entities_patched: int = 0
+    governance_terms_removed: int = 0
+    contracts_without_schema: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
     data_products_resolved_by_name: int = 0
@@ -517,6 +530,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._owners_warned: Set[str] = set()
         # Glossary term URNs already warned about (report-only, like owners).
         self._terms_warned: Set[str] = set()
+        self._term_state = ODCSTermStateHandler(
+            self.state_provider, ctx.pipeline_name, ctx.run_id
+        )
         self._data_product_ports: Dict[str, _DataProductMembership] = {}
         # `dataProduct` value -> resolution; cached so a value shared by many
         # contracts resolves and warns once. Whether the product is new is folded
@@ -1226,6 +1242,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if not bindings:
             # No schema[] entries — nothing to emit.
             self.report.contracts_skipped += 1
+            self.report.contracts_without_schema += 1
             return
 
         self.report.contracts_parsed += 1
@@ -1303,6 +1320,22 @@ class ODCSSource(StatefulIngestionSourceBase):
                 assertions.schema_urn = yield from self._emit_schema_assertion(
                     contract, binding, target_urn, column_paths
                 )
+            # A retired contract gives no terms, so the end of the run removes
+            # the ones an earlier run wrote.
+            if not is_contract_retired(contract):
+                yield from self._emit_governance_terms(
+                    contract, binding, target_urn, bound_urn is not None, source_uri
+                )
+                if (
+                    self.config.bind_to_physical_dataset
+                    and binding.physical_urn in self._urn_verify_failed
+                ):
+                    # The table could not be checked, so terms an earlier run
+                    # wrote on it stay until a run can see it again.
+                    self._keep_physical_terms(
+                        self._terms_attribution_urn(contract, binding),
+                        binding.physical_urn,
+                    )
             physical_urn = yield from self._emit_logical_parent(
                 contract, binding, source_uri, physical_usable, emit_link=emit_logical
             )
@@ -1405,6 +1438,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             replicate_contract_metadata=self.config.replicate_contract_metadata,
             strip_owner_email_domain=self.config.strip_owner_email_domain,
             owner_email_domain=self.config.owner_email_domain,
+            classification_terms=self.config.classification_glossary_term_mapping,
         )
         self._check_owner_resolution(logical_mcps, source_uri)
         self._check_term_resolution(logical_mcps, source_uri)
@@ -1438,7 +1472,9 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
 
     def _report_sla_and_support(self, contract: ODCSContract, source_uri: str) -> None:
-        unmapped_slas = unmapped_sla_properties(contract)
+        unmapped_slas = unmapped_sla_properties(
+            contract, retention_mapped=bool(self.config.retention_glossary_terms)
+        )
         if unmapped_slas:
             self.report.spec_fields_ignored.extend(
                 f"<root>.slaProperties[property={p}]" for p in unmapped_slas
@@ -1446,14 +1482,17 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.info(
                 title="ODCS SLA properties DataHub does not map",
                 message=(
-                    "Only `latency` SLAs are mapped (to freshness assertions); "
-                    "these SLA properties are ignored."
+                    "Only `latency` SLAs (to freshness assertions) and, with "
+                    "`retention_glossary_terms`, `retention` SLAs are mapped; these SLA "
+                    "properties are ignored."
                 ),
                 context=f"{source_uri}: {', '.join(unmapped_slas)}",
             )
         if self.config.emit_assertions:
             self._report_latency_slas(contract, source_uri)
-        unresolved_terms = unresolved_term_references(contract)
+        unresolved_terms = unresolved_term_references(
+            contract, self.config.classification_glossary_term_mapping
+        )
         if unresolved_terms:
             self.report.warning(
                 title="ODCS glossary term references skipped",
@@ -1464,6 +1503,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 ),
                 context=f"{source_uri}: {', '.join(unresolved_terms)}",
             )
+        self._report_governance_term_gaps(contract, source_uri)
         unlinked = unlinked_support_channels(contract)
         if unlinked:
             self.report.info(
@@ -1474,6 +1514,33 @@ class ODCSSource(StatefulIngestionSourceBase):
                 ),
                 context=f"{source_uri}: {', '.join(unlinked)}",
             )
+
+    def _report_governance_term_gaps(
+        self, contract: ODCSContract, source_uri: str
+    ) -> None:
+        if self.config.classification_glossary_term_mapping:
+            unmapped = unmapped_classifications(
+                contract, self.config.classification_glossary_term_mapping
+            )
+            if unmapped:
+                self.report.warning(
+                    title="ODCS classifications missing from the glossary term mapping",
+                    message="These values were mapped to `classification-<value>` "
+                    "terms instead.",
+                    context=f"{source_uri}: {', '.join(unmapped)}",
+                )
+        if self.config.retention_glossary_terms:
+            unmapped = unmapped_retention_slas(
+                contract, self.config.retention_glossary_terms
+            )
+            if unmapped:
+                self.report.warning(
+                    title="ODCS retention SLAs without a retention term",
+                    message="Each needs a value in days, weeks, months or years "
+                    "at least as large as the smallest `retention_glossary_terms` "
+                    "entry, on a table of the contract.",
+                    context=f"{source_uri}: {', '.join(unmapped)}",
+                )
 
     def _report_latency_slas(self, contract: ODCSContract, source_uri: str) -> None:
         # Once per contract: a contract-wide SLA applies to every table.
@@ -1667,6 +1734,227 @@ class ODCSSource(StatefulIngestionSourceBase):
         existing.synonyms = contract_ai.synonyms
         return existing
 
+    def _terms_attribution_urn(
+        self, contract: ODCSContract, binding: PhysicalBinding
+    ) -> str:
+        # Unique per contract and table, so each run replaces only the terms
+        # this contract gave that table. Physical binding requires ID mode.
+        if self.config.data_contract_urn is DataContractUrnMode.ID:
+            return odcs_data_contract_id_urn(
+                contract,
+                binding.schema_entry.name,
+                self.config.data_contract_urn_prefix,
+            )
+        return odcs_data_contract_urn(binding.logical_urn)
+
+    def _emit_governance_terms(
+        self,
+        contract: ODCSContract,
+        binding: PhysicalBinding,
+        target_urn: str,
+        on_physical: bool,
+        source_uri: str,
+    ) -> Iterable[MetadataWorkUnit]:
+        # Patched under the contract's attribution, so terms from people or
+        # other sources are never touched.
+        if not self.config.retention_glossary_terms and not on_physical:
+            return
+        attribution = self._terms_attribution_urn(contract, binding)
+        if self.config.retention_glossary_terms:
+            term = retention_term_urn(
+                contract, binding.schema_entry, self.config.retention_glossary_terms
+            )
+            yield from self._term_workunits(
+                target_urn, [term] if term else [], attribution, contract, source_uri
+            )
+        if on_physical:
+            yield from self._physical_field_terms(
+                contract, binding, target_urn, attribution, source_uri
+            )
+
+    def _term_workunits(
+        self,
+        entity_urn: str,
+        term_urns: List[str],
+        attribution: str,
+        contract: ODCSContract,
+        source_uri: str,
+    ) -> Iterable[MetadataWorkUnit]:
+        # An empty list removes the terms this contract gave the entity before.
+        self._warn_missing_terms(term_urns, entity_urn, source_uri)
+        detail = {"odcs.id": contract.id}
+        if contract.version:
+            detail["odcs.version"] = contract.version
+        self._term_state.record(
+            TermTarget(entity_urn=entity_urn, attribution=attribution)
+        )
+        self.report.governance_terms_entities_patched += 1
+        yield from self._term_patch_workunits(
+            entity_urn, term_urns, attribution, detail
+        )
+
+    @staticmethod
+    def _term_patch_workunits(
+        entity_urn: str,
+        term_urns: List[str],
+        attribution: str,
+        detail: Optional[Dict[str, str]] = None,
+    ) -> Iterable[MetadataWorkUnit]:
+        # Non-primary: these are patches onto entities other sources may own.
+        patch = HasTermsPatch(entity_urn).set_terms_for_source(
+            term_urns, attribution, actor=ODCS_ACTOR, source_detail=detail
+        )
+        for mcp in patch.build():
+            yield MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(mcp),
+                mcp_raw=mcp,
+                is_primary_source=False,
+            )
+
+    def _warn_missing_terms(
+        self, term_urns: List[str], entity_urn: str, source_uri: str
+    ) -> None:
+        for term_urn in term_urns:
+            if term_urn in self._terms_warned:
+                continue
+            if self._urn_exists_in_graph(term_urn) is False:
+                self._terms_warned.add(term_urn)
+                self.report.warning(
+                    title="Glossary term not found in DataHub",
+                    message="The term was added anyway and will resolve once it "
+                    "exists; ODCS does not create terms.",
+                    context=f"file={source_uri} entity={entity_urn} term={term_urn}",
+                )
+
+    def _physical_field_terms(
+        self,
+        contract: ODCSContract,
+        binding: PhysicalBinding,
+        physical_urn: str,
+        attribution: str,
+        source_uri: str,
+    ) -> Iterable[MetadataWorkUnit]:
+        terms_by_path = physical_field_term_urns(
+            binding.schema_entry, self.config.classification_glossary_term_mapping
+        )
+        if not terms_by_path:
+            return
+        columns = self._physical_columns(physical_urn, source_uri)
+        if columns is None:
+            # Unread columns are not dropped ones: keep what an earlier run wrote.
+            self._keep_physical_terms(attribution, physical_urn, columns_only=True)
+            return
+        unmatched = []
+        for path, terms in terms_by_path.items():
+            field_path = columns.match(path)
+            if field_path is None:
+                unmatched.append(path)
+                continue
+            yield from self._term_workunits(
+                make_schema_field_urn(physical_urn, field_path),
+                terms,
+                attribution,
+                contract,
+                source_uri,
+            )
+        if unmatched:
+            # An unmatched column may still be the one an earlier run wrote to.
+            self._keep_physical_terms(attribution, physical_urn, columns_only=True)
+            self.report.warning(
+                title="ODCS columns not matched on the physical table",
+                message="Their glossary terms were not added. A column is matched "
+                "by its physical name, exactly or else ignoring case when only one "
+                "column fits.",
+                context=f"file={source_uri} urn={physical_urn} "
+                f"columns={', '.join(unmatched)}",
+            )
+
+    def _keep_physical_terms(
+        self, attribution: str, physical_urn: str, columns_only: bool = False
+    ) -> None:
+        self._term_state.keep_previous(
+            attribution, f"urn:li:schemaField:({physical_urn},"
+        )
+        if not columns_only:
+            self._term_state.keep_previous(attribution, physical_urn)
+
+    def _physical_columns(
+        self, physical_urn: str, source_uri: str
+    ) -> Optional["_PhysicalColumns"]:
+        """The physical table's columns, or None when they cannot be read."""
+        graph = self.ctx.graph
+        if graph is None:
+            self.report.warning(
+                title="ODCS column terms need a DataHub connection",
+                message="The physical table's columns cannot be read without one, "
+                "so column glossary terms were not added to it.",
+                context=f"file={source_uri} urn={physical_urn}",
+            )
+            return None
+        try:
+            schema = graph.get_aspect(physical_urn, SchemaMetadataClass)
+        except Exception as e:
+            self.report.warning(
+                title="Could not read the physical table's columns",
+                message="Column glossary terms were not added to it this run.",
+                context=f"file={source_uri} urn={physical_urn}",
+                exc=e,
+            )
+            return None
+        if schema is None:
+            self.report.warning(
+                title="Physical table has no schema in DataHub",
+                message="Column glossary terms were not added to it. Ingest the "
+                "table's schema first.",
+                context=f"file={source_uri} urn={physical_urn}",
+            )
+            return None
+        return _PhysicalColumns([f.fieldPath for f in schema.fields])
+
+    def _remove_dropped_terms(self) -> Iterable[MetadataWorkUnit]:
+        """Removes the terms an earlier run wrote to targets this run did not
+        write to: a dropped column or contract, a retired contract, or a table
+        no longer bound."""
+        if not self._term_state.is_checkpointing_enabled():
+            if self.report.governance_terms_entities_patched:
+                self.report.info(
+                    title="ODCS glossary terms are only removed with stateful ingestion",
+                    message="Terms a contract stops giving are replaced on each "
+                    "run, but terms on a column, table or contract the run no "
+                    "longer reads stay until stateful ingestion is enabled.",
+                )
+            return
+        previous = self._term_state.previous_targets()
+        if not previous and not self.report.governance_terms_entities_patched:
+            # Nothing to track, so no checkpoint is written for this job.
+            return
+        if not self._term_state.saves_state():
+            # With ignore_new_state this run's targets are not kept, so
+            # removing the earlier ones would repeat on every run.
+            return
+        if (
+            self.report.files_skipped
+            # A contract without schema entries gives no terms, so it is no reason
+            # to keep earlier ones.
+            or self.report.contracts_skipped > self.report.contracts_without_schema
+            # Only a run that read no contract at all is suspect.
+            or not (
+                self.report.contracts_parsed or self.report.contracts_without_schema
+            )
+        ):
+            # A contract this run skipped or could not read may still give
+            # these terms, and a run that read none is more likely misconfigured.
+            for target in previous:
+                self._term_state.record(target)
+            return
+        current = self._term_state.recorded_targets()
+        for target in previous:
+            if target not in current:
+                self.report.governance_terms_removed += 1
+                yield from self._term_patch_workunits(
+                    target.entity_urn, [], target.attribution
+                )
+
     def _clear_odcs_deprecations(self) -> Iterable[MetadataWorkUnit]:
         """Un-deprecates the logical datasets an earlier run deprecated from a
         contract that is active again, reading their deprecation in batches. A
@@ -1818,6 +2106,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             schema_entry=binding.schema_entry,
             entity_urn=target_urn,
             compatibility=self.config.schema_assertion_compatibility,
+            classification_terms=self.config.classification_glossary_term_mapping,
             column_paths=column_paths,
         )
         if schema_assertion_urn is not None:
@@ -2689,6 +2978,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         yield from self._emit_data_product_output_ports()
         yield from self._finish_retired_contracts()
         yield from self._clear_odcs_deprecations()
+        yield from self._remove_dropped_terms()
 
         # Surface the silent-by-default case: logical datasets were emitted but
         # nothing bound to a physical dataset. Assertions are unaffected (they
