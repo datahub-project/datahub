@@ -70,6 +70,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     odcs_to_schema_assertion_mcps,
     odcs_to_sla_freshness_assertion_mcps,
     physical_field_term_urns,
+    redact_url_credentials,
     retention_term_urn,
     substitute_object_placeholder,
     unconvertible_latency_slas,
@@ -315,6 +316,10 @@ _CREATED_DOMAIN_DESCRIPTION = (
 )
 
 
+# GMS rejects urns longer than this (UrnValidationUtil.URN_NUM_BYTES_LIMIT).
+MAX_URN_BYTES = 512
+
+
 class _PhysicalColumns:
     """Finds a physical table's column for an ODCS physical column path."""
 
@@ -477,9 +482,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         # logicalParent is single-valued, so a second contract binding the same
         # physical dataset silently overwrites the first (last-writer-wins).
         self._seen_physical_urns: Dict[str, str] = {}
-        # Id-keyed contract urn -> file that emitted it this run, to warn when
-        # two files reuse one ODCS id.
-        self._seen_contract_urns: Dict[str, str] = {}
+        # ODCS id -> file that used it this run, to warn when two files reuse one.
+        self._seen_contract_ids: Dict[str, str] = {}
         # Per-run cache for graph existence checks (one lookup per unique URN).
         self._urn_exists_cache: Dict[str, bool] = {}
         # Per-run cache of the persisted `logicalParent` target already on each
@@ -2201,15 +2205,24 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract_urn = odcs_data_contract_id_urn(
             contract, binding.schema_entry.name, self.config.data_contract_urn_prefix
         )
-        prior_file = self._seen_contract_urns.get(contract_urn)
-        if prior_file is not None:
+        prior_file = self._seen_contract_ids.setdefault(contract.id, source_uri)
+        if prior_file != source_uri:
             self.report.warning(
                 title="ODCS contract id used by more than one file",
-                message="Both files map to one data contract, so the last one read "
-                "replaces the other. Give each contract a unique id.",
-                context=f"urn={contract_urn} files={prior_file}, {source_uri}",
+                message="Schema entries with the same name map to one data contract, "
+                "so the last one read replaces the other. Give each contract a "
+                "unique id.",
+                context=f"id={contract.id} files={prior_file}, {source_uri}",
             )
-        self._seen_contract_urns[contract_urn] = source_uri
+        if len(contract_urn.encode("utf-8")) > MAX_URN_BYTES:
+            self.report.warning(
+                title="ODCS data contract urn too long",
+                message=f"DataHub urns are limited to {MAX_URN_BYTES} bytes, so no "
+                "data contract was emitted for this schema entry. Its dataset and "
+                "assertions were. Shorten the contract id, schema name or prefix.",
+                context=f"file={source_uri} urn={contract_urn}",
+            )
+            return
         entity_urn = binding.logical_urn
         if physical_urn is not None and (
             on_physical or self._physical_contract_enabled
@@ -2221,7 +2234,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             assertions,
             is_primary_source=True,
             contract_urn=contract_urn,
-            raw_contract=raw_text,
+            raw_contract=redact_url_credentials(raw_text),
         )
 
     def _emit_data_contract(

@@ -47,8 +47,9 @@ how to disable replication.
   `odcs` dataset at all; with several servers, the logical dataset and its `logicalParent`
   link are still emitted. Nothing else is written onto the physical table: its schema,
   description, owners and tags stay as its own source ingested them, and the declared schema
-  lives in the schema assertion and `rawContract`. Entries that are unbound or whose table is
-  not in DataHub keep the logical mapping. Give every quality rule an `id`, since that keeps
+  lives in the schema assertion and `rawContract`. Entries that are unbound, or whose table
+  is not in DataHub, keep the logical mapping; the table is only checked with a DataHub
+  connection and `verify_physical_urns_exist` on, and is otherwise assumed to exist. Give every quality rule an `id`, since that keeps
   an assertion's history when rules are renamed or reordered. This requires
   `data_contract_urn: id`, so the contract cannot replace a
   hand-written one on the same table, and `emit_logical_parent`, the switch for writing onto
@@ -74,12 +75,15 @@ how to disable replication.
   itself stays in the `odcs.status` property. A one-server contract bound to its physical
   table has no logical dataset to deprecate, so its status is only reported.
 - **Contract URNs can follow the ODCS `id`.** By default a contract URN is derived from the
-  dataset it governs, so two contracts on one table become one entity. Set
+  dataset it governs, so with `emit_physical_data_contract` two contracts bound to one table,
+  or an ODCS contract and a hand-written one, become one entity. Set
   `data_contract_urn: id` to key each `schema[]` entry's contract as
   `urn:li:dataContract:<id>/<schema name>`, with `data_contract_urn_prefix: <org>/<repo>` in
   front if ids are only unique within a repository. Characters DataHub reserves in URNs are
-  percent-encoded. Each entry then has a single contract that ODCS owns and stale removal
-  manages, holding the full ODCS YAML in `rawContract`. It goes on the physical table when
+  percent-encoded, and so is a `/` inside the id or schema name. Each entry with at least one
+  assertion then has a single contract that ODCS owns and stale removal manages, holding the
+  full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
+  physical table with `bind_to_physical_dataset`, or when
   `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
   dataset. Switching an existing source to `id` replaces the dataset-keyed contracts on its
   logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
