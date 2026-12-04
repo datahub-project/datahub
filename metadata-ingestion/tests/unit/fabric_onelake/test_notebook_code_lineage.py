@@ -594,6 +594,56 @@ out.write.format("delta").save(f"{destination}dim_user")
     assert _columns(source) == {"dim_user": {"user_Email": {("users", "Email")}}}
 
 
+def test_window_columns_are_not_sources_of_the_windowed_column() -> None:
+    source = """
+source = f"{bronze}/Tables/dbo/"
+destination = f"{silver}/Tables/silver/"
+events = spark.read.format("delta").load(f"{source}events").alias("e")
+by_ts = Window.partitionBy(F.col("e.grp")).orderBy(F.col("e.ts").asc())
+out = (
+    events.select(
+        F.col("e.grp").alias("grp"),
+        F.col("e.ts").alias("ts"),
+        F.col("e.val").alias("val"),
+    )
+    .withColumn("seq", F.row_number().over(by_ts))
+    .withColumn("version_no", F.col("val") + F.col("seq"))
+    .withColumn("grp_max", F.max(F.col("val")).over(Window.partitionBy(F.col("grp"))))
+)
+out.write.format("delta").save(f"{destination}events_out")
+"""
+    assert _columns(source)["events_out"] == {
+        "grp": {("events", "grp")},
+        "ts": {("events", "ts")},
+        "val": {("events", "val")},
+        "version_no": {("events", "val")},
+        "grp_max": {("events", "val")},
+    }
+
+
+def test_helper_returning_a_column_is_followed_through_each_call() -> None:
+    source = """
+source = f"{bronze}/Tables/dbo/"
+destination = f"{silver}/Tables/silver/"
+
+def to_decimal(col_name):
+    return F.regexp_replace(F.col(col_name).cast("string"), ",", ".").cast("decimal")
+
+orders = spark.read.format("delta").load(f"{source}orders").alias("o")
+out = orders.select(
+    to_decimal("o.price").alias("price"),
+    (to_decimal("o.net") + to_decimal("o.tax")).alias("gross"),
+)
+out = out.withColumn("price_x2", F.col("price") * F.lit(2))
+out.write.format("delta").save(f"{destination}priced_orders")
+"""
+    assert _columns(source)["priced_orders"] == {
+        "price": {("orders", "price")},
+        "gross": {("orders", "net"), ("orders", "tax")},
+        "price_x2": {("orders", "price")},
+    }
+
+
 def test_code_reconciliation_is_off_unless_enabled() -> None:
     io = _emit_dim_user(reconcile_code=False)
     products = SparkTableRef(

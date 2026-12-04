@@ -1357,10 +1357,57 @@ class _Extractor:
                 for _column, refs in self._resolve_named(named, current):
                     found.update(refs)
                 return found
+        if (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Attribute)
+            and expr.func.attr == "over"
+        ):
+            # The window only orders or groups rows. ``row_number().over(w)``
+            # does not take its value from the columns ``w`` sorts by, so they
+            # are not sources of the result.
+            return self._origins_in(expr.func.value, current, seen, names)
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+            helper = self._fns.get(expr.func.id)
+            if helper is not None and expr.func.id not in self._executing:
+                returned = _returned_exprs(helper)
+                if returned:
+                    return self._helper_origins(helper, returned, expr, current)
         found = set()
         for child in ast.iter_child_nodes(expr):
             found.update(self._origins_in(child, current, seen, names))
         return found
+
+    def _helper_origins(
+        self,
+        fn: Union[ast.FunctionDef, ast.AsyncFunctionDef],
+        returned: List[ast.expr],
+        call: ast.Call,
+        current: _Projection,
+    ) -> Set[_ColRef]:
+        """Sources of a call to a helper that returns a column expression.
+
+        ``to_decimal("a.amount")`` names its column only through the parameter,
+        so the body is read with the arguments bound. Each call starts with
+        fresh visited sets: the body's nodes are shared by every call to it.
+        """
+        bindings = self._capture_bindings(fn, call)
+        saved = self._snapshot()
+        self._executing.add(fn.name)
+        try:
+            for name in _parameter_names(fn):
+                self._hide_binding(name)
+            for name, captured in bindings:
+                self._install(name, captured)
+                kind, value = captured
+                if kind == "expr" and isinstance(value, ast.expr):
+                    self._exprs[name] = value
+            found: Set[_ColRef] = set()
+            for value in returned:
+                found.update(self._origins_in(value, current))
+            return found
+        finally:
+            self._executing.discard(fn.name)
+            self._restore(saved)
 
     def _collect(self, expr: ast.AST) -> Tuple[Set[CodeTable], Set[CodeTable]]:
         reads: Set[CodeTable] = set()
@@ -1407,6 +1454,22 @@ def _returns_value(fn: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> bool:
     return any(
         isinstance(node, ast.Return) and node.value is not None for node in ast.walk(fn)
     )
+
+
+def _returned_exprs(fn: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> List[ast.expr]:
+    """Values the function itself returns, not those of functions nested in it."""
+    returned: List[ast.expr] = []
+    pending: List[ast.AST] = list(fn.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        if isinstance(node, ast.Return) and node.value is not None:
+            returned.append(node.value)
+        pending.extend(ast.iter_child_nodes(node))
+    return returned
 
 
 def _call_name(expr: ast.Call) -> Optional[str]:
