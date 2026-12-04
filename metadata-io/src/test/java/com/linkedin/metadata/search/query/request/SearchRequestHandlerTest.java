@@ -2237,7 +2237,8 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
                             "relatedAssets",
                             "relatedDocuments",
                             "text",
-                            "semanticText"))
+                            "semanticText",
+                            "okfExtensions"))
                     .collect(Collectors.toSet()))
             .put(
                 EntityType.METRIC,
