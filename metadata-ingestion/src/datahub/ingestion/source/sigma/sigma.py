@@ -2361,42 +2361,55 @@ class SigmaSource(StatefulIngestionSourceBase, TestableSource):
 
         def resolve(
             column: SigmaDataModelColumn, visiting: Set[str]
-        ) -> Tuple[Set[str], Optional[str]]:
-            """Upstreams of a column via the SQL outputs it reads, or a failure reason."""
+        ) -> Tuple[Set[str], Optional[str], Set[str]]:
+            """Upstreams of a column via the SQL outputs it reads, or a failure reason.
+
+            The third value names the columns of a reference cycle still being
+            resolved, whose upstreams this result does not include yet.
+            """
             if column.name in resolved:
-                return resolved[column.name], None
+                return resolved[column.name], None, set()
             upstreams: Set[str] = set()
+            pending: Set[str] = set()
             for ref in extract_bracket_refs(column.formula):
                 if ref.column is None:
-                    # Parameters, unknown names and cycles read no SQL output.
+                    # Parameters and unknown names read no SQL output.
                     sibling = by_lower.get(ref.source.lower())
-                    if ref.is_parameter or sibling is None or sibling.name in visiting:
+                    if ref.is_parameter or sibling is None:
                         continue
-                    sibling_upstreams, reason = resolve(
+                    if sibling.name in visiting:
+                        pending.add(sibling.name)
+                        continue
+                    sibling_upstreams, reason, sibling_pending = resolve(
                         sibling, visiting | {sibling.name}
                     )
                     if reason:
-                        return set(), reason
+                        return set(), reason, set()
                     upstreams |= sibling_upstreams
+                    pending |= sibling_pending
                 elif ref.source.lower() == _CUSTOM_SQL_REF_SOURCE:
                     key = ref.column.lower()
                     if name_counts[key] > 1:
                         return (
                             set(),
                             "the SQL outputs more than one column of that name",
+                            set(),
                         )
                     if key not in outputs:
-                        return set(), missing_reason
+                        return set(), missing_reason, set()
                     upstreams.update(outputs[key])
                 # Refs to other sources are mapped by
                 # _build_dm_element_fine_grained_lineages.
-            resolved[column.name] = upstreams
-            return upstreams, None
+            pending.discard(column.name)
+            # A result cut short by a cycle is recomputed when its column is resolved.
+            if not pending:
+                resolved[column.name] = upstreams
+            return upstreams, None, pending
 
         fgls: List[FineGrainedLineageClass] = []
         unresolved: Dict[str, List[str]] = {}
         for column in sorted(by_name.values(), key=lambda c: c.name):
-            upstreams, reason = resolve(column, {column.name})
+            upstreams, reason, _ = resolve(column, {column.name})
             if reason:
                 unresolved.setdefault(reason, []).append(column.name)
                 continue
