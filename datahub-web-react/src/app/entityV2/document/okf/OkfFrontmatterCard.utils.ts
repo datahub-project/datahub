@@ -23,6 +23,9 @@ export const OKF_KEYS_SHOWN_ELSEWHERE = new Set([
     'description',
 ]);
 
+/** The status OKF assumes when a concept declares none. */
+export const OKF_DEFAULT_STATUS = 'stable';
+
 /** Above this many table rows the card starts collapsed. */
 export const OKF_COLLAPSE_THRESHOLD = 6;
 
@@ -65,20 +68,77 @@ export function formatOkfScalar(value: OkfValue): string {
     return String(value);
 }
 
-export function isOkfStale(staleAfter: number | null | undefined, now: number = Date.now()): boolean {
-    return staleAfter !== null && staleAfter !== undefined && staleAfter <= now;
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Parses an OKF timestamp: a date-only value (`2026-06-30`, start of that day in UTC) or a full date-time. */
+export function parseOkfTimestamp(value: OkfValue | undefined): number | undefined {
+    if (typeof value !== 'string') return undefined;
+    const text = value.trim();
+    const dateOnly = DATE_ONLY.exec(text);
+    if (dateOnly) {
+        const [year, month, day] = dateOnly.slice(1).map(Number);
+        const time = Date.UTC(year, month - 1, day);
+        const date = new Date(time);
+        // Reject impossible dates such as 2026-02-30, which Date.UTC would roll over.
+        const valid = date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+        return valid ? time : undefined;
+    }
+    if (!text.includes('T')) return undefined;
+    const time = Date.parse(text);
+    return Number.isNaN(time) ? undefined : time;
 }
 
-/** The most recent verification: the latest `at`, else the last one listed. */
-export function getLatestOkfVerification(verified?: OkfStamp[] | null): OkfStamp | undefined {
-    if (!verified?.length) return undefined;
-    return verified.reduce((latest, stamp) => {
-        if (stamp.at === null || stamp.at === undefined) {
-            return latest.at === null || latest.at === undefined ? stamp : latest;
+export type OkfStaleness =
+    | { state: 'fresh' }
+    | { state: 'stale'; staleAfter: number }
+    | { state: 'unreadable'; rawValue: string };
+
+/**
+ * Whether the concept is past its `stale_after`. A value that is present but can't be read counts as stale,
+ * never fresh, so a typo can't hide an expired concept.
+ */
+export function getOkfStaleness(
+    staleAfter: number | null | undefined,
+    frontmatter: Record<string, OkfValue>,
+    now: number = Date.now(),
+): OkfStaleness {
+    const declared = frontmatter.stale_after;
+    let time = staleAfter ?? undefined;
+    if (time === undefined && declared !== undefined && declared !== null) {
+        time = parseOkfTimestamp(declared);
+        if (time === undefined) {
+            return {
+                state: 'unreadable',
+                rawValue: typeof declared === 'string' ? declared : JSON.stringify(declared),
+            };
         }
-        if (latest.at === null || latest.at === undefined) return stamp;
-        return stamp.at >= latest.at ? stamp : latest;
-    });
+    }
+    if (time === undefined || time > now) return { state: 'fresh' };
+    return { state: 'stale', staleAfter: time };
+}
+
+export type OkfVerification = {
+    stamp: OkfStamp & { at: number };
+    /** False when the content was generated again after this verification. */
+    current: boolean;
+};
+
+/**
+ * The latest verification that names who verified and when; events missing either are ignored. It is current
+ * unless the content was generated after it.
+ */
+export function getOkfVerification(
+    verified: OkfStamp[] | null | undefined,
+    generatedAt?: number | null,
+): OkfVerification | undefined {
+    const valid = (verified ?? []).filter(
+        (stamp): stamp is OkfStamp & { at: number } =>
+            !!stamp.by?.trim() && stamp.at !== null && stamp.at !== undefined,
+    );
+    if (!valid.length) return undefined;
+    const latest = valid.reduce((best, stamp) => (stamp.at >= best.at ? stamp : best));
+    const current = generatedAt === null || generatedAt === undefined || latest.at >= generatedAt;
+    return { stamp: latest, current };
 }
 
 export function shortenCommit(commit?: string | null): string | undefined {

@@ -138,4 +138,36 @@ describe('OkfFrontmatterCard', () => {
         );
         expect(screen.getByText(/Line one\s+Line two/)).toHaveStyle({ whiteSpace: 'pre-wrap' });
     });
+
+    it('shows a stable status pill when no status is declared', () => {
+        renderCard(buildOkf({ status: null }));
+        expect(screen.getByTestId('okf-status-pill')).toHaveTextContent('stable');
+    });
+
+    it('shows an unknown status as written', () => {
+        renderCard(buildOkf({ status: 'Experimental' }));
+        expect(screen.getByTestId('okf-status-pill')).toHaveTextContent('Experimental');
+    });
+
+    it('shows the stale pill when stale_after cannot be read', () => {
+        renderCard(buildOkf({ staleAfter: null, frontmatter: JSON.stringify({ stale_after: 'not a date' }) }));
+        expect(screen.getByTestId('okf-stale-pill')).toHaveTextContent('Stale');
+    });
+
+    it('marks a verification older than the last generation as stale', () => {
+        renderCard(
+            buildOkf({
+                generated: { by: 'agent', at: Date.UTC(2026, 6, 1) },
+                verified: [{ by: 'human:alice', at: Date.UTC(2026, 5, 25) }],
+            }),
+        );
+        expect(screen.queryByTestId('okf-verified-pill')).not.toBeInTheDocument();
+        expect(screen.getByTestId('okf-verified-stale-pill')).toHaveTextContent('Verified (stale)');
+    });
+
+    it('shows no verification pill when no event has both by and at', () => {
+        renderCard(buildOkf({ verified: [{ by: 'human:alice' }] }));
+        expect(screen.queryByTestId('okf-verified-pill')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('okf-verified-stale-pill')).not.toBeInTheDocument();
+    });
 });
