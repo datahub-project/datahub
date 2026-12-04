@@ -21,8 +21,9 @@ The `description` from an OKF document's frontmatter is now full-text searchable
 default search, on Search V2 and Search V3, like the description of other assets. On Search V2 it
 is the document's `description` field; on Search V3 it joins the shared `description` field. A
 document also gets `hasDescription` when it has one, so `hasDescription` can filter documents, and
-an empty (`*`) search ranks OKF documents with a description above documents without one. A
-document written before this change has no value there until it is written again.
+an empty (`*`) search gives OKF documents with a description the same ranking boost that other
+described assets get. A document written before this change has no value there until it is written
+again.
 
 - **Action:** run RestoreIndices for the `document` entity type (or `aspectNames=okfProperties`)
   so existing OKF documents can be found by their description.

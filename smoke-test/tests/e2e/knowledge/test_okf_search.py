@@ -48,7 +48,11 @@ def test_okf_description_is_full_text_searchable(graph_client: DataHubGraph) -> 
     document_urn = str(DocumentUrn(f"okf-search-{suffix}"))
     # The marker appears only in the OKF description, not in the title or text,
     # so a hit proves the description is indexed and queried by default.
-    marker = f"zephyrledger{suffix}"
+    # Letters only: Search V3 splits letters from digits in a quoted query, which
+    # then no longer matches the indexed word.
+    marker = "zephyrledger" + suffix.translate(
+        str.maketrans("0123456789", "ghijklmnop")
+    )
     try:
         doc = Document.create_document(
             id=DocumentUrn(document_urn).id,
@@ -64,7 +68,7 @@ def test_okf_description_is_full_text_searchable(graph_client: DataHubGraph) -> 
                     ),
                     conceptId="guides/revenue",
                     type="Guide",
-                    description=f"Reconciles the {marker} quarterly close",
+                    description=f"Reconciles the {marker} quarterly close report",
                     raw="---\ntype: Guide\n---\n",
                 )
             ],
@@ -73,7 +77,9 @@ def test_okf_description_is_full_text_searchable(graph_client: DataHubGraph) -> 
             graph_client.emit_mcp(mcp)
 
         _assert_found(graph_client, marker, document_urn)
-        _assert_found(graph_client, f"{marker} quarterly close", document_urn)
+        # Search V3 sends a quoted query to the exact template, which checks the
+        # description only for a query of four or more words.
+        _assert_found(graph_client, f'"{marker} quarterly close report"', document_urn)
     finally:
         try:
             delete_urn(graph_client, document_urn)
