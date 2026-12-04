@@ -347,7 +347,8 @@ class ODCSSourceConfig(
         "LOGICAL_MODELS_ENABLED flag), or the physical table with `bind_to_physical_dataset`. "
         "The contract references the "
         "schema and data-quality Assertion URNs (no assertions are duplicated). State mirrors the "
-        "ODCS `status` (`active` -> ACTIVE, otherwise PENDING). Requires at least one of "
+        "ODCS `status`: `active` and `deprecated` -> ACTIVE, `proposed` and `draft` -> PENDING, "
+        "and a `retired` contract is not emitted. Requires at least one of "
         "`emit_assertions` / `emit_schema_assertion` to have produced an assertion for the entry.",
     )
     emit_physical_data_contract: bool = Field(

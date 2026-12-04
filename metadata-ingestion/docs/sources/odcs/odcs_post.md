@@ -332,14 +332,15 @@ without a link, are now reported.
   mappings below are implemented. `logicalType: vector` maps to an array type (dimensions and
   element type are not recorded); `deprecated: true` on a schema object or property emits a
   `deprecation` aspect on the logical dataset or field, and an explicit `deprecated: false`
-  clears it (an absent key emits nothing); property
+  clears it; property
   `synonyms` map to the field's AI context synonyms (`status: deprecated` entries are skipped;
   `locale` and `source` are dropped). Properties with `semanticType: measure` are aggregates,
   not physical columns, so they stay in the logical schema but are left out of the
   schema-compliance assertion. Column-level `quality[]` rules on a measure still become field
   assertions on the logical dataset; they cannot be evaluated against a physical table.
-  Deleting the `deprecated` key does not undo an earlier run; set `deprecated: false`
-  instead. The contract owns a field's synonyms: they **replace** synonyms set on that field
+  Deleting a property's `deprecated` key does not undo an earlier run; set
+  `deprecated: false` instead. On a schema object of an active contract, deleting the key
+  clears the deprecation ODCS set when there is a DataHub connection to read it. The contract owns a field's synonyms: they **replace** synonyms set on that field
   in DataHub. Only an explicit `synonyms: []` clears them; deleting the key, or a list with no
   usable entry, leaves earlier synonyms in place. With a DataHub connection the field's other
   AI context (instructions, examples) is kept, and the field is skipped with a warning if that

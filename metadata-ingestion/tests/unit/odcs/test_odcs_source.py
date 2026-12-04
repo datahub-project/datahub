@@ -37,6 +37,7 @@ from datahub.metadata.schema_classes import (
     DataContractStatusClass,
     DataProductPropertiesClass,
     DatasetPropertiesClass,
+    DeprecationClass,
     DomainPropertiesClass,
     DomainsClass,
     EdgeClass,
@@ -550,6 +551,264 @@ def test_data_contract_state_pending_when_status_not_active(
 
     status = _aspects_of(workunits, DataContractStatusClass)
     assert status and status[0].state == DataContractStateClass.PENDING
+
+
+def _status_run(
+    tmp_path: pathlib.Path, status: str, graph: Optional[Any] = None
+) -> Tuple[ODCSSource, List]:
+    body = _VALID_CONTRACT_BODY.replace("status: active", f"status: {status}")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, graph=graph, path=str(contract_file))
+    return src, list(src.get_workunits_internal())
+
+
+def test_deprecated_contract_is_active_and_deprecates_its_dataset(
+    tmp_path: pathlib.Path,
+) -> None:
+    _, workunits = _status_run(tmp_path, "deprecated")
+
+    [status] = _aspects_of(workunits, DataContractStatusClass)
+    assert status.state == DataContractStateClass.ACTIVE
+    [deprecation] = _aspects_of(workunits, DeprecationClass)
+    assert deprecation.deprecated is True
+    assert "test-contract-1 is deprecated" in deprecation.note
+
+
+def test_retired_contract_emits_no_data_contract(tmp_path: pathlib.Path) -> None:
+    src, workunits = _status_run(tmp_path, "retired")
+
+    assert not _aspects_of(workunits, DataContractPropertiesClass)
+    assert src.report.data_contracts_skipped_retired == 1
+    [deprecation] = _aspects_of(workunits, DeprecationClass)
+    assert deprecation.deprecated is True
+
+
+@pytest.mark.parametrize(
+    "existing_note, cleared",
+    [
+        ("ODCS contract test-contract-1 is deprecated", True),
+        ("Marked deprecated in ODCS contract test-contract-1", True),
+        ("ODCS contract test-contract-10 is deprecated", False),
+        ("Replaced by the orders_v2 table", False),
+    ],
+)
+def test_reactivated_contract_clears_only_its_own_deprecation(
+    tmp_path: pathlib.Path, existing_note: str, cleared: bool
+) -> None:
+    graph = _graph_with_deprecation(existing_note)
+    _, workunits = _status_run(tmp_path, "active", graph=graph)
+
+    deprecations = _aspects_of(workunits, DeprecationClass)
+    if cleared:
+        assert [d.deprecated for d in deprecations] == [False]
+    else:
+        assert not deprecations
+
+
+def _soft_deleted_urns(workunits: List) -> List[Optional[str]]:
+    return [
+        _mcp(wu).entityUrn
+        for wu in workunits
+        if isinstance(aspect := _mcp(wu).aspect, StatusClass) and aspect.removed
+    ]
+
+
+def _graph_with_deprecation(note: str) -> MagicMock:
+    """A graph where every dataset carries a deprecation with `note`, read in
+    batches the way the source checks them."""
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    deprecation = DeprecationClass(
+        deprecated=True, note=note, actor="urn:li:corpuser:datahub"
+    )
+    graph.get_entities.side_effect = lambda entity_type, urns, aspects: {
+        urn: {"deprecation": (deprecation, None)} for urn in urns
+    }
+    return graph
+
+
+@pytest.mark.parametrize("status", ["draft", "production"])
+def test_contract_not_yet_active_keeps_an_earlier_deprecation(
+    tmp_path: pathlib.Path, status: str
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", f"status: {status}")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _graph_with_deprecation("ODCS contract test-contract-1 is deprecated")
+    src = _make_source(tmp_path, graph=graph, path=str(contract_file))
+
+    assert not _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+
+
+def test_retired_contract_is_not_deleted_when_the_lookup_fails(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = MagicMock()
+    graph.exists.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.return_value = None
+    src = _make_source(
+        tmp_path, graph=graph, path=str(contract_file), data_contract_urn="id"
+    )
+
+    assert not _soft_deleted_urns(list(src.get_workunits_internal()))
+
+
+def test_deprecated_column_does_not_stop_clearing_the_dataset_deprecation(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        deprecated: true\n",
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = _graph_with_deprecation("ODCS contract test-contract-1 is deprecated")
+    src = _make_source(tmp_path, graph=graph, path=str(contract_file))
+    workunits = list(src.get_workunits_internal())
+
+    dataset_deprecations = [
+        aspect.deprecated
+        for wu in workunits
+        if isinstance(aspect := _mcp(wu).aspect, DeprecationClass)
+        and guess_entity_type(_mcp(wu).entityUrn or "") == "dataset"
+    ]
+    assert dataset_deprecations == [False]
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_retired_contract_soft_deletes_its_existing_contract(
+    tmp_path: pathlib.Path, exists: bool
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = MagicMock()
+    graph.exists.return_value = exists
+    graph.get_aspect.return_value = None
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        data_contract_urn="id",
+        verify_physical_urns_exist=False,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    removed = _soft_deleted_urns(workunits)
+    assert removed == (["urn:li:dataContract:test-contract-1/t"] if exists else [])
+
+
+def test_retired_version_does_not_delete_the_active_contract_sharing_its_urn(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Contract urns carry no version, so a retired v1 and an active v2 with
+    the same id share one; the active one must survive, whatever the order."""
+    _write(
+        tmp_path / "a.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace(
+            "status: active", "status: active\nversion: 2.0.0"
+        ),
+    )
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: retired"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph, data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert "urn:li:dataContract:test-contract-1/t" not in _soft_deleted_urns(workunits)
+    assert _contract_workunits(workunits)
+
+
+@pytest.mark.parametrize(
+    "active_flag, expected",
+    [
+        ("", [True, False]),
+        ("    deprecated: true\n", [True, True]),
+        ("    deprecated: false\n", [False, True, False]),
+    ],
+)
+def test_active_contract_deprecation_flag_decides_a_shared_dataset(
+    tmp_path: pathlib.Path, active_flag: str, expected: List[bool]
+) -> None:
+    """An active contract's own schema flag stands; without one, or with an
+    explicit `false`, it wins over a deprecated contract read later. On a
+    first run DataHub holds no deprecation yet, so the active contract must
+    undo the one the deprecated contract wrote earlier in the run."""
+    active = _VALID_CONTRACT_BODY.replace(
+        "    physicalName: t\n", "    physicalName: t\n" + active_flag
+    )
+    _write(tmp_path / "a.odcs.yaml", active)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == expected
+
+
+def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
+    src, workunits = _status_run(tmp_path, "retired")
+
+    assert not _aspects_of(workunits, AssertionInfoClass)
+
+
+def test_retired_contract_keeps_a_shared_physical_contract_and_reports_it(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: retired")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    src = _make_source(
+        tmp_path,
+        graph=graph,
+        path=str(contract_file),
+        emit_physical_data_contract=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    removed = _soft_deleted_urns(workunits)
+    assert removed == [
+        odcs_data_contract_urn(
+            "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
+        )
+    ]
+    assert any(
+        w.title == "Retired ODCS contract still has a data contract on its table"
+        for w in src.report.warnings
+    )
+
+
+def test_physically_bound_deprecated_contract_is_reported(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+    )
+    workunits = list(src.get_workunits_internal())
+
+    assert not _aspects_of(workunits, DeprecationClass)
+    assert any(
+        i.title == "ODCS contract status not shown for a physically bound contract"
+        for i in src.report.infos
+    )
 
 
 def test_data_contract_logical_only_without_binding(tmp_path: pathlib.Path) -> None:
@@ -2300,6 +2559,28 @@ def _link_conflict_warnings(src: ODCSSource) -> List:
     ]
 
 
+def _existing_link(result: object) -> Any:
+    """A get_aspect side effect that answers only logicalParent reads, with
+    `result` (raised when it is an exception)."""
+
+    def get_aspect(urn: str, aspect_cls: type) -> Any:
+        if aspect_cls is not LogicalParentClass:
+            return None
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return get_aspect
+
+
+def _link_reads(graph: MagicMock) -> List:
+    return [
+        call
+        for call in graph.get_aspect.call_args_list
+        if call.args[1] is LogicalParentClass
+    ]
+
+
 def test_cross_run_conflict_warns_and_still_emits(tmp_path: pathlib.Path) -> None:
     """A logicalParent written by a PRIOR run for a different contract would be
     silently overwritten (logicalParent is single-valued and physical URNs are
@@ -2309,8 +2590,8 @@ def test_cross_run_conflict_warns_and_still_emits(tmp_path: pathlib.Path) -> Non
     graph = MagicMock()
     graph.exists.return_value = True
     other_logical = "urn:li:dataset:(urn:li:dataPlatform:odcs,other-contract.t,PROD)"
-    graph.get_aspect.return_value = LogicalParentClass(
-        parent=EdgeClass(destinationUrn=other_logical)
+    graph.get_aspect.side_effect = _existing_link(
+        LogicalParentClass(parent=EdgeClass(destinationUrn=other_logical))
     )
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
     workunits = list(src.get_workunits_internal())
@@ -2329,8 +2610,8 @@ def test_cross_run_same_contract_relink_is_silent(tmp_path: pathlib.Path) -> Non
     same_logical = "urn:li:dataset:(urn:li:dataPlatform:odcs,test-contract-1.t,PROD)"
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.return_value = LogicalParentClass(
-        parent=EdgeClass(destinationUrn=same_logical)
+    graph.get_aspect.side_effect = _existing_link(
+        LogicalParentClass(parent=EdgeClass(destinationUrn=same_logical))
     )
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
     list(src.get_workunits_internal())
@@ -2357,7 +2638,7 @@ def test_link_conflict_check_failure_is_reported(tmp_path: pathlib.Path) -> None
     contract_file.write_text(_VALID_CONTRACT_BODY, encoding="utf-8")
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.side_effect = _existing_link(RuntimeError("gms hiccup"))
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
     workunits = list(src.get_workunits_internal())
     assert _aspects_of(workunits, LogicalParentClass)
@@ -2380,11 +2661,11 @@ def test_link_conflict_check_failure_reported_once_per_urn(
     )
     graph = MagicMock()
     graph.exists.return_value = True
-    graph.get_aspect.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.side_effect = _existing_link(RuntimeError("gms hiccup"))
     src = _make_source(tmp_path, graph=graph)
     list(src.get_workunits_internal())
     assert src.report.physical_urns_link_check_failed == 1
-    assert graph.get_aspect.call_count == 1
+    assert len(_link_reads(graph)) == 1
 
 
 def test_link_conflict_check_skipped_after_verify_failure(
@@ -2396,10 +2677,11 @@ def test_link_conflict_check_skipped_after_verify_failure(
     contract_file.write_text(_VALID_CONTRACT_BODY, encoding="utf-8")
     graph = MagicMock()
     graph.exists.side_effect = RuntimeError("gms hiccup")
+    graph.get_aspect.return_value = None
     src = _make_source(tmp_path, graph=graph, path=str(contract_file))
     workunits = list(src.get_workunits_internal())
     assert _aspects_of(workunits, LogicalParentClass)
-    graph.get_aspect.assert_not_called()
+    assert not _link_reads(graph)
     assert src.report.physical_urns_link_check_failed == 1
     assert not any(
         "existing logicalParent" in str(getattr(w, "title", ""))
