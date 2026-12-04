@@ -4321,3 +4321,26 @@ def test_bound_table_without_a_description_clears_the_contracts_entry(
 
     assert op["op"] == "remove"
     assert "urn:li:dataContract:test-contract-1~1t" in op["path"]
+
+
+@pytest.mark.parametrize(
+    "server_states, expected",
+    [
+        (["ACTIVE", "PENDING", "DEPRECATED"], DataContractStateClass.DEPRECATED),
+        (["ACTIVE", "PENDING"], DataContractStateClass.ACTIVE),
+    ],
+)
+def test_deprecated_contract_state_follows_what_the_server_supports(
+    tmp_path: pathlib.Path, server_states: List[str], expected: str
+) -> None:
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    graph.execute_graphql.return_value = {
+        "__type": {"enumValues": [{"name": name} for name in server_states]}
+    }
+    _, workunits = _status_run(tmp_path, "deprecated", graph=graph)
+
+    [status] = _aspects_of(workunits, DataContractStatusClass)
+    assert status.state == expected

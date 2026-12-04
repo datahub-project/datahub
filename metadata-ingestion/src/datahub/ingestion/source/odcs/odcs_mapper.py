@@ -2644,6 +2644,7 @@ def odcs_to_data_contract_mcps(
     freshness_assertion_urns: List[str],
     contract_urn: Optional[str] = None,
     raw_contract: Optional[str] = None,
+    deprecated_state: bool = False,
 ) -> Tuple[Optional[str], List[MetadataChangeProposalWrapper]]:
     """Emit a native DataHub `dataContract` on `entity_urn`.
 
@@ -2671,13 +2672,15 @@ def odcs_to_data_contract_mcps(
         return None, []
 
     contract_urn = contract_urn or odcs_data_contract_urn(entity_urn)
-    # A deprecated contract is still in force until it is retired, so it is
-    # active; DataHub has no deprecated contract state.
-    state = (
-        DataContractStateClass.ACTIVE
-        if _contract_status(contract) in CONTRACT_STATUSES_IN_FORCE
-        else DataContractStateClass.PENDING
-    )
+    # A deprecated contract is still in force until it is retired, so a server
+    # without the DEPRECATED state shows it as active.
+    status = _contract_status(contract)
+    if status == CONTRACT_STATUS_DEPRECATED and deprecated_state:
+        state = DataContractStateClass.DEPRECATED
+    elif status in CONTRACT_STATUSES_IN_FORCE:
+        state = DataContractStateClass.ACTIVE
+    else:
+        state = DataContractStateClass.PENDING
     mcps = list(
         MetadataChangeProposalWrapper.construct_many(
             entityUrn=contract_urn,

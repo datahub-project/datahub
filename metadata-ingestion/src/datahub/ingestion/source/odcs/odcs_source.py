@@ -143,6 +143,7 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
 )
 from datahub.metadata.schema_classes import (
     AiContextClass,
+    DataContractStateClass,
     DataProductPropertiesClass,
     DeprecationClass,
     DocumentationAssociationClass,
@@ -512,6 +513,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._retired_contracts: Dict[str, str] = {}
         self._shared_retired_contracts: Dict[str, str] = {}
         self._emitted_contract_urns: Set[str] = set()
+        self._deprecated_state_supported: Optional[bool] = None
         # Physical URNs already claimed by a logicalParent link this run:
         # logicalParent is single-valued, so a second contract binding the same
         # physical dataset silently overwrites the first (last-writer-wins).
@@ -2618,6 +2620,41 @@ class ODCSSource(StatefulIngestionSourceBase):
             raw_contract=raw_contract,
         )
 
+    def _server_has_deprecated_state(self) -> bool:
+        """Whether the DataHub server knows the DEPRECATED contract state.
+        Older servers reject it, so it is only sent once the server's schema
+        lists it; otherwise a deprecated contract stays ACTIVE, as before."""
+        if self._deprecated_state_supported is None:
+            supported = False
+            graph = self.ctx.graph
+            if graph is not None:
+                try:
+                    result = graph.execute_graphql(
+                        '{ __type(name: "DataContractState") { enumValues { name } } }'
+                    )
+                    names = {
+                        value.get("name")
+                        for value in (
+                            (result.get("__type") or {}).get("enumValues") or []
+                        )
+                    }
+                    supported = DataContractStateClass.DEPRECATED in names
+                except Exception as e:
+                    self.report.warning(
+                        title="Could not read DataHub's data contract states",
+                        message="Deprecated contracts are emitted as ACTIVE this run.",
+                        exc=e,
+                    )
+            if not supported:
+                self.report.info(
+                    title="Deprecated ODCS contracts shown as active",
+                    message="The DataHub server (or a run without one) does not "
+                    "advertise the DEPRECATED contract state, so deprecated "
+                    "contracts are emitted as ACTIVE.",
+                )
+            self._deprecated_state_supported = supported
+        return self._deprecated_state_supported
+
     def _emit_data_contract(
         self,
         contract: ODCSContract,
@@ -2639,6 +2676,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             freshness_assertion_urns=assertions.freshness_urns,
             contract_urn=contract_urn,
             raw_contract=raw_contract,
+            deprecated_state=is_contract_deprecated_or_retired(contract)
+            and self._server_has_deprecated_state(),
         )
         if emitted_urn is None:
             return

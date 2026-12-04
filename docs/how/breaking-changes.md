@@ -21,7 +21,7 @@ the one you are on and the one you are moving to, not just the target.
 
 **Now:** a data contract can be `DEPRECATED`: still in force, but due to be retired. When a dataset has several contracts, the dataset's contract shows the active one first, then a deprecated one, then a pending one, and soft-deleted contracts are skipped.
 
-**Action:** upgrade SDKs and consumers that read contract status before anything writes `DEPRECATED`, and handle the new value in clients that switch on the state.
+**Action:** upgrade SDKs and consumers that read contract status before anything writes `DEPRECATED`, and handle the new value in clients that switch on the state. The ODCS source only writes `DEPRECATED` once the connected server's schema lists it; until then, deprecated ODCS contracts stay `ACTIVE`.
 
 ### ODCS: deprecated and retired contracts ([#21893](https://github.com/datahub-project/datahub/pull/21893))
 
