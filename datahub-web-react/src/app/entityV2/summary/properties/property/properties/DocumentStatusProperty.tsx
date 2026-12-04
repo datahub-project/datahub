@@ -47,7 +47,7 @@ export default function DocumentStatusProperty(props: PropertyComponentProps) {
 
     const serverStatus = document?.info?.status?.state;
     // Shown beside the native state, not mapped onto it: OKF's own `draft` is not DataHub's Unpublished.
-    const okfStatus = document?.okfProperties?.raw ? document.okfProperties.status : undefined;
+    const isOkfDocument = !!document?.okfProperties?.raw;
     const [optimisticStatus, setOptimisticStatus] = useState<DocumentState | undefined>(serverStatus);
 
     // Sync optimistic state with server state when it changes
@@ -105,7 +105,7 @@ export default function DocumentStatusProperty(props: PropertyComponentProps) {
     const renderValue = () => (
         <ValueRow>
             {renderNativeValue()}
-            {okfStatus && <OkfStatusPill status={okfStatus} />}
+            {isOkfDocument && <OkfStatusPill status={document.okfProperties?.status} />}
         </ValueRow>
     );
 
@@ -113,7 +113,7 @@ export default function DocumentStatusProperty(props: PropertyComponentProps) {
         <BaseProperty
             {...props}
             // renderValue reads the state itself; a single value only keeps BaseProperty from showing "-".
-            values={optimisticStatus || okfStatus ? [true] : []}
+            values={optimisticStatus || isOkfDocument ? [true] : []}
             renderValue={renderValue}
             maxValues={1}
         />

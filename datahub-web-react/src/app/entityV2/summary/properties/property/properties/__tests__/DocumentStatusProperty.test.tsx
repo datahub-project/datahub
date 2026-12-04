@@ -64,6 +64,16 @@ describe('DocumentStatusProperty', () => {
         expect(screen.queryByTestId('okf-status-pill')).not.toBeInTheDocument();
     });
 
+    it('shows the OKF default "stable" when an OKF document declares no status', () => {
+        renderProp({ ...published, okfProperties: { raw: '---\n', status: null } });
+        expect(screen.getByTestId('okf-status-pill')).toHaveTextContent('stable');
+    });
+
+    it('shows a status OKF does not define as written', () => {
+        renderProp({ ...published, okfProperties: { raw: '---\n', status: 'experimental' } });
+        expect(screen.getByTestId('okf-status-pill')).toHaveTextContent('experimental');
+    });
+
     it('ignores a status left on an aspect that no longer has OKF frontmatter', () => {
         renderProp({ ...published, okfProperties: { raw: null, status: 'draft' } });
         expect(screen.queryByTestId('okf-status-pill')).not.toBeInTheDocument();

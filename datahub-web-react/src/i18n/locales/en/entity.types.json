@@ -169,6 +169,7 @@
     "document.okf.showFields_other": "Show {{count}} fields",
     "document.okf.stale": "Stale",
     "document.okf.staleSince": "Stale since {{date}}",
+    "document.okf.statusDefaultTooltip": "No status in the OKF source, so the OKF default applies: stable.",
     "document.okf.statusTooltip": "Status from the OKF source. Read-only.",
     "document.okf.title": "OKF properties",
     "document.okf.verifiedBy": "Verified by {{actor}}",
