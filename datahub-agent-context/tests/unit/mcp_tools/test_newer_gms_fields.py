@@ -1,5 +1,6 @@
 """Tests for #[NEWER_GMS] / #[CLOUD] field handling in execute_graphql."""
 
+import gc
 import re
 from typing import Any, Iterator
 from unittest.mock import Mock
@@ -17,9 +18,9 @@ DOCUMENT_URN = "urn:li:document:okf-guide"
 
 @pytest.fixture(autouse=True)
 def _clear_support_cache() -> Iterator[None]:
-    base._newer_gms_fields_support_cache.clear()
+    base._newer_gms_fallback_queries.clear()
     yield
-    base._newer_gms_fields_support_cache.clear()
+    base._newer_gms_fallback_queries.clear()
 
 
 def _oss_graph() -> Mock:
@@ -140,3 +141,39 @@ def test_failed_fallback_is_not_cached() -> None:
 
     queries = [call.kwargs["query"] for call in graph.execute_graphql.call_args_list]
     assert [_selects(q, r"newField") for q in queries] == [True, False, True, False]
+
+
+def _schema_error_on_new_field(query: str, **_: Any) -> dict:
+    if _selects(query, r"newField"):
+        raise Exception("Validation error (FieldUndefined@[me/newField])")
+    return {"ok": True}
+
+
+def test_fallback_is_not_shared_by_graphs_with_the_same_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CPython reuses a freed object's id(); a new graph must not inherit the
+    old graph's fallbacks. Force the collision by making every id() equal."""
+    monkeypatch.setattr(base, "id", lambda _obj: 1, raising=False)
+    old_graph = _oss_graph()
+    old_graph.execute_graphql.side_effect = _schema_error_on_new_field
+    execute_graphql(old_graph, query=NEWER_QUERY_A)
+
+    new_graph = _oss_graph()
+    new_graph.execute_graphql.return_value = {"ok": True}
+    execute_graphql(new_graph, query=NEWER_QUERY_A)
+
+    new_graph.execute_graphql.assert_called_once()
+    assert _selects(new_graph.execute_graphql.call_args.kwargs["query"], r"newField")
+
+
+def test_fallbacks_are_dropped_with_their_graph() -> None:
+    """Fallbacks are tied to the graph object and go away when it is freed."""
+    graph = _oss_graph()
+    base._record_newer_gms_fallback(graph, NEWER_QUERY_A)
+    assert not base._newer_gms_fields_supported(graph, NEWER_QUERY_A)
+
+    del graph
+    gc.collect()
+
+    assert len(base._newer_gms_fallback_queries) == 0
