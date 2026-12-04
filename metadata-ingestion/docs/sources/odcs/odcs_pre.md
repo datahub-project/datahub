@@ -64,12 +64,15 @@ how to disable replication.
   matches the hand-authored SDK convention exactly — enabling it makes ODCS the owner of that
   table's contract — and it requires `emit_logical_parent`.
 - **Contract URNs can follow the ODCS `id`.** By default a contract URN is derived from the
-  dataset it governs, so two contracts on one table become one entity. Set
+  dataset it governs, so with `emit_physical_data_contract` two contracts bound to one table,
+  or an ODCS contract and a hand-written one, become one entity. Set
   `data_contract_urn: id` to key each `schema[]` entry's contract as
   `urn:li:dataContract:<id>/<schema name>`, with `data_contract_urn_prefix: <org>/<repo>` in
   front if ids are only unique within a repository. Characters DataHub reserves in URNs are
-  percent-encoded. Each entry then has a single contract that ODCS owns and stale removal
-  manages, holding the full ODCS YAML in `rawContract`. It goes on the physical table when
+  percent-encoded, and so is a `/` inside the id or schema name. Each entry with at least one
+  assertion then has a single contract that ODCS owns and stale removal manages, holding the
+  full ODCS YAML in `rawContract`, with any `user:password@` in URLs redacted. It goes on the
+  physical table when
   `emit_physical_data_contract` is on and the entry is bound, otherwise on the logical
   dataset. Switching an existing source to `id` replaces the dataset-keyed contracts on its
   logical datasets, which stale removal soft-deletes on the next run. A dataset-keyed
