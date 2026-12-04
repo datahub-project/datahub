@@ -530,7 +530,8 @@ They are now reported:
 
 For this release they are reported as warnings, so a run that succeeded before still succeeds. To
 report them as failures, and have `emit_mcps` raise `RejectedProposalsError`, set the environment
-variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`. A later release will make failure
+variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`. For the `datahub-rest` sink you can
+set `fail_on_rejected_proposals: true` in the sink config instead. A later release will make failure
 the default. Older DataHub servers do not list rejected writes, so nothing changes with them.
 
 ### Rest.li status codes for rejected writes

@@ -40,6 +40,7 @@ from datahub.emitter.rest_emitter import (
 from datahub.emitter.token_provider import TokenProviderAuth
 from datahub.ingestion.api.common import RecordEnvelope, WorkUnit
 from datahub.ingestion.api.sink import (
+    FAILURE_REPORTED_AS_WARNING,
     NoopWriteCallback,
     Sink,
     SinkReport,
@@ -95,6 +96,10 @@ class DatahubRestSinkConfig(DatahubClientConfig):
     # Only applies in async batch mode.
     max_per_batch: pydantic.PositiveInt = 100
     min_process_interval_seconds: pydantic.PositiveFloat = 30
+
+    # Report writes GMS left out of a batch as failures instead of warnings. Unset
+    # falls back to DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS.
+    fail_on_rejected_proposals: Optional[bool] = None
 
     @field_validator("max_per_batch", mode="before")
     @classmethod
@@ -212,7 +217,11 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
         self._gms_emit_mode = _resolve_gms_emit_mode(
             self.config.mode, _configured_gms_emit_mode()
         )
-        self._fail_on_rejected_proposals = get_rest_emitter_fail_on_rejected_proposals()
+        self._fail_on_rejected_proposals = (
+            self.config.fail_on_rejected_proposals
+            if self.config.fail_on_rejected_proposals is not None
+            else get_rest_emitter_fail_on_rejected_proposals()
+        )
 
         try:
             gms_config = self.emitter.server_config
@@ -414,7 +423,7 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
                         "Not confirmed as written: GMS rejected proposal(s) of this "
                         "record's request that it did not name"
                     ),
-                    {},
+                    {FAILURE_REPORTED_AS_WARNING: not self._fail_on_rejected_proposals},
                 )
             elif not e:
                 self._report_failed_record(
@@ -465,7 +474,11 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             self.report.report_warning({"warning": e.message, "info": e.info})
         else:
             self.report.report_failure({"error": e.message, "info": e.info})
-        write_callback.on_failure(record_envelope, e, e.info)
+        write_callback.on_failure(
+            record_envelope,
+            e,
+            {**e.info, FAILURE_REPORTED_AS_WARNING: True} if as_warning else e.info,
+        )
 
     def _emit_wrapper(
         self,

@@ -1,8 +1,9 @@
 import contextlib
 import json
+import logging
 import threading
 from datetime import datetime, timezone
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,6 +18,7 @@ from datahub.emitter.rest_emitter import DatahubRestEmitter, EmitMode
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.common import RecordEnvelope
 from datahub.ingestion.graph.config import DatahubClientConfig
+from datahub.ingestion.run.sink_callback import LoggingCallback
 from datahub.ingestion.sink.datahub_rest import (
     DatahubRestSink,
     DatahubRestSinkConfig,
@@ -500,10 +502,12 @@ class TestRestSinkRejectedProposals:
         monkeypatch: pytest.MonkeyPatch,
         urns: List[str],
         response: Callable[[List[str]], str],
-        fail_on_rejected: bool = False,
+        # None leaves the environment variable as the test set it.
+        fail_on_rejected: Optional[bool] = False,
         max_per_batch: int = 2,
         mode: str = "ASYNC_BATCH",
         make_record: Optional[Callable[[str], Any]] = None,
+        sink_config: Optional[Dict[str, Any]] = None,
     ) -> Tuple[DataHubRestSinkReport, MagicMock]:
         """Sends one record per urn (a status MCP unless make_record is given);
         GMS answers each request with response(urns of that request)."""
@@ -513,7 +517,7 @@ class TestRestSinkRejectedProposals:
             monkeypatch.setenv(
                 "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "true"
             )
-        else:
+        elif fail_on_rejected is False:
             monkeypatch.delenv(
                 "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", raising=False
             )
@@ -539,10 +543,12 @@ class TestRestSinkRejectedProposals:
                 "mode": mode,
                 "max_per_batch": max_per_batch,
                 "max_threads": 1,
+                **(sink_config or {}),
             },
             PipelineContext(run_id="rejected-proposals-test"),
         )
-        callback = MagicMock()
+        # Wraps the pipeline's callback so its logging runs too.
+        callback = MagicMock(wraps=LoggingCallback())
         for urn in urns:
             sink.write_record_async(
                 RecordEnvelope(
@@ -640,24 +646,54 @@ class TestRestSinkRejectedProposals:
             c.args[0].record.entityUrn for c in callback.on_failure.call_args_list
         } == set(bad)
 
+    @pytest.mark.parametrize("fail_on_rejected", [False, True])
     def test_unmatched_rejection_leaves_the_batch_unconfirmed(
-        self, requests_mock, monkeypatch
+        self, requests_mock, monkeypatch, caplog, fail_on_rejected
     ):
         # The server writes the urn differently from the client, so the sink can't
         # tell which record it rejected.
         written_differently = self.BAD_URN.replace("db.bad", "DB.BAD")
-        report, callback = self._send(
-            requests_mock,
-            monkeypatch,
-            [self.GOOD_URN, self.BAD_URN],
-            lambda sent: self._skipped([written_differently]),
-        )
+        with caplog.at_level(logging.WARNING):
+            report, callback = self._send(
+                requests_mock,
+                monkeypatch,
+                [self.GOOD_URN, self.BAD_URN],
+                lambda sent: self._skipped([written_differently]),
+                fail_on_rejected=fail_on_rejected,
+            )
 
         assert report.total_records_written == 0
         callback.on_success.assert_not_called()
         assert callback.on_failure.call_count == 2
-        warning = self._only_entry(report.warnings)
-        assert written_differently in str(warning["info"]["rejected"])
+        entries = report.failures if fail_on_rejected else report.warnings
+        assert written_differently in str(self._only_entry(entries)["info"]["rejected"])
+        # A warning is not logged as an error for each record.
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == (2 if fail_on_rejected else 0)
+
+    @pytest.mark.parametrize(
+        "env, recipe, fails",
+        [(None, True, True), ("true", False, False), ("true", None, True)],
+    )
+    def test_recipe_option_wins_over_the_environment(
+        self, requests_mock, monkeypatch, env, recipe, fails
+    ):
+        if env:
+            monkeypatch.setenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", env)
+        else:
+            monkeypatch.delenv(
+                "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", raising=False
+            )
+        report, _ = self._send(
+            requests_mock,
+            monkeypatch,
+            [self.GOOD_URN, self.BAD_URN],
+            lambda sent: self._skipped([self.BAD_URN]),
+            fail_on_rejected=None,
+            sink_config={"fail_on_rejected_proposals": recipe},
+        )
+        assert len(report.failures if fails else report.warnings) == 1
+        assert len(report.warnings if fails else report.failures) == 0
 
     def test_unmatched_rejection_leaves_only_its_request_unconfirmed(
         self, requests_mock, monkeypatch

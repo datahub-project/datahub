@@ -98,7 +98,15 @@ This feature is supported only in specific configurations of DataHub Cloud and o
 
 DataHub can save a batch of writes without the ones it cannot accept, for example a dataset whose environment is not a known value. It then lists the rejected writes in its response. The sink reports each rejected write against its workunit in the ingestion report, and does not count it as written. If the response reports a rejected write that the sink cannot match to one of its records, none of the records sent in that request are counted as written, and the report has one entry for the batch.
 
-For now, a rejected write is reported as a warning, so it does not fail the run. Set the environment variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true` to report it as a failure instead. A later release will make failure the default.
+For now, a rejected write is reported as a warning, so it does not fail the run, and the ingestion log shows it as a warning rather than an error. To report it as a failure instead, set `fail_on_rejected_proposals: true` in the sink config, or set the environment variable `DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true`. The sink config option, when set, takes precedence over the environment variable. A later release will make failure the default.
+
+```yaml
+sink:
+  type: datahub-rest
+  config:
+    server: "http://localhost:8080"
+    fail_on_rejected_proposals: true
+```
 
 The same setting applies to the Python SDK: `DataHubRestEmitter.emit_mcps` logs a warning that lists the rejected writes (by urn and aspect where the server names them), or, with the setting on, raises `RejectedProposalsError` after sending the whole batch. The emitter also takes `fail_on_rejected_proposals` as a constructor argument. A write sent on its own, or a batch in which every write is rejected, already fails with an error.
 
