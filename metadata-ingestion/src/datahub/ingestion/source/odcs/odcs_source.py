@@ -1411,9 +1411,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Only an active contract lifts the deprecation an earlier deprecated or
         # retired version set; a draft, a typo or no status at all does not.
         deprecation = dataset_deprecation(contract, schema_entry)
-        if deprecation is not None and deprecation.deprecated:
+        # Only a deprecated or retired contract's deprecation can be lifted by
+        # an active one; an active contract's own `deprecated: true` stands.
+        if is_contract_deprecated_or_retired(contract):
             self._deprecated_this_run.add(logical_urn)
-        if deprecation is None and is_contract_active(contract):
+        if is_contract_active(contract) and (
+            deprecation is None or not deprecation.deprecated
+        ):
             self._deprecations_to_check.setdefault(logical_urn, []).append(contract)
         for mcp in logical_mcps:
             is_field = guess_entity_type(mcp.entityUrn or "") == "schemaField"

@@ -742,6 +742,37 @@ def test_active_contract_wins_a_logical_dataset_shared_with_a_deprecated_one(
     assert [d.deprecated for d in deprecations] == [True, False]
 
 
+@pytest.mark.parametrize(
+    "active_flag, expected",
+    [
+        ("", [True, False]),
+        ("    deprecated: true\n", [True, True]),
+        ("    deprecated: false\n", [False, True, False]),
+    ],
+)
+def test_active_contract_deprecation_flag_decides_a_shared_dataset(
+    tmp_path: pathlib.Path, active_flag: str, expected: List[bool]
+) -> None:
+    """An active contract's own schema flag stands; without one, or with an
+    explicit `false`, it wins over a deprecated contract read later."""
+    active = _VALID_CONTRACT_BODY.replace(
+        "    physicalName: t\n", "    physicalName: t\n" + active_flag
+    )
+    _write(tmp_path / "a.odcs.yaml", active)
+    _write(
+        tmp_path / "b.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: deprecated"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph)
+
+    deprecations = _aspects_of(list(src.get_workunits_internal()), DeprecationClass)
+    assert [d.deprecated for d in deprecations] == expected
+
+
 def test_retired_contract_emits_no_assertions(tmp_path: pathlib.Path) -> None:
     src, workunits = _status_run(tmp_path, "retired")
 
