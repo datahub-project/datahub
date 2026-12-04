@@ -15,6 +15,9 @@ query getDocument($urn: String!, $includeParentDocuments: Boolean = false) {
         settings {
             showInGlobalContext
         }
+        okfProperties {
+            ...documentOkfPropertiesFields
+        }
         info {
             title
             source {
@@ -112,6 +115,35 @@ query getDocument($urn: String!, $includeParentDocuments: Boolean = false) {
                 }
             }
         }
+    }
+}
+
+fragment documentOkfPropertiesFields on OkfProperties {
+    conceptId
+    declaredId
+    type
+    description
+    status
+    staleAfter
+    generated {
+        by
+        at
+    }
+    verified {
+        by
+        at
+    }
+    frontmatter
+    raw
+    bundle {
+        location
+        rootPath
+        okfVersion
+    }
+    revision {
+        ref
+        commit
+        blobSha
     }
 }
 

@@ -1,0 +1,134 @@
+import { OkfBundle, OkfRevision, OkfStamp } from '@types';
+
+export type OkfValue = string | number | boolean | null | OkfValue[] | { [key: string]: OkfValue };
+
+export type OkfFrontmatterEntry = {
+    key: string;
+    value: OkfValue;
+};
+
+/**
+ * Frontmatter keys the document page already shows elsewhere: mapped to native fields (title, subtype,
+ * owners, tags, glossary terms) or rendered by the card itself (pills, description).
+ */
+export const OKF_KEYS_SHOWN_ELSEWHERE = new Set([
+    'title',
+    'type',
+    'owners',
+    'tags',
+    'glossary_terms',
+    'status',
+    'stale_after',
+    'verified',
+    'description',
+]);
+
+/** Above this many table rows the card starts collapsed. */
+export const OKF_COLLAPSE_THRESHOLD = 6;
+
+const SHORT_COMMIT_LENGTH = 7;
+
+export function isPlainObject(value: unknown): value is Record<string, OkfValue> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Parses the `frontmatter` JSON served by GraphQL. Returns an empty object for missing or malformed input. */
+export function parseOkfFrontmatter(frontmatter?: string | null): Record<string, OkfValue> {
+    if (!frontmatter) return {};
+    try {
+        const parsed = JSON.parse(frontmatter);
+        return isPlainObject(parsed) ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+/** The frontmatter keys to list in the card's table, in their declared order. */
+export function getOkfTableEntries(frontmatter: Record<string, OkfValue>): OkfFrontmatterEntry[] {
+    return Object.entries(frontmatter)
+        .filter(([key]) => !OKF_KEYS_SHOWN_ELSEWHERE.has(key))
+        .map(([key, value]) => ({ key, value }));
+}
+
+/** Whether a value can be shown on a single line (a scalar, or a list of scalars). */
+export function isInlineOkfValue(value: OkfValue): boolean {
+    if (Array.isArray(value)) return value.every((item) => !Array.isArray(item) && !isPlainObject(item));
+    return !isPlainObject(value);
+}
+
+export function formatOkfScalar(value: OkfValue): string {
+    if (value === null) return '—';
+    if (Array.isArray(value)) return value.map(formatOkfScalar).join(', ');
+    if (isPlainObject(value)) return JSON.stringify(value);
+    return String(value);
+}
+
+export function isOkfStale(staleAfter: number | null | undefined, now: number = Date.now()): boolean {
+    return staleAfter !== null && staleAfter !== undefined && staleAfter <= now;
+}
+
+/** The most recent verification: the latest `at`, else the last one listed. */
+export function getLatestOkfVerification(verified?: OkfStamp[] | null): OkfStamp | undefined {
+    if (!verified?.length) return undefined;
+    return verified.reduce((latest, stamp) => {
+        if (stamp.at === null || stamp.at === undefined) return latest.at ? latest : stamp;
+        if (latest.at === null || latest.at === undefined) return stamp;
+        return stamp.at >= latest.at ? stamp : latest;
+    });
+}
+
+export function shortenCommit(commit?: string | null): string | undefined {
+    return commit ? commit.slice(0, SHORT_COMMIT_LENGTH) : undefined;
+}
+
+type GitHost = 'github' | 'gitlab';
+
+function detectGitHost(hostname: string): GitHost | undefined {
+    const host = hostname.toLowerCase();
+    if (host === 'github.com' || host.startsWith('github.')) return 'github';
+    if (host === 'gitlab.com' || host.startsWith('gitlab.')) return 'gitlab';
+    return undefined;
+}
+
+function toPathSegments(path: string): string[] | undefined {
+    const segments = path.split('/').filter((segment) => segment !== '' && segment !== '.');
+    if (segments.some((segment) => segment === '..')) return undefined;
+    return segments;
+}
+
+/**
+ * Link to the concept's file on its git host: bundle location + rootPath + conceptId + ".md", at the
+ * revision's commit (or branch when no commit is known). Only built for https GitHub/GitLab locations
+ * with clean paths; returns undefined whenever a safe URL can't be built.
+ */
+export function buildOkfSourceUrl(
+    bundle?: OkfBundle | null,
+    conceptId?: string | null,
+    revision?: OkfRevision | null,
+): string | undefined {
+    const ref = revision?.commit || revision?.ref;
+    if (!bundle?.location || !conceptId || !ref) return undefined;
+
+    let location: URL;
+    try {
+        location = new URL(bundle.location);
+    } catch {
+        return undefined;
+    }
+    if (location.protocol !== 'https:' || location.search || location.hash || location.username) return undefined;
+
+    const host = detectGitHost(location.hostname);
+    const repoSegments = toPathSegments(location.pathname);
+    const rootSegments = toPathSegments(bundle.rootPath || '.');
+    const conceptSegments = toPathSegments(conceptId);
+    if (!host || !repoSegments || repoSegments.length < 2 || !rootSegments || !conceptSegments?.length) {
+        return undefined;
+    }
+
+    const filePath = [...rootSegments, ...conceptSegments]
+        .map((segment, index, all) => encodeURIComponent(index === all.length - 1 ? `${segment}.md` : segment))
+        .join('/');
+    const repoPath = repoSegments.map(encodeURIComponent).join('/');
+    const blob = host === 'gitlab' ? '-/blob' : 'blob';
+    return `${location.origin}/${repoPath}/${blob}/${encodeURIComponent(ref)}/${filePath}`;
+}
