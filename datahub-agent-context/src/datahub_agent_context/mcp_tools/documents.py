@@ -344,7 +344,12 @@ def search_documents(
     - okf_id matches the concept id (bundle-relative path without .md, e.g.
       guides/mau) or the frontmatter id (e.g. guide:mau). Ids are scoped to a
       bundle; add okf_bundle to pin one.
+    - A document with no status is stable (the OKF default), so
+      okf_status = stable also matches OKF documents that declare no status;
+      their okfProperties have no status field.
     - okf_stale_after takes epoch-ms comparisons: okf_stale_after < 1767225600000.
+      okf_stale_after IS NULL does not mean "never stale": it also matches
+      documents whose stale_after value could not be read.
     - The query also finds documents by OKF id: query="guide:mau" (on servers
       with Search V3, which indexes OKF ids).
     - `type` filters on the ENTITY type, which is always document here, so

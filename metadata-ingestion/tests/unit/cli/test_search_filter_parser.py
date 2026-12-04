@@ -9,6 +9,7 @@ lenient-value handling directly against the canonical module.
 import pytest
 
 from datahub.cli.search_filter_parser import parse_filter_string
+from datahub.sdk.search_client import compile_filters
 from datahub.sdk.search_filters import FilterDsl as F
 
 # ---------------------------------------------------------------------------
@@ -195,3 +196,43 @@ def test_okf_existence_checks() -> None:
     assert parse_filter_string("okf_stale_after = 1767225600000") == F.custom_filter(
         "okfStaleAfter", "EQUAL", ["1767225600000"]
     )
+
+
+def test_okf_status_stable_also_matches_okf_documents_without_status() -> None:
+    no_status = F.and_(
+        F.not_(F.custom_filter("okfStatus", "EXISTS", [])),
+        F.custom_filter("okfConceptId", "EXISTS", []),
+    )
+    assert parse_filter_string("okf_status = Stable") == F.or_(
+        F.custom_filter("okfStatus", "IEQUAL", ["Stable"]), no_status
+    )
+    assert parse_filter_string("okf_status IN (draft, stable)") == F.or_(
+        F.custom_filter("okfStatus", "IEQUAL", ["draft", "stable"]), no_status
+    )
+    # Other values keep a plain match.
+    assert parse_filter_string("okf_status = draft") == F.custom_filter(
+        "okfStatus", "IEQUAL", ["draft"]
+    )
+
+
+@pytest.mark.parametrize(
+    "filter_string", ["okf_status != stable", "NOT okf_status = stable"]
+)
+def test_negated_okf_status_stable_excludes_documents_without_status(
+    filter_string: str,
+) -> None:
+    _, or_filters = compile_filters(parse_filter_string(filter_string))
+    assert or_filters is not None
+    clauses = [
+        [
+            (r["field"], r["condition"], r.get("negated", False))
+            for r in clause["and"]
+            if r["field"] != "removed"
+        ]
+        for clause in or_filters
+    ]
+    # Not stable AND (a status is declared OR it is not an OKF document).
+    assert clauses == [
+        [("okfStatus", "IEQUAL", True), ("okfStatus", "EXISTS", False)],
+        [("okfStatus", "IEQUAL", True), ("okfConceptId", "EXISTS", True)],
+    ]

@@ -67,8 +67,8 @@ from datahub.ingestion.graph.filters import RemovedStatusFilter
 from datahub.sdk.search_filters import (
     Filter,
     FilterDsl as F,
-    _CustomCondition,
     _EnvFilter,
+    _Not,
     _Or,
 )
 
@@ -127,11 +127,15 @@ FILTER SYNTAX (SQL-like WHERE clause):
 
     OKF DOCUMENT FIELDS (documents with OKF frontmatter; case-insensitive match):
     - okf_type: the frontmatter `type`, e.g. Guide, Runbook, Policy
-    - okf_status: the frontmatter `status`, e.g. draft, stable, deprecated
+    - okf_status: the frontmatter `status`, e.g. draft, stable, deprecated. OKF
+      treats a missing status as stable, so okf_status = stable also matches OKF
+      documents that declare no status.
     - okf_bundle: the bundle location (repository URL) the document came from
     - okf_id: the concept id (bundle-relative path, e.g. guides/mau) or the
       frontmatter `id` (e.g. guide:mau)
-    - okf_stale_after: staleness time in epoch milliseconds; use with >, <, IS NULL
+    - okf_stale_after: staleness time in epoch milliseconds; use with >, <, IS NULL.
+      IS NULL does not mean "never stale": it also matches documents whose
+      stale_after value could not be read.
     `type` / `entity_type` filter on the ENTITY type (dataset, document, ...), not
     on the document's own type: use okf_type (OKF type) or subtype (document
     subtype) for that.
@@ -607,8 +611,27 @@ def _resolve_range_field(field: str) -> str:
     return _OKF_RANGE_FIELD_MAP.get(field.lower(), field)
 
 
-def _make_okf_filter(index_fields: Sequence[str], values: Sequence[str]) -> Filter:
-    conditions = [F.custom_filter(f, "IEQUAL", list(values)) for f in index_fields]
+# OKF treats a document without a status as stable.
+_OKF_DEFAULT_STATUS = "stable"
+
+
+def _make_okf_filter(
+    alias: str, index_fields: Sequence[str], values: Sequence[str]
+) -> Filter:
+    conditions: List[Filter] = [
+        F.custom_filter(f, "IEQUAL", list(values)) for f in index_fields
+    ]
+    if alias == "okf_status" and any(
+        v.strip().lower() == _OKF_DEFAULT_STATUS for v in values
+    ):
+        # Every OKF document has a conceptId, so requiring it keeps non-OKF
+        # documents (which have no status either) out of the match.
+        conditions.append(
+            F.and_(
+                F.not_(F.custom_filter("okfStatus", "EXISTS", [])),
+                F.custom_filter("okfConceptId", "EXISTS", []),
+            )
+        )
     if len(conditions) == 1:
         return conditions[0]
     return F.or_(*conditions)
@@ -688,7 +711,7 @@ def _make_filter(field: str, values: Union[List[str], Sequence[str]]) -> Filter:
             raise ValueError("Status filter must have exactly one value")
         return F.soft_deleted(RemovedStatusFilter(values[0]))
     elif field.lower() in _OKF_FIELD_MAP:
-        return _make_okf_filter(_OKF_FIELD_MAP[field.lower()], values)
+        return _make_okf_filter(field.lower(), _OKF_FIELD_MAP[field.lower()], values)
     else:
         return F.custom_filter(_resolve_range_field(field), "EQUAL", list(values))
 
@@ -705,11 +728,14 @@ def _negate_filter(inner: Filter) -> Filter:
     if (
         isinstance(inner, _Or)
         and len(inner.or_) > 1
-        and all(isinstance(c, _CustomCondition) for c in inner.or_)
+        and all(len(c.compile()) == 1 for c in inner.or_)
     ):
-        # e.g. okf_id, which matches either of two fields:
-        # NOT (A OR B) = NOT A AND NOT B
-        return F.and_(*(F.not_(c) for c in inner.or_))
+        # e.g. okf_id, which matches either of two fields, or okf_status = stable:
+        # NOT (A OR B) = NOT A AND NOT B. Each branch is a single clause, which
+        # _Not can negate.
+        return F.and_(
+            *(c.not_ if isinstance(c, _Not) else F.not_(c) for c in inner.or_)
+        )
     return F.not_(inner)
 
 
