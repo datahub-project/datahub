@@ -23,11 +23,12 @@ Most organizations have several tables, dashboards, and documents that look like
 
 You can certify:
 
-| Category       | What you can certify                                                       |
-| -------------- | -------------------------------------------------------------------------- |
-| Data assets    | Datasets, dashboards, charts, data pipelines, data tasks, and containers   |
-| Semantic layer | Metrics and semantic models                                                |
-| Context        | [Context documents](./context-documents.md), including generated documents |
+| Category        | What you can certify                                                             |
+| --------------- | -------------------------------------------------------------------------------- |
+| Data assets     | Datasets, dashboards, charts, data pipelines, data tasks, and containers         |
+| Semantic layer  | Metrics and semantic models                                                      |
+| Context         | [Context documents](./context-documents.md), including generated documents       |
+| AI and services | AI agents, skills, APIs (tools), services, repositories, applications, and roles |
 
 <p align="center">
   <img width="80%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/certification-seal-hover.png"/>
