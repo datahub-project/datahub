@@ -223,7 +223,8 @@ const MountedRemote = (props: ContainerProps) => {
     const history = useHistory();
     useEffect(() => {
         if (context.slot !== 'nav.page') return undefined;
-        return history.listen(({ pathname, search, hash }) => {
+        return history.listen(() => {
+            const { pathname, search, hash } = history.location;
             window.dispatchEvent(new CustomEvent('datahub:mfe-location', { detail: { pathname, search, hash } }));
         });
     }, [context, history]);

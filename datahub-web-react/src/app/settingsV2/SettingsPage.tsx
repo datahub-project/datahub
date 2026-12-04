@@ -347,7 +347,16 @@ const SettingsPageContent = () => {
                 </NavBarHeader>
                 <NavBarDivider />
                 <NavBarMenuContainer $isCollapsed={isCollapsed}>
-                    <NavBarMenu isCollapsed={isCollapsed} selectedKey={activePath} menu={menuItems} iconSize={16} />
+                    <NavBarMenu
+                        isCollapsed={isCollapsed}
+                        selectedKey={
+                            extensionItems.find(
+                                (item) => item.link && (pathname === item.link || pathname.startsWith(`${item.link}/`)),
+                            )?.key ?? activePath
+                        }
+                        menu={menuItems}
+                        iconSize={16}
+                    />
                 </NavBarMenuContainer>
             </NavBarContainer>
             {/* Main Content */}
