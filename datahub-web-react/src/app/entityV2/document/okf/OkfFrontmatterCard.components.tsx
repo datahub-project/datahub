@@ -1,3 +1,4 @@
+import { typography } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
@@ -10,24 +11,38 @@ import {
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
 
 const Table = styled.dl<{ $nested?: boolean }>`
-    display: grid;
-    grid-template-columns: ${(props) => (props.$nested ? 'max-content 1fr' : 'minmax(96px, max-content) 1fr')};
-    column-gap: ${(props) => (props.$nested ? '8px' : '16px')};
-    row-gap: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: ${(props) => (props.$nested ? '0' : '8px')};
     margin: 0;
-    font-size: 13px;
+    ${(props) => props.$nested && `padding-left: 12px; border-left: 1px solid ${props.theme.colors.border};`}
+    font-family: ${typography.fonts.body};
+    font-size: ${typography.fontSizes.md};
+    line-height: ${typography.lineHeights.md};
 `;
 
-const Key = styled.dt`
-    color: ${(props) => props.theme.colors.textSecondary};
-    font-family: monospace;
-    overflow-wrap: anywhere;
+// Each row wraps on its own: when the card is too narrow for key and value side by side, the value
+// drops below its key instead of being squeezed into a thin column.
+const Row = styled.div<{ $nested?: boolean }>`
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    column-gap: ${(props) => (props.$nested ? '16px' : '24px')};
 `;
 
-const Value = styled.dd`
+const Key = styled.dt<{ $nested?: boolean }>`
+    flex: ${(props) => (props.$nested ? '0 0 auto' : '0 0 112px')};
+    min-width: ${(props) => (props.$nested ? '64px' : '0')};
+    color: ${(props) => (props.$nested ? props.theme.colors.textTertiary : props.theme.colors.textSecondary)};
+    overflow-wrap: break-word;
+`;
+
+const Value = styled.dd<{ $nested?: boolean }>`
+    flex: ${(props) => (props.$nested ? '1 1 120px' : '1 1 180px')};
+    min-width: 0;
     margin: 0;
     color: ${(props) => props.theme.colors.text};
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
     white-space: pre-wrap;
 `;
 
@@ -70,12 +85,12 @@ export function OkfEntriesTable({ entries, nested, dataTestId }: Props) {
     return (
         <Table $nested={nested} data-testid={dataTestId}>
             {entries.map(({ key, value }) => (
-                <React.Fragment key={key}>
-                    <Key>{key}</Key>
-                    <Value>
+                <Row key={key} $nested={nested}>
+                    <Key $nested={nested}>{key}</Key>
+                    <Value $nested={nested}>
                         <OkfValueView value={value} />
                     </Value>
-                </React.Fragment>
+                </Row>
             ))}
         </Table>
     );

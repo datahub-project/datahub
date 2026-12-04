@@ -1,4 +1,4 @@
-import { Button, Icon, Pill, Tooltip } from '@components';
+import { Button, Icon, Link, Pill, Text, Tooltip, typography } from '@components';
 import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { SealCheck } from '@phosphor-icons/react/dist/csr/SealCheck';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
@@ -34,83 +34,90 @@ const Card = styled.section`
     display: flex;
     flex-direction: column;
     gap: 12px;
-    padding: 12px 16px;
+    padding: 16px;
     border: 1px solid ${(props) => props.theme.colors.border};
     border-radius: 8px;
     background: ${(props) => props.theme.colors.bg};
 `;
 
-const HeaderRow = styled.div`
+const Header = styled.div`
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
+    flex-direction: column;
     gap: 8px;
 `;
 
-const Title = styled.span`
-    font-size: 12px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+const Title = styled(Text)`
     color: ${(props) => props.theme.colors.textSecondary};
-    margin-right: 4px;
 `;
 
-const Description = styled.p`
-    margin: 0;
-    font-size: 14px;
+const Pills = styled.div`
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+`;
+
+const Description = styled(Text)`
     color: ${(props) => props.theme.colors.text};
     white-space: pre-wrap;
 `;
 
-const FooterRow = styled.div`
+const Footer = styled.div`
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 12px;
+    border-top: 1px solid ${(props) => props.theme.colors.border};
+`;
+
+const FooterMeta = styled(Text)`
+    display: flex;
     flex-wrap: wrap;
-    gap: 8px;
-    font-size: 12px;
+    align-items: center;
+    column-gap: 6px;
+    row-gap: 2px;
     color: ${(props) => props.theme.colors.textTertiary};
 `;
 
-const FooterMeta = styled.span`
-    font-family: monospace;
+const MetaCode = styled.code`
+    font-family: ${typography.fonts.mono};
+    font-size: ${typography.fontSizes.sm};
+    color: ${(props) => props.theme.colors.textSecondary};
     overflow-wrap: anywhere;
 `;
 
 const FooterActions = styled.div`
     display: flex;
     align-items: center;
-    gap: 4px;
+    flex-wrap: wrap;
+    column-gap: 16px;
+    row-gap: 4px;
+    margin-left: -8px;
 `;
 
-const SourceLink = styled.a`
+const SourceLink = styled(Link)`
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    color: ${(props) => props.theme.colors.hyperlinks};
-    font-size: 12px;
-
-    &:hover {
-        text-decoration: underline;
-    }
+    padding: 0 8px;
+    font-size: ${typography.fontSizes.md};
+    line-height: ${typography.lineHeights.md};
 `;
 
 type Props = {
     okfProperties?: OkfProperties | null;
 };
 
-function getBundleLabel(okfProperties: OkfProperties): string | undefined {
-    const { bundle, conceptId } = okfProperties;
-    let bundleName = bundle?.location;
+function getBundleName(okfProperties: OkfProperties): string | undefined {
+    const { bundle } = okfProperties;
+    if (!bundle?.location) return undefined;
+    let name = bundle.location;
     try {
-        if (bundle?.location) bundleName = new URL(bundle.location).pathname.replace(/^\/+/, '');
+        name = new URL(bundle.location).pathname.replace(/^\/+/, '');
     } catch {
         // Not a URL: show the location as written.
     }
-    const root = bundle?.rootPath && bundle.rootPath !== '.' ? bundle.rootPath : undefined;
-    const parts = [bundleName, root, conceptId].filter(Boolean);
-    return parts.length ? parts.join(' / ') : undefined;
+    return bundle.rootPath && bundle.rootPath !== '.' ? `${name}/${bundle.rootPath}` : name;
 }
 
 export default function OkfFrontmatterCard({ okfProperties }: Props) {
@@ -137,52 +144,61 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
             : t('document.okf.verifiedBy', { actor: verification.by });
     }
     const sourceUrl = buildOkfSourceUrl(bundle, conceptId, revision);
-    const footerMeta = [
-        getBundleLabel(okfProperties),
-        bundle?.okfVersion && t('document.okf.version', { version: bundle.okfVersion }),
-        shortenCommit(revision?.commit) || revision?.ref,
-    ]
-        .filter(Boolean)
-        .join(' · ');
+    const bundleName = getBundleName(okfProperties);
+    const commit = shortenCommit(revision?.commit) || revision?.ref;
+    const metaItems: { key: string; node: React.ReactNode }[] = [];
+    if (bundleName) metaItems.push({ key: 'bundle', node: <span>{bundleName}</span> });
+    if (conceptId) metaItems.push({ key: 'concept', node: <MetaCode>{conceptId}</MetaCode> });
+    if (bundle?.okfVersion) {
+        metaItems.push({
+            key: 'version',
+            node: <span>{t('document.okf.version', { version: bundle.okfVersion })}</span>,
+        });
+    }
+    if (commit) metaItems.push({ key: 'commit', node: <MetaCode>{commit}</MetaCode> });
 
     return (
         <Card data-testid="okf-frontmatter-card" aria-label={t('document.okf.title')}>
-            <HeaderRow>
-                <Title>{t('document.okf.title')}</Title>
-                {status && (
-                    <Pill
-                        label={status}
-                        size="sm"
-                        variant="filled"
-                        color={STATUS_COLORS[status.toLowerCase()] ?? 'gray'}
-                        dataTestId="okf-status-pill"
-                    />
-                )}
-                {stale && staleAfter && (
-                    <Tooltip title={t('document.okf.staleSince', { date: toLocalDateString(staleAfter) })}>
+            <Header>
+                <Title size="sm" weight="semiBold">
+                    {t('document.okf.title')}
+                </Title>
+                <Pills>
+                    {status && (
                         <Pill
-                            label={t('document.okf.stale')}
+                            label={status}
                             size="sm"
                             variant="filled"
-                            color="yellow"
-                            leftIcon={Warning}
-                            dataTestId="okf-stale-pill"
+                            color={STATUS_COLORS[status.toLowerCase()] ?? 'gray'}
+                            dataTestId="okf-status-pill"
                         />
-                    </Tooltip>
-                )}
-                {verifiedLabel && (
-                    <Pill
-                        label={verifiedLabel}
-                        size="sm"
-                        variant="outline"
-                        color="blue"
-                        leftIcon={SealCheck}
-                        dataTestId="okf-verified-pill"
-                    />
-                )}
-            </HeaderRow>
+                    )}
+                    {stale && staleAfter && (
+                        <Tooltip title={t('document.okf.staleSince', { date: toLocalDateString(staleAfter) })}>
+                            <Pill
+                                label={t('document.okf.stale')}
+                                size="sm"
+                                variant="filled"
+                                color="yellow"
+                                leftIcon={Warning}
+                                dataTestId="okf-stale-pill"
+                            />
+                        </Tooltip>
+                    )}
+                    {verifiedLabel && (
+                        <Pill
+                            label={verifiedLabel}
+                            size="sm"
+                            variant="outline"
+                            color="blue"
+                            leftIcon={SealCheck}
+                            dataTestId="okf-verified-pill"
+                        />
+                    )}
+                </Pills>
+            </Header>
 
-            {description && <Description>{description}</Description>}
+            {description && <Description size="md">{description}</Description>}
 
             {entries.length > 0 && expanded && <OkfEntriesTable entries={entries} dataTestId="okf-frontmatter-table" />}
 
@@ -192,27 +208,37 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
                 </Suspense>
             )}
 
-            <FooterRow>
-                <FooterMeta data-testid="okf-footer-meta">{footerMeta}</FooterMeta>
+            <Footer>
+                {metaItems.length > 0 && (
+                    <FooterMeta type="div" size="sm" data-testid="okf-footer-meta">
+                        {metaItems.map((item, index) => (
+                            <React.Fragment key={item.key}>
+                                {/* eslint-disable-next-line i18next/no-literal-string -- decorative separator */}
+                                {index > 0 && <span aria-hidden>·</span>}
+                                {item.node}
+                            </React.Fragment>
+                        ))}
+                    </FooterMeta>
+                )}
                 <FooterActions>
                     {entries.length > OKF_COLLAPSE_THRESHOLD && (
-                        <Button variant="text" size="sm" onClick={() => setUserExpanded(!expanded)}>
+                        <Button variant="text" size="md" onClick={() => setUserExpanded(!expanded)}>
                             {expanded
                                 ? t('document.okf.hideFields')
                                 : t('document.okf.showFields', { count: entries.length })}
                         </Button>
                     )}
-                    <Button variant="text" size="sm" onClick={() => setShowRaw((value) => !value)}>
+                    <Button variant="text" size="md" onClick={() => setShowRaw((value) => !value)}>
                         {showRaw ? t('document.okf.hideRawYaml') : t('document.okf.viewRawYaml')}
                     </Button>
                     {sourceUrl && (
-                        <SourceLink href={sourceUrl} target="_blank" rel="noopener noreferrer">
+                        <SourceLink href={sourceUrl}>
                             {t('document.okf.viewSource')}
-                            <Icon icon={ArrowSquareOut} size="sm" />
+                            <Icon icon={ArrowSquareOut} size="md" />
                         </SourceLink>
                     )}
                 </FooterActions>
-            </FooterRow>
+            </Footer>
         </Card>
     );
 }

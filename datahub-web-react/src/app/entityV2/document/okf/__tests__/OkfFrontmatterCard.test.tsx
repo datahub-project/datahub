@@ -72,9 +72,11 @@ describe('OkfFrontmatterCard', () => {
         expect(table).not.toHaveTextContent('owners');
         expect(table).not.toHaveTextContent('Monthly active users');
 
-        expect(screen.getByTestId('okf-footer-meta')).toHaveTextContent(
-            'acme/knowledge / guides/mau · OKF 0.2 · 0123456',
+        const footer = screen.getByTestId('okf-footer-meta');
+        ['acme/knowledge', 'guides/mau', 'OKF 0.2', '0123456'].forEach((part) =>
+            expect(footer).toHaveTextContent(part),
         );
+        expect(footer).not.toHaveTextContent('0123456789');
         expect(screen.getByRole('link', { name: /View source/ })).toHaveAttribute(
             'href',
             'https://github.com/acme/knowledge/blob/0123456789abcdef/guides/mau.md',
