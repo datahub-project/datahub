@@ -1415,7 +1415,7 @@ Moves a domain under another one. Without `--parent`, the domain becomes a top-l
 
 #### delete
 
-Hard-deletes a domain and removes references to it. Domains can't be soft-deleted. As in the UI, a domain that still has child domains is refused: move or delete them first.
+Hard-deletes a domain and removes references to it. Domains can't be soft-deleted. As in the UI, a domain that still has child domains is refused: move or delete them first. If removing the references fails after the domain is deleted, run the same command again to finish removing them.
 
 ```shell
 > datahub domain delete --urn marketing

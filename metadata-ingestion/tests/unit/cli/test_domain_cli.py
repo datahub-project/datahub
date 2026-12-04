@@ -284,13 +284,43 @@ def test_delete_from_file_only_needs_the_id(
     graph.delete_entity.assert_called_once_with("urn:li:domain:campaigns", hard=True)
 
 
+def test_delete_ignores_a_self_parent(graph: MagicMock) -> None:
+    # A legacy domain whose parentDomain is itself is not blocked by itself.
+    graph.get_urns_by_filter.return_value = ["urn:li:domain:marketing"]
+
+    result = _invoke(["delete", "--urn", "marketing"])
+
+    assert result.exit_code == 0, result.output
+    graph.delete_entity.assert_called_once_with("urn:li:domain:marketing", hard=True)
+
+
 def test_delete_aborts_for_missing_domain(graph: MagicMock) -> None:
     graph.exists.return_value = False
+    graph.delete_references_to_urn.return_value = (0, [])
 
     result = _invoke(["delete", "--urn", "marketing"])
 
     assert result.exit_code != 0
     graph.delete_entity.assert_not_called()
+    graph.delete_references_to_urn.assert_called_once_with(
+        "urn:li:domain:marketing", dry_run=True
+    )
+
+
+def test_delete_retry_removes_references_left_by_a_failed_cleanup(
+    graph: MagicMock,
+) -> None:
+    graph.exists.return_value = False
+    graph.delete_references_to_urn.return_value = (2, [])
+
+    result = _invoke(["delete", "--urn", "marketing"])
+
+    assert result.exit_code == 0, result.output
+    graph.delete_entity.assert_not_called()
+    assert graph.delete_references_to_urn.call_args_list == [
+        call("urn:li:domain:marketing", dry_run=True),
+        call("urn:li:domain:marketing"),
+    ]
 
 
 def test_delete_requires_urn_or_file(graph: MagicMock) -> None:

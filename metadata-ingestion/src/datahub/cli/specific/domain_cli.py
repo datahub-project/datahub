@@ -135,10 +135,28 @@ def delete(urn: str, file: Path) -> None:
             raise click.ClickException(str(e)) from e
 
     with get_default_graph(ClientMode.CLI) as graph:
-        _abort_if_non_existent_urn(graph, domain_urn, "delete")
+        if not graph.exists(domain_urn):
+            # A delete whose reference cleanup failed left the entity gone but
+            # references behind; running it again finishes the cleanup.
+            remaining, _ = graph.delete_references_to_urn(domain_urn, dry_run=True)
+            if not remaining:
+                raise click.ClickException(
+                    f"Domain {domain_urn} does not exist. Will not delete."
+                )
+            graph.delete_references_to_urn(domain_urn)
+            click.secho(
+                f"Domain {domain_urn} was already deleted; removed {remaining} "
+                "remaining references to it."
+            )
+            return
         # Deleting the references would otherwise strip parentDomain from the
-        # children and silently make them top-level.
-        children = find_domain_urns(graph, parent_domain_urn=domain_urn)
+        # children and silently make them top-level. A domain that lists itself
+        # as its parent is not its own child.
+        children = [
+            child
+            for child in find_domain_urns(graph, parent_domain_urn=domain_urn)
+            if child != domain_urn
+        ]
         if children:
             raise click.ClickException(
                 f"Cannot delete {domain_urn}: it has child domains "
