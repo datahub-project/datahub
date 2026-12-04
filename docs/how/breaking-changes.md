@@ -232,7 +232,8 @@ pre-commit validation failures, rather than being rejected when it is submitted.
 **Now:** the server applies these patches with a new `domainProperties` patch template. Older servers reject them. The `datahub domain` CLI commands and `Domain.emit()` to a `DataHubGraph` write the full aspect instead, so they also work against older servers.
 
 **Action:** none for the CLI. For SDK patches, upgrade the server first.
-### GitHub and GitLab documents: OKF 0.3 import rules ([#PRNUM](https://github.com/datahub-project/datahub/pull/PRNUM))
+
+### GitHub and GitLab documents: OKF 0.3 import rules ([#21885](https://github.com/datahub-project/datahub/pull/21885))
 
 With `enable_okf: true`, the GitHub and GitLab documents sources now follow
 [OKF 0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md).
