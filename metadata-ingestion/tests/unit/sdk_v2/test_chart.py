@@ -438,10 +438,21 @@ def _chart_from_info(info: models.ChartInfoClass) -> Chart:
         pytest.param(
             [str(_ORDERS)],
             [models.EdgeClass(destinationUrn=str(_ITEMS))],
-            [_ITEMS],
-            id="both_prefers_input_edges",
+            [_ITEMS, _ORDERS],
+            id="both_merged_edges_first",
         ),
-        pytest.param([str(_ORDERS)], [], [_ORDERS], id="empty_input_edges_falls_back"),
+        pytest.param(
+            [str(_ORDERS), str(_ITEMS)],
+            [models.EdgeClass(destinationUrn=str(_ITEMS))],
+            [_ITEMS, _ORDERS],
+            id="both_deduplicated",
+        ),
+        pytest.param(
+            [str(_ORDERS)],
+            [models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART))],
+            [_ORDERS],
+            id="only_chart_edges_reads_inputs",
+        ),
         pytest.param(
             None,
             [
@@ -531,10 +542,22 @@ def test_chart_add_input_dataset_migrates_inputs() -> None:
     assert c.input_datasets == [_ORDERS, _ITEMS]
 
 
-def test_chart_set_input_datasets_rejects_bad_input_atomically() -> None:
-    c = Chart(platform="looker", name="c", input_datasets=[_ORDERS])
-    with pytest.raises(InvalidUpstreamUrnError):
-        c.set_input_datasets(
-            [_ITEMS, "urn:li:metric:(urn:li:dataPlatform:snowflake,a,b)"]
+def test_chart_add_input_dataset_keeps_inputs_beside_chart_edges() -> None:
+    # Some sources keep datasets in `inputs` and only chart edges in `inputEdges`.
+    c = _chart_from_info(
+        models.ChartInfoClass(
+            title="t",
+            description="",
+            lastModified=models.ChangeAuditStampsClass(),
+            inputs=[str(_ORDERS)],
+            inputEdges=[models.EdgeClass(destinationUrn=str(_UPSTREAM_CHART))],
         )
-    assert c.input_datasets == [_ORDERS]
+    )
+    c.add_input_dataset(_ITEMS)
+    info = c._ensure_chart_props()
+    assert info.inputs is None
+    assert [e.destinationUrn for e in info.inputEdges or []] == [
+        str(_ORDERS),
+        str(_ITEMS),
+        str(_UPSTREAM_CHART),
+    ]

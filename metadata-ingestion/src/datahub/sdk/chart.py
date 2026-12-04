@@ -355,18 +355,19 @@ class Chart(
     def input_datasets(self) -> List[DatasetUrn]:
         """Get the input datasets of the chart.
 
-        Read from ``inputEdges`` when it is set, else from the deprecated
-        ``inputs`` field. ``inputEdges`` can also point at charts; only the
-        dataset edges are returned here.
+        Read from ``inputEdges``, then from the deprecated ``inputs`` field for
+        datasets not already listed: some sources keep datasets in ``inputs``
+        and only chart edges in ``inputEdges``, and the server treats both as
+        lineage. Chart edges in ``inputEdges`` are not returned.
         """
         props = self._ensure_chart_props()
-        if props.inputEdges:
-            return [
-                DatasetUrn.from_string(edge.destinationUrn)
-                for edge in props.inputEdges
-                if _is_dataset_urn(edge.destinationUrn)
-            ]
-        return [DatasetUrn.from_string(input_urn) for input_urn in (props.inputs or [])]
+        urns = [
+            edge.destinationUrn
+            for edge in props.inputEdges or []
+            if _is_dataset_urn(edge.destinationUrn)
+        ]
+        urns.extend(props.inputs or [])
+        return [DatasetUrn.from_string(urn) for urn in dict.fromkeys(urns)]
 
     def _set_input_dataset_urns(self, urns: Sequence[str]) -> None:
         props = self._ensure_chart_props()
