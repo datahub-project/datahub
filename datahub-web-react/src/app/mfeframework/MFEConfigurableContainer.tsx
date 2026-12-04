@@ -212,19 +212,18 @@ interface MFEBaseConfigurablePageProps {
 type ContainerProps = { loadTimeoutMs?: number; config: MFEConfig; context: SlotContext };
 
 const MountedRemote = (props: ContainerProps) => {
-    const [{ config, context }] = useState(props);
+    const [{ config, context }] = useState({ config: props.config, context: props.context });
     const { loadTimeoutMs = DEFAULT_LOAD_TIMEOUT_MS } = props;
     const { t } = useTranslation('misc');
     const isShowNavBarRedesign = useShowNavBarRedesign();
     const box = useRef<HTMLDivElement>(null);
     const history = useHistory();
     useEffect(() => {
-        if (context.slot !== 'nav.page') return undefined;
         return history.listen(() => {
             const { pathname, search, hash } = history.location;
             window.dispatchEvent(new CustomEvent('datahub:mfe-location', { detail: { pathname, search, hash } }));
         });
-    }, [context, history]);
+    }, [history]);
     const [failedConfig, setFailedConfig] = useState<ContainerProps['config']>();
     const hasError = failedConfig === config;
     const { theme = themeV2 } = useCustomTheme();
