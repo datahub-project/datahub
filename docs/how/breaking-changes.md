@@ -15,6 +15,15 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### PATCH writes are checked against `@UrnValidation` ([#21465](https://github.com/datahub-project/datahub/pull/21465))
+
+PATCH writes are now checked against `@UrnValidation` for the URNs they add, as UPSERT writes
+already were. For example, a PATCH that adds a platform that does not exist to a structured
+property's `allowedPlatforms` is now rejected. URNs the aspect already holds are not checked again,
+so a stored reference to a deleted entity does not block unrelated edits. A PATCH sent through the
+asynchronous ingestion path that fails this check goes to the failed-MCP topic, like other
+pre-commit validation failures, rather than being rejected when it is submitted.
+
 ### Python SDK: Domain patches need a server from this release ([#17853](https://github.com/datahub-project/datahub/pull/17853))
 
 **Affected:** Python code that writes `DomainPatchBuilder` name, description or parent changes, or calls `Domain.generate_mcp(upsert=True)` without the stored `domainProperties`.
