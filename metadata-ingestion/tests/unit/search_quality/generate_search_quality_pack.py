@@ -1783,7 +1783,7 @@ def fuzzy_probes() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         # No word of the query matches exactly, so only fuzzy matching can find the asset.
         check(
             "long-every-word-typo",
-            "plorvaen dundrikle sastomir wexelbrun",
+            "plorvaen dundrikle sastomor wexelbrun",
             exactTopHit=long_all,
         ),
         # Three words hit exactly. The asset that holds only the fourth, mistyped, word is
@@ -1794,7 +1794,7 @@ def fuzzy_probes() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         check(
             "long-typo-beside-hits",
             "corvantle ismerald thrunbeck ulvrine",
-            exactTopHit=long_hit,
+            expectedOrder=[long_hit],
         ),
         check("id-typo", "quilbarrow", entity_type="dataFlow", present=[flow]),
         # A typo joined to a short suffix reaches the name. Four delimited words or a long

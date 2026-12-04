@@ -2783,8 +2783,9 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
 
   /**
    * The route walk starts on a shipped classpath template. {@code expectedChain} is the seed and
-   * each route it follows. Light's ladder continues to fulltext only when that first query does not
-   * stop, which the walk decides per request. Scroll binding uses the scroll request path.
+   * each route it follows. Light's ladder continues to fulltext-plain, and then to fulltext, only
+   * when that first query does not stop, which the walk decides per request. Scroll binding uses
+   * the scroll request path.
    */
   private static void assertShippedClasspathTemplate(
       OperationContext context, String query, String... expectedChain) {
