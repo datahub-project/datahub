@@ -68,6 +68,7 @@ def _run(client: _FakeClient, **config: Any) -> LineageGhostsSource:
         client=client,
     )
     assert list(source.get_workunits()) == []
+    assert not source.report.warnings
     return source
 
 

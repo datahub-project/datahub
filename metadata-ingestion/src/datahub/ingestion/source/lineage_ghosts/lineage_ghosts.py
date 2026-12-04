@@ -25,9 +25,6 @@ from datahub.ingestion.api.decorators import (
 from datahub.ingestion.api.source import Source, SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.workunit_processors.auto_workunits_reporter import (
-    AutoWorkunitsReporterProcessor,
-)
 from datahub.metadata.urns import DataPlatformInstanceUrn, DatasetUrn
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.stats_collections import TopKDict, int_top_k_dict
@@ -180,8 +177,9 @@ class LineageGhostsSource(Source):
         return cls(ctx, LineageGhostsConfig.model_validate(config_dict))
 
     def get_allowed_workunit_processors(self) -> List[Any]:
-        # This source only reads, so it gets none of the status and browse-path processors.
-        return [AutoWorkunitsReporterProcessor]
+        # None of them: this source only reads. The default processors would add status
+        # aspects and warn that no metadata was produced, which is always the case here.
+        return []
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         with self.report.new_stage("Scan lineage"):
