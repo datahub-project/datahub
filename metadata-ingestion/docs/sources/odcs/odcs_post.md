@@ -119,6 +119,22 @@ reported. A deprecation set by hand in DataHub stays. A
 one-server contract bound to its table has no logical dataset to deprecate, so its status is
 only reported, never written onto the table. The status itself is kept in `odcs.status`.
 
+#### Where a contract came from
+
+Everything a contract emits carries its location in its system metadata properties, and its
+glossary-term attributions carry the same details:
+
+| Property       | Value                                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `odcs.file`    | The file, relative to the git repository or to the configured `path` it was found under, or the URL without credentials, query or fragment |
+| `odcs.version` | The contract's `version`, when set                                                                                                         |
+| `odcs.repo`    | The `git_info` repository without credentials, for files read from the git checkout                                                        |
+| `odcs.commit`  | The checked-out commit, for files read from the git checkout, when it can be read                                                          |
+
+The soft-delete of a retired contract carries that contract's location. Changes made at the end
+of a run on behalf of several contracts, or of contracts no longer read, do not: data product
+output ports, cleared deprecations and removed glossary terms.
+
 #### Physical table resolution
 
 Each `schema[]` entry is resolved to a physical table in this order:

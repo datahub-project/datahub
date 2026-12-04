@@ -4,11 +4,13 @@ import json
 import pathlib
 from functools import partial
 from typing import Any, Dict, List, Optional, Set, Tuple
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import git
 import pytest
 from pydantic import ValidationError
 
+from datahub.configuration.git import GitInfo
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import StructuredLogEntry
@@ -4225,3 +4227,135 @@ def test_latency_sla_emits_freshness_only_contract(tmp_path: pathlib.Path) -> No
     assert titles.count("ODCS latency SLA not converted to a freshness assertion") == 1
     assert "latency: 2 d (element: orders.col_a)" in _messages(warnings)
     assert "classification:A+" in _messages(warnings)
+
+
+def _locators(workunits: List) -> List[Dict[str, str]]:
+    return [
+        dict(wu.metadata.systemMetadata.properties)
+        for wu in workunits
+        if wu.metadata.systemMetadata and wu.metadata.systemMetadata.properties
+    ]
+
+
+def test_everything_a_contract_emits_carries_its_file_relative_to_the_root(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write(tmp_path / "sales" / "orders.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(tmp_path)
+    workunits = list(src.get_workunits_internal())
+
+    locators = _locators(workunits)
+    assert len(locators) == len(workunits)
+    assert {frozenset(loc.items()) for loc in locators} == {
+        frozenset(
+            {"odcs.file": "sales/orders.odcs.yaml", "odcs.version": "1.0.0"}.items()
+        )
+    }
+
+
+def _git_run(tmp_path: pathlib.Path, repo_dir: pathlib.Path, **overrides: Any) -> List:
+    """Runs the source with `git_info`, the clone returning `repo_dir`."""
+    src = _make_source(
+        tmp_path,
+        git_info={
+            "repo": "https://user:secret@github.com/acme/contracts",
+            "url_template": "{repo_url}/blob/{branch}/{file_path}",
+            "repo_ssh_locator": "git@github.com:acme/contracts.git",
+            "deploy_key": "k",
+        },
+        **overrides,
+    )
+    with patch.object(GitInfo, "clone", return_value=repo_dir):
+        return list(src.get_workunits_internal())
+
+
+def test_git_contracts_record_repo_file_and_commit(tmp_path: pathlib.Path) -> None:
+    repo = git.Repo.init(tmp_path / "repo")
+    contract = _write(
+        tmp_path / "repo" / "contracts" / "c.odcs.yaml", _VALID_CONTRACT_BODY
+    )
+    repo.index.add([str(contract)])
+    commit = repo.index.commit("add contract").hexsha
+
+    workunits = _git_run(tmp_path, tmp_path / "repo", path="contracts/")
+
+    assert _locators(workunits)[0] == {
+        "odcs.file": "contracts/c.odcs.yaml",
+        "odcs.version": "1.0.0",
+        "odcs.repo": "https://github.com/acme/contracts",
+        "odcs.commit": commit,
+    }
+
+
+def test_unreadable_commit_is_reported_and_left_out(tmp_path: pathlib.Path) -> None:
+    _write(tmp_path / "repo" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+    src = _make_source(
+        tmp_path,
+        path="c.odcs.yaml",
+        git_info={"repo": "https://github.com/acme/contracts", "deploy_key": "k"},
+    )
+    with patch.object(GitInfo, "clone", return_value=tmp_path / "repo"):
+        workunits = list(src.get_workunits_internal())
+
+    assert workunits
+    assert all("odcs.commit" not in loc for loc in _locators(workunits))
+    assert any(
+        w.title == "Could not read the commit of the ODCS git checkout"
+        for w in src.report.warnings
+    )
+
+
+def test_file_outside_the_checkout_has_no_git_provenance(
+    tmp_path: pathlib.Path,
+) -> None:
+    git.Repo.init(tmp_path / "repo")
+    outside = _write(tmp_path / "local" / "c.odcs.yaml", _VALID_CONTRACT_BODY)
+
+    workunits = _git_run(tmp_path, tmp_path / "repo", path=str(outside))
+
+    assert {frozenset(loc.items()) for loc in _locators(workunits)} == {
+        frozenset({"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}.items())
+    }
+
+
+def test_retired_contract_deletion_carries_its_locator(tmp_path: pathlib.Path) -> None:
+    _write(
+        tmp_path / "c.odcs.yaml",
+        _VALID_CONTRACT_BODY.replace("status: active", "status: retired"),
+    )
+    graph = MagicMock()
+    graph.exists.return_value = True
+    graph.get_aspect.return_value = None
+    graph.get_entities.return_value = {}
+    src = _make_source(tmp_path, graph=graph, data_contract_urn="id")
+
+    deletions = [
+        wu
+        for wu in src.get_workunits_internal()
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, StatusClass)
+        and wu.metadata.aspect.removed
+        and str(wu.metadata.entityUrn).startswith("urn:li:dataContract:")
+    ]
+    assert deletions
+    assert _locators(deletions) == [
+        {"odcs.file": "c.odcs.yaml", "odcs.version": "1.0.0"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "url, expected",
+    [
+        (
+            "https://ghp_token@github.com/acme/contracts",
+            "https://github.com/acme/contracts",
+        ),
+        (
+            "https://bucket.s3.amazonaws.com/c.odcs.yaml?X-Amz-Signature=abc#top",
+            "https://bucket.s3.amazonaws.com/c.odcs.yaml",
+        ),
+        ("acme/contracts", "acme/contracts"),
+    ],
+)
+def test_locator_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
+    assert odcs_source._locator_url(url) == expected

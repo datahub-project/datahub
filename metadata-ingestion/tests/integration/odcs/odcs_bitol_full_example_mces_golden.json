@@ -27,7 +27,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -140,7 +144,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -166,7 +174,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -196,7 +208,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -269,7 +285,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -316,7 +336,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -332,7 +356,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -383,7 +411,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -399,7 +431,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -440,7 +476,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -456,7 +496,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -589,7 +633,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -605,7 +653,33 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,pypl-edw.pp_access_views.tbl_1,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,53581432-6c55-4ba2-a65f-72344a91553a.tbl,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_bitol_full_example_mces.json",
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -639,7 +713,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -655,7 +733,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -672,25 +754,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,pypl-edw.pp_access_views.tbl_1,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,53581432-6c55-4ba2-a65f-72344a91553a.tbl,PROD)"
-            }
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
         }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
     }
 },
 {
@@ -721,7 +789,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -851,7 +923,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -877,7 +953,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -907,7 +987,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -948,7 +1032,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -1098,7 +1186,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -1114,7 +1206,33 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,pypl-edw.pp_access_views.receivers_master,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,53581432-6c55-4ba2-a65f-72344a91553a.receivers,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_bitol_full_example_mces.json",
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -1135,7 +1253,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -1151,7 +1273,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
@@ -1168,19 +1294,21 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_bitol_full_example.odcs.yaml",
+            "odcs.version": "1.1.0"
+        }
     }
 },
 {
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,pypl-edw.pp_access_views.receivers_master,PROD)",
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:04e322eb1c18fcf252c7e8188097a8d6",
     "changeType": "UPSERT",
-    "aspectName": "logicalParent",
+    "aspectName": "status",
     "aspect": {
         "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,53581432-6c55-4ba2-a65f-72344a91553a.receivers,PROD)"
-            }
+            "removed": false
         }
     },
     "systemMetadata": {
@@ -1208,22 +1336,6 @@
 {
     "entityType": "assertion",
     "entityUrn": "urn:li:assertion:45137d08416fbfdb694c9d3b16a03359",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_bitol_full_example_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "assertion",
-    "entityUrn": "urn:li:assertion:04e322eb1c18fcf252c7e8188097a8d6",
     "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {

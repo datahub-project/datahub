@@ -24,7 +24,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -143,7 +147,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -162,7 +170,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -180,7 +192,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -198,7 +214,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -337,7 +357,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -353,7 +377,33 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,telemetry_db.public.readings,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_v32_lenient_mces.json",
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -374,7 +424,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -390,7 +444,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -407,25 +465,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,telemetry_db.public.readings,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings,PROD)"
-            }
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
         }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
     }
 },
 {
@@ -453,7 +497,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -499,7 +547,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -517,7 +569,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -583,7 +639,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -599,7 +659,33 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,telemetry_db.public.readings_archive,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "logicalParent",
+    "aspect": {
+        "json": {
+            "parent": {
+                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings_archive,PROD)"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_v32_lenient_mces.json",
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -620,7 +706,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -636,7 +726,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -653,25 +747,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:postgres,telemetry_db.public.readings_archive,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "logicalParent",
-    "aspect": {
-        "json": {
-            "parent": {
-                "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:odcs,00000000-0000-0000-0000-000000000032.readings_archive,PROD)"
-            }
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_v32.odcs.yaml",
+            "odcs.version": "1.0.0"
         }
-    },
-    "systemMetadata": {
-        "lastObserved": 1705320000000,
-        "runId": "test-odcs-odcs_v32_lenient_mces.json",
-        "lastRunId": "no-run-id-provided"
     }
 },
 {

@@ -23,7 +23,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_minimal_no_binding_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_minimal.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -69,7 +73,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_minimal_no_binding_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_minimal.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -135,7 +143,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_minimal_no_binding_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_minimal.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -151,7 +163,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_minimal_no_binding_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_minimal.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -172,7 +188,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_minimal_no_binding_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_minimal.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -188,7 +208,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_minimal_no_binding_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_minimal.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
@@ -205,7 +229,11 @@
     "systemMetadata": {
         "lastObserved": 1705320000000,
         "runId": "test-odcs-odcs_minimal_no_binding_mces.json",
-        "lastRunId": "no-run-id-provided"
+        "lastRunId": "no-run-id-provided",
+        "properties": {
+            "odcs.file": "odcs_minimal.odcs.yaml",
+            "odcs.version": "1.0.0"
+        }
     }
 },
 {
