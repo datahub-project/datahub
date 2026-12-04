@@ -47,6 +47,7 @@ from datahub.ingestion.source.odcs.odcs_constants import VARIABLE_MARKER
 from datahub.ingestion.source.odcs.odcs_mapper import (
     PhysicalBinding,
     RefusalKind,
+    contract_urn_part,
     duplicate_latency_slas,
     has_object_placeholder,
     has_object_reference,
@@ -72,6 +73,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     unplaced_sla_entries,
     unresolved_term_references,
     unstorable_authoritative_definition_urls,
+    urn_encoded_length,
 )
 from datahub.ingestion.source.odcs.odcs_models import (
     KNOWN_UNMAPPED_AUTHDEF_FIELDS,
@@ -1839,7 +1841,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         contract_urn = odcs_data_contract_id_urn(
             contract, binding.schema_entry.name, self.config.data_contract_urn_prefix
         )
-        prior_file = self._seen_contract_ids.setdefault(contract.id, source_uri)
+        prior_file = self._seen_contract_ids.setdefault(
+            contract_urn_part(contract.id), source_uri
+        )
         if prior_file != source_uri:
             self.report.warning(
                 title="ODCS contract id used by more than one file",
@@ -1848,10 +1852,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "unique id.",
                 context=f"id={contract.id} files={prior_file}, {source_uri}",
             )
-        if len(contract_urn.encode("utf-8")) > MAX_URN_BYTES:
+        if urn_encoded_length(contract_urn) > MAX_URN_BYTES:
             self.report.warning(
                 title="ODCS data contract urn too long",
-                message=f"DataHub urns are limited to {MAX_URN_BYTES} bytes, so no "
+                message=f"DataHub urns are limited to {MAX_URN_BYTES} bytes once "
+                "URL-encoded, so no "
                 "data contract was emitted for this schema entry. Its dataset and "
                 "assertions were. Shorten the contract id, schema name or prefix.",
                 context=f"file={source_uri} urn={contract_urn}",
