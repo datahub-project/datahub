@@ -23,7 +23,7 @@ the one you are on and the one you are moving to, not just the target.
 
 **Now:** these writes are keyed on the property urn alone, so a write replaces the existing value, regardless of which source wrote it. Removes behave as before: `remove_structured_property(key)` deletes the value, and `remove_structured_property(key, attribution_source=...)` deletes it only if that source wrote it. The source-scoped remove keeps the source in its key, so a builder given it along with writes sends them in separate requests: two, or more if the same property alternates between them. The Java `setStringProperty(urn, value, attributionSource)` overload is deprecated; the source was never stored.
 
-**Action:** upgrade the SDK; for form answers, upgrade GMS. In Java, a builder given a source-scoped `removeProperty` along with other operations needs `buildAll()` instead of `build()`. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
+**Action:** upgrade the SDK; SDK writes need no server change. For form answers, upgrade GMS. In Java, a builder given a source-scoped `removeProperty` along with other operations needs `buildAll()` instead of `build()`. Don't send `If-Version-Match` on each request from such a builder: the first request changes the aspect version and the rest are rejected.
 
 ### PATCH writes are checked against `@UrnValidation` ([#21465](https://github.com/datahub-project/datahub/pull/21465))
 
