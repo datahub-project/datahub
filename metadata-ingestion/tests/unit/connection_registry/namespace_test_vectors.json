@@ -167,6 +167,19 @@
       "expected": "glue://eu-west-1:123456789012"
     },
     {
+      "input": "glue://us-east-1:123456789012",
+      "expected": "glue://us-east-1:123456789012"
+    },
+    {
+      "input": "123456789012",
+      "platform": "glue",
+      "expected": null
+    },
+    {
+      "input": "glue://123456789012",
+      "expected": null
+    },
+    {
       "input": "azurecosmos://acme.documents.azure.com/dbs/sales",
       "expected": "azurecosmos://acme.documents.azure.com"
     },
@@ -200,6 +213,10 @@
     },
     {
       "input": "crate://crate.internal:4200",
+      "expected": "crate://crate.internal:4200"
+    },
+    {
+      "input": "crate://crate.internal",
       "expected": "crate://crate.internal:4200"
     },
     {
@@ -331,6 +348,15 @@
     {
       "input": "snowflake://acme-emea",
       "expected": "snowflake://acme-emea"
+    },
+    {
+      "input": "snowflake://acme.prod",
+      "expected": "snowflake://acme-prod"
+    },
+    {
+      "input": "ACME.PROD_EAST",
+      "platform": "snowflake",
+      "expected": "snowflake://acme-prod-east"
     },
     {
       "input": "postgres://PG.internal",
@@ -484,7 +510,9 @@
         "snowflake://xy12345.us-west-1.aws",
         "xy12345.us-west-2.aws",
         "ACME_PROD",
-        "XY12345"
+        "XY12345",
+        "acme.prod",
+        "snowflake://ACME.PROD"
       ]
     },
     {
@@ -618,7 +646,8 @@
       "seen": [
         "arn:aws:glue:us-east-1:123456789012",
         "arn:aws:glue:US-EAST-1:123456789012:table/db/t",
-        "aws:glue:us-east-1:123456789012"
+        "aws:glue:us-east-1:123456789012",
+        "glue://us-east-1:123456789012"
       ]
     },
     {
