@@ -2,20 +2,29 @@ package com.linkedin.metadata.service;
 
 import static com.linkedin.metadata.Constants.CONTAINER_ENTITY_NAME;
 import static com.linkedin.metadata.search.utils.QueryUtils.createRelationshipFilter;
+import static com.linkedin.metadata.search.utils.QueryUtils.newRelationshipFilter;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.Owner;
+import com.linkedin.common.OwnerArray;
+import com.linkedin.common.Ownership;
+import com.linkedin.common.OwnershipType;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.CorpuserUrn;
 import com.linkedin.common.urn.DatasetUrn;
@@ -29,6 +38,7 @@ import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
 import com.linkedin.metadata.entity.TestEntityRegistry;
 import com.linkedin.metadata.graph.GraphFilters;
@@ -48,6 +58,10 @@ import com.linkedin.metadata.query.filter.RelationshipFilter;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -61,11 +75,15 @@ import javax.annotation.Nonnull;
 import org.mockito.ArgumentCaptor;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.script.Script;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.BeforeTest;
 import org.testng.annotations.Test;
 
 public class UpdateGraphIndicesServiceTest {
+  private static final Urn BUSINESS_OWNER =
+      UrnUtils.getUrn("urn:li:ownershipType:__system__business_owner");
+
   private static final Urn TEST_URN =
       UrnUtils.getUrn(
           "urn:li:dataset:(urn:li:dataPlatform:snowflake,long_tail_companions.adoption.pet_profiles,PROD)");
@@ -76,6 +94,16 @@ public class UpdateGraphIndicesServiceTest {
   private ESBulkProcessor mockESBulkProcessor;
   private ESGraphWriteDAO mockWriteDAO;
   private ESGraphQueryDAO mockReadDAO;
+
+  @BeforeMethod
+  public void tolerateUnknownDataByDefault() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+  }
+
+  @AfterMethod
+  public void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
+  }
 
   @BeforeTest
   public void beforeTest() {
@@ -297,6 +325,77 @@ public class UpdateGraphIndicesServiceTest {
   }
 
   @Test
+  public void testStrictHandlingDiffRemovesARemovedOwnersEdges() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    test.setGraphDiffMode(true);
+    Urn alice = UrnUtils.getUrn("urn:li:corpuser:alice");
+    Urn bob = UrnUtils.getUrn("urn:li:corpuser:bob");
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        ownershipEvent(ChangeType.UPSERT, ownership(alice))
+            .setPreviousAspectValue(GenericRecordUtils.serializeAspect(ownership(alice, bob))));
+
+    ArgumentCaptor<String> removed = ArgumentCaptor.forClass(String.class);
+    verify(mockWriteDAO, times(1)).deleteDocument(eq(TEST_OP_CONTEXT), removed.capture());
+    assertEquals(removed.getValue(), ownedByDocId(bob));
+    verify(mockWriteDAO, never()).deleteByQuery(any(), any());
+  }
+
+  @Test
+  public void testStrictHandlingDiffsAgainstTheUnvalidatedPrevious() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    test.setGraphDiffMode(true);
+    Urn alice = UrnUtils.getUrn("urn:li:corpuser:alice");
+    Urn bob = UrnUtils.getUrn("urn:li:corpuser:bob");
+
+    test.handleChangeEventWithUnvalidatedPrevious(
+        TEST_OP_CONTEXT,
+        ownershipEvent(ChangeType.UPSERT, ownership(alice)),
+        ownership(alice, bob));
+
+    ArgumentCaptor<String> removed = ArgumentCaptor.forClass(String.class);
+    verify(mockWriteDAO, times(1)).deleteDocument(eq(TEST_OP_CONTEXT), removed.capture());
+    assertEquals(removed.getValue(), ownedByDocId(bob));
+  }
+
+  @Test
+  public void testStrictHandlingDeleteRemovesEveryEdgeOfTheTypes() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        ownershipEvent(ChangeType.DELETE, null)
+            .setPreviousAspectValue(
+                GenericRecordUtils.serializeAspect(
+                    ownership(UrnUtils.getUrn("urn:li:corpuser:alice")))));
+
+    verify(mockWriteDAO, times(1))
+        .deleteByQuery(
+            eq(TEST_OP_CONTEXT),
+            eq(
+                GraphFilters.from(
+                    createUrnFilter(TEST_URN),
+                    Set.of("OwnedBy", "ownershipType"),
+                    createRelationshipFilter(
+                        new Filter().setOr(new ConjunctiveCriterionArray()),
+                        RelationshipDirection.OUTGOING))));
+  }
+
+  @Test
+  public void testStrictHandlingNeverChecksForUnknownReferences() {
+    // With tolerance off the stored value isn't read again, for any aspect.
+    UnknownDataHandling handling = spy(StrictHandling.INSTANCE);
+    UnknownDataHandlingsForTests.use(handling);
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        ownershipEvent(ChangeType.UPSERT, ownership(UrnUtils.getUrn("urn:li:corpuser:alice"))));
+
+    verify(handling, never()).aspectReferencesUnknownEntityType(any(), any());
+  }
+
+  @Test
   public void testUpdateGraphServiceDiffWithSubtractiveDifference() throws URISyntaxException {
     // Enable diff mode
     test.setGraphDiffMode(true);
@@ -337,6 +436,326 @@ public class UpdateGraphIndicesServiceTest {
     String docId = docIdCaptor.getValue();
     // The doc ID should contain hash of the edge including source and destination
     assertNotNull(docId);
+  }
+
+  @Test
+  public void testDiffKeepsEdgesToEntityTypesFromANewerVersion() {
+    // After a rollback, the stored ownership still holds an owner of an entity type only the newer
+    // version registered. Indexing drops that reference from the new aspect; it must drop it from
+    // the previous aspect too, or the diff reads it as removed and deletes the newer version's
+    // edge.
+    test.setGraphDiffMode(true);
+    Urn alice = UrnUtils.getUrn("urn:li:corpuser:alice");
+    Urn carol = UrnUtils.getUrn("urn:li:corpuser:carol");
+    Urn bot = UrnUtils.getUrn("urn:li:entityFromNewerBuild:bot1");
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityType("dataset")
+            .setEntityUrn(TEST_URN)
+            .setAspectName(Constants.OWNERSHIP_ASPECT_NAME)
+            .setPreviousAspectValue(GenericRecordUtils.serializeAspect(ownership(alice, bot)))
+            .setAspect(GenericRecordUtils.serializeAspect(ownership(alice, bot, carol))));
+
+    verify(mockWriteDAO, never()).deleteDocument(any(OperationContext.class), any());
+  }
+
+  @Test
+  public void testUnvalidatedPreviousIsDiffedWithoutRemovingTheNewerVersionsEdges() {
+    // The previous value holds an owner type only a newer version defines, so the event comes
+    // without it and the graph diffs against it as deserialized here: alice's edge is removed,
+    // carol's added, and the newer version's owner keeps its edge.
+    test.setGraphDiffMode(true);
+    Urn alice = UrnUtils.getUrn("urn:li:corpuser:alice");
+    Urn carol = UrnUtils.getUrn("urn:li:corpuser:carol");
+    Urn bot = UrnUtils.getUrn("urn:li:entityFromNewerBuild:bot1");
+
+    test.handleChangeEventWithUnvalidatedPrevious(
+        TEST_OP_CONTEXT,
+        ownershipEvent(ChangeType.UPSERT, ownership(carol, bot)),
+        withNewerOwnerType(ownership(alice, bot)));
+
+    ArgumentCaptor<String> removed = ArgumentCaptor.forClass(String.class);
+    verify(mockWriteDAO, atLeastOnce()).deleteDocument(eq(TEST_OP_CONTEXT), removed.capture());
+    ArgumentCaptor<String> written = ArgumentCaptor.forClass(String.class);
+    verify(mockWriteDAO, atLeastOnce())
+        .upsertDocument(eq(TEST_OP_CONTEXT), written.capture(), any());
+    assertEquals(removed.getAllValues(), List.of(ownedByDocId(alice)));
+    assertTrue(written.getAllValues().contains(ownedByDocId(carol)));
+    assertFalse(written.getAllValues().contains(ownedByDocId(alice)));
+    assertFalse(written.getAllValues().contains(ownedByDocId(bot)));
+    verify(mockWriteDAO, never())
+        .deleteByQuery(any(OperationContext.class), any(GraphFilters.class));
+  }
+
+  @Test
+  public void testUnreadablePreviousReplacesTheNewValuesEdges() {
+    // Even in diff mode, an upsert with no previous value to diff against replaces the edges of the
+    // new value's relationship types, so the edges of the value it replaced don't stay behind.
+    test.setGraphDiffMode(true);
+
+    test.handleChangeEventWithUnvalidatedPrevious(
+        TEST_OP_CONTEXT,
+        ownershipEvent(ChangeType.UPSERT, ownership(UrnUtils.getUrn("urn:li:corpuser:carol"))),
+        null);
+
+    GraphFilters deleted = deletedByQuery();
+    assertEquals(deleted.getSourceEntityFilter(), createUrnFilter(TEST_URN));
+    assertEquals(deleted.getRelationshipTypes(), Set.of("OwnedBy", "ownershipType"));
+    assertEquals(deleted.getRelationshipDirection(), RelationshipDirection.OUTGOING);
+    assertOnlyKnownDestinations(deleted);
+  }
+
+  @Test
+  public void testNonDiffOfAnAspectStrippedOnReadKeepsEdgesToEntityTypesFromANewerVersion() {
+    // Restore indices reads the stored row through the read strip, so its MCL no longer holds the
+    // newer version's owner while the index still has that owner's edge. The replace must still
+    // leave edges to unknown types alone, matching known types also in lower case.
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT, forceIndexing(ownership(UrnUtils.getUrn("urn:li:corpuser:alice"))));
+
+    GraphFilters deleted = deletedByQuery();
+    assertOnlyKnownDestinations(deleted);
+    assertTrue(
+        deleted
+            .getRelationshipFilter()
+            .getOr()
+            .get(0)
+            .getAnd()
+            .get(0)
+            .getValues()
+            .contains("datajob"));
+  }
+
+  @Test
+  public void testNonDiffKeepsEdgesToEntityTypesFromANewerVersion() {
+    // Restore indices replays the stored ownership, which still holds an owner of an entity type
+    // only the newer version registered. The replace deletes and re-adds only the edges to known
+    // types, so the newer version's edge stays.
+    Urn alice = UrnUtils.getUrn("urn:li:corpuser:alice");
+    Urn bot = UrnUtils.getUrn("urn:li:entityFromNewerBuild:bot1");
+
+    test.handleChangeEvent(TEST_OP_CONTEXT, forceIndexing(ownership(alice, bot)));
+
+    assertOnlyKnownDestinations(deletedByQuery());
+    ArgumentCaptor<String> written = ArgumentCaptor.forClass(String.class);
+    verify(mockWriteDAO, atLeastOnce())
+        .upsertDocument(eq(TEST_OP_CONTEXT), written.capture(), any());
+    assertTrue(written.getAllValues().contains(ownedByDocId(alice)));
+    assertFalse(written.getAllValues().contains(ownedByDocId(bot)));
+  }
+
+  @Test
+  public void testNonDiffKeepsTheKnownEdgesOfANewerVersionsElement() {
+    // The newer version's owner element also holds a known ownership type. Its type edge is
+    // deleted by the replace, so it must be added back from the aspect as stored.
+    Urn bot = UrnUtils.getUrn("urn:li:entityFromNewerBuild:bot1");
+
+    test.handleChangeEvent(TEST_OP_CONTEXT, forceIndexing(ownershipWithType(bot, BUSINESS_OWNER)));
+
+    ArgumentCaptor<String> written = ArgumentCaptor.forClass(String.class);
+    verify(mockWriteDAO, atLeastOnce())
+        .upsertDocument(eq(TEST_OP_CONTEXT), written.capture(), any());
+    assertEquals(written.getAllValues(), List.of(ownershipTypeDocId(BUSINESS_OWNER)));
+  }
+
+  @Test
+  public void testDiffRemovesTheKnownEdgesOfARemovedNewerVersionElement() {
+    // The newer version's MCL removes its owner. The owner's own edge stays, as for every edge to
+    // a type this version doesn't know, but the owner's known type edge is removed.
+    test.setGraphDiffMode(true);
+    Urn bot = UrnUtils.getUrn("urn:li:entityFromNewerBuild:bot1");
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityType("dataset")
+            .setEntityUrn(TEST_URN)
+            .setAspectName(Constants.OWNERSHIP_ASPECT_NAME)
+            .setPreviousAspectValue(
+                GenericRecordUtils.serializeAspect(ownershipWithType(bot, BUSINESS_OWNER)))
+            .setAspect(GenericRecordUtils.serializeAspect(ownership())));
+
+    ArgumentCaptor<String> removed = ArgumentCaptor.forClass(String.class);
+    verify(mockWriteDAO, atLeastOnce()).deleteDocument(eq(TEST_OP_CONTEXT), removed.capture());
+    assertEquals(removed.getAllValues(), List.of(ownershipTypeDocId(BUSINESS_OWNER)));
+  }
+
+  @Test
+  public void testDiffKeepsTheKnownEdgesOfAKeptNewerVersionElement() {
+    // A write on this version keeps the newer version's stored owner. Building the item drops that
+    // owner from the new value; the diff must not read its type edge as removed.
+    test.setGraphDiffMode(true);
+    Urn alice = UrnUtils.getUrn("urn:li:corpuser:alice");
+    Urn bot = UrnUtils.getUrn("urn:li:entityFromNewerBuild:bot1");
+    Ownership kept = ownershipWithType(bot, BUSINESS_OWNER);
+    Ownership updated = ownershipWithType(bot, BUSINESS_OWNER);
+    updated.getOwners().add(0, new Owner().setOwner(alice).setType(OwnershipType.DATAOWNER));
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityType("dataset")
+            .setEntityUrn(TEST_URN)
+            .setAspectName(Constants.OWNERSHIP_ASPECT_NAME)
+            .setPreviousAspectValue(GenericRecordUtils.serializeAspect(kept))
+            .setAspect(GenericRecordUtils.serializeAspect(updated)));
+
+    verify(mockWriteDAO, never()).deleteDocument(any(OperationContext.class), any());
+    ArgumentCaptor<String> written = ArgumentCaptor.forClass(String.class);
+    verify(mockWriteDAO, atLeastOnce())
+        .upsertDocument(eq(TEST_OP_CONTEXT), written.capture(), any());
+    assertTrue(written.getAllValues().contains(ownedByDocId(alice)));
+    assertFalse(written.getAllValues().contains(ownedByDocId(bot)));
+  }
+
+  @Test
+  public void testStrictHandlingNonDiffReplacesEveryEdgeOfTheTypes() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT, forceIndexing(ownership(UrnUtils.getUrn("urn:li:corpuser:alice"))));
+
+    assertEquals(
+        deletedByQuery().getRelationshipFilter(),
+        newRelationshipFilter(
+            new Filter().setOr(new ConjunctiveCriterionArray()), RelationshipDirection.OUTGOING));
+  }
+
+  @Test
+  public void testAnAspectWithoutEdgesIsNotReadAgainForUnknownReferences() {
+    // Only an aspect that can yield edges is re-read from the MCL and checked for references to
+    // entity types this version doesn't know.
+    UnknownDataHandling handling = spy(TolerantHandling.INSTANCE);
+    UnknownDataHandlingsForTests.use(handling);
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityType("dataset")
+            .setEntityUrn(TEST_URN)
+            .setAspectName(Constants.DATASET_PROPERTIES_ASPECT_NAME)
+            .setAspect(GenericRecordUtils.serializeAspect(new DatasetProperties())));
+    verify(handling, never()).aspectReferencesUnknownEntityType(any(), any());
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        ownershipEvent(ChangeType.UPSERT, ownership(UrnUtils.getUrn("urn:li:corpuser:alice"))));
+    verify(handling, atLeastOnce()).aspectReferencesUnknownEntityType(any(), any());
+  }
+
+  @Test
+  public void testEveryNonDiffReplaceMatchesEveryRegistryType() {
+    // The destination types come from the registry, not the event, so each replace matches the
+    // same ones whatever its edges.
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT, forceIndexing(ownership(UrnUtils.getUrn("urn:li:corpuser:alice"))));
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        forceIndexing(ownershipWithType(UrnUtils.getUrn("urn:li:corpGroup:team"), BUSINESS_OWNER)));
+
+    ArgumentCaptor<GraphFilters> deleted = ArgumentCaptor.forClass(GraphFilters.class);
+    verify(mockWriteDAO, times(2)).deleteByQuery(eq(TEST_OP_CONTEXT), deleted.capture());
+    List<List<String>> destinationTypes =
+        deleted.getAllValues().stream()
+            .map(filters -> filters.getRelationshipFilter().getOr().get(0).getAnd().get(0))
+            .map(Criterion::getValues)
+            .map(List::copyOf)
+            .toList();
+    assertEquals(destinationTypes.get(1), destinationTypes.get(0));
+    assertTrue(destinationTypes.get(0).containsAll(List.of("corpuser", "dataJob", "datajob")));
+  }
+
+  private GraphFilters deletedByQuery() {
+    ArgumentCaptor<GraphFilters> deleted = ArgumentCaptor.forClass(GraphFilters.class);
+    verify(mockWriteDAO, times(1)).deleteByQuery(eq(TEST_OP_CONTEXT), deleted.capture());
+    return deleted.getValue();
+  }
+
+  /** The delete matches only destinations of entity types this registry knows. */
+  private static void assertOnlyKnownDestinations(final GraphFilters deleted) {
+    Criterion destinationTypes = deleted.getRelationshipFilter().getOr().get(0).getAnd().get(0);
+    assertEquals(destinationTypes.getField(), "destination.entityType");
+    assertTrue(destinationTypes.getValues().contains("corpuser"));
+    assertTrue(destinationTypes.getValues().contains("ownershipType"));
+    assertFalse(destinationTypes.getValues().contains("entityFromNewerBuild"));
+  }
+
+  private static MetadataChangeLog forceIndexing(final Ownership aspect) {
+    com.linkedin.mxe.SystemMetadata systemMetadata = new com.linkedin.mxe.SystemMetadata();
+    com.linkedin.data.template.StringMap properties = new com.linkedin.data.template.StringMap();
+    properties.put(Constants.FORCE_INDEXING_KEY, "true");
+    systemMetadata.setProperties(properties);
+    return ownershipEvent(ChangeType.UPSERT, aspect).setSystemMetadata(systemMetadata);
+  }
+
+  @Test
+  public void testDeleteRemovesTheEdgesOfTheUnvalidatedPrevious() {
+    test.handleChangeEventWithUnvalidatedPrevious(
+        TEST_OP_CONTEXT,
+        ownershipEvent(ChangeType.DELETE, null),
+        withNewerOwnerType(ownership(UrnUtils.getUrn("urn:li:corpuser:alice"))));
+
+    verify(mockWriteDAO, times(1))
+        .deleteByQuery(
+            eq(TEST_OP_CONTEXT),
+            eq(
+                GraphFilters.from(
+                    createUrnFilter(TEST_URN),
+                    Set.of("OwnedBy", "ownershipType"),
+                    createRelationshipFilter(
+                        new Filter().setOr(new ConjunctiveCriterionArray()),
+                        RelationshipDirection.OUTGOING))));
+  }
+
+  private static MetadataChangeLog ownershipEvent(
+      final ChangeType changeType, final Ownership aspect) {
+    final MetadataChangeLog event =
+        new MetadataChangeLog()
+            .setChangeType(changeType)
+            .setEntityType("dataset")
+            .setEntityUrn(TEST_URN)
+            .setAspectName(Constants.OWNERSHIP_ASPECT_NAME);
+    return aspect == null ? event : event.setAspect(GenericRecordUtils.serializeAspect(aspect));
+  }
+
+  private static String ownedByDocId(final Urn owner) {
+    return new Edge(TEST_URN, owner, "OwnedBy", null, null, null, null, null).toDocId("md5");
+  }
+
+  private static String ownershipTypeDocId(final Urn ownershipType) {
+    return new Edge(TEST_URN, ownershipType, "ownershipType", null, null, null, null, null)
+        .toDocId("md5");
+  }
+
+  private static Ownership ownershipWithType(final Urn owner, final Urn ownershipType) {
+    Ownership ownership = ownership(owner);
+    ownership.getOwners().get(0).setTypeUrn(ownershipType);
+    return ownership;
+  }
+
+  /** The first owner gets an owner type only a newer version defines, as that version wrote it. */
+  private static Ownership withNewerOwnerType(final Ownership ownership) {
+    ownership.getOwners().get(0).data().put("type", "OWNER_TYPE_FROM_NEWER_BUILD");
+    return ownership;
+  }
+
+  private static Ownership ownership(final Urn... owners) {
+    final OwnerArray ownerArray = new OwnerArray();
+    for (Urn owner : owners) {
+      ownerArray.add(new Owner().setOwner(owner).setType(OwnershipType.DATAOWNER));
+    }
+    return new Ownership()
+        .setOwners(ownerArray)
+        .setLastModified(
+            new com.linkedin.common.AuditStamp()
+                .setTime(0L)
+                .setActor(UrnUtils.getUrn("urn:li:corpuser:datahub")));
   }
 
   @Test

@@ -15,6 +15,7 @@ from typing import (
 
 from pydantic import (
     Field,
+    NonNegativeInt,
     PositiveInt,
     PrivateAttr,
     ValidationInfo,
@@ -28,6 +29,7 @@ from datahub.configuration.common import (
     Filters,
     HiddenFromDocs,
     Qualifier,
+    SupportedSources,
 )
 from datahub.configuration.env_vars import get_bigquery_schema_parallelism
 from datahub.configuration.source_common import (
@@ -52,7 +54,10 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
-from datahub.ingestion.source.profiling.config import ProfilingConfig
+from datahub.ingestion.source.profiling.config import (
+    ProfilingConfig,
+    coerce_profiling_config_instance,
+)
 from datahub.ingestion.source.sql.sql_config import (
     SQLCommonConfig,
     SQLFilterConfig,
@@ -115,6 +120,15 @@ _BIGQUERY_DEFAULT_SHARDED_TABLE_REGEX: str = (
 
 
 class BigQueryProfilingConfig(ProfilingConfig):
+    # Redeclared with Annotated[...] so schema_extra.supported_sources survives
+    # on the subclass -- a plain redeclaration drops it.
+    use_sampling: Annotated[bool, SupportedSources(["bigquery"])] = Field(
+        # On by default here, unlike the shared config: BigQuery implements sampling.
+        default=True,
+        description="Whether to profile column level stats on a sample of the table rather "
+        "than all of it. Smaller tables are not sampled.",
+    )
+
     fallback_partition_values: Dict[str, Union[str, int, float]] = Field(
         default_factory=dict,
         description="Fallback values for partition columns when partition discovery fails. Keys are column "
@@ -138,6 +152,53 @@ class BigQueryProfilingConfig(ProfilingConfig):
         "discoverable partition. Left unset (no cap) by default because a low ceiling would "
         "spuriously fail discovery on legitimately large tables; `partition_fetch_timeout` "
         "already bounds runaway probes by time.",
+    )
+
+    copy_partition_field_profiles_to_full_table_profile: bool = Field(
+        default=False,
+        description="When profiling a partition, also emit a full-table profile "
+        "(`partitionSpec.partition` of `FULL_TABLE_SNAPSHOT (from partition <id>)`, the "
+        "profile the dataset Stats tab shows first) whose column stats are copied from "
+        "that partition profile. Off by default. The copied column stats still describe "
+        "only the profiled partition, but the UI labels them as full-table stats. For a "
+        "sharded table the partition is the latest shard. `rowCount` on the full-table "
+        "profile stays the table total. Sampled partitions and partition "
+        "profiles without column stats are not copied; the report lists them. Each "
+        "profiling run shows twice in profiling history. Turning this off later does not "
+        "remove copies already emitted: the latest copy keeps taking precedence over "
+        "partition profiles until a newer full-table profile replaces it.",
+    )
+
+    profiling_row_limit: NonNegativeInt = Field(
+        default=1000000,
+        description="Maximum number of rows returned to the profiler for a table (applied as a LIMIT "
+        "on generated profiling SQL); distinct from `sample_size`, which controls row-level "
+        "sampling. A LIMIT does not cap BigQuery bytes scanned. Set to 0 to disable this row "
+        "limit, though a safety LIMIT still applies to unpartitioned tables above ~1M rows.",
+    )
+
+    skip_stale_tables: bool = Field(
+        default=False,
+        description="Opt-in: skip profiling for tables not modified within `staleness_threshold_days` "
+        "(default 365). Uses last_altered (BigQuery's last_modified_time) for both regular and "
+        "external tables. This helps avoid profiling abandoned or archived tables. Disabled by "
+        "default; set to true to enable.",
+    )
+
+    staleness_threshold_days: PositiveInt = Field(
+        default=365,
+        description="Number of days after which a table is considered stale and profiling will be skipped "
+        "if skip_stale_tables is enabled. Must be positive; disable the behavior with "
+        "skip_stale_tables=false rather than setting this to 0.",
+    )
+
+    partition_datetime_window_days: Optional[NonNegativeInt] = Field(
+        default=None,
+        description="Opt-in: limit profiling to partitions within this many days from the selected partition "
+        "date. For example, if set to 30 and the selected partition is '2025-08-15', only partitions from "
+        "'2025-07-16' to '2025-08-15' will be included in profiling. Defaults to None (windowing disabled); "
+        "set to a number of days to enable. This helps focus profiling on recent data patterns and improves "
+        "performance.",
     )
 
     @field_validator("fallback_partition_values", mode="before")
@@ -290,6 +351,22 @@ class GcsDatasetLineageProviderConfigBase(ConfigModel):
     )
 
 
+def _qualify_dataset_regex(regex: str) -> str:
+    r"""A `dataset_pattern` entry with no `.` names the dataset alone, so it is
+    made to match `<project_id>.<dataset_name>`: `a` becomes `.*\.a`. An entry
+    with a `|` is also wrapped in a group, `a|b` becomes `.*\.(?:a|b)`, so every
+    alternative stays behind the prefix. An entry with a `.` is taken to name
+    the project already and is kept as written, including a dataset-name regex
+    such as `staging_.*`: write `.*\.staging_.*` instead.
+    """
+    if "." in regex:
+        return regex
+    anchor, body = ("^", regex[1:]) if regex.startswith("^") else ("", regex)
+    if "|" in body:
+        body = "(?:" + body + ")"
+    return anchor + r".*\." + body
+
+
 class BigQueryFilterConfig(SQLFilterConfig):
     project_ids: Annotated[List[str], Qualifier()] = Field(
         default_factory=list,
@@ -355,33 +432,32 @@ class BigQueryFilterConfig(SQLFilterConfig):
 
     @model_validator(mode="after")
     def backward_compatibility_configs_set(self) -> Any:
-        dataset_pattern = self.dataset_pattern
-        schema_pattern = self.schema_pattern
-
+        # Patterns are replaced, never edited in place: a pattern that was
+        # already used caches its compiled regexes, and would keep matching
+        # the old entries. See AllowDenyPattern.with_fields.
         if (
-            dataset_pattern == AllowDenyPattern.allow_all()
-            and schema_pattern != AllowDenyPattern.allow_all()
+            self.dataset_pattern.is_allow_all()
+            and not self.schema_pattern.is_allow_all()
         ):
             logging.warning(
                 "dataset_pattern is not set but schema_pattern is set, using schema_pattern as dataset_pattern. "
                 "schema_pattern will be deprecated, please use dataset_pattern instead."
             )
-            self.dataset_pattern = schema_pattern
-            dataset_pattern = schema_pattern
+            self.dataset_pattern = self.schema_pattern.with_fields()
         elif (
-            dataset_pattern != AllowDenyPattern.allow_all()
-            and schema_pattern != AllowDenyPattern.allow_all()
+            not self.dataset_pattern.is_allow_all()
+            and not self.schema_pattern.is_allow_all()
         ):
             logging.warning(
                 "schema_pattern will be ignored in favour of dataset_pattern. schema_pattern will be deprecated,"
                 " please use dataset_pattern only."
             )
 
+        dataset_pattern = self.dataset_pattern
         match_fully_qualified_names = self.match_fully_qualified_names
 
         if (
-            dataset_pattern is not None
-            and dataset_pattern != AllowDenyPattern.allow_all()
+            not dataset_pattern.is_allow_all()
             and match_fully_qualified_names is not None
             and not match_fully_qualified_names
         ):
@@ -391,17 +467,13 @@ class BigQueryFilterConfig(SQLFilterConfig):
                 "The config option `match_fully_qualified_names` is deprecated and will be "
                 "removed in a future release."
             )
-        elif match_fully_qualified_names and dataset_pattern is not None:
-            adjusted = False
-            for lst in [dataset_pattern.allow, dataset_pattern.deny]:
-                for i, pattern in enumerate(lst):
-                    if "." not in pattern:
-                        if pattern.startswith("^"):
-                            lst[i] = r"^.*\." + pattern[1:]
-                        else:
-                            lst[i] = r".*\." + pattern
-                        adjusted = True
-            if adjusted:
+        elif match_fully_qualified_names:
+            allow = [_qualify_dataset_regex(p) for p in dataset_pattern.allow]
+            deny = [_qualify_dataset_regex(p) for p in dataset_pattern.deny]
+            if allow != dataset_pattern.allow or deny != dataset_pattern.deny:
+                self.dataset_pattern = dataset_pattern.with_fields(
+                    allow=allow, deny=deny
+                )
                 logger.warning(
                     "`dataset_pattern` was adjusted to match against fully qualified schema names,"
                     " of the form `<project_id>.<dataset_name>`."
@@ -729,13 +801,7 @@ class BigQueryV2Config(
     @field_validator("profiling", mode="before")
     @classmethod
     def coerce_profiling_config(cls, v: object) -> object:
-        # A code caller may pass a ProfilingConfig instance rather than a YAML dict.
-        # Re-validating it as the BigQueryProfilingConfig subclass runs ProfilingConfig's
-        # inherited before-validators, which assume a dict and raise on a model instance;
-        # dump it back to a dict so re-validation runs on plain data.
-        if isinstance(v, ProfilingConfig):
-            return v.dict()
-        return v
+        return coerce_profiling_config_instance(v)
 
     pushdown_deny_usernames: List[str] = Field(
         default=[],

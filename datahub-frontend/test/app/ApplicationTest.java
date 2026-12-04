@@ -903,6 +903,20 @@ public class ApplicationTest extends WithBrowser {
     assertTrue(location.contains("baz=qux"), "Redirect should preserve query; got: " + location);
   }
 
+  /**
+   * A trailing-slash MCP URL with ?token= must get the 400, not a redirect that copies the token
+   * into Location.
+   */
+  @Test
+  public void testMcpTrailingSlashWithTokenParamIsRefusedNotRedirected() {
+    for (String method : List.of(Helpers.GET, Helpers.POST)) {
+      Result result = route(app, fakeRequest(method, "/mcp/?token=secret"));
+      assertEquals(400, result.status(), method);
+      assertFalse(result.redirectLocation().isPresent(), method);
+      assertFalse(Helpers.contentAsString(result).contains("secret"), method);
+    }
+  }
+
   @Test
   public void testAppConfigWithEmptyBasePath() {
     // Create a new application with empty basePath
@@ -1604,6 +1618,22 @@ public class ApplicationTest extends WithBrowser {
       assertEquals("Shutting down", content);
     } finally {
       // Reset the shutdown flag after test
+      shutdownModule.setShuttingDown(false);
+    }
+  }
+
+  @Test
+  public void testFilterChainClosesConnectionsOnlyOnceShuttingDown() {
+    GracefulShutdownModule shutdownModule = app.injector().instanceOf(GracefulShutdownModule.class);
+
+    Result serving = route(app, fakeRequest(Helpers.GET, "/health"));
+    assertFalse(serving.headers().containsKey(Http.HeaderNames.CONNECTION));
+
+    shutdownModule.setShuttingDown(true);
+    try {
+      Result draining = route(app, fakeRequest(Helpers.GET, "/health"));
+      assertEquals("close", draining.headers().get(Http.HeaderNames.CONNECTION));
+    } finally {
       shutdownModule.setShuttingDown(false);
     }
   }

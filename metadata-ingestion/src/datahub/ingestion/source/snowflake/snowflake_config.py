@@ -15,6 +15,7 @@ from datahub.configuration.common import (
     ConfigModel,
     Filters,
     HiddenFromDocs,
+    SupportedSources,
 )
 from datahub.configuration.pattern_utils import UUID_REGEX
 from datahub.configuration.source_common import (
@@ -33,6 +34,13 @@ from datahub.ingestion.glossary.classification_mixin import (
     ClassificationSourceConfigMixin,
 )
 from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
+from datahub.ingestion.source.data_lake_common.config import (
+    DataLakeLineageProviderConfigBase,
+)
+from datahub.ingestion.source.profiling.config import (
+    ProfilingConfig,
+    coerce_profiling_config_instance,
+)
 from datahub.ingestion.source.snowflake.constants import SnowflakeEdition
 from datahub.ingestion.source.snowflake.snowflake_connection import (
     SnowflakeConnectionConfig,
@@ -52,6 +60,12 @@ from datahub.utilities.global_warning_util import add_global_warning
 from datahub.utilities.str_enum import StrEnum
 
 logger = logging.Logger(__name__)
+
+# Denied in every recipe. Matches the schema both bare and qualified
+# (`DB.INFORMATION_SCHEMA`) but not a schema that merely ends in the name
+# (`DB.MY_INFORMATION_SCHEMA`). `agent.verdicts.container_blind` recognises
+# this shape; keep the two in step.
+SNOWFLAKE_INFORMATION_SCHEMA_DENY = r"^(.*\.)?INFORMATION_SCHEMA$"
 
 # FIVETRAN creates temporary tables in schema named FIVETRAN_xxx_STAGING.
 # Ref - https://support.fivetran.com/hc/en-us/articles/1500003507122-Why-Is-There-an-Empty-Schema-Named-Fivetran-staging-in-the-Destination-
@@ -282,14 +296,9 @@ class SnowflakeFilterConfig(SQLFilterConfig):
 
     @model_validator(mode="after")
     def validate_legacy_schema_pattern(self) -> "SnowflakeFilterConfig":
-        schema_pattern: Optional[AllowDenyPattern] = self.schema_pattern
-        match_fully_qualified_names = self.match_fully_qualified_names
-
         if (
-            schema_pattern is not None
-            and schema_pattern != AllowDenyPattern.allow_all()
-            and match_fully_qualified_names is not None
-            and not match_fully_qualified_names
+            not self.schema_pattern.is_allow_all()
+            and not self.match_fully_qualified_names
         ):
             logger.warning(
                 "Please update `schema_pattern` to match against fully qualified schema name `<catalog_name>.<schema_name>` and set config `match_fully_qualified_names : True`."
@@ -298,10 +307,9 @@ class SnowflakeFilterConfig(SQLFilterConfig):
             )
 
         # Always exclude reporting metadata for INFORMATION_SCHEMA schema
-        if schema_pattern:
-            logger.debug("Adding deny for INFORMATION_SCHEMA to schema_pattern.")
-            assert isinstance(schema_pattern, AllowDenyPattern)
-            schema_pattern.deny.append(r".*INFORMATION_SCHEMA$")
+        self.schema_pattern = self.schema_pattern.with_deny(
+            SNOWFLAKE_INFORMATION_SCHEMA_DENY
+        )
 
         return self
 
@@ -484,6 +492,18 @@ class SnowflakeConfig(
     upstream_lineage_in_report: bool = False
 
 
+class SnowflakeProfilingConfig(ProfilingConfig):
+    # Redeclared with Annotated[...] so schema_extra.supported_sources survives
+    # on the subclass -- a plain redeclaration drops it.
+    use_sampling: Annotated[bool, SupportedSources(["snowflake"])] = Field(
+        # On by default here, unlike the shared config: Snowflake implements
+        # sampling (TABLESAMPLE materialized into a temp table).
+        default=True,
+        description="Whether to profile column level stats on a sample of the table rather "
+        "than all of it. Smaller tables are not sampled.",
+    )
+
+
 class SnowflakeV2Config(
     SnowflakeConfig,
     SnowflakeUsageConfig,
@@ -493,7 +513,20 @@ class SnowflakeV2Config(
     StatefulProfilingConfigMixin,
     ClassificationSourceConfigMixin,
     IncrementalPropertiesConfigMixin,
+    DataLakeLineageProviderConfigBase,
 ):
+    # Redeclared so Snowflake picks up its own profiling defaults; SQLCommonConfig
+    # declares the shared ProfilingConfig, which does not sample.
+    profiling: SnowflakeProfilingConfig = Field(
+        default_factory=SnowflakeProfilingConfig,
+        description="Configuration for profiling",
+    )
+
+    @field_validator("profiling", mode="before")
+    @classmethod
+    def coerce_profiling_config(cls, v: object) -> object:
+        return coerce_profiling_config_instance(v)
+
     include_usage_stats: bool = Field(
         default=True,
         description="If enabled, populates the snowflake usage statistics. Requires appropriate grants given to the role.",
@@ -636,9 +669,10 @@ class SnowflakeV2Config(
     )
 
     table_types: Set[str] = Field(
-        default={"BASE TABLE", "EXTERNAL TABLE"},
+        default={"BASE TABLE", "EXTERNAL TABLE", "INTERACTIVE TABLE"},
         description="Set of Snowflake TABLE_TYPE values to include in ingestion. "
-        "Currently Supported values: 'BASE TABLE', 'EXTERNAL TABLE'. "
+        "Currently Supported values: 'BASE TABLE', 'EXTERNAL TABLE', "
+        "'INTERACTIVE TABLE'. "
         "Remove 'EXTERNAL TABLE' to exclude external tables from ingestion.",
     )
 
@@ -1004,4 +1038,7 @@ class SnowflakeV2Config(
             qualified_table_target,
         )
 
+        # Returning None when there is no database is what opts this kind into
+        # the container rule: sql_probe applies it with the field it resolved,
+        # which this hook is not told.
         return qualified_table_target(database, schema, entity, warn)

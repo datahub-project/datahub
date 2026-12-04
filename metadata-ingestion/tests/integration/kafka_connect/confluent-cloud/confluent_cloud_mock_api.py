@@ -26,7 +26,7 @@ LIMIT_ARGUMENT_RE = re.compile(r"limit:\s*(\d+)")
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 # The live catalog rejects the whole query on a single unknown field, so the stub
-# must too — otherwise a field that 400s in production would pass here.
+# must too - otherwise a field that 400s in production would pass here.
 CONNECTOR_QUERY_KNOWN_FIELDS = frozenset(
     {
         "cn_connector",
@@ -318,13 +318,13 @@ CATALOG_CONNECTORS_DATA = [
         "topics": [
             {
                 "name": "public.customer_profiles",
-                "qualifiedName": "cluster-123:public.customer_profiles",
+                "qualifiedName": "lkc-00000:public.customer_profiles",
                 "tags": ["pii"],
                 "business_metadata": [{"name": "retention_days", "value": 30}],
             },
             {
                 "name": "analytics.order_events",
-                "qualifiedName": "cluster-123:analytics.order_events",
+                "qualifiedName": "lkc-00000:analytics.order_events",
                 "tags": None,
                 "business_metadata": None,
             },
@@ -338,7 +338,7 @@ CATALOG_CONNECTORS_DATA = [
         "topics": [
             {
                 "name": "analytics.order_events",
-                "qualifiedName": "cluster-123:analytics.order_events",
+                "qualifiedName": "lkc-00000:analytics.order_events",
                 "tags": None,
                 "business_metadata": None,
             }
@@ -469,7 +469,7 @@ def get_topic(cluster_id, topic_name):
 @app.route("/catalog/graphql", methods=["POST"])
 @require_auth
 def catalog_graphql():
-    """cn_connector stand-in. Variables map → 500, like the live endpoint."""
+    """cn_connector stand-in. Variables map -> 500, like the live endpoint."""
     body = request.get_json(silent=True) or {}
     if "variables" in body:
         return jsonify({"error": "Internal server error"}), 500

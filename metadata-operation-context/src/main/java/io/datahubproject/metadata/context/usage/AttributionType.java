@@ -22,7 +22,8 @@ public enum AttributionType {
   HUMAN("human"),
 
   /**
-   * AI agent or assistant acting on behalf of a human (set explicitly at call sites when known).
+   * AI agent or assistant acting on behalf of a human. Inferred from {@link AgentClass#MCP}, or set
+   * explicitly at call sites when known.
    */
   AGENT_MEDIATED("agent_mediated"),
 
@@ -46,14 +47,19 @@ public enum AttributionType {
   }
 
   /**
-   * Default attribution from {@link AgentClass}. explicitly. {@link #AGENT_MEDIATED} is never
-   * inferred here — it must be set when an AI agent path is known (e.g. GraphQL MCP, Ask DataHub).
+   * Default attribution from {@link AgentClass}. {@link #AGENT_MEDIATED} is inferred only for
+   * {@link AgentClass#MCP}; other AI agent paths (e.g. Ask DataHub) must set it explicitly.
+   *
+   * <p>{@link AgentClass#MCP} is the only case where the User-Agent alone decides {@link
+   * #AGENT_MEDIATED}, so any client can claim it. Do not rely on it for anything beyond usage
+   * analytics without a stronger signal.
    */
   public static AttributionType fromAgentClass(AgentClass agentClass) {
     return switch (agentClass) {
       case BROWSER, MOBILE_APP, EMAIL_CLIENT, CLI -> HUMAN;
       case INGESTION, SDK, LIBRARY, SYSTEM -> AUTOMATED;
       case ROBOT, CRAWLER -> BOT;
+      case MCP -> AGENT_MEDIATED;
       case HACKER, UNKNOWN -> UNKNOWN;
     };
   }

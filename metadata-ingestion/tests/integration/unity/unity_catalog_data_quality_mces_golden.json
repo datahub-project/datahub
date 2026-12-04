@@ -391,7 +391,7 @@
             },
             "type": "CUSTOM",
             "customAssertion": {
-                "type": "Databricks Lakehouse Monitor",
+                "type": "Databricks Data Quality Monitoring",
                 "entity": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
                 "operator": "_NATIVE_",
                 "nativeType": "commit_freshness"
@@ -404,6 +404,23 @@
                 }
             },
             "description": "Databricks commit freshness anomaly detection"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-dq-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-dq-test-pipeline"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:5135faafd1a42f1e1386c708d4909f05",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:databricks"
         }
     },
     "systemMetadata": {
@@ -457,7 +474,7 @@
             },
             "type": "CUSTOM",
             "customAssertion": {
-                "type": "Databricks Lakehouse Monitor",
+                "type": "Databricks Data Quality Monitoring",
                 "entity": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
                 "scope": "DATASET_ROWS",
                 "aggregation": "ROW_COUNT",
@@ -516,6 +533,23 @@
 },
 {
     "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:b83254d0cd27c8b4dc82997734d28add",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:databricks"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1638860400000,
+        "runId": "unity-catalog-dq-test",
+        "lastRunId": "no-run-id-provided",
+        "pipelineName": "unity-catalog-dq-test-pipeline"
+    }
+},
+{
+    "entityType": "assertion",
     "entityUrn": "urn:li:assertion:8a86a444394f1b93d61f959dc2f90052",
     "changeType": "UPSERT",
     "aspectName": "assertionInfo",
@@ -526,7 +560,7 @@
             },
             "type": "CUSTOM",
             "customAssertion": {
-                "type": "Databricks Lakehouse Monitor",
+                "type": "Databricks Data Quality Monitoring",
                 "entity": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
                 "scope": "DATASET_ROWS",
                 "aggregation": "ROW_COUNT",
@@ -584,30 +618,13 @@
     }
 },
 {
-    "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-dq-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-dq-test-pipeline"
-    }
-},
-{
     "entityType": "assertion",
     "entityUrn": "urn:li:assertion:8a86a444394f1b93d61f959dc2f90052",
     "changeType": "UPSERT",
-    "aspectName": "status",
+    "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {
-            "removed": false
+            "platform": "urn:li:dataPlatform:databricks"
         }
     },
     "systemMetadata": {
@@ -618,25 +635,8 @@
     }
 },
 {
-    "entityType": "assertion",
-    "entityUrn": "urn:li:assertion:5135faafd1a42f1e1386c708d4909f05",
-    "changeType": "UPSERT",
-    "aspectName": "status",
-    "aspect": {
-        "json": {
-            "removed": false
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1638860400000,
-        "runId": "unity-catalog-dq-test",
-        "lastRunId": "no-run-id-provided",
-        "pipelineName": "unity-catalog-dq-test-pipeline"
-    }
-},
-{
-    "entityType": "assertion",
-    "entityUrn": "urn:li:assertion:b83254d0cd27c8b4dc82997734d28add",
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:databricks,quickstart_catalog.quickstart_schema.quickstart_table,PROD)",
     "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {
