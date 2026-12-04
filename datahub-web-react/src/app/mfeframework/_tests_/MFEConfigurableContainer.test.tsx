@@ -50,7 +50,11 @@ const sampleTheme = {
 
 // Mock useHistory
 const pushMock = vi.fn();
-const historyMock = { push: pushMock, listen: vi.fn(() => () => {}) };
+const historyMock = {
+    push: pushMock,
+    location: { pathname: '/mfe/example/child', search: '?q=1', hash: '#section' },
+    listen: vi.fn((_listener: () => void) => () => {}),
+};
 vi.mock('react-router-dom', async () => {
     const actual = await vi.importActual<any>('react-router-dom');
     return {
@@ -129,6 +133,10 @@ describe('MFEBaseConfigurablePage', () => {
         const view = render(page(themeV2));
         await waitFor(() => expect(mount).toHaveBeenCalledTimes(1));
         expect(pushMock).toHaveBeenCalledWith('/datasets');
+        const onLocation = vi.fn();
+        window.addEventListener('datahub:mfe-location', onLocation, { once: true });
+        historyMock.listen.mock.lastCall?.[0]();
+        expect(onLocation).toHaveBeenCalledWith(expect.objectContaining({ detail: historyMock.location }));
         view.rerender(page({ ...themeV2, brandSeed: '#888888' }));
         expect(listener).toHaveBeenCalledWith(expect.objectContaining({ brandSeed: '#888888' }));
         expect(mount).toHaveBeenCalledTimes(1);

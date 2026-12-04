@@ -191,8 +191,9 @@ export function loadMFEConfigFromYAML(yamlString: string): MFESchema {
         if (tabs.length) parsed.entityTabs = tabs;
         parsed.microFrontends = entries
             .filter((config): config is MFEConfig => config !== null && 'path' in config)
-            .filter(({ path }) => {
-                const route = path.replace(/\/$/, '').toLowerCase();
+            .filter(({ path, slot }) => {
+                const basePath = slot === 'settings' ? path : `/mfe${path}`;
+                const route = basePath.replace(/\/$/, '').toLowerCase();
                 if (routes.has(route)) {
                     console.error('[MFE Loader] Duplicate route:', path);
                     return false;
