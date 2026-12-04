@@ -669,6 +669,51 @@ def test_contract_id_with_urn_reserved_characters_is_encoded(
     assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:orders%28v2%29/t"
 
 
+def test_contract_urn_keeps_id_and_schema_name_apart(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", "id: a/b")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(
+        tmp_path,
+        path=str(contract_file),
+        data_contract_urn="id",
+        data_contract_urn_prefix="acme/contracts",
+    )
+
+    [contract_wu] = _contract_workunits(list(src.get_workunits_internal()))
+    assert _mcp(contract_wu).entityUrn == "urn:li:dataContract:acme/contracts/a%2Fb/t"
+
+
+def test_contract_urn_over_the_length_limit_skips_only_the_contract(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace("id: test-contract-1", f"id: {'x' * 600}")
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+    workunits = list(src.get_workunits_internal())
+
+    assert not _contract_workunits(workunits)
+    assert _aspects_of(workunits, AssertionInfoClass)
+    assert any(
+        w.title == "ODCS data contract urn too long" for w in src.report.warnings
+    )
+
+
+def test_raw_contract_has_url_credentials_redacted(tmp_path: pathlib.Path) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "    port: 5432\n",
+        "    port: 5432\n    endpointUrl: https://svc:hunter2@api.example.internal/v1\n",
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), data_contract_urn="id")
+
+    [props] = _aspects_of(
+        list(src.get_workunits_internal()), DataContractPropertiesClass
+    )
+    assert props.rawContract is not None
+    assert "hunter2" not in props.rawContract
+    assert "https://<redacted>@api.example.internal/v1" in props.rawContract
+
+
 def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> None:
     _write(tmp_path / "a.odcs.yaml", _VALID_CONTRACT_BODY)
     _write(tmp_path / "b.odcs.yaml", _VALID_CONTRACT_BODY)
@@ -686,6 +731,7 @@ def test_contract_id_reused_across_files_is_reported(tmp_path: pathlib.Path) -> 
     [
         {"data_contract_urn_prefix": "acme/contracts"},
         {"data_contract_urn": "entity", "data_contract_urn_prefix": "acme/contracts"},
+        {"data_contract_urn": "id", "data_contract_urn_prefix": "//"},
     ],
 )
 def test_data_contract_urn_prefix_needs_id_mode(

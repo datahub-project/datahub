@@ -311,7 +311,12 @@ class ODCSSourceConfig(
     def data_contract_urn_prefix_without_slashes(
         cls, v: Optional[str]
     ) -> Optional[str]:
-        return (v or "").strip().strip("/") or None
+        if v is None:
+            return None
+        prefix = v.strip().strip("/")
+        if not prefix:
+            raise ValueError("data_contract_urn_prefix needs a non-slash character")
+        return prefix
 
     emit_logical_parent: bool = Field(
         default=True,
@@ -340,8 +345,8 @@ class ODCSSourceConfig(
         "requires `emit_logical_parent` (the master switch for writing onto physical datasets). "
         "Note: the referenced assertions target the logical dataset, so the contract may render "
         "with limited detail on the physical table until assertions can target it directly. "
-        "With `data_contract_urn: ID`, the one contract per schema entry goes on the physical "
-        "table instead of the logical one.",
+        "With `data_contract_urn: ID`, the one contract per bound schema entry goes on the "
+        "physical table instead of the logical one.",
     )
     data_contract_urn: DataContractUrnMode = Field(
         default=DataContractUrnMode.ENTITY,
