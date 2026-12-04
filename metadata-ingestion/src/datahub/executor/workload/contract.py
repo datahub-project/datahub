@@ -142,17 +142,25 @@ class WorkloadRequest(BaseModel):
         extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
     )
 
-    task: str = Field(min_length=1)
-    """The operation to run; one of `WorkloadInfo.tasks`."""
-    exec_id: str = Field(min_length=1)
-    """Identifies the run. Several runs may share one id (`WorkloadRunner.cancel`)."""
-    executor_id: str = "default"
-    """The executor the request was sent to, as in `ExecutionRequest.executor_id`."""
+    task: str = Field(
+        min_length=1, description="The operation to run; one of `WorkloadInfo.tasks`."
+    )
+    exec_id: str = Field(
+        min_length=1,
+        description="Identifies the run. Several runs may share one id (`WorkloadRunner.cancel`).",
+    )
+    executor_id: str = Field(
+        default="default",
+        description="The executor the request was sent to, as in `ExecutionRequest.executor_id`.",
+    )
     args: JsonDict = Field(default_factory=dict)
-    attempt: int = Field(default=1, ge=1)
-    """1 for the first attempt of this run."""
-    nominal_time_ms: Optional[int] = None
-    """The scheduled time this run stands for, in epoch milliseconds, if any."""
+    attempt: int = Field(
+        default=1, ge=1, description="1 for the first attempt of this run."
+    )
+    nominal_time_ms: Optional[int] = Field(
+        default=None,
+        description="The scheduled time this run stands for, in epoch milliseconds, if any.",
+    )
 
     @classmethod
     def from_execution_request(
@@ -195,10 +203,12 @@ class WorkloadError(BaseModel):
 
     code: str
     message: str
-    layer: str
-    """An `ErrorLayer` value or one the workload defines; each code has one layer."""
-    retry: str
-    """A `RetryClass` value; each code has one retry class."""
+    layer: str = Field(
+        description="An `ErrorLayer` value or one the workload defines; each code has one layer."
+    )
+    retry: str = Field(
+        description="A `RetryClass` value; each code has one retry class."
+    )
     details: JsonDict = Field(default_factory=dict)
 
 
@@ -209,12 +219,18 @@ class WorkloadOutput(BaseModel):
         extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
     )
 
-    outcome: Optional[str] = None
-    """A workload-defined label for what happened, e.g. a domain-level result."""
-    report: Optional[JsonDict] = None
-    """The run's structured report, for the host to store or show."""
-    details: JsonDict = Field(default_factory=dict)
-    """Other workload-defined values, under keys the workload documents."""
+    outcome: Optional[str] = Field(
+        default=None,
+        description="A workload-defined label for what happened, e.g. a domain-level result.",
+    )
+    report: Optional[JsonDict] = Field(
+        default=None,
+        description="The run's structured report, for the host to store or show.",
+    )
+    details: JsonDict = Field(
+        default_factory=dict,
+        description="Other workload-defined values, under keys the workload documents.",
+    )
 
 
 _NOT_SUCCEEDED: Final = frozenset(
@@ -236,8 +252,7 @@ class WorkloadResult(BaseModel):
     exec_id: str
     task: str
     attempt: int
-    status: str
-    """A `WorkloadStatus` value."""
+    status: str = Field(description="A `WorkloadStatus` value.")
     outcome: Optional[str] = None
     error: Optional[WorkloadError] = None
     report: Optional[JsonDict] = None
@@ -390,12 +405,14 @@ class WorkloadConfig(BaseModel):
         extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
     )
 
-    executor_id: str
-    """The host's own id."""
-    max_concurrency: int = Field(ge=1)
-    """The most runs the host will submit at once."""
-    options: JsonDict = Field(default_factory=dict)
-    """Workload-specific settings; the workload validates them."""
+    executor_id: str = Field(description="The host's own id.")
+    max_concurrency: int = Field(
+        ge=1, description="The most runs the host will submit at once."
+    )
+    options: JsonDict = Field(
+        default_factory=dict,
+        description="Workload-specific settings; the workload validates them.",
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -416,10 +433,13 @@ class WorkloadInfo(BaseModel):
 
     name: str
     version: str
-    tasks: FrozenSet[str]
-    """The tasks this instance runs; `WorkloadRunner` rejects any other."""
-    max_concurrency: int = Field(ge=1)
-    """How many runs may call `run` at once; at most `WorkloadConfig.max_concurrency`."""
+    tasks: FrozenSet[str] = Field(
+        description="The tasks this instance runs; `WorkloadRunner` rejects any other."
+    )
+    max_concurrency: int = Field(
+        ge=1,
+        description="How many runs may call `run` at once; at most `WorkloadConfig.max_concurrency`.",
+    )
     details: JsonDict = Field(default_factory=dict)
 
 
