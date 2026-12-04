@@ -32,6 +32,7 @@ import com.linkedin.datahub.graphql.types.common.mappers.DataPlatformInstanceAsp
 import com.linkedin.datahub.graphql.types.common.mappers.DocumentationMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.InstitutionalMemoryMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.OwnershipMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.StringMapMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.util.SystemMetadataUtils;
 import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.datahub.graphql.types.domain.DomainAssociationMapper;
@@ -420,6 +421,9 @@ public class DocumentMapper {
           properties.getVerified().stream()
               .map(DocumentMapper::mapOkfStamp)
               .collect(java.util.stream.Collectors.toList()));
+    }
+    if (properties.hasExtensions()) {
+      result.setExtensions(StringMapMapper.map(null, properties.getExtensions()));
     }
     result.setRaw(properties.getRaw());
     result.setFrontmatter(parseOkfFrontmatter(properties.getRaw()));
