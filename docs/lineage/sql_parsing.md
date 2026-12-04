@@ -25,7 +25,7 @@ Our SDK provides a [`DataHubGraph.parse_sql_lineage()`](../../python-sdk/clients
 
 The resulting object contains a `sql_parsing_result.debug_info.confidence_score` field, which is a 0-1 value indicating the confidence of the parser.
 
-There are also a number of utilities in the `datahub.sql_parsing` module. The `SqlParsingAggregator` is particularly useful, as it can also resolve lineage across temp tables and table renames/swaps.
+There are also a number of utilities in the `datahub.sql_parsing` module. The `SqlParsingAggregator` is particularly useful, as it can also resolve lineage across temp tables and table renames/swaps. When several definitions write into the same table, each one gets its own Query.
 Note that these utilities are not officially part of the DataHub SDK and hence do not have the same level of stability and support as the rest of the SDK.
 
 ## Capabilities
@@ -37,6 +37,7 @@ Note that these utilities are not officially part of the DataHub SDK and hence d
 - Subqueries
 - CTEs
 - `UNION ALL` constructs - will merge lineage across the clauses of the `UNION`
+- Several definitions writing into the same table (for example ClickHouse materialized views with `TO`) each keep their own column-level lineage into that table.
 - `SELECT *` and similar expressions will automatically be expanded with the table schemas registered in DataHub. This includes support for platform instances.
 - Automatic handling for systems where table and column names are case insensitive. Generally requires that `convert_urns_to_lowercase` is enabled when the corresponding table schemas were ingested into DataHub.
   - Specifically, we'll do fuzzy matching against the table names and schemas to resolve the correct URNs. We do not support having multiple tables/columns that only differ in casing.
