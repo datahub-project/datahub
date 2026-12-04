@@ -4257,8 +4257,8 @@ def _bound_assertion_urns(tmp_path: pathlib.Path, rule_yaml: str) -> Set[str]:
     return {
         _mcp(wu).entityUrn or ""
         for wu in src.get_workunits_internal()
-        if isinstance(_mcp(wu).aspect, AssertionInfoClass)
-        and _mcp(wu).aspect.fieldAssertion is not None
+        if isinstance(info := _mcp(wu).aspect, AssertionInfoClass)
+        and info.fieldAssertion is not None
     }
 
 
