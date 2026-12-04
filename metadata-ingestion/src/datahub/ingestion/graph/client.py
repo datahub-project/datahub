@@ -2130,6 +2130,22 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         response.raise_for_status()
         return response.json()
 
+    def get_connections_claimed_by(
+        self, pipeline_name: str, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[List[str]]:
+        """URNs of the platform instance claims that list this pipeline in claimedBy.
+        Returns None when the server predates the lookup.
+        """
+        url = f"{self._gms_server}/openapi/v3/platform-instances/claims"
+        params = {"claimedBy": pipeline_name}
+        if platforms:
+            params["platforms"] = ",".join(platforms)
+        response = self._session.get(url, params=params)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return [c["urn"] for c in response.json()["connections"]]
+
     def _assertion_result_shared(self) -> str:
         fragment: str = """
              fragment assertionResult on AssertionResult {
