@@ -102,7 +102,7 @@ For now, a rejected write is reported as a warning, so it does not fail the run.
 
 The same setting applies to the Python SDK: `DataHubRestEmitter.emit_mcps` logs a warning that names the rejected writes, or, with the setting on, raises `RejectedProposalsError` after sending the whole batch. The emitter also takes `fail_on_rejected_proposals` as a constructor argument. A write sent on its own, or a batch in which every write is rejected, already fails with an error.
 
-This applies to the default Rest.li endpoint, on DataHub servers that list rejected writes. Older servers do not list them, so nothing changes there. With `endpoint: OPENAPI`, a batch that contains a rejected write fails as a whole, and none of its writes are saved.
+This applies to the default Rest.li endpoint, on DataHub servers that list rejected writes. Older servers do not list them, so nothing changes there. With `endpoint: OPENAPI`, a request that contains a rejected write fails as a whole, and none of its writes are saved. A large batch is sent as several requests, and the requests sent before the failing one stay saved.
 
 ## DataHub Kafka
 

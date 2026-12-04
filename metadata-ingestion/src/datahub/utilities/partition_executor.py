@@ -254,7 +254,9 @@ class BatchPartitionExecutor(Closeable):
         flight concurrently, except when part of the same batch. Requests for a given key
         will also be executed in the order they were submitted.
 
-        Unlike the PartitionExecutor, this does not support return values or kwargs.
+        Unlike the PartitionExecutor, this does not support kwargs, and an item's result
+        is not its own: process_batch's return value is the result of every item's
+        future in the batch, read through done_callback.
 
         Args:
             max_workers: The maximum number of threads to use for executing requests.

@@ -509,7 +509,7 @@ reported success. These now fail with an error that names the write and the reas
 
 Ingestion recipes and scripts now report a rejected write as a failure when it is sent on its own
 or when every write in its batch is rejected. A rejected write that shares a batch with accepted
-ones is reported by the Python SDK from the next release, as described below. Upgrade and bootstrap
+ones is reported by the Python SDK, as described below. Upgrade and bootstrap
 jobs are not affected.
 
 ### Ingestion reports writes the server rejected in a batch ([#21582](https://github.com/datahub-project/datahub/pull/21582))
