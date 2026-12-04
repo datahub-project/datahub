@@ -18,6 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -52,6 +53,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
     RefusalKind,
     contract_urn_part,
     dataset_deprecation,
+    dataset_description,
     duplicate_latency_slas,
     has_object_placeholder,
     has_object_reference,
@@ -143,10 +145,13 @@ from datahub.metadata.schema_classes import (
     AiContextClass,
     DataProductPropertiesClass,
     DeprecationClass,
+    DocumentationAssociationClass,
+    DocumentationClass,
     DomainPropertiesClass,
     DomainsClass,
     GlossaryTermKeyClass,
     LogicalParentClass,
+    MetadataAttributionClass,
     OwnershipClass,
     SchemaMetadataClass,
     StatusClass,
@@ -158,6 +163,7 @@ from datahub.metadata.urns import (
     DatasetUrn,
     DomainUrn,
 )
+from datahub.specific.aspect_helpers.documentation import HasDocumentationPatch
 from datahub.specific.aspect_helpers.terms import HasTermsPatch
 from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.urns.error import InvalidUrnError
@@ -423,6 +429,7 @@ class ODCSSourceReport(StaleEntityRemovalSourceReport):
     physical_first_bindings: int = 0
     governance_terms_entities_patched: int = 0
     governance_terms_removed: int = 0
+    physical_descriptions_written: int = 0
     contracts_without_schema: int = 0
     data_product_output_ports_emitted: int = 0
     data_products_resolved_by_id: int = 0
@@ -1422,6 +1429,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 yield from self._emit_governance_terms(
                     contract, binding, target_urn, bound_urn is not None, source_uri
                 )
+                if bound_urn is not None:
+                    yield from self._emit_physical_description(
+                        contract, binding, bound_urn
+                    )
                 if (
                     self.config.bind_to_physical_dataset
                     and binding.physical_urn in self._urn_verify_failed
@@ -1868,6 +1879,50 @@ class ODCSSource(StatefulIngestionSourceBase):
                 contract, binding, target_urn, attribution, source_uri
             )
 
+    def _emit_physical_description(
+        self, contract: ODCSContract, binding: PhysicalBinding, physical_urn: str
+    ) -> Iterable[MetadataWorkUnit]:
+        """The contract's description on the table it binds, as an entry
+        attributed to the contract in `documentation`: descriptions from people
+        or other sources, and the table's own, stay as they are."""
+        attribution = self._terms_attribution_urn(contract, binding)
+        description = dataset_description(contract, binding.schema_entry)
+        patch = HasDocumentationPatch(physical_urn)
+        if description:
+            patch.add_documentation(
+                DocumentationAssociationClass(
+                    documentation=description,
+                    attribution=MetadataAttributionClass(
+                        time=0,
+                        actor=ODCS_ACTOR,
+                        source=attribution,
+                        sourceDetail={"odcs.id": contract.id, **self._locator},
+                    ),
+                )
+            )
+            self._term_state.record(
+                TermTarget(
+                    entity_urn=physical_urn,
+                    attribution=attribution,
+                    aspect=DocumentationClass.ASPECT_NAME,
+                )
+            )
+            self.report.physical_descriptions_written += 1
+        else:
+            # Removing an entry that is not there is a no-op on the server.
+            patch.remove_documentation(attribution)
+        yield from self._patch_workunits(patch)
+
+    @staticmethod
+    def _patch_workunits(patch: MetadataPatchProposal) -> Iterable[MetadataWorkUnit]:
+        # Non-primary: these are patches onto entities other sources own.
+        for mcp in patch.build():
+            yield MetadataWorkUnit(
+                id=MetadataWorkUnit.generate_workunit_id(mcp),
+                mcp_raw=mcp,
+                is_primary_source=False,
+            )
+
     def _term_workunits(
         self,
         entity_urn: str,
@@ -2019,7 +2074,10 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
             return
         previous = self._term_state.previous_targets()
-        if not previous and not self.report.governance_terms_entities_patched:
+        if not previous and not (
+            self.report.governance_terms_entities_patched
+            or self.report.physical_descriptions_written
+        ):
             # Nothing to track, so no checkpoint is written for this job.
             return
         if not self._term_state.saves_state():
@@ -2045,9 +2103,16 @@ class ODCSSource(StatefulIngestionSourceBase):
         for target in previous:
             if target not in current:
                 self.report.governance_terms_removed += 1
-                yield from self._term_patch_workunits(
-                    target.entity_urn, [], target.attribution
-                )
+                if target.aspect == DocumentationClass.ASPECT_NAME:
+                    yield from self._patch_workunits(
+                        HasDocumentationPatch(target.entity_urn).remove_documentation(
+                            target.attribution
+                        )
+                    )
+                else:
+                    yield from self._term_patch_workunits(
+                        target.entity_urn, [], target.attribution
+                    )
 
     def _clear_odcs_deprecations(self) -> Iterable[MetadataWorkUnit]:
         """Un-deprecates the logical datasets an earlier run deprecated from a

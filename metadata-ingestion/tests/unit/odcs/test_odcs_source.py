@@ -25,6 +25,7 @@ from datahub.ingestion.source.odcs.odcs_mapper import (
 )
 from datahub.ingestion.source.odcs.odcs_models import ODCSSchemaObject
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
+from datahub.ingestion.source.odcs.odcs_term_state import ODCSTermCheckpointState
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     auto_stale_entity_removal,
 )
@@ -4299,9 +4300,10 @@ def _bound_assertion_urns(
     )
     src = _physical_first_source(tmp_path, body, **overrides)
     return {
-        _mcp(wu).entityUrn or ""
+        wu.metadata.entityUrn or ""
         for wu in src.get_workunits_internal()
-        if isinstance(info := _mcp(wu).aspect, AssertionInfoClass)
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(info := wu.metadata.aspect, AssertionInfoClass)
         and (info.fieldAssertion is not None or info.customAssertion is not None)
     }
 
@@ -4486,6 +4488,45 @@ def test_retired_contract_deletion_carries_its_locator(tmp_path: pathlib.Path) -
     ]
 
 
+def _documentation_ops(workunits: List) -> List[Dict[str, Any]]:
+    ops = []
+    for wu in workunits:
+        raw = wu.metadata
+        if isinstance(raw, MetadataChangeProposalWrapper) or (
+            getattr(raw, "aspectName", None) != "documentation"
+        ):
+            continue
+        ops.extend(json.loads(raw.aspect.value)["patch"])
+    return ops
+
+
+def test_bound_table_gets_the_contract_description_attributed(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "    physicalName: t\n",
+        "    physicalName: t\n    description: One row per order.\n",
+    )
+    src = _physical_first_source(tmp_path, body)
+    [op] = _documentation_ops(list(src.get_workunits_internal()))
+
+    assert op["op"] == "add"
+    assert op["value"]["documentation"].startswith("One row per order.")
+    assert (
+        op["value"]["attribution"]["source"] == "urn:li:dataContract:test-contract-1/t"
+    )
+
+
+def test_bound_table_without_a_description_clears_the_contracts_entry(
+    tmp_path: pathlib.Path,
+) -> None:
+    src = _physical_first_source(tmp_path, _VALID_CONTRACT_BODY)
+    [op] = _documentation_ops(list(src.get_workunits_internal()))
+
+    assert op["op"] == "remove"
+    assert "urn:li:dataContract:test-contract-1~1t" in op["path"]
+
+
 @pytest.mark.parametrize(
     "url, expected",
     [
@@ -4502,3 +4543,15 @@ def test_retired_contract_deletion_carries_its_locator(tmp_path: pathlib.Path) -
 )
 def test_locator_urls_drop_userinfo_query_and_fragment(url: str, expected: str) -> None:
     assert odcs_source._locator_url(url) == expected
+
+
+def test_checkpoint_from_before_descriptions_reads_as_term_targets() -> None:
+    state = ODCSTermCheckpointState.model_validate(
+        {
+            "targets": [
+                {"entity_urn": _PHYSICAL_URN, "attribution": "urn:li:dataContract:c"}
+            ]
+        }
+    )
+
+    assert [target.aspect for target in state.targets] == ["glossaryTerms"]
