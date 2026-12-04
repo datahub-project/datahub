@@ -312,6 +312,7 @@ describe('getFineGrainedLineage', () => {
             downstreams: { urn: string; path: string }[];
         }[];
         upstreamSchemaFieldUrns?: string[];
+        fieldMetricUpstreams?: { fieldPath: string; metricUrn: string }[];
     }
 
     function node(
@@ -322,6 +323,7 @@ describe('getFineGrainedLineage', () => {
             fields = [FIELD],
             fineGrainedLineages,
             upstreamSchemaFieldUrns,
+            fieldMetricUpstreams,
         }: Overrides = {},
     ): LineageEntity {
         const siblingEntities = siblings?.map((sibling) => ({ urn: sibling }));
@@ -340,6 +342,7 @@ describe('getFineGrainedLineage', () => {
                 lineageAssets,
                 fineGrainedLineages,
                 upstreamSchemaFieldUrns,
+                fieldMetricUpstreams,
                 genericEntityProperties:
                     siblingEntities &&
                     (siblingShape === 'search'
@@ -456,6 +459,37 @@ describe('getFineGrainedLineage', () => {
             );
 
             expect(fgl.upstream.has(metricRef)).toBe(false);
+        });
+
+        it('draws an edge from the entity itself to a column computed from it', () => {
+            const fgl = run(
+                new Map([
+                    [METRIC, node(METRIC, { fields: [] })],
+                    [TABLE, node(TABLE, { fieldMetricUpstreams: [{ fieldPath: FIELD, metricUrn: METRIC }] })],
+                ]),
+            );
+
+            expect(Array.from(fgl.downstream.get(metricRef)?.keys() ?? [])).toEqual([`${TABLE}::${FIELD}`]);
+            expect(Array.from(fgl.upstream.get(`${TABLE}::${FIELD}`)?.keys() ?? [])).toEqual([metricRef]);
+        });
+
+        it('drops edges to columns missing from the downstream schema', () => {
+            const fgl = run(
+                new Map([
+                    [METRIC, node(METRIC, { fields: [] })],
+                    [TABLE, node(TABLE, { fieldMetricUpstreams: [{ fieldPath: OTHER_FIELD, metricUrn: METRIC }] })],
+                ]),
+            );
+
+            expect(fgl.downstream.has(metricRef)).toBe(false);
+        });
+
+        it('drops edges from an entity that is not on the graph', () => {
+            const fgl = run(
+                new Map([[TABLE, node(TABLE, { fieldMetricUpstreams: [{ fieldPath: FIELD, metricUrn: METRIC }] })]]),
+            );
+
+            expect(fgl.upstream.has(`${TABLE}::${FIELD}`)).toBe(false);
         });
     });
 });

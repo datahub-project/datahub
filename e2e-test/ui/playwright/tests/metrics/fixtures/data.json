@@ -1687,5 +1687,98 @@
         "description": "Logical payments dataset"
       }
     }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_metrics.reports.revenue_report,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_metrics.reports.revenue_report,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "name": "pw_metrics.reports.revenue_report",
+        "description": "Report dataset whose revenue column holds a metric"
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_metrics.reports.revenue_report,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "schemaMetadata",
+    "aspect": {
+      "json": {
+        "schemaName": "pw_metrics.reports.revenue_report",
+        "platform": "urn:li:dataPlatform:snowflake",
+        "version": 0,
+        "hash": "",
+        "platformSchema": {
+          "com.linkedin.schema.OtherSchema": {
+            "rawSchema": ""
+          }
+        },
+        "fields": [
+          {
+            "fieldPath": "region",
+            "nullable": true,
+            "type": {
+              "type": {
+                "com.linkedin.schema.StringType": {}
+              }
+            },
+            "nativeDataType": "varchar",
+            "recursive": false,
+            "isPartOfKey": false
+          },
+          {
+            "fieldPath": "revenue",
+            "nullable": true,
+            "type": {
+              "type": {
+                "com.linkedin.schema.NumberType": {}
+              }
+            },
+            "nativeDataType": "number",
+            "recursive": false,
+            "isPartOfKey": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_metrics.reports.revenue_report,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamMetrics",
+    "aspect": {
+      "json": {
+        "metrics": [
+          {
+            "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_metrics.analytics,total_revenue)"
+          }
+        ],
+        "fieldMetrics": [
+          {
+            "field": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,pw_metrics.reports.revenue_report,PROD),revenue)",
+            "metrics": [
+              {
+                "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_metrics.analytics,total_revenue)"
+              }
+            ]
+          }
+        ]
+      }
+    }
   }
 ]
