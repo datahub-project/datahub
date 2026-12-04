@@ -18,17 +18,18 @@ import {
     parseOkfFrontmatter,
     shortenCommit,
 } from '@app/entityV2/document/okf/OkfFrontmatterCard.utils';
+import { ErrorBoundary } from '@app/sharedV2/ErrorHandling/ErrorBoundary';
 import { toLocalDateString } from '@app/sharedV2/time/timeUtils';
 
 import { OkfProperties } from '@types';
 
 const OkfRawYaml = lazy(() => import('@app/entityV2/document/okf/OkfRawYaml'));
 
-const STATUS_COLORS: Record<string, ColorOptions> = {
-    stable: 'green',
-    draft: 'yellow',
-    deprecated: 'red',
-};
+const STATUS_COLORS = new Map<string, ColorOptions>([
+    ['stable', 'green'],
+    ['draft', 'yellow'],
+    ['deprecated', 'red'],
+]);
 
 const Card = styled.section`
     display: flex;
@@ -67,11 +68,30 @@ const FooterActions = styled.div`
     row-gap: ${spacing.xxsm};
 `;
 
+// Frontmatter descriptions often come from YAML block scalars, so keep their line breaks.
+const PreservedLines = styled(Text)`
+    white-space: pre-wrap;
+`;
+
+// Concept ids and bundle paths have no spaces; let them break rather than overflow the card.
+const FooterMeta = styled(Text)`
+    overflow-wrap: anywhere;
+`;
+
 const SourceLink = styled(Link)`
     display: inline-flex;
     align-items: center;
     gap: ${spacing.xxsm};
 `;
+
+// If the highlighter chunk fails to load, show the YAML as plain text instead of losing the page.
+function RawYamlFallback({ raw }: { raw: string }) {
+    return (
+        <PreservedLines type="pre" size="md" color="text" data-testid="okf-raw-yaml">
+            {raw}
+        </PreservedLines>
+    );
+}
 
 type Props = {
     okfProperties?: OkfProperties | null;
@@ -136,7 +156,7 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
                             label={status}
                             size="sm"
                             variant="filled"
-                            color={STATUS_COLORS[status.toLowerCase()] ?? 'gray'}
+                            color={STATUS_COLORS.get(status.toLowerCase()) ?? 'gray'}
                             dataTestId="okf-status-pill"
                         />
                     )}
@@ -166,24 +186,26 @@ export default function OkfFrontmatterCard({ okfProperties }: Props) {
             </Stack>
 
             {description && (
-                <Text size="md" color="text">
+                <PreservedLines size="md" color="text">
                     {description}
-                </Text>
+                </PreservedLines>
             )}
 
             {entries.length > 0 && expanded && <OkfEntriesTable entries={entries} dataTestId="okf-frontmatter-table" />}
 
             {showRaw && (
-                <Suspense fallback={null}>
-                    <OkfRawYaml raw={okfProperties.raw} />
-                </Suspense>
+                <ErrorBoundary fallback={() => <RawYamlFallback raw={okfProperties.raw ?? ''} />}>
+                    <Suspense fallback={null}>
+                        <OkfRawYaml raw={okfProperties.raw} />
+                    </Suspense>
+                </ErrorBoundary>
             )}
 
             <Footer>
                 {footerMeta && (
-                    <Text size="sm" color="textTertiary" data-testid="okf-footer-meta">
+                    <FooterMeta size="sm" color="textTertiary" data-testid="okf-footer-meta">
                         {footerMeta}
-                    </Text>
+                    </FooterMeta>
                 )}
                 <FooterActions>
                     {entries.length > OKF_COLLAPSE_THRESHOLD && (

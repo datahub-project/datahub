@@ -73,10 +73,7 @@ describe('OkfFrontmatterCard', () => {
         expect(table).not.toHaveTextContent('Monthly active users');
 
         const footer = screen.getByTestId('okf-footer-meta');
-        ['acme/knowledge', 'guides/mau', 'OKF 0.2', '0123456'].forEach((part) =>
-            expect(footer).toHaveTextContent(part),
-        );
-        expect(footer).not.toHaveTextContent('0123456789');
+        expect(footer).toHaveTextContent(/^acme\/knowledge · guides\/mau · OKF 0\.2 · 0123456$/);
         expect(screen.getByRole('link', { name: /View source/ })).toHaveAttribute(
             'href',
             'https://github.com/acme/knowledge/blob/0123456789abcdef/guides/mau.md',
@@ -119,5 +116,26 @@ describe('OkfFrontmatterCard', () => {
         );
         expect(screen.getByTestId('okf-frontmatter-card')).toBeInTheDocument();
         expect(screen.queryByTestId('okf-frontmatter-table')).not.toBeInTheDocument();
+    });
+
+    it('renders lists of objects and keeps line breaks in the description', () => {
+        renderCard(
+            buildOkf({
+                description: 'Line one\nLine two',
+                frontmatter: JSON.stringify({
+                    sources: [
+                        { table: 'events', role: 'primary' },
+                        { table: 'users', role: 'lookup' },
+                    ],
+                }),
+            }),
+        );
+
+        const table = screen.getByTestId('okf-frontmatter-table');
+        expect(table.querySelectorAll('li')).toHaveLength(2);
+        ['table', 'events', 'role', 'primary', 'users', 'lookup'].forEach((text) =>
+            expect(table).toHaveTextContent(text),
+        );
+        expect(screen.getByText(/Line one\s+Line two/)).toHaveStyle({ whiteSpace: 'pre-wrap' });
     });
 });

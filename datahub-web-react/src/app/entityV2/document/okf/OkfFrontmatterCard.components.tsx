@@ -28,7 +28,7 @@ const Row = styled.div<{ $nested?: boolean }>`
 `;
 
 const Key = styled.dt<{ $nested?: boolean }>`
-    flex: ${(props) => (props.$nested ? '0 0 auto' : '0 0 112px')};
+    flex: ${(props) => (props.$nested ? '0 1 auto' : '0 0 112px')};
     min-width: ${(props) => (props.$nested ? '64px' : '0')};
     overflow-wrap: break-word;
 `;

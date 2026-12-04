@@ -53,11 +53,13 @@ export function getOkfTableEntries(frontmatter: Record<string, OkfValue>): OkfFr
 /** Whether a value can be shown on a single line (a scalar, or a list of scalars). */
 export function isInlineOkfValue(value: OkfValue): boolean {
     if (Array.isArray(value)) return value.every((item) => !Array.isArray(item) && !isPlainObject(item));
-    return !isPlainObject(value);
+    return !isPlainObject(value) || Object.keys(value).length === 0;
 }
 
 export function formatOkfScalar(value: OkfValue): string {
-    if (value === null || (Array.isArray(value) && value.length === 0)) return '—';
+    if (value === null) return '—';
+    if (Array.isArray(value) && value.length === 0) return '—';
+    if (isPlainObject(value) && Object.keys(value).length === 0) return '—';
     if (Array.isArray(value)) return value.map(formatOkfScalar).join(', ');
     if (isPlainObject(value)) return JSON.stringify(value);
     return String(value);
@@ -71,7 +73,9 @@ export function isOkfStale(staleAfter: number | null | undefined, now: number = 
 export function getLatestOkfVerification(verified?: OkfStamp[] | null): OkfStamp | undefined {
     if (!verified?.length) return undefined;
     return verified.reduce((latest, stamp) => {
-        if (stamp.at === null || stamp.at === undefined) return latest.at ? latest : stamp;
+        if (stamp.at === null || stamp.at === undefined) {
+            return latest.at === null || latest.at === undefined ? stamp : latest;
+        }
         if (latest.at === null || latest.at === undefined) return stamp;
         return stamp.at >= latest.at ? stamp : latest;
     });
@@ -83,11 +87,16 @@ export function shortenCommit(commit?: string | null): string | undefined {
 
 type GitHost = 'github' | 'gitlab';
 
+// Exact hosts only: a prefix match would also accept lookalikes such as github.com.example.net.
+// Self-hosted GitHub Enterprise / GitLab instances get no View source link.
+const GIT_HOSTS: Record<string, GitHost> = {
+    'github.com': 'github',
+    'gitlab.com': 'gitlab',
+};
+
 function detectGitHost(hostname: string): GitHost | undefined {
     const host = hostname.toLowerCase();
-    if (host === 'github.com' || host.startsWith('github.')) return 'github';
-    if (host === 'gitlab.com' || host.startsWith('gitlab.')) return 'gitlab';
-    return undefined;
+    return Object.prototype.hasOwnProperty.call(GIT_HOSTS, host) ? GIT_HOSTS[host] : undefined;
 }
 
 function toPathSegments(path: string, decode = false): string[] | undefined {
@@ -106,7 +115,7 @@ function toPathSegments(path: string, decode = false): string[] | undefined {
 
 /**
  * Link to the concept's file on its git host: bundle location + rootPath + conceptId + ".md", at the
- * revision's commit (or branch when no commit is known). Only built for https GitHub/GitLab locations
+ * revision's commit (or branch when no commit is known). Only built for https github.com / gitlab.com locations
  * with clean paths; returns undefined whenever a safe URL can't be built.
  */
 export function buildOkfSourceUrl(

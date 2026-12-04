@@ -46,6 +46,7 @@ describe('isInlineOkfValue', () => {
         expect(isInlineOkfValue(['a', 1])).toBe(true);
         expect(isInlineOkfValue({ by: 'x' })).toBe(false);
         expect(isInlineOkfValue([{ by: 'x' }])).toBe(false);
+        expect(isInlineOkfValue({})).toBe(true);
     });
 });
 
@@ -66,6 +67,7 @@ describe('getLatestOkfVerification', () => {
             { by: 'd', at: 20 },
         ]);
         expect(latest?.by).toBe('b');
+        expect(getLatestOkfVerification([{ by: 'epoch', at: 0 }, { by: 'undated' }])?.by).toBe('epoch');
         expect(getLatestOkfVerification([])).toBeUndefined();
     });
 });
@@ -79,12 +81,10 @@ describe('buildOkfSourceUrl', () => {
 
     it('builds a GitLab blob URL under the bundle root, falling back to the branch', () => {
         expect(
-            buildOkfSourceUrl(
-                { location: 'https://gitlab.example.com/group/sub/repo', rootPath: 'docs/kb' },
-                'guides/mau',
-                { ref: 'main' },
-            ),
-        ).toBe('https://gitlab.example.com/group/sub/repo/-/blob/main/docs/kb/guides/mau.md');
+            buildOkfSourceUrl({ location: 'https://gitlab.com/group/sub/repo', rootPath: 'docs/kb' }, 'guides/mau', {
+                ref: 'main',
+            }),
+        ).toBe('https://gitlab.com/group/sub/repo/-/blob/main/docs/kb/guides/mau.md');
     });
 
     it('does not double-encode an already encoded repository path', () => {
@@ -102,5 +102,17 @@ describe('buildOkfSourceUrl', () => {
         expect(
             buildOkfSourceUrl({ ...BUNDLE, location: 'http://github.com/acme/kb' }, 'a', { commit: 'abc' }),
         ).toBeUndefined();
+    });
+
+    it.each([
+        ['a lookalike host', { location: 'https://github.com.example.net/acme/kb' }],
+        ['a host that only starts with github.', { location: 'https://github.example.com/acme/kb' }],
+        ['a parent-directory root path', { rootPath: '../other' }],
+        ['credentials in the location', { location: 'https://user@github.com/acme/kb' }],
+        ['a query string', { location: 'https://github.com/acme/kb?x=1' }],
+        ['a fragment', { location: 'https://github.com/acme/kb#top' }],
+        ['a malformed percent-encoded repo path', { location: 'https://github.com/acme/%E0%A4%A' }],
+    ])('omits the link for %s', (_label, override) => {
+        expect(buildOkfSourceUrl({ ...BUNDLE, ...override }, 'a', { commit: 'abc' })).toBeUndefined();
     });
 });
