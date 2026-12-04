@@ -18,6 +18,7 @@ from datahub.executor.workload.contract import (
     WorkloadError,
     WorkloadException,
     WorkloadInfo,
+    WorkloadOutput,
     WorkloadRequest,
     WorkloadResult,
     WorkloadStatus,
@@ -141,6 +142,22 @@ def test_out_of_range_values_are_rejected(
 ) -> None:
     with pytest.raises(ValidationError):
         model.model_validate({**V1_PAYLOADS[model], field: value})
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        WorkloadRequest,
+        WorkloadError,
+        WorkloadOutput,
+        WorkloadResult,
+        WorkloadConfig,
+        WorkloadInfo,
+    ],
+    ids=lambda model: model.__name__,
+)
+def test_models_configure_hiding_input_in_errors(model: Type[BaseModel]) -> None:
+    assert "hide_input_in_errors" in model.model_config
 
 
 @pytest.mark.parametrize("model", [WorkloadRequest, WorkloadConfig])

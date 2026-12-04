@@ -58,6 +58,7 @@ from typing import (
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing_extensions import Self
 
+from datahub.configuration.env_vars import get_debug
 from datahub.executor.request.execution_request import ExecutionRequest
 
 if TYPE_CHECKING:
@@ -135,7 +136,9 @@ class CancelReason:
 class WorkloadRequest(BaseModel):
     """One run of one task. Unknown fields are rejected (see the module docstring)."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
+    )
 
     task: str = Field(min_length=1)
     """The operation to run; one of `WorkloadInfo.tasks`."""
@@ -184,7 +187,9 @@ class WorkloadRequest(BaseModel):
 class WorkloadError(BaseModel):
     """A classified failure. Match on `code`, never on `message`."""
 
-    model_config = ConfigDict(extra="ignore", frozen=True)
+    model_config = ConfigDict(
+        extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
+    )
 
     code: str
     message: str
@@ -198,7 +203,9 @@ class WorkloadError(BaseModel):
 class WorkloadOutput(BaseModel):
     """What a successful `Workload.run` returns."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
+    )
 
     outcome: Optional[str] = None
     """A workload-defined label for what happened, e.g. a domain-level result."""
@@ -220,7 +227,9 @@ class WorkloadResult(BaseModel):
     Unknown fields are ignored.
     """
 
-    model_config = ConfigDict(extra="ignore", frozen=True)
+    model_config = ConfigDict(
+        extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
+    )
 
     exec_id: str
     task: str
@@ -375,7 +384,9 @@ class ContextControl:
 class WorkloadConfig(BaseModel):
     """What a host decides for a workload instance. JSON-safe; unknown fields are rejected."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=not get_debug()
+    )
 
     executor_id: str
     """The host's own id."""
@@ -397,7 +408,9 @@ class WorkloadResources:
 class WorkloadInfo(BaseModel):
     """What a workload instance runs. Unknown fields are ignored."""
 
-    model_config = ConfigDict(extra="ignore", frozen=True)
+    model_config = ConfigDict(
+        extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
+    )
 
     name: str
     version: str
