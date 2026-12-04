@@ -468,6 +468,15 @@ public class DocumentMapper {
     if (bundle.hasOkfVersion()) {
       result.setOkfVersion(bundle.getOkfVersion());
     }
+    if (bundle.hasTitle()) {
+      result.setTitle(bundle.getTitle());
+    }
+    if (bundle.hasDescription()) {
+      result.setDescription(bundle.getDescription());
+    }
+    if (bundle.hasLicense()) {
+      result.setLicense(bundle.getLicense());
+    }
     return result;
   }
 

@@ -289,6 +289,44 @@ def test_okf_version_is_kept_as_written(version: str, expected: Optional[str]) -
     assert source.report.okf_invalid_values == int(expected is None)
 
 
+def test_bundle_root_index_supplies_title_description_and_license() -> None:
+    source = _source(
+        {
+            "index.md": (
+                '---\nokf_version: "0.3"\ntitle: " Analytics "\n'
+                "description: Metrics for product analytics.\nlicense: CC-BY-4.0\n---\n"
+            ),
+            "mau.md": "---\ntype: Guide\n---\nMAU",
+            "context/index.md": "---\ntitle: Context\nlicense: ''\ndescription: [x]\n---\n",
+            "context/guide.md": "---\ntype: Guide\n---\nGuide",
+            "team/index.md": '---\nokf_version: "0.3"\n---\nNo metadata',
+            "team/notes.md": "---\ntype: Note\n---\nNotes",
+        },
+        roots=["context"],
+    )
+    concepts = _concepts(source)
+    root = concepts["mau.md"].bundle
+    assert root is not None
+    assert (root.title, root.description, root.license) == (
+        "Analytics",
+        "Metrics for product analytics.",
+        "CC-BY-4.0",
+    )
+    # An explicit root reads its index.md metadata too; empty values are absent.
+    context = concepts["context/guide.md"].bundle
+    assert context is not None
+    assert (context.title, context.description, context.license) == (
+        "Context",
+        None,
+        None,
+    )
+    team = concepts["team/notes.md"].bundle
+    assert team is not None
+    assert (team.title, team.description, team.license) == (None, None, None)
+    assert source.report.okf_invalid_values == 1
+    assert [w.title for w in source.report.warnings] == ["Invalid OKF bundle metadata"]
+
+
 def test_dot_files_and_folders_are_not_part_of_a_bundle() -> None:
     source = _source(
         {

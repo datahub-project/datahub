@@ -179,7 +179,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.README",
                 "content_hash": "7bcd94d4050994c9308f2fbf85551c5f96001bd46b68703f61b2ae382b21fdb0",
-                "source_content_hash": "738e96a732cffd0b5984fba2dac05833c5c8f7dbba638f896241862628df6c23",
+                "source_content_hash": "50222d762fea068406ade78915f91eaf3c00e45ab1c759b329119b73fb760313",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "84a6206fd26b4fb8ae46430d35ee7ebfff37385e"
             },
@@ -287,7 +287,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.index",
                 "content_hash": "17c4e0cc33aad6a70db54b10d2cafcc448f44c6cc1f09840210c4b72241f508d",
-                "source_content_hash": "ca468153e11e830bc6760f4043bf9136f9e312952801a5d4b1da5c6ace589ef3",
+                "source_content_hash": "ab06a592705a3816bf2e97ec0168ad303a004cde9352d72c0913324a98fa05aa",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "7060f8b392c5a5ca9aff2022de6857a0f5490de5"
             },
@@ -395,7 +395,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.metrics.index",
                 "content_hash": "b1ac5b2b8deead85651a26b91929a7d946591fe3f0b7d379b09ccebc5b564380",
-                "source_content_hash": "fb60ca7a8eb4cbdfe1099082885e18c921bdcb6182ebca4f93a8c6a8da044eb9",
+                "source_content_hash": "047e133f3c8765906f881fe14d514c26c170bbcecae8ee68d183df96b82b9bd1",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "449653cef9cfdb08073875840aa859b023b2724c"
             },
@@ -507,7 +507,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.metrics.legacy-revenue",
                 "content_hash": "f0f5fe35d3e82b8a918e722730cdb41f8ee58cfec85d92147cf59b0cc6477b6e",
-                "source_content_hash": "893921fdd50ee2c6834b83f9beed4e507e2a2ca3337cc83d5021d2b5865eefec",
+                "source_content_hash": "77be84b9a958fa30ab6aebd4bcb1934f7e66d1160f935b454b3ed3f53785f489",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "06112468967ea3b07d052663ef887aa2a2a2da8a"
             },
@@ -588,7 +588,10 @@
             "bundle": {
                 "location": "https://github.com/example-org/analytics",
                 "rootPath": ".",
-                "okfVersion": "0.3"
+                "okfVersion": "0.3",
+                "title": "Analytics knowledge",
+                "description": "Metrics and guides for product analytics.",
+                "license": "CC-BY-4.0"
             },
             "conceptId": "metrics/legacy-revenue",
             "type": "Metric",
@@ -669,7 +672,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.metrics.revenue",
                 "content_hash": "10514848af9aa2000c9438c279fbb9ace037c03fbfcf487a2235dd74cbcceb08",
-                "source_content_hash": "129591d86bf611b17cfdf5992373b5c2bd78d550965a9626e6f19a1f3a3781c6",
+                "source_content_hash": "4a0a5da0cef700b1a12ae8448f8fd29ac34c3d841ebcfe1d253039ae8e1c6ca8",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "814f8f586c26382876069ee603aec6978f49eed6"
             },
@@ -750,7 +753,10 @@
             "bundle": {
                 "location": "https://github.com/example-org/analytics",
                 "rootPath": ".",
-                "okfVersion": "0.3"
+                "okfVersion": "0.3",
+                "title": "Analytics knowledge",
+                "description": "Metrics and guides for product analytics.",
+                "license": "CC-BY-4.0"
             },
             "conceptId": "metrics/revenue",
             "declaredId": "metric:revenue",

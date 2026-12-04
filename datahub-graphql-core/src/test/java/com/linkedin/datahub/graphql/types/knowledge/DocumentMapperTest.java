@@ -1388,7 +1388,10 @@ public class DocumentMapperTest {
         new OkfBundle()
             .setLocation("https://github.com/example-org/analytics")
             .setRootPath("context")
-            .setOkfVersion("0.2");
+            .setOkfVersion("0.3")
+            .setTitle("Analytics knowledge")
+            .setDescription("Metrics and guides for product analytics.")
+            .setLicense("CC-BY-4.0");
     OkfStamp generated = new OkfStamp().setBy("reference_agent/model").setAt(TEST_TIMESTAMP);
     OkfStamp verified = new OkfStamp().setBy("human:alice").setAt(INGESTION_TIME);
     OkfProperties properties =
@@ -1412,7 +1415,10 @@ public class DocumentMapperTest {
     com.linkedin.datahub.graphql.generated.OkfProperties mapped = result.getOkfProperties();
     assertEquals(mapped.getBundle().getLocation(), "https://github.com/example-org/analytics");
     assertEquals(mapped.getBundle().getRootPath(), "context");
-    assertEquals(mapped.getBundle().getOkfVersion(), "0.2");
+    assertEquals(mapped.getBundle().getOkfVersion(), "0.3");
+    assertEquals(mapped.getBundle().getTitle(), "Analytics knowledge");
+    assertEquals(mapped.getBundle().getDescription(), "Metrics and guides for product analytics.");
+    assertEquals(mapped.getBundle().getLicense(), "CC-BY-4.0");
     assertEquals(mapped.getConceptId(), "guides/mau");
     assertEquals(mapped.getDeclaredId(), "guide:mau");
     assertEquals(mapped.getType(), "Guide");
@@ -1473,6 +1479,9 @@ public class DocumentMapperTest {
 
     assertNotNull(mapped);
     assertNull(mapped.getBundle().getOkfVersion());
+    assertNull(mapped.getBundle().getTitle());
+    assertNull(mapped.getBundle().getDescription());
+    assertNull(mapped.getBundle().getLicense());
     assertNull(mapped.getDeclaredId());
     assertNull(mapped.getStatus());
     assertNull(mapped.getStaleAfter());
